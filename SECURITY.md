@@ -34,7 +34,8 @@ blocks. Proposals expire after seven days. See [DGVE owner approval](docs/OWNER_
   credit amounts within the uint256 ceilings, burn any holder's WWXRP and consume any player's WWXRP
   boon ([WWXRP boons](docs/WWXRP-BOONS.md#future-ecosystem-applications)). Distribute AFKing seats
   within the token's free-tranche and seat-cap rules; manage eligible vault seats and recover foreign
-  tokens/NFTs. The foreign-token sweep excludes stETH backing. Share redemption still burns the
+  tokens/NFTs. The token sweep excludes only stETH backing, so the Vault's DGNRS allocation can
+  leave through it. Share redemption still burns the
   relevant shares.
 - Set lootbox RNG threshold and midday basefee ceiling. Declare Thanos scaling at least three levels
   ahead, with shift <=8, the projected-entry floor and pending-declaration locks.

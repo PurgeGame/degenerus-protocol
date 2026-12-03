@@ -984,7 +984,8 @@ abstract contract CoinflipCore {
         uint256 cachedDays
     ) private {
         if (recordAmount != 0) {
-            // Coinflip boon: 5%/10%/25% boost on at most 100k FLIP of the deposit.
+            // Coinflip boon: 5%/10%/25% boost on at most 100k FLIP of the credited deposit (the
+            // principal with its quest reward and recycling bonus).
             uint16 boonBps = degenerusGame.consumeCoinflipBoon_g2902(id);
             if (boonBps > 0) {
                 uint256 maxDeposit = 100_000;

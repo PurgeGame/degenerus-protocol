@@ -247,7 +247,8 @@ interface IDegenerusQuests {
     /// @dev GAME-only, called on every run-ending path before the run leaves the subscriber set.
     ///      Idempotent (a no-op unless the player is currently afking). Hands back the
     ///      Game-computed earned streak and anchors the manual system at the reward endpoint;
-    ///      no day a run covers is billed as missed.
+    ///      no day a run covers is billed as missed, and a delivered endpoint day is stamped as
+    ///      that day's credited primary.
     ///      Revert-free for any input (it runs on mineRun sub-ending paths).
     /// @param id Wallet ID of the subscriber whose run is ending
     /// @param earnedStreak The run's live streak at the reward endpoint, Game-computed
@@ -258,7 +259,7 @@ interface IDegenerusQuests {
     /// @dev Zero results for an untouched ID (including 0).
     /// @param id Wallet ID of the player to query
     /// @return streak The player's raw stored streak (not missed-day/shield-decayed; use getPlayerQuestView / effectiveBaseStreak for the effective value)
-    /// @return lastCompletedDay The last day the player completed the primary (slot 0) quest
+    /// @return lastCompletedDay The last day the primary (slot 0) quest was credited: completed off a run, or delivered by a run that has since ended
     /// @return progress The player's current progress on each of the two quests
     /// @return completed Whether the player has completed each of the two quests
     function playerQuestStates(uint32 id)

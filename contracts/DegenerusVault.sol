@@ -665,14 +665,16 @@ contract DegenerusVault {
         dgnrsToken.unwrapTo(recipient, amount);
     }
 
-    /// @notice Sweep a foreign ERC20 out of the vault.
-    /// @dev Access: vault owner. Rescues foreign tokens sent here, which otherwise have no exit.
+    /// @notice Sweep an ERC20 other than stETH out of the vault.
+    /// @dev Access: vault owner. Rescues foreign tokens sent here, which otherwise have no exit,
+    ///      and is the path by which the vault's DGNRS allocation leaves as DGNRS (the unwrap
+    ///      to soulbound sDGNRS is capped separately).
     ///      stETH is permanently excluded: it sits here as a real balance backing DGVE, so
     ///      sweeping it would move value out from under holders. FLIP needs no exclusion —
     ///      FLIP redirects VAULT-destined transfers and mints into vaultMintAllowance, so this
     ///      contract never holds a FLIP balance to sweep. Nor does sDGNRS, which is soulbound
     ///      and has no transfer function to call.
-    /// @param token Foreign ERC20 to sweep.
+    /// @param token ERC20 to sweep (never stETH).
     /// @param to Recipient.
     /// @param amount Amount to send; zero sweeps the full balance.
     /// @custom:reverts NotVaultOwner If caller is not the vault owner.

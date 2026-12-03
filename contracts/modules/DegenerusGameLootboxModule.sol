@@ -186,9 +186,10 @@ abstract contract DegenerusGameLootboxModule is GameBoxInternals, GamePurchaseBo
     /// @dev Step increase in BPS for high FLIP path (71.25% per step)
     uint16 private constant LOOTBOX_LARGE_FLIP_HIGH_STEP_BPS = 7125;
     /// @dev Stake haircut (70.60%) applied to the FLIP-spins branch (roll 17-18) on top of
-    ///      the reduced large-FLIP ladder, so the flat FLIP branch carries more of the FLIP
-    ///      EV (flat:spins split 68:32 within FLIP). The flat FLIP roll (14) is not haircut, and
-    ///      neither is the pass roll (15-16) that denominates the same budget.
+    ///      the reduced large-FLIP ladder, so the un-haircut budget carries more of the FLIP
+    ///      EV: the flat FLIP roll (14) and the pass roll (15-16) that denominates the same
+    ///      budget, together against the spins, split 68:32 before the spins' own return rate.
+    ///      The flat FLIP roll alone against the spins is 41:59.
     uint16 private constant LOOTBOX_FLIP_SPINS_STAKE_BPS = 7060;
 
     /// @dev Distress-mode ticket bonus in basis points (25%).

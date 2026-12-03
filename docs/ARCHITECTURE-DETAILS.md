@@ -240,7 +240,10 @@ run (other than the Vault's and sDGNRS's) starts only after the day's subscriber
 starts the quest-side run with `DegenerusQuests.beginAfking(id, today)`; its first purchase and
 first credited day are the next day. Changing quantity or mode settles the run first and keeps its
 start. Cancelling settles, then `finalizeAfking(id, earnedStreak, endpoint)` hands the accumulated
-streak back to Quests and anchors the manual quest streak at the run's reward endpoint. Unfunded
+streak back to Quests and anchors the manual quest streak at the run's reward endpoint. An endpoint
+the run delivered (any day after its start day) already carries that day's primary credit, so a
+manual purchase later that day completes the primary with no reward and no streak point, as on a
+run day. Unfunded
 members expire at the daily pass; loan seizure stops a borrower's run and the next daily pass
 removes it (no pass runs once liveness has triggered). Either removal forfeits the days not yet
 settled: the member's own FLIP rewards and its referrer chain's affiliate base for those days are
@@ -279,7 +282,8 @@ nobody that day.
 
 Quest interaction: `afkingSince` (uint24 logical day; 0 = not afking) marks a run. During a run, a
 slot-1 completion, or a slot-0 (primary) completion on the run's start day by an account other than
-the protocol seats (ID > 2), pays its normal reward and adds one to the run's streak
+the protocol seats (ID > 2), unless an earlier run already delivered that day, pays its normal
+reward and adds one to the run's streak
 (`recordAfkingSecondary_g3316(id, 1)`); the run does not credit its start day. A slot-0 completion
 on any later day pays nothing at the time and adds no streak, because the subscription credits that
 day at settlement. No day a run covers is billed as a missed quest day: while `afkingSince` is set,
@@ -803,7 +807,7 @@ passes exist.
 
 | Family | Weights | Effect | Base cap | Days |
 | --- | --- | --- | --- | ---: |
-| Coinflip deposit | 200 / 40 / 8 | +5 / 10 / 25% of a direct deposit | 100,000 FLIP | 2 |
+| Coinflip deposit | 200 / 40 / 8 | +5 / 10 / 25% of a direct deposit with its quest reward and recycling bonus | 100,000 FLIP | 2 |
 | Lootbox boost | 200 / 30 / 8 | +5 / 15 / 25% box value | 10 ETH of the order | 2 |
 | Purchase boost | 400 / 80 / 16 | +5 / 15 / 25% ticket quantity | 10 ETH of the order | 4 |
 | Decimator | 40 / 8 / 2 | +10 / 25 / 50% burn base | 50,000 FLIP | none |

@@ -195,7 +195,8 @@ abstract contract GamePurchase is
         }
 
         // Afking tier: the player's prepaid afking covers whatever fresh ETH + claimable did
-        // not. afking is fresh-ETH-equivalent (own deposited principal), so it counts toward
+        // not. An ordinary account's afking is fresh-ETH-equivalent (deposited principal,
+        // overpayment or loan principal), so it counts toward
         // the prize contribution. Reverts when the three tiers together fall short of the cost.
         claimableDraw = amount - ethUsed;
         if (claimableDraw == 0) return (0, 0);

@@ -257,8 +257,7 @@ contract DegenerusQuests is IDegenerusQuests {
 
     /// @dev Milestone streak-shield grant: +1 shield each time the quest streak reaches a
     ///      new multiple of this interval (100, 200, …). shieldCenturyHighWater is a uint8
-    ///      and saturates at century 255 (streak 25,500); past that bound it can refill
-    ///      already-consumed shields.
+    ///      so the milestones end at century 255 (streak 25,500); later centuries grant nothing.
     uint16 private constant CENTURY_SHIELD_INTERVAL = 100;
 
     /// @dev Held-balance cap for the century milestone grant: the milestone path never lifts a
@@ -410,7 +409,7 @@ contract DegenerusQuests is IDegenerusQuests {
     // Daily progress is held in a compact per-family unit (see `_progressUnit`) so it
     // fits uint16.
     struct PlayerQuestState {
-        uint24 lastCompletedDay;   // Last day the primary (slot 0) completed (or the afking handback day); read by views only
+        uint24 lastCompletedDay;   // Last day the primary (slot 0) was credited: completed off a run, or delivered by a run that has since ended (a primary completed on that day is then streak-neutral and unpaid)
         uint24 lastActiveDay;      // Reset anchor: last primary (slot-0) completion, streak-bonus award, foil floor or afking handback day
         uint24 lastSyncDay;        // Day we last reset progress/completionMask
         uint16 streak;             // Running quest-completion streak (primary + secondary + level); uint16-capped, bounded downstream by the activity-score hard cap
@@ -420,9 +419,9 @@ contract DegenerusQuests is IDegenerusQuests {
         uint24 lastProgressDay1;   // Slot 1: day when progress was recorded
         uint16 progress0;          // Slot 0: accumulated progress in stored units (milli-ETH / whole-FLIP / ticket count)
         uint16 progress1;          // Slot 1: accumulated progress in stored units
-        uint8 completionMask;      // Bits 0-1: per-slot completion (deduped once-per-day; each completion credits the streak, except a slot-0 completion on a later day of an active afking run)
+        uint8 completionMask;      // Bits 0-1: per-slot completion (deduped once-per-day; each completion credits the streak, except a slot-0 completion on a later day of an active afking run or on a day an ended run already delivered)
         uint8 streakShield;        // Stackable quest-streak shields, consumed on missed days to preserve streak
-        uint24 afkingSince;        // Logical day the current afking run began (GAME-only, subscribe→finalize); 0 = not afking (runs begin on day 1 or later). While set, slot-0 completions are streak-neutral and pay no immediate reward (the run credits its days) except on the start day, which the run does not credit; a secondary/level completion bumps the afking sub's streak base (recordAfkingSecondary_g3316) so the unified score reflects it
+        uint24 afkingSince;        // Logical day the current afking run began (GAME-only, subscribe→finalize); 0 = not afking (runs begin on day 1 or later). While set, slot-0 completions are streak-neutral and pay no immediate reward (the run credits its days) except on the start day, which the run does not credit (unless an earlier run already delivered that day); a secondary/level completion bumps the afking sub's streak base (recordAfkingSecondary_g3316) so the unified score reflects it
     }
 
     /// @dev Level quest type/version positions in activeQuestsPacked.
@@ -717,11 +716,11 @@ contract DegenerusQuests is IDegenerusQuests {
     ///      nothing. `shieldCenturyHighWater` tracks the highest century already credited and
     ///      re-arms DOWN when the streak drops below it (a reset/decay), so a player who loses the
     ///      streak and genuinely re-climbs earns each century marker again. `shieldCenturyHighWater`
-    ///      is a uint8 and saturates at century 255 (streak 25,500); past that bound every write
-    ///      recomputes an owed grant and can refill shields already consumed. Reuses streakShield
-    ///      consumed in `_questSyncState`.
+    ///      is a uint8, so the milestones end at century 255 (streak 25,500): later centuries
+    ///      grant nothing. Reuses streakShield consumed in `_questSyncState`.
     function _grantCenturyShield(uint32 id, PlayerQuestState storage state) private {
         uint256 century = uint256(state.streak) / CENTURY_SHIELD_INTERVAL;
+        if (century > type(uint8).max) century = type(uint8).max;
         uint256 highWater = state.shieldCenturyHighWater;
         if (century < highWater) {
             state.shieldCenturyHighWater = uint8(century);
@@ -729,7 +728,7 @@ contract DegenerusQuests is IDegenerusQuests {
         }
         if (century == highWater) return;
         uint256 owed = century - highWater;
-        state.shieldCenturyHighWater = century > type(uint8).max ? type(uint8).max : uint8(century);
+        state.shieldCenturyHighWater = uint8(century);
         uint256 held = state.streakShield;
         if (held >= CENTURY_SHIELD_MAX_HELD) return;
         uint256 granted = held + owed > CENTURY_SHIELD_MAX_HELD
@@ -784,7 +783,10 @@ contract DegenerusQuests is IDegenerusQuests {
      *      the logical days after it. A manual primary completion during the run sets
      *      `lastActiveDay` to a day no later than the endpoint, so the endpoint is the later
      *      anchor. No miss is billed while the run is open (`_questSyncState`), so nothing here
-     *      restores or re-bills shields. The day's streak snapshot takes the handed-back streak,
+     *      restores or re-bills shields. An endpoint the run delivered (any day after its start
+     *      day) is stamped as that day's credited primary, so a manual primary completed later
+     *      that day is streak-neutral and pays nothing. The day's streak snapshot takes the
+     *      handed-back streak,
      *      so the streak readers show it on a day the account already synced. A double-call is
      *      safe: the second finds `afkingSince` already 0 and returns.
      * @param id Wallet ID of the subscriber whose run is ending.
@@ -805,7 +807,10 @@ contract DegenerusQuests is IDegenerusQuests {
         _grantCenturyShield(id, state);
 
         state.lastActiveDay = afkingCoveredDay;
-        state.lastCompletedDay = afkingCoveredDay;
+        // A day the run delivered already carries its primary credit: stamp it, so a manual
+        // primary completed later that day pays nothing more. The run's start day is not a
+        // delivered day and stays open.
+        if (afkingCoveredDay > state.afkingSince) state.lastCompletedDay = afkingCoveredDay;
         state.afkingSince = 0;
         emit QuestStreakBonusAwarded(id, 0, earnedStreak, afkingCoveredDay);
     }
@@ -1624,7 +1629,9 @@ contract DegenerusQuests is IDegenerusQuests {
     }
 
     /// @dev Single source of truth for the effective reward streak (getPlayerQuestView.baseStreak,
-    ///      effectiveBaseStreak and the purchase streak). `currentDay` is the Game's logical day,
+    ///      effectiveBaseStreak and the foil purchase's streak snapshot; an ordinary purchase
+    ///      scores with the streak its handler returns: the live streak, as of the last daily
+    ///      quest that purchase completed). `currentDay` is the Game's logical day,
     ///      which is also the live quest day: every earlier day has rolled, so the day count is
     ///      the same one the next sync bills. A streak lapsed past its shields reads 0; once
     ///      synced today the day's baseStreak snapshot is used: the start-of-day streak, or the
@@ -2217,11 +2224,14 @@ contract DegenerusQuests is IDegenerusQuests {
      *      - Off a run both slots credit `state.streak`; while afking slot 0 is streak-neutral
      *        and slot 1 bumps the afking sub's streak base via recordAfkingSecondary_g3316, as
      *        does slot 0 on the run's start day (protocol seats excepted)
+     *      - Slot 0 on a day an ended run already delivered (`lastCompletedDay`) is
+     *        streak-neutral, off a run and on a new run's start day alike
      *      - lastCompletedDay updates only on the primary (slot 0)
      *
      *      Reward Calculation:
      *      - Slot 0 (deposit ETH) pays a fixed 100 FLIP off a run and on a run's start day;
-     *        on a run's later days it pays 0 here (the run's per-day settlement pays that reward)
+     *        on a run's later days, and on a day an ended run already delivered, it pays 0
+     *        here (the run's per-day settlement pays that reward)
      *      - Slot 1 (random quest) pays a fixed 100 FLIP
      * @param id The completing wallet (event subject; streak and century-shield bookkeeping).
      * @param state Storage reference to player's quest state.
@@ -2259,11 +2269,12 @@ contract DegenerusQuests is IDegenerusQuests {
         // Mark slot as complete
         mask |= slotMask;
         uint24 questDay24 = uint24(quest.day);
-        // `lastActiveDay` tracks ONLY a normal funded mint (slot 0 is always MINT_ETH) — a
-        // slot-1 completion never advances it. This keeps it the honest "last funded manual
-        // mint day", the missed-day anchor, so a cheap slot-1 quest cannot hold a lapsed
-        // streak alive. During an active afking run with no manual mint, lastActiveDay stays
-        // put and the run's derived Game-side streak carries it.
+        // Of the two daily slots only the primary, a funded mint (slot 0 is always MINT_ETH),
+        // advances `lastActiveDay`, the missed-day anchor — a slot-1 completion never does, so
+        // a cheap slot-1 quest cannot hold a lapsed streak alive. Streak-bonus awards, the foil
+        // floor and the afking handback write the anchor on their own paths. During an active
+        // afking run with no manual mint, lastActiveDay stays put and the run's derived
+        // Game-side streak carries it.
         if (slot == 0 && questDay24 > state.lastActiveDay) {
             state.lastActiveDay = questDay24;
         }
@@ -2280,10 +2291,15 @@ contract DegenerusQuests is IDegenerusQuests {
         // streak-neutral here) and a SECONDARY the player completes bumps the run's streak via
         // recordAfkingSecondary_g3316, so the run's unified score reflects it. The run's start day
         // is the exception for the primary: the run checkpoints on it and credits from the next
-        // day, so a primary completed that day bumps the run's streak and pays like one off a run.
-        // The protocol seats are excluded. lastCompletedDay tracks only the primary.
+        // day, so a primary completed that day bumps the run's streak and pays like one off a run,
+        // unless an earlier run already delivered that day. The protocol seats are excluded.
+        // lastCompletedDay tracks only the primary.
         uint256 rewardShare = slot == 1 ? QUEST_RANDOM_REWARD : QUEST_SLOT0_REWARD;
-        if (!afking) {
+        if (slot == 0 && state.lastCompletedDay == questDay24) {
+            // An ended run delivered this day and its handback credited it: the primary
+            // completes streak-neutral and unpaid, like one on a later day of an open run.
+            rewardShare = 0;
+        } else if (!afking) {
             if (newStreak < type(uint16).max) {
                 newStreak += 1;
             }

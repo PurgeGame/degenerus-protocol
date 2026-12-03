@@ -205,10 +205,11 @@ purchase bonus and the whole commission as one FLIP stake, with no upline split;
 tickets, quests, records and
 activity. A GNRUS purchase without a donor code routes like any other purchase. Affiliate commission
 is paid on fresh funding at 25% of the FLIP-valued spend at affiliate levels 1–3 and 20% after, and
-on recycled funding at 5%. Lootbox commission tapers for a buyer whose activity score is 100 or
-more, down to a quarter of the rate at 255; a purchase of five or more whale passes pays half the
-fresh rate; and on the day before a level's final jackpot draw a ticket's fresh basis is raised by
-7/5 at ticket levels up to 3 and by 3/2 after. Prepaid AFKing funds count as fresh funding on every
+on recycled funding at 5%. Lootbox commission on fresh funding tapers for a buyer whose activity
+score is 100 or more, down to a quarter of the rate at 255 (recycled lootbox funding keeps the 5%);
+a purchase of five or more whale passes pays half the fresh rate; and on the day before a level's
+final jackpot draw a ticket's fresh basis is raised by 7/5 at ticket levels up to 3 and by 3/2
+after. Prepaid AFKing funds count as fresh funding on every
 purchase, the same as ETH sent with it; only spend funded from claimable winnings is recycled. A
 purchase's commission, less the kickback the code returns to the buyer (0–25%), goes whole to one
 recipient: the code's owner on 15 of 20 outcomes, the owner's referrer on 4 and that referrer's
@@ -242,7 +243,8 @@ size, activates the whole 100-level whale-pass status; the half-pass count sets 
 At each level's consolidation sDGNRS banks Craps high-roller passes worth up to 5% of the
 consolidated current pool, valued in FLIP at the level's ticket price (the house's level cut), and
 each completed level adds FLIP worth 0.2% of its achieved prize pool to Coinflip's record reward
-pool. Neither debits an ETH pool.
+pool, which starts at 10,000 FLIP and also gains 2,000 FLIP each time a day's coinflip settles.
+None of these debits an ETH pool.
 
 Jackpot prize shapes (mechanics in [jackpot legs](docs/ARCHITECTURE-DETAILS.md#jackpot-legs)):
 

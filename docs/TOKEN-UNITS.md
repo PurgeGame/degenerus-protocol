@@ -27,6 +27,8 @@ Explicit rounding rules:
 - Qualifying lootbox consolation has a base amount of `max(1, floor(ETH_wei * 500 / 10^18))`
   WWXRP, using the reward roll's ETH amount. Before WWXRP's `gameMintScale` (default 1), 0.01 ETH
   corresponds to 5 WWXRP and 0.003 ETH to 1 WWXRP; the scale applies when the prize is credited.
+- A skipped-BAF consolation claim is `max(1, floor(score / 1000))` WWXRP for a positive BAF score,
+  before `gameMintScale`.
 - Where the award mechanic applies (`FlipRoundLib`), amounts above 1,000 FLIP are rounded
   stochastically to multiples of 100 FLIP. Smaller awards keep their integer amount.
 - RNG-nudge prices floor each recurrence: 100, 150, 225, 337, 505, 757, 1,135, …

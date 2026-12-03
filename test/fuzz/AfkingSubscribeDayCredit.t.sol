@@ -7,14 +7,19 @@ import {DeployProtocol} from "./helpers/DeployProtocol.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {GameSlotKeys} from "../helpers/GameSlots.sol";
+import {BitPackingLib} from "../../contracts/libraries/BitPackingLib.sol";
 
 /// @notice A run credits from the day after it starts, so a manual primary completed on the start
-///         day credits like one off a run: +1 on the run's streak and the 100-FLIP slot-0 reward.
+///         day credits like one off a run: +1 on the run's streak and the 100-FLIP slot-0 reward
+///         (unless an earlier run already delivered that day).
 ///         Subscribing alone credits nothing, later run days stay streak-neutral, the completion
-///         mask dedups within a day, and the protocol seats never take the start-day credit.
+///         mask dedups within a day, and the protocol seats never take the start-day credit. After
+///         a run is cancelled on a day it delivered, a manual primary that day is streak-neutral
+///         and unpaid, as on a run day, and still records the level mint streak.
 contract AfkingSubscribeDayCreditTest is DeployProtocol {
     uint256 private constant STATE_ROOT = QaSlots.STATE;
     uint256 private constant ACTIVE_ROOT = QaSlots.ACTIVE;
+    uint256 private constant OFF_LAST_COMPLETED = 0;
     uint256 private constant OFF_LAST_ACTIVE = 3;
     uint256 private constant OFF_STREAK = 9;
     uint256 private constant OFF_MASK = 24;
@@ -160,6 +165,149 @@ contract AfkingSubscribeDayCreditTest is DeployProtocol {
         );
     }
 
+    /// @notice The run's settlement credits its last delivered day, so cancelling after that
+    ///         day's pass and then buying by hand credits nothing more for the day: the primary
+    ///         completes unpaid and streak-neutral, and the buy still records the mint streak.
+    function test_CancelAfterThePassThenBuyCreditsTheEndDayOnce() public {
+        address p = makeAddr("cancelLater");
+        address control = makeAddr("controlCancelLater");
+        uint32 id = _fund(p);
+        uint32 cid = _fund(control);
+        _subscribe(p);
+        _deliverDay();
+        assertEq(_questDay(), _fixtureGameDay(), "non-vacuity: today's quests are rolled");
+        assertGt(_fixtureGameDay(), _field(id, OFF_AFKING_SINCE, 24), "non-vacuity: a later run day");
+        uint256 flipBefore = coinflip.coinflipAmountById(id);
+
+        vm.prank(p);
+        game.subscribe(0, false, 0, 0);
+        assertEq(_field(id, OFF_AFKING_SINCE, 24), 0, "non-vacuity: the run ended");
+        assertEq(coinflip.coinflipAmountById(id) - flipBefore, SLOT0_REWARD, "non-vacuity: the settlement paid the day");
+        uint256 streakAfterCancel = _field(id, OFF_STREAK, 16);
+        assertEq(_field(id, OFF_LAST_COMPLETED, 24), _fixtureGameDay(), "the delivered day is stamped as credited");
+        assertEq(_mintLastCompleted(p), 0, "non-vacuity: no mint streak recorded before the manual buy");
+
+        uint256 flipAfterCancel = coinflip.coinflipAmountById(id);
+        uint256 cflip0 = coinflip.coinflipAmountById(cid);
+        vm.recordLogs();
+        _buy(p);
+        (uint256 n, uint256 reward, uint8 slot) = _completions(id, vm.getRecordedLogs());
+        _buy(control);
+        assertEq(n, 1, "the primary completes");
+        assertEq(slot, 0, "the primary");
+        assertEq(reward, 0, "the run already paid this day's slot-0 reward");
+        assertEq(_field(id, OFF_STREAK, 16), streakAfterCancel, "no second streak point for the day");
+        assertGt(_mintLastCompleted(p), 0, "the buy records the level mint streak");
+        assertEq(_mintLastCompleted(p), _mintLastCompleted(control), "at the level a non-afking buyer records");
+        assertEq(
+            coinflip.coinflipAmountById(id) - flipAfterCancel + SLOT0_REWARD,
+            coinflip.coinflipAmountById(cid) - cflip0,
+            "the buy pays its ordinary purchase bonus and no second slot-0 reward"
+        );
+    }
+
+    /// @notice A run does not credit its start day, so a run cancelled on the day it began
+    ///         leaves that day's primary open: the manual buy credits it once.
+    function test_CancelOnTheStartDayThenBuyStillCreditsTheDay() public {
+        address p = makeAddr("cancelSameDay");
+        address control = makeAddr("controlSameDay");
+        uint32 id = _fund(p);
+        uint32 cid = _fund(control);
+        _subscribe(p);
+        uint256 flip0 = coinflip.coinflipAmountById(id);
+        uint256 cflip0 = coinflip.coinflipAmountById(cid);
+        vm.prank(p);
+        game.subscribe(0, false, 0, 0);
+        assertEq(_field(id, OFF_AFKING_SINCE, 24), 0, "non-vacuity: the run ended");
+        assertEq(coinflip.coinflipAmountById(id), flip0, "non-vacuity: the run settled no day");
+        assertEq(_field(id, OFF_MASK, 8) & 1, 0, "the start day's primary stays open");
+        assertLt(_field(id, OFF_LAST_COMPLETED, 24), _fixtureGameDay(), "the start day is not stamped as credited");
+        uint256 streak0 = _field(id, OFF_STREAK, 16);
+
+        vm.recordLogs();
+        _buy(p);
+        (uint256 n, uint256 reward, uint8 slot) = _completions(id, vm.getRecordedLogs());
+        _buy(control);
+        assertEq(n, 1, "one completion");
+        assertEq(slot, 0, "the primary");
+        assertEq(reward, SLOT0_REWARD, "the slot-0 reward");
+        assertEq(_field(id, OFF_STREAK, 16), streak0 + 1, "+1 on the manual streak");
+        assertEq(
+            coinflip.coinflipAmountById(id) - flip0,
+            coinflip.coinflipAmountById(cid) - cflip0,
+            "paid exactly like a non-afking buyer"
+        );
+    }
+
+    /// @notice Ending a run after its delivered day and starting another the same day cannot
+    ///         earn the start-day credit on top of the settled day.
+    function test_CancelAfterThePassThenResubscribeCannotDoubleCredit() public {
+        address p = makeAddr("cancelResub");
+        uint32 id = _fund(p);
+        _subscribe(p);
+        _deliverDay();
+        assertGt(_fixtureGameDay(), _field(id, OFF_AFKING_SINCE, 24), "non-vacuity: a later run day");
+        vm.prank(p);
+        game.subscribe(0, false, 0, 0);
+        uint256 handed = _field(id, OFF_STREAK, 16);
+
+        vm.recordLogs();
+        _subscribe(p);
+        _buy(p);
+        (uint256 n, uint256 reward,) = _completions(id, vm.getRecordedLogs());
+        assertEq(n, 1, "the primary completes");
+        assertEq(reward, 0, "no start-day reward on a day the earlier run already credited");
+        assertEq(_checkpointStreak(id), handed, "the new run keeps the single credit");
+    }
+
+    /// @notice The stamp is for the delivered day only: the next day's primary pays in full and
+    ///         no day is billed as missed.
+    function test_DayAfterAHandbackThePrimaryPaysInFull() public {
+        address p = makeAddr("nextDay");
+        uint32 id = _fund(p);
+        _subscribe(p);
+        _deliverDay();
+        vm.prank(p);
+        game.subscribe(0, false, 0, 0);
+        uint256 handed = _field(id, OFF_STREAK, 16);
+        _deliverDay();
+        assertEq(_questDay(), _fixtureGameDay(), "non-vacuity: the next day's quests are rolled");
+        assertGt(_fixtureGameDay(), _field(id, OFF_LAST_COMPLETED, 24), "non-vacuity: a day after the stamp");
+
+        vm.recordLogs();
+        _buy(p);
+        (uint256 n, uint256 reward, uint8 slot) = _completions(id, vm.getRecordedLogs());
+        assertEq(n, 1, "one completion");
+        assertEq(slot, 0, "the primary");
+        assertEq(reward, SLOT0_REWARD, "the slot-0 reward");
+        assertEq(_field(id, OFF_STREAK, 16), handed + 1, "+1 on the handed-back streak, nothing billed");
+    }
+
+    /// @notice An unfunded member expires at the next daily pass with its endpoint on the last
+    ///         delivered day, so the new day's primary is open and pays in full.
+    function test_ExpiredRunLeavesTheNewDayOpen() public {
+        address p = makeAddr("expires");
+        uint32 id = _fund(p);
+        _subscribe(p);
+        _deliverDay();
+        uint256 funding = game.afkingFundingOf(p);
+        vm.prank(p);
+        game.withdrawAfkingFunding(0, funding);
+        _deliverDay();
+        assertEq(_field(id, OFF_AFKING_SINCE, 24), 0, "non-vacuity: the unfunded run expired");
+        assertEq(_questDay(), _fixtureGameDay(), "non-vacuity: today's quests are rolled");
+        assertLt(_field(id, OFF_LAST_COMPLETED, 24), _fixtureGameDay(), "the stamp is the last delivered day");
+        uint256 handed = _field(id, OFF_STREAK, 16);
+
+        vm.recordLogs();
+        _buy(p);
+        (uint256 n, uint256 reward, uint8 slot) = _completions(id, vm.getRecordedLogs());
+        assertEq(n, 1, "one completion");
+        assertEq(slot, 0, "the primary");
+        assertEq(reward, SLOT0_REWARD, "the slot-0 reward");
+        assertEq(_field(id, OFF_STREAK, 16), handed + 1, "+1 on the handed-back streak");
+    }
+
     function test_ProtocolSeatTakesNoStartDayCredit() public {
         uint32 id = 1; // the Vault
         uint24 day = _questDay();
@@ -225,6 +373,10 @@ contract AfkingSubscribeDayCreditTest is DeployProtocol {
 
     function _questDay() private view returns (uint24) {
         return uint24(uint256(vm.load(address(quests), bytes32(ACTIVE_ROOT))));
+    }
+
+    function _mintLastCompleted(address who) private view returns (uint256) {
+        return (game.mintPackedFor(who) >> BitPackingLib.MINT_STREAK_LAST_COMPLETED_SHIFT) & BitPackingLib.MASK_24;
     }
 
     function _checkpointStreak(uint32 id) private view returns (uint256) {

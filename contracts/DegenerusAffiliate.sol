@@ -1011,7 +1011,10 @@ contract DegenerusAffiliate {
      *      each level's FLIP-basis score to weighted referred ETH volume: score ×
      *      that level's ticket price / PRICE_COIN_UNIT, normalized by the 20% L4+
      *      fresh reward rate — so fresh referred ETH counts ~1:1 (recycled 0.25×,
-     *      levels 1-3 fresh 1.25×). Tiered rate on that volume: 4 points per ETH
+     *      levels 1-3 fresh 1.25×). The final-draw-eve basis uplift, the five-pass
+     *      whale half rate, the flat AFKing base (0.35×) and a jackpot-phase purchase
+     *      whose ticket level is priced differently from its level + 1 bucket scale
+     *      the counted volume by the same ratios. Tiered rate on that volume: 4 points per ETH
      *      for the first 5 ETH (20 pts), then 1.5 points per ETH for the next
      *      20 ETH (30 pts). Cap: 50 at 25 ETH.
      *

@@ -2983,17 +2983,16 @@ abstract contract DegenerusGameStorage {
     // Internal Helpers
     // =========================================================================
 
-    /// @dev Front-load the LEVEL mint streak by a pass's freeze delta. If the prior completed
-    ///      run ends at most two levels before the pass start, extend the streak by
-    ///      `levelsToAdd`; otherwise reset to that span. `lastCompleted` advances to the pass
-    ///      horizon and never regresses. `MASK_24`-saturating. Folds into the packed `data` word
-    ///      before its single SSTORE — no ticket/freeze side effects.
+    /// @dev Front-load the LEVEL mint streak by a pass's freeze delta. A run that is still alive
+    ///      under the streak readers' rule (the routed ticket level is at most `lastCompleted + 1`)
+    ///      is extended by `levelsToAdd`; a lapsed one resets to that span. `lastCompleted`
+    ///      advances to the pass horizon and never regresses. `MASK_24`-saturating. Folds into the
+    ///      packed `data` word before its single SSTORE — no ticket/freeze side effects.
     function _withPassStreakFrontLoad(
         uint256 data,
-        uint24 startLevel,
         uint24 throughLevel,
         uint24 levelsToAdd
-    ) internal pure returns (uint256) {
+    ) internal view returns (uint256) {
         if (levelsToAdd == 0) return data;
         uint24 lastCompleted = uint24(
             (data >> BitPackingLib.MINT_STREAK_LAST_COMPLETED_SHIFT) &
@@ -3001,12 +3000,7 @@ abstract contract DegenerusGameStorage {
         );
         uint256 prevStreak = (data >> BitPackingLib.LEVEL_STREAK_SHIFT) &
             BitPackingLib.MASK_24;
-        // Continue the prior run when startLevel (== level + 1) <= lastCompleted+2. While tickets
-        // route to the current level this is the streak readers' rule (alive while the routed
-        // ticket level is at most lastCompleted+1); while they route to level + 1 it also continues
-        // a run whose last ticket-level window passed without a completion. Otherwise reset to
-        // this pass's span.
-        uint256 newStreak = uint256(lastCompleted) + 2 >= startLevel
+        uint256 newStreak = uint256(lastCompleted) + 1 >= _activeTicketLevel()
             ? prevStreak + levelsToAdd
             : levelsToAdd;
         if (newStreak > BitPackingLib.MASK_24) newStreak = BitPackingLib.MASK_24;
@@ -3153,7 +3147,6 @@ abstract contract DegenerusGameStorage {
         // Front-load the LEVEL mint streak by the same freeze delta (survives pass expiry).
         data = _withPassStreakFrontLoad(
             data,
-            ticketStartLevel,
             newFrozenLevel,
             levelsToAdd
         );
@@ -3233,7 +3226,6 @@ abstract contract DegenerusGameStorage {
         // Front-load the LEVEL mint streak by the same freeze delta (survives pass expiry).
         data = _withPassStreakFrontLoad(
             data,
-            ticketStartLevel,
             newFrozenLevel,
             levelsToAdd
         );

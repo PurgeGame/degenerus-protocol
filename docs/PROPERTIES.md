@@ -397,7 +397,8 @@ settle the remaining loans later.
 - **Implementation.** `DegenerusQuests._questSyncState` and `_effectiveBaseStreak` bill misses only
   when `state.afkingSince == 0`; `beginAfking` syncs (billing the pre-run gap) before setting
   `afkingSince`; `finalizeAfking(id, earnedStreak, afkingCoveredDay)` is idempotent, anchors
-  `lastActiveDay` at the run's reward endpoint and clears `afkingSince`;
+  `lastActiveDay` at the run's reward endpoint, stamps a delivered endpoint day as credited
+  (`lastCompletedDay`) and clears `afkingSince`;
   `GameAfkingModule._finalizeAfking` passes `_afkingEndpoint()`.
 - **Tests.**
   - `test/repro/AfkingMidRunShieldBurn.t.sol::test_MidRunManualActionBurnsNoShield` ("a mid-run
@@ -409,6 +410,12 @@ settle the remaining loans later.
   - Same-day neighbour (a manual completion during a run leaves the streak unchanged):
     `test/fuzz/V56QuestNonPerturb.t.sol::testStreakNeutralDuringAfkingSlot0`,
     `::testStreakNeutralIsGatedByAfkingActiveOnly`
+  - End-day neighbour (after a run is cancelled on a day it delivered, a manual primary that day
+    is streak-neutral and unpaid; a run cancelled on its start day leaves the day open):
+    `test/fuzz/AfkingSubscribeDayCredit.t.sol::test_CancelAfterThePassThenBuyCreditsTheEndDayOnce`
+    ("no second streak point for the day"),
+    `::test_CancelOnTheStartDayThenBuyStillCreditsTheDay`,
+    `::test_CancelAfterThePassThenResubscribeCannotDoubleCredit`
   - Complement (outside a run, misses consume shields once and beyond shields decay against the Game
     day):
     `test/repro/QuestStreakStallForgiveness.t.sol::test_MissedLogicalDaysConsumeShieldsExactlyOnce`

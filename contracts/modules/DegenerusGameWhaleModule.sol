@@ -466,7 +466,6 @@ contract DegenerusGameWhaleModule is DegenerusGameMintStreakUtils {
         // Front-load the LEVEL mint streak by the same freeze delta (survives pass expiry).
         data = _withPassStreakFrontLoad(
             data,
-            ticketStartLevel,
             newFrozenLevel,
             levelsToAdd
         );
