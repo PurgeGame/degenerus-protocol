@@ -11027,9 +11027,9 @@
     "path": "contracts/modules/GamePurchase.sol",
     "scope": "GamePurchase._purchaseForWithCached",
     "kind": "external",
-    "expression": "quests.handlePurchase_g23478( dailyIdx, buyerId, c.totalCost, 0, c.lootBoxAmount, quote.priceWei, quote.cachedJpFlag ? PriceLookupLib.priceForLevel(quote.cachedLevel + 1) : quote.priceWei )",
+    "expression": "quests.handlePurchase_g23478( dailyIdx, buyerId, c.totalCost, 0, c.lootBoxAmount, quote.priceWei, PriceLookupLib.priceForLevel(quote.cachedLevel + 1) )",
     "count": 1,
-    "review": "P9GAS: the trusted caller supplies the Game logical day it already holds (Game dailyIdx, the Coinflip requestedDailyIdx mirror, or one read per Quests call); Quests uses it in place of a day lookup. Recipients, rewards and caller authorization are unchanged."
+    "review": "P9GAS: the trusted caller supplies the Game logical day it already holds (Game dailyIdx, the Coinflip requestedDailyIdx mirror, or one read per Quests call); Quests uses it in place of a day lookup. Recipients, rewards and caller authorization are unchanged. The level-quest price argument is always priceForLevel(level + 1), the level quest in force, whatever level the buy routes to."
   },
   {
     "path": "contracts/modules/GamePurchase.sol",

@@ -41,9 +41,12 @@ SOURCES = (
 # Reviewed 2026-12-03: Storage's pass streak front-load continues a mint streak only while it is
 # alive at the routed ticket level and no longer takes the start level (one WhaleModule call site
 # follows); whale-pass awards, loan rates and prices are unchanged, so the loan model is unaffected.
+# Reviewed 2026-12-04: Storage routes buys from the request that ends a purchase phase to the
+# promoted level (active = pass start - 1, which the model already enumerates); MintStreakUtils
+# NatSpec only. Loan rates, prices and whale-pass awards are unchanged, so the model is unaffected.
 SOURCE_SHA256 = {
-    "contracts/storage/DegenerusGameStorage.sol": "545f128d11eecbc2b1934a6e8d0dd28461fe5c5faa5f0faede1c96480c6eedd3",
-    "contracts/modules/DegenerusGameMintStreakUtils.sol": "d16d213649e5aa1e2dbd89ddb96400114c4d70e7b8cf79c7326a986dbbff150f",
+    "contracts/storage/DegenerusGameStorage.sol": "3a11fb549d1839ac238566da7d58dc1e0b12a96f96778c0c2797ddce110007c9",
+    "contracts/modules/DegenerusGameMintStreakUtils.sol": "0ed8fa138b8f087df74465e3d853ef61d8a59d4abb0aac9533ba920e24c0ddd7",
     "contracts/modules/DegenerusGameWhaleModule.sol": "baf38bb923593527a005280bacf8400e41257d49738257e4f174eedf005f2202",
     "contracts/libraries/PriceLookupLib.sol": "cbec28472ed02519f3bce1e3ffc809eb9a4cab87311c37a016dc7390c92d9a46",
 }
