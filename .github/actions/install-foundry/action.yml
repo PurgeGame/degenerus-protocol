@@ -1,0 +1,42 @@
+name: Install Foundry
+description: >-
+  Install the pinned Foundry toolchain. The toolchain is downloaded from the Foundry release
+  assets in every job, so a failed download is retried twice (after 30 and 90 seconds) before
+  the job fails.
+inputs:
+  version:
+    description: Foundry version to install.
+    required: true
+  cache:
+    description: Let the toolchain action manage the RPC response cache.
+    required: false
+    default: 'true'
+runs:
+  using: composite
+  steps:
+    - id: first
+      continue-on-error: true
+      uses: foundry-rs/foundry-toolchain@v1
+      with:
+        version: ${{ inputs.version }}
+        cache: ${{ inputs.cache }}
+    - if: steps.first.outcome == 'failure'
+      shell: bash
+      run: sleep 30
+    - id: second
+      if: steps.first.outcome == 'failure'
+      continue-on-error: true
+      uses: foundry-rs/foundry-toolchain@v1
+      with:
+        version: ${{ inputs.version }}
+        cache: ${{ inputs.cache }}
+    - if: steps.second.outcome == 'failure'
+      shell: bash
+      run: sleep 90
+    - if: steps.second.outcome == 'failure'
+      uses: foundry-rs/foundry-toolchain@v1
+      with:
+        version: ${{ inputs.version }}
+        cache: ${{ inputs.cache }}
+    - shell: bash
+      run: forge --version

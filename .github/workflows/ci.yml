@@ -60,7 +60,7 @@ jobs:
           node-version: '20'
 
       - name: Install Foundry
-        uses: foundry-rs/foundry-toolchain@v1
+        uses: ./.github/actions/install-foundry
         with:
           version: ${{ env.AUDIT_FOUNDRY_VERSION }}
 
@@ -158,7 +158,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
-      - uses: foundry-rs/foundry-toolchain@v1
+      - uses: ./.github/actions/install-foundry
         with:
           version: ${{ env.AUDIT_FOUNDRY_VERSION }}
       - run: npm ci
@@ -229,7 +229,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
-      - uses: foundry-rs/foundry-toolchain@v1
+      - uses: ./.github/actions/install-foundry
         with:
           version: ${{ env.AUDIT_FOUNDRY_VERSION }}
           # The fork-state cache is managed below, keyed by the pinned block.
@@ -358,7 +358,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - uses: foundry-rs/foundry-toolchain@v1
+      - uses: ./.github/actions/install-foundry
         with:
           version: ${{ env.AUDIT_FOUNDRY_VERSION }}
       - run: npm ci
@@ -392,7 +392,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - uses: foundry-rs/foundry-toolchain@v1
+      - uses: ./.github/actions/install-foundry
         with:
           version: ${{ env.AUDIT_FOUNDRY_VERSION }}
       - run: npm ci
@@ -438,7 +438,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
-      - uses: foundry-rs/foundry-toolchain@v1
+      - uses: ./.github/actions/install-foundry
         with:
           version: ${{ env.AUDIT_FOUNDRY_VERSION }}
       - run: npm ci
@@ -479,7 +479,7 @@ jobs:
         with:
           submodules: recursive
       - name: Install Foundry
-        uses: foundry-rs/foundry-toolchain@v1
+        uses: ./.github/actions/install-foundry
         with:
           version: ${{ env.AUDIT_FOUNDRY_VERSION }}
       - uses: actions/setup-node@v4
@@ -583,7 +583,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - uses: foundry-rs/foundry-toolchain@v1
+      - uses: ./.github/actions/install-foundry
         with:
           version: ${{ env.AUDIT_FOUNDRY_VERSION }}
       - run: npm ci
@@ -622,7 +622,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
-      - uses: foundry-rs/foundry-toolchain@v1
+      - uses: ./.github/actions/install-foundry
         with:
           version: ${{ env.AUDIT_FOUNDRY_VERSION }}
       - run: npm ci

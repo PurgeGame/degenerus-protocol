@@ -13,7 +13,8 @@ ROOT = Path(__file__).resolve().parents[1]
 AUDIT = ROOT / "docs/audit"
 BUILD_INPUTS = ("package.json", "package-lock.json", "foundry.toml", "foundry.lock",
                 "hardhat.config.js", ".gitmodules", "Makefile",
-                "deployments/eip170.json", ".github/workflows/ci.yml")
+                "deployments/eip170.json", ".github/workflows/ci.yml",
+                ".github/actions/install-foundry/action.yml")
 
 
 def scope_files():
