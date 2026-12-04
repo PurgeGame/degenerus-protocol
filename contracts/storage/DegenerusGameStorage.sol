@@ -992,7 +992,8 @@ abstract contract DegenerusGameStorage {
     ///      tickets normally target `lvl + 1`; jackpot-phase tickets target the current `lvl`.
     ///      The locked last-purchase transition is the one semantic exception: the RNG request has
     ///      already promoted `level`, so the purchase cohort committed before that request now sits
-    ///      at `lvl`, while later write-buffer purchases target `lvl + 1`. Shared by the game-over
+    ///      at `lvl`, and so do later write-buffer purchases (`lvl + 1` on a turbo level, whose
+    ///      promoting request is also its final jackpot request). Shared by the game-over
     ///      drains and terminal-jackpot read (GameOverModule, foil worker), keeping the
     ///      materialized trait bucket and payout bucket identical in every terminal state.
     ///      The terminal path latches the answer on its first entry and every later read
@@ -2766,16 +2767,26 @@ abstract contract DegenerusGameStorage {
 
     /// @dev The level a ticket bought RIGHT NOW routes to — the single source of truth for the
     ///      purchase quote/charge, the ticket + foil delivery, participation/streak recording, and
-    ///      every buy-now price view, so they can never diverge. Jackpot phase → current level;
-    ///      purchase phase → next. Once the level's jackpots end this level seals no further daily
-    ///      draw, so buys route to level + 1 — quoting the old level would strand the buyer's overpay
-    ///      or misprice tickets in a level that has ended. Two states mark that sealed window: the
-    ///      final jackpot day's RNG request (rngLocked, jackpot counter about to reach the cap), and
-    ///      the span after _endPhase runs (phaseTransitionActive, jackpotCounter already zeroed, level
-    ///      not yet incremented) while the transition drains. (Salvage/settlement callers are
-    ///      rngLock-gated, so this branch is a no-op for them.)
+    ///      every buy-now price view, so they can never diverge. Purchase phase → the level being
+    ///      filled (level + 1); from the request that ends it → that level, now `level`, until its
+    ///      final jackpot day's RNG request, which moves buys to level + 1 for good. The routed level
+    ///      therefore never steps back. The request that ends a purchase phase raises `level` before
+    ///      consolidation sets jackpotPhaseFlag; that interval (lastPurchaseDay with the daily lock
+    ///      held) already routes to the promoted level, unless the request is also its final jackpot
+    ///      request (turbo). Once the level's jackpots end this level seals no further daily draw, so
+    ///      buys route to level + 1 — quoting the old level would strand the buyer's overpay or
+    ///      misprice tickets in a level that has ended. Two states mark that sealed window: the final
+    ///      jackpot day's RNG request (rngLocked, jackpot counter about to reach the cap), and the span
+    ///      after _endPhase runs (phaseTransitionActive, jackpotCounter already zeroed, level not yet
+    ///      incremented) while the transition drains. (Salvage/settlement callers are rngLock-gated,
+    ///      so this branch is a no-op for them.)
     function _activeTicketLevel() internal view returns (uint24) {
-        if (!jackpotPhaseFlag) return level + 1;
+        if (!jackpotPhaseFlag) {
+            if (lastPurchaseDay && rngLockedFlag && !_isFinalJackpotDay(jackpotCounter, jackpotFlags)) {
+                return level;
+            }
+            return level + 1;
+        }
         // Transition underway: _endPhase set phaseTransitionActive and zeroed jackpotCounter, so the
         // counter test below can no longer key off the sealed level. phaseTransitionActive is the
         // standalone signal that this level's draws have ended, so buys route to the next level.

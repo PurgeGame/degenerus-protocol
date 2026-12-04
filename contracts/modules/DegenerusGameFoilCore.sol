@@ -408,13 +408,11 @@ abstract contract DegenerusGameFoilCore is
         // idempotent), and unlocks the foil secondary. streakSnapshot is the effective reward
         // streak, which excludes today's completions, raised to the pack's streak floor — the
         // foil-EV score basis.
-        // levelQuestPrice keys the level quest at the routed-next level: the level quest a jackpot-
-        // phase foil feeds is level + 1's, so its MINT_ETH target must price at level + 1 — pricing it
-        // at the current level under-targets and over-grants the reward. Mirrors the mint path; in the
-        // purchase phase priceWei already equals priceForLevel(level + 1) so it stays the basis.
-        uint256 levelQuestPrice = jackpotPhaseFlag
-            ? PriceLookupLib.priceForLevel(level + 1)
-            : priceWei;
+        // levelQuestPrice keys the level quest at level + 1, whatever level the pack routes to: the
+        // level quest in force is level + 1's, so its MINT_ETH target must price at level + 1 —
+        // pricing it at the current level under-targets and over-grants the reward. Mirrors the
+        // mint path.
+        uint256 levelQuestPrice = PriceLookupLib.priceForLevel(level + 1);
         (uint256 reward, uint8 qType, bool questCompleted, uint32 streakSnapshot, bool afking) = quests
             .handleFoilPurchase(buyerId, cost, 0, 0, priceWei, levelQuestPrice);
         if (questCompleted) {

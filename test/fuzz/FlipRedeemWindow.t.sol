@@ -7,9 +7,11 @@ import {GameSlots} from "../helpers/GameSlots.sol";
 /// @title FlipRedeemWindow -- regression suite for the FLIP purchase-window gate in
 ///        GamePurchase._redeemFlipFor.
 ///
-/// @notice FLIP redemptions are blocked during an open/stalled purchase phase and allowed only
-///         once a jackpot is locked in or live, so bonus tickets and prize ETH accrue to real-ETH
-///         buyers. The `_redeemFlipFor` gate (reached through `redeemFlip`): if the window is not open, revert when
+/// @notice FLIP redemptions buy only a level whose prize pool is full: blocked during an open/stalled
+///         purchase phase, allowed once a jackpot is locked in or live, so bonus tickets and prize ETH
+///         accrue to real-ETH buyers. A redeem routed to the current level (its jackpot phase) needs no
+///         window. One routed to level + 1 meets the `_redeemFlipFor` gate (reached through
+///         `redeemFlip`): if the window is not open, revert when
 ///         rngLockedFlag is set OR (purchase phase AND nextPrizePool <= _prizePoolTarget(level + 1),
 ///         the plain ratchet raised to a curved multiple of the previous century pool at x00
 ///         purchase levels);
@@ -20,7 +22,6 @@ import {GameSlots} from "../helpers/GameSlots.sol";
 contract FlipRedeemWindowTest is DeployProtocol {
     // Slot 0 byte offsets (confirmed via `forge inspect DegenerusGame storageLayout`).
     uint256 private constant SLOT_0 = 0;
-    uint256 private constant JACKPOT_PHASE_SHIFT = 120; // byte 15: jackpotPhaseFlag
     uint256 private constant RNG_LOCKED_SHIFT = 152; // byte 19: rngLockedFlag
     uint256 private constant WINDOW_OPEN_SHIFT = 249; // bit 9 of the uint16 at bytes 30..31: _ticketRedemptionOpen()
     uint256 private constant PRIZE_POOLS_PACKED_SLOT = GameSlots.PRIZE_POOLS_PACKED; // [future:128][next:128]
@@ -118,16 +119,11 @@ contract FlipRedeemWindowTest is DeployProtocol {
         assertTrue(_windowOpen(), "window must latch open after a target-met redeem");
     }
 
-    /// @notice The jackpot phase alone does not open the window — the prize target governs. In a real
-    ///         game the window is already latched from a lastPurchaseDay redeem; this pins that
-    ///         jackpotPhaseFlag is not itself an open key (the clause was dropped), so a closed window
-    ///         with the target unmet (the post-consolidation jackpot state) stays shut.
-    function testJackpotPhaseAloneDoesNotOpenWindow() public {
-        _setNextPool(BOOTSTRAP_PRIZE_POOL - 1); // target NOT met (post-consolidation jackpot state)
-        _setFlag(JACKPOT_PHASE_SHIFT, true); // jackpot live, but pool below target
-        assertFalse(_redeem(), "jackpotPhaseFlag alone must not open the window");
-        assertFalse(_windowOpen(), "window must stay closed when the target is unmet");
-    }
+    // A jackpot-phase redeem of the current level (no window needed) and the cut-off at the final
+    // jackpot request are exercised through the real advance in
+    // test/fuzz/PromotionIntervalRouting.t.sol (test_FlipRedeemOnJackpotDaysNeedsNoWindow,
+    // test_FlipRedeemAfterTheFinalJackpotRequestWaitsForTheNextTarget). Forcing slot-0 phase flags
+    // here would leave the ticket queues in a state the game never reaches.
 
     /// @notice Already-open window: the gate is bypassed (idempotent latch) and the redeem proceeds
     ///         even from an otherwise-blocking state.

@@ -291,13 +291,14 @@ abstract contract GamePurchase is
         );
     }
 
-    /// @notice Redeem FLIP for tickets at the active ticket level — allowed only while the FLIP
-    ///         purchase window is open.
-    /// @dev Reverts unless the FLIP purchase window is open. The window latches open on the first
-    ///      redeem that lands with the prize target met and no RNG in flight, stays open through the
-    ///      jackpot days (later daily locks do not close it), and is cleared by the advance at the
-    ///      final jackpot day's RNG request. While closed, FLIP ticket purchases revert so bonus
-    ///      tickets and prize ETH accrue to real-ETH buyers.
+    /// @notice Redeem FLIP for tickets at the active ticket level — only of a level whose prize pool
+    ///         is full.
+    /// @dev Tickets routed to the current level (from the request that ends its purchase phase
+    ///      to its final jackpot request) always qualify. Tickets routed to the next level need
+    ///      the FLIP purchase window: it latches open on the first redeem that lands with that
+    ///      level's prize target met and no daily RNG request in flight, and is cleared by the
+    ///      advance at the final jackpot day's RNG request. While it is closed such purchases
+    ///      revert, so bonus tickets and prize ETH accrue to real-ETH buyers.
     /// @param id Account receiving the purchased tickets (0 = caller; account rule); the FLIP
     ///        burns from its payee.
     /// @param entryQuantityScaled Purchase units: 100 = one entry (a quarter ticket), 400 = one whole ticket.
@@ -336,16 +337,18 @@ abstract contract GamePurchase is
         if (_livenessTriggered()) revert E();
 
         if (entryQuantityScaled != 0) {
-            // FLIP purchase window: opens the first time a redeem lands once the prize target is met
-            // in the purchase phase with no RNG in flight, latching a single warm slot-0 bit. It stays
-            // open through the jackpot days and is cleared in the advance at the final jackpot day's RNG
-            // request — the boundary where new tickets route to the next level (rngLockedFlag stays set
-            // from that request until _unlockRng, so it can never flip back on during the wind-down).
-            // While it is closed (an open/stalled purchase phase) FLIP purchases revert, so bonus
-            // tickets and prize ETH accrue to real-ETH buyers. The target-met condition holds for the
-            // whole of lastPurchaseDay, so even a one-day purchase phase still offers that day as a
-            // redemption window.
-            if (!_ticketRedemptionOpen()) {
+            // FLIP buys only tickets of a level whose prize pool is full. Buys routed to `level`
+            // (its jackpot phase, from the request that ends its purchase phase) always qualify.
+            // Buys routed to level + 1 need the FLIP purchase window: it opens the first time a
+            // redeem lands once the prize target is met in the purchase phase with no daily RNG
+            // request in flight, latching a single warm slot-0 bit, and is cleared in the advance at the final
+            // jackpot day's RNG request — the boundary where new tickets route to the next level
+            // (rngLockedFlag stays set from that request until _unlockRng, so it can never flip
+            // back on during the wind-down). While it is closed (an open/stalled purchase phase)
+            // FLIP purchases revert, so bonus tickets and prize ETH accrue to real-ETH buyers. The
+            // target-met condition holds for the whole of lastPurchaseDay, so even a one-day
+            // purchase phase still offers that day as a redemption window.
+            if (!_ticketRedemptionOpen() && _activeTicketLevel() != level) {
                 if (
                     rngLockedFlag ||
                     _getNextPrizePool() <= _prizePoolTarget(level + 1)
@@ -447,8 +450,10 @@ abstract contract GamePurchase is
         (, uint256 principal) = _quoteLoan(id, dueLevel);
         if (amount < principal) principal = amount;
         uint256 price = PriceLookupLib.priceForLevel(buyLevel);
+        // From the request that ends the purchase phase (turbo included) the phase is over: no
+        // ticket half, as in the jackpot phase.
         uint256 ticketWei = _loanTicketWei(principal, _gameDay(), purchaseStartDay, price,
-            jackpotPhaseFlag);
+            jackpotPhaseFlag || (lastPurchaseDay && rngLockedFlag));
         if (principal < LOAN_MIN_PRINCIPAL || principal - ticketWei < minEthOut) revert E();
         uint32 lender = _resolveLender(principal);
         if (lender == 0) revert Insolvent();
@@ -801,12 +806,8 @@ abstract contract GamePurchase is
                     0, // This body funds tickets with ETH, claimable or AFKing balances.
                     c.lootBoxAmount,
                     quote.priceWei,
-                    // During the purchase phase the purchase level IS quote.cachedLevel + 1,
-                    // so quote.priceWei already equals priceForLevel(quote.cachedLevel + 1); only
-                    // jackpot-phase buys need the lookup.
-                    quote.cachedJpFlag
-                        ? PriceLookupLib.priceForLevel(quote.cachedLevel + 1)
-                        : quote.priceWei
+                    // The level quest in force is level + 1's, whatever level this buy routes to.
+                    PriceLookupLib.priceForLevel(quote.cachedLevel + 1)
                 );
             questStreak = streak;
             questAfking = afking;

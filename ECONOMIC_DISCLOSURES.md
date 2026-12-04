@@ -175,13 +175,14 @@ of 10. Re-bet winnings and auto-rebuy carry gain a 0.75% recycling bonus when th
 with it, recycled stake has an expected return of about 99.16% on a normal day, 100.17% on a
 2-point day and 102.19% on a 6-point day.
 
-FLIP buys tickets (`redeemFlip`) only while the FLIP purchase window is open. A FLIP purchase opens
-it when no daily request is in progress and the next pool is above the next level's target. GNRUS's
-FLIP buy at the request that ends a purchase phase runs before that request takes the daily lock,
-so it opens the window whenever GNRUS has FLIP to spend. The window stays open until the request for
-that level's final jackpot draw. A window still closed when the phase-ending request takes the lock
-opens during that level's jackpot days only if the next pool passes the following level's target
-between draws.
+FLIP buys tickets (`redeemFlip`) only for a level whose prize pool is full. From the request that
+ends a level's purchase phase until the request for its final jackpot draw, tickets route to that
+level and FLIP buys them freely. At other times tickets route to the next level, and FLIP buys them
+only while the FLIP purchase window is open. A FLIP purchase opens it when no daily request is in
+progress and the next pool is above the next level's target. GNRUS's FLIP buy at the request that
+ends a purchase phase runs before that request takes the daily lock, so it opens the window whenever
+GNRUS has enough FLIP to buy at least the minimum ticket amount. The request for a level's final
+jackpot draw closes the window.
 
 Growth bets cost a fixed 1,000 FLIP, one per wallet ID per level, from a wallet with any past
 purchase, pass or activity award or with a live AFKing run, and are open in a standard (three-draw)
@@ -238,7 +239,10 @@ it runs: the whale-pass window starts at the next level, the bingo sDGNRS share 
 Reward pool as it stands then, and the AFKing affiliate base follows the referrer chain and
 leaderboard level current then ([AFKing
 subscriptions](docs/ARCHITECTURE-DETAILS.md#afking-subscriptions)). Any half-pass claim, whatever its
-size, activates the whole 100-level whale-pass status; the half-pass count sets only the tickets.
+size, gives whale-pass status for the 100 levels that start at the level after the claim; an account
+whose pass already covers part of that span gains only the levels beyond it, so a claim settled while
+a pass is running adds less status than one settled after the pass ends. The half-pass count sets
+only the tickets.
 
 At each level's consolidation sDGNRS banks Craps high-roller passes worth up to 5% of the
 consolidated current pool, valued in FLIP at the level's ticket price (the house's level cut), and

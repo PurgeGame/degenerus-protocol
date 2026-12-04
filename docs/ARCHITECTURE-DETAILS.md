@@ -310,15 +310,18 @@ advance. A foil pack freezes its buyer's activity score at purchase; that score 
 multiplier and is the score its reward spins use. The frozen score counts a quest streak of at least
 12: an account in a live AFKing run uses the run's streak after the purchase, every other account
 uses its quest streak without completions made after the day's snapshot (a run handed back that day
-has already written its streak into that snapshot), and either is raised to 12 when lower. In a
-jackpot phase whose tickets route to the current level, the paired check a primary-completing
-purchase runs measures a Degenerette ETH secondary at the routed ticket price, while a bet and the
-quest views measure it at the next level's price; a bet below the displayed target that meets the
-target at the routed price can be completed by that purchase. A craps join or day pass first settles
+has already written its streak into that snapshot), and either is raised to 12 when lower. While
+tickets route to the current level (from the request that ends a purchase phase through the jackpot
+phase), the paired check a primary-completing purchase runs measures a Degenerette ETH secondary at
+the routed ticket price, while a bet and the quest views measure it at the next level's price; a bet
+below the displayed target that meets the target at the routed price can be completed by that
+purchase. A craps join or day pass first settles
 the account's missed days by syncing the streak on the Game's logical day. A paid
 `buyFutureCrapsDays` purchase reports both, once per purchase whatever its day count: a day pass
 toward the level quest and a join toward the current day's join quest, so a wallet already seated
-for the whole day can still finish it. Comp future days and `applyCrapsPasses` report neither.
+for the whole day can still finish it. Comp future days and `applyCrapsPasses` report neither. A
+paid whole-day craps ticket also adds 1 to the quest streak (5 on a high day) and marks the day
+active for the missed-day check; during an AFKing run the bonus goes to the run's streak instead.
 
 The Vault (wallet ID 1) and sDGNRS (ID 2) subscribe in their constructors at quantity 1 in box mode,
 burn no seat and cannot use ticket mode. The Vault owner can pause and resume the Vault's run;
@@ -655,9 +658,11 @@ first block. The bound can precede actual generation; it is not a first-reveal t
 
 ## Jackpot phases and turbo
 
-From the daily request that promotes the level until the pool consolidation that opens its jackpot
-phase, tickets route to the next level, so a purchase in that interval records its mint streak
-against the next level.
+From the daily request that promotes the level, tickets route to that level, through the interval
+before the pool consolidation that opens its jackpot phase and through its jackpot days, until the
+request for its final jackpot draw; from that request on they route to the next level. The routed
+level never steps back. On a turbo level the promoting request is also the final jackpot request, so
+tickets move to the next level there.
 
 Jackpot phases use either one daily draw (turbo) or three daily draws; delayed processing can extend
 their wall-clock duration. Every non-turbo level uses the three-draw schedule, even when reaching

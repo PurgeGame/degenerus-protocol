@@ -42,12 +42,13 @@ account's AFKing balance; no ETH or stETH leaves
 the Game. The owner can withdraw it through `withdrawAfkingFunding`, which pays ETH with stETH
 fallback. Unspent credit remains available for purchases and automatic loan repayment.
 
-A loan taken in the purchase phase more than 20 days after it began (`purchaseStartDay`, counted in
-game days) pays half its principal, rounded down to whole tickets, as tickets at the live ticket
-level instead of AFKing credit. Those tickets are priced at that level and pooled like a ticket buy
-(90% next pool, 10% future pool), with no affiliate, quest or activity credit. The loan's
-principal, interest and repayment are unchanged: the borrower owes on the whole amount.
-Jackpot-phase loans are always all AFKing credit. The borrower keeps the account, its balances and
+A loan taken in the purchase phase, before the request that ends it, more than 20 days after it
+began (`purchaseStartDay`, counted in game days) pays half its principal, rounded down to whole
+tickets, as tickets at the live ticket level instead of AFKing credit. Those tickets are priced at
+that level and pooled like a ticket buy (90% next pool, 10% future pool), with no affiliate, quest
+or activity credit. The loan's principal, interest and repayment are unchanged: the borrower owes on
+the whole amount. Loans from the request that ends the purchase phase through the jackpot phase are
+always all AFKing credit. The borrower keeps the account, its balances and
 its play while the loan is open.
 
 ## Manual repayment

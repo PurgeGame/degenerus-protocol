@@ -420,6 +420,40 @@ settle the remaining loans later.
     day):
     `test/repro/QuestStreakStallForgiveness.t.sol::test_MissedLogicalDaysConsumeShieldsExactlyOnce`
 
+### The routed ticket level never steps back; FLIP buys only full pools
+
+- **Implementation.** `Storage._activeTicketLevel` (from the request that ends a purchase phase,
+  `lastPurchaseDay && rngLockedFlag` with no jackpot flag, buys route to the promoted `level`
+  unless that request is its final jackpot request) and `DegenerusGameLens._activeTicketLevelMirror`;
+  `GamePurchase._redeemFlipFor` (a FLIP buy routed to `level + 1` needs the purchase window);
+  `GamePurchase.borrow` and `DegenerusGameLens.previewBorrow` (no ticket half from that request).
+- **Tests.**
+  - `test/fuzz/PromotionIntervalRouting.t.sol::test_RoutedLevelNeverStepsBackAcrossTheLevel`,
+    `::test_IntervalRoutesBuysToThePromotedLevel`,
+    `::test_TurboPromotingRequestRoutesBuysToTheNextLevel`
+  - FLIP: `::test_FlipRedeemInTheIntervalQueuesAtThePromotedLevel`,
+    `::test_FlipRedeemOnJackpotDaysNeedsNoWindow`,
+    `::test_FlipRedeemAfterTheFinalJackpotRequestWaitsForTheNextTarget`,
+    `::test_FlipRedeemBeforeThePurchaseTargetReverts`,
+    `::test_ForcedFlipMintQuestCompletesInTheInterval`,
+    `::test_ForcedFlipMintQuestCompletesAfterConsolidation`; the purchase-phase window gate:
+    `test/fuzz/FlipRedeemWindow.t.sol`
+  - Records: `::test_LevelCountCreditsTwoLevelsAcrossTheClosingLevel`,
+    `::test_IntervalPrimaryQuestContinuesTheMintStreak`,
+    `::test_IntervalLazyPassContinuesTheMintStreak`
+  - Loans: `::test_IntervalLoanPaysNoTicketHalf`, `::test_TurboPromotionLoanPaysNoTicketHalf`,
+    `::test_LatePurchasePhaseLoanPaysTheTicketHalf` (each compares `previewBorrow` with `borrow`)
+  - Interval tickets and requests: `::test_IntervalTicketsAreDrawnBeforeTheLastDrawAndNotStranded`,
+    `::test_RetriedIntervalRequestKeepsTheIntervalRules`,
+    `::test_IntervalFoilPackJoinsThePromotedLevelAtItsPrice`,
+    `::test_FoilPackIsOnePerLevelAndTheNextLevelOpensAtTheFinalRequest`
+  - Lens: `test/fuzz/LensParity.t.sol::testFuzz_activeTicketLevel_parity`,
+    `::test_activeTicketLevel_promotionInterval`;
+    `PromotionIntervalRouting.t.sol::test_PreviewBorrowTicketHalfMatchesBorrowAcrossPhaseFlags`
+  - Level quest: `test/fuzz/LevelQuestGateAndStreakReturn.t.sol` (lapsed and live streak gates,
+    the level-quest price of interval purchases and foil packs, and the purchase handler's
+    post-action streak)
+
 ### WWXRP claim window
 
 Day `d`'s draw opens when word `d+1` is recorded and closes at the day-`(d+3)` daily request,

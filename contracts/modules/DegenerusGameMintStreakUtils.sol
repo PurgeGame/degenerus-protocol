@@ -396,7 +396,8 @@ abstract contract DegenerusGameMintStreakUtils is DegenerusGameStorage {
      * @param player Wallet ID of the player making the purchase.
      * @param lvl Target level for this purchase (`_activeTicketLevel()`: level+1 during the
      *        purchase phase and once the final jackpot draw is locked or the phase transition is
-     *        underway, else the current jackpot level).
+     *        underway, else the current level, including from the request that ends the purchase
+     *        phase). It never steps back.
      * @param mintUnits Scaled ticket units purchased.
      *
      * ## Activity Score State Updates

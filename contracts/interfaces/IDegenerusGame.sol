@@ -149,7 +149,8 @@ interface IDegenerusGame {
     /// @dev Gas-optimized batch query: lvl is the ACTUAL game level (on-chain consumers key on
     ///      it from this one snapshot, avoiding a second currentLvl() read), while priceWei is the
     ///      buy-now price at the ROUTED ticket level. The two diverge during the purchase phase
-    ///      and the final jackpot RNG window (buys route to level+1) — this is intentional.
+    ///      and from the final jackpot RNG request (buys route to level+1) — this is intentional;
+    ///      from the request that ends the purchase phase to that final request they agree.
     /// @return lvl Actual current game level.
     /// @return inJackpotPhase True if jackpot phase is active.
     /// @return lastPurchaseDay_ True once the level's prize target is met (jackpot transition pending); purchases stay open.

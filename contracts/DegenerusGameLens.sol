@@ -451,14 +451,16 @@ contract DegenerusGameLens is DegenerusGameMintStreakUtils {
         return _sload(game, bytes32(slot));
     }
 
-    /// @dev Mirror of DegenerusGameMintStreakUtils._activeTicketLevel over the
-    ///      extsload-sourced slot-0 word: jackpot phase routes buys to the current
-    ///      level; the purchase phase, a transition in progress, or the sealed final
-    ///      jackpot request route to level + 1.
+    /// @dev Mirror of DegenerusGameStorage._activeTicketLevel over the
+    ///      extsload-sourced slot-0 word: jackpot phase, and the interval from the
+    ///      request that ends a purchase phase to consolidation, route buys to the
+    ///      current level; the purchase phase, a transition in progress, or the sealed
+    ///      final jackpot request route to level + 1.
     function _activeTicketLevelMirror(uint256 w) private pure returns (uint24) {
         uint24 lvl;
         bool jackpotPhase;
         bool phaseTransition;
+        bool lastPurchase;
         bool rngLocked;
         uint8 cnt;
         uint8 flags;
@@ -477,6 +479,10 @@ contract DegenerusGameLens is DegenerusGameMintStreakUtils {
             }
             phaseTransition = uint8(w >> (o << 3)) != 0;
             assembly {
+                o := lastPurchaseDay.offset
+            }
+            lastPurchase = uint8(w >> (o << 3)) != 0;
+            assembly {
                 o := rngLockedFlag.offset
             }
             rngLocked = uint8(w >> (o << 3)) != 0;
@@ -489,15 +495,18 @@ contract DegenerusGameLens is DegenerusGameMintStreakUtils {
             }
             flags = uint8(w >> (o << 3));
         }
-        if (!jackpotPhase) return lvl + 1;
+        if (!jackpotPhase) {
+            if (lastPurchase && rngLocked && !_isFinalJackpotDay(cnt, flags)) return lvl;
+            return lvl + 1;
+        }
         if (phaseTransition) return lvl + 1;
         if (rngLocked && _isFinalJackpotDay(cnt, flags)) return lvl + 1;
         return lvl;
     }
 
     /// @notice The level a ticket bought right now routes to — the same routing
-    ///         _activeTicketLevel applies (jackpot phase → current level; purchase
-    ///         phase / transition / sealed final request → next).
+    ///         _activeTicketLevel applies (jackpot phase and the promotion interval →
+    ///         current level; purchase phase / transition / sealed final request → next).
     function activeTicketLevelOf(address game) external view returns (uint24) {
         return _activeTicketLevelMirror(_levelWord(game));
     }
@@ -865,12 +874,19 @@ contract DegenerusGameLens is DegenerusGameMintStreakUtils {
         {
             uint256 o;
             uint256 jp;
+            uint256 lp;
+            uint256 rl;
             assembly {
                 o := purchaseStartDay.offset
                 jp := jackpotPhaseFlag.offset
+                lp := lastPurchaseDay.offset
+                rl := rngLockedFlag.offset
             }
+            // As borrow: no ticket half from the request that ends the purchase phase.
+            bool phaseOver = uint8(w >> (jp << 3)) != 0
+                || (uint8(w >> (lp << 3)) != 0 && uint8(w >> (rl << 3)) != 0);
             q.ticketWei = _loanTicketWei(q.principal, _dailyIdx(game),
-                uint24(w >> (o << 3)), PriceLookupLib.priceForLevel(cl), uint8(w >> (jp << 3)) != 0);
+                uint24(w >> (o << 3)), PriceLookupLib.priceForLevel(cl), phaseOver);
         }
         q.lenderId = _lenderMirror(game, q.principal);
         q.eligible = id > GNRUS_WALLET_ID && !over && q.lenderId != 0

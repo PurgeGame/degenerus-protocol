@@ -92,7 +92,8 @@ nominal amounts.
 A failed stETH balance read can be treated as zero. The Game's bounded read (`_boundedStethBalance`)
 returns zero for a failed or malformed response, so the one-shot final sweep can close while stETH
 remains at the Game, even if the read later recovers; the sweep reverts instead if the read starts
-short of gas.
+short of gas. The game-over setup reads the balance the same way, so a failed read there fixes the
+terminal pot without the Game's stETH.
 `test/repro/V08StethDeadSweep.t.sol::test_revertingSteth_sweepCompletesAndLeavesStethInPlace`
 asserts this with a mocked reverting `balanceOf`. This presupposes a failed external asset, which
 the dependency assumption above excludes; the boundary says nothing about the market value of a

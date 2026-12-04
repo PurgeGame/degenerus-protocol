@@ -101,6 +101,7 @@ contract LensStorageHarness is DegenerusGameMintStreakUtils, WalletSeed {
         uint24 level_,
         bool jackpotPhase,
         bool phaseTransition,
+        bool lastPurchase,
         bool rngLocked,
         uint8 jackpotCounter_,
         uint8 compressedJackpot
@@ -109,6 +110,7 @@ contract LensStorageHarness is DegenerusGameMintStreakUtils, WalletSeed {
         level = level_;
         jackpotPhaseFlag = jackpotPhase;
         phaseTransitionActive = phaseTransition;
+        lastPurchaseDay = lastPurchase;
         rngLockedFlag = rngLocked;
         jackpotCounter = jackpotCounter_;
         jackpotFlags = compressedJackpot;
@@ -321,7 +323,7 @@ contract LensParityTest is Test {
 
         uint32 id = harness.seedId(PLAYER);
         harness.setMintPacked(PLAYER, packed);
-        harness.setSlot0(0, level_, jackpotPhase, false, false, 0, 0);
+        harness.setSlot0(0, level_, jackpotPhase, false, false, false, 0, 0);
         _mockQuests(id, manualStreak, false);
         _mockAffiliate(level_, id, 41); // cache-miss branch answer
 
@@ -342,6 +344,7 @@ contract LensParityTest is Test {
         uint24 level_,
         bool jackpotPhase,
         bool phaseTransition,
+        bool lastPurchase,
         bool rngLocked,
         uint8 cnt,
         uint8 comp
@@ -349,8 +352,39 @@ contract LensParityTest is Test {
         level_ = uint24(bound(level_, 0, 1_000_000));
         comp = uint8(bound(comp, 0, 3));
         cnt = uint8(bound(cnt, 0, 3));
-        harness.setSlot0(0, level_, jackpotPhase, phaseTransition, rngLocked, cnt, comp);
+        harness.setSlot0(0, level_, jackpotPhase, phaseTransition, lastPurchase, rngLocked, cnt, comp);
         assertEq(lens.activeTicketLevelOf(game), harness.nativeActiveTicketLevel(), "routed level parity");
+        assertEq(harness.nativeActiveTicketLevel(),
+            _routingRule(level_, jackpotPhase, phaseTransition, lastPurchase, rngLocked, cnt, comp),
+            "routed level follows the routing rule");
+    }
+
+    /// @dev The routing rule: the purchase phase fills level + 1; from the request that ends it
+    ///      (lastPurchaseDay with the daily lock held) buys stay on `level` until its final jackpot
+    ///      day's request (turbo: that same request), then move to level + 1, as they do while the
+    ///      phase transition drains.
+    function _routingRule(uint24 lvl, bool jackpot, bool transition, bool lastPurchase, bool locked, uint8 cnt,
+        uint8 flags) private pure returns (uint24)
+    {
+        bool finalDay = flags & 1 != 0 || cnt >= 2;
+        if (!jackpot) return lastPurchase && locked && !finalDay ? lvl : lvl + 1;
+        if (transition || (locked && finalDay)) return lvl + 1;
+        return lvl;
+    }
+
+    /// @notice The promotion interval of a standard level (lastPurchaseDay, the lock held, no
+    ///         jackpot phase yet) routes to the promoted level in both the Game and the Lens; the
+    ///         same state at a turbo level routes to level + 1.
+    function test_activeTicketLevel_promotionInterval() public {
+        harness.setSlot0(0, 129, false, false, true, true, 0, 0);
+        assertEq(harness.nativeActiveTicketLevel(), 129, "standard interval: the promoted level");
+        assertEq(lens.activeTicketLevelOf(game), 129, "the Lens agrees");
+        harness.setSlot0(0, 129, false, false, true, true, 0, 1);
+        assertEq(harness.nativeActiveTicketLevel(), 130, "turbo promoting request: level + 1");
+        assertEq(lens.activeTicketLevelOf(game), 130, "the Lens agrees");
+        harness.setSlot0(0, 129, false, false, false, true, 0, 0);
+        assertEq(harness.nativeActiveTicketLevel(), 130, "an ordinary purchase-day lock: level + 1");
+        assertEq(lens.activeTicketLevelOf(game), 130, "the Lens agrees");
     }
 
     // =========================================================================

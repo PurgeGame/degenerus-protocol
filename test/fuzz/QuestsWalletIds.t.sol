@@ -714,7 +714,11 @@ contract QuestsWalletIdsTest is DeployProtocol {
             | (uint256(3) << BitPackingLib.WHALE_PASS_TYPE_SHIFT);
         vm.store(address(game), slot, bytes32(w | (uint256(15) << BitPackingLib.MINT_STREAK_LAST_COMPLETED_SHIFT)));
         assertFalse(_eligibleView(id), "the pass's streak lapsed after level 16");
+        // Units at 21 (the routed level in level 20's purchase phase): the Game's readers need the
+        // run to reach 20, so a run ending at 19 has lapsed for this purchase phase.
         vm.store(address(game), slot, bytes32(w | (uint256(19) << BitPackingLib.MINT_STREAK_LAST_COMPLETED_SHIFT)));
+        assertFalse(_eligibleView(id), "a run ending two levels below the units' level has lapsed");
+        vm.store(address(game), slot, bytes32(w | (uint256(20) << BitPackingLib.MINT_STREAK_LAST_COMPLETED_SHIFT)));
         assertTrue(_eligibleView(id), "a streak kept alive past the pass still counts");
     }
 

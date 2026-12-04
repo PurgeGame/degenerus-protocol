@@ -573,9 +573,11 @@ abstract contract GameFacade is GameEntryInternals, GameActionInternals, GameRng
 
     /// @notice Purchase tickets with FLIP.
     /// @dev Main entry point for FLIP ticket purchases. Mirrors purchaseOrderFor() but for FLIP payments.
-    ///      SECURITY: The redemption window latches open only with no RNG in flight;
-    ///      once open it stays usable through the jackpot days' locks until the final
-    ///      jackpot request clears it.
+    ///      SECURITY: FLIP buys only tickets of a level whose prize pool is full. Tickets
+    ///      routed to the current level (from the request that ends its purchase phase to its
+    ///      final jackpot request) always qualify. Tickets routed to the next level need the
+    ///      redemption window, which latches open only with no daily RNG request in flight once that level's
+    ///      target is met, and which the final jackpot request clears.
     ///      The FLIP is burned from the account's payee.
     ///      Signature: redeemFlip(uint32 id, uint256 entryQuantityScaled) — the account receiving
     ///      the tickets (0 = caller) and the purchase units (400 = one whole ticket = 4 entries).
@@ -1541,8 +1543,9 @@ abstract contract GameFacade is GameEntryInternals, GameActionInternals, GameRng
     ///      level (Coinflip keys BAF bracketing / the transition lock on it from this one
     ///      snapshot, avoiding a second currentLvl() read); priceWei is the buy-now price at the
     ///      ROUTED level, so a caller following the quote pays what execution charges — the two
-    ///      differ during the purchase phase and the final jackpot RNG window (buys route to
-    ///      level+1), which is intentional.
+    ///      differ during the purchase phase and from the final jackpot RNG request (buys route to
+    ///      level+1), which is intentional; from the request that ends the purchase phase to that
+    ///      final request they agree.
     /// @return lvl Actual current game level.
     /// @return inJackpotPhase True if jackpot phase is active.
     /// @return lastPurchaseDay_ True if prize pool target is met.

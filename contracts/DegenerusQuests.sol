@@ -334,9 +334,10 @@ contract DegenerusQuests is IDegenerusQuests {
     uint256 private constant QUEST_FLIP_TARGET = 2 * PRICE_COIN_UNIT;
 
     /// @dev Fixed FLIP target for the affiliate quest (0.6x price in FLIP). Lower than the
-    ///      shared FLIP target because affiliate progress is not self-served: it needs a
+    ///      shared FLIP target because affiliate progress is mostly not self-served: it needs a
     ///      referee to buy AND the 75/20/5 payout roll to land on the affiliate, neither of
-    ///      which the player controls.
+    ///      which the player controls. (A GNRUS ticket donation credits its donor's whole share
+    ///      without the roll, against ETH the donor gives away.)
     uint256 private constant QUEST_AFFILIATE_TARGET = (6 * PRICE_COIN_UNIT) / 10;
 
     /// @dev Fixed ETH multiplier for lootbox quests (2x current mint price).
@@ -551,8 +552,10 @@ contract DegenerusQuests is IDegenerusQuests {
     /// @param day The quest day being rolled.
     /// @param entropy The last applied daily word for the slot-1 roll; 0 only on day 2, which has
     ///        no prior word and takes LOOTBOX.
-    /// @param forceMintFlip True on the first jackpot day (the FLIP-mint window opens): slot 1 is
-    ///        MINT_FLIP. MINT_FLIP is never in the random pool.
+    /// @param forceMintFlip True on a standard level's first jackpot day: slot 1 is MINT_FLIP. FLIP
+    ///        buys route to the jackpot level from that day's request until the next one, so FLIP
+    ///        minting is open for the whole quest day. MINT_FLIP is never in the random pool, so it
+    ///        lands only on such a day.
     /// @param forceFoil True on a level's final jackpot day: slot 1 is the buy-a-foil-pack quest.
     ///        Takes precedence over forceMintFlip.
     /// @param forceDecimator True on the day a decimator burn window arms: slot 1 is the
@@ -574,7 +577,7 @@ contract DegenerusQuests is IDegenerusQuests {
         _seedQuestType(quests[0], day, QUEST_TYPE_MINT_ETH);
 
         // Slot 1: DECIMATOR forced on the day a burn window arms, else FOIL on the day the
-        // purchase phase opens, else MINT_FLIP on the first jackpot day (redeem window live),
+        // purchase phase opens, else MINT_FLIP on the first jackpot day (FLIP minting open all day),
         // else LOOTBOX on day 2, else a weighted random distinct from slot 0. Neither FOIL nor
         // MINT_FLIP is in the random pool (see _bonusQuestType), so FOIL lands only on its forced
         // day or day 1 and MINT_FLIP only on its forced day; DECIMATOR is additionally rollable at
@@ -1285,7 +1288,6 @@ contract DegenerusQuests is IDegenerusQuests {
         bool anyCompleted;
         bool primaryCompleted;
         uint8 outQuestType;
-        uint32 outStreak;
     }
 
     struct PurchaseQuestInputs {
@@ -1314,7 +1316,6 @@ contract DegenerusQuests is IDegenerusQuests {
         // The Game records the level mint streak on a MINT_ETH completion; a secondary completing
         // in the same call must not mask it in the returned type.
         PurchaseQuestResult memory purchaseResult;
-        purchaseResult.outStreak = state.streak;
 
         // --- ETH mint quest progress ---
         // Gross ETH spend on tickets + lootboxes (fresh + recycled) is credited to the
@@ -1325,7 +1326,7 @@ contract DegenerusQuests is IDegenerusQuests {
             if (quest.day == currentDay && quest.questType == QUEST_TYPE_MINT_ETH) {
                 purchaseResult.outQuestType = QUEST_TYPE_MINT_ETH;
                 uint256 target = _questTargetValue(quest, 0, p.mintPrice);
-                (uint256 r, uint8 qt, uint32 s, bool c) = _questHandleProgressSlot(
+                (uint256 r, uint8 qt, , bool c) = _questHandleProgressSlot(
                     p.id, state, quests, quest, 0,
                     p.ethMintSpendWei, target, currentDay, p.mintPrice,
                     p.levelQuestPrice
@@ -1333,7 +1334,6 @@ contract DegenerusQuests is IDegenerusQuests {
                 if (c) {
                     purchaseResult.ethMintReward += r;
                     purchaseResult.outQuestType = qt;
-                    purchaseResult.outStreak = s;
                     purchaseResult.anyCompleted = true;
                     purchaseResult.primaryCompleted = true;
                 }
@@ -1350,7 +1350,7 @@ contract DegenerusQuests is IDegenerusQuests {
             if (quest.day == currentDay && quest.questType == QUEST_TYPE_MINT_FLIP) {
                 purchaseResult.outQuestType = QUEST_TYPE_MINT_FLIP;
                 uint256 target = _questTargetValue(quest, 1, 0);
-                (uint256 r, uint8 qt, uint32 s, bool c) = _questHandleProgressSlot(
+                (uint256 r, uint8 qt, , bool c) = _questHandleProgressSlot(
                     p.id, state, quests, quest, 1,
                     p.flipMintQty, target, currentDay, 0,
                     p.levelQuestPrice
@@ -1359,7 +1359,6 @@ contract DegenerusQuests is IDegenerusQuests {
                 if (c) {
                     purchaseResult.flipMintReward += r;
                     purchaseResult.outQuestType = qt;
-                    purchaseResult.outStreak = s;
                     purchaseResult.anyCompleted = true;
                 }
             } else {
@@ -1388,13 +1387,12 @@ contract DegenerusQuests is IDegenerusQuests {
                 if (progressAfter >= target) {
                     bool canComplete = !_secondaryLocked(state, slotIndex);
                     if (canComplete) {
-                        (uint256 r, uint8 qt, uint32 s, bool c) = _questCompleteWithPair(
+                        (uint256 r, uint8 qt, , bool c) = _questCompleteWithPair(
                             p.id, state, quests, slotIndex, quest, currentDay, p.mintPrice
                         );
                         if (c) {
                             purchaseResult.lootboxReward += r;
                             purchaseResult.outQuestType = qt;
-                            purchaseResult.outStreak = s;
                             purchaseResult.anyCompleted = true;
                             if (qt == QUEST_TYPE_MINT_ETH) purchaseResult.primaryCompleted = true;
                         }
@@ -1409,9 +1407,9 @@ contract DegenerusQuests is IDegenerusQuests {
         // caller to credit exactly once.
         uint256 totalReturned = purchaseResult.ethMintReward + purchaseResult.lootboxReward + purchaseResult.flipMintReward;
         if (purchaseResult.anyCompleted) {
-            return (totalReturned, purchaseResult.primaryCompleted ? QUEST_TYPE_MINT_ETH : purchaseResult.outQuestType, purchaseResult.outStreak, true);
+            return (totalReturned, purchaseResult.primaryCompleted ? QUEST_TYPE_MINT_ETH : purchaseResult.outQuestType, state.streak, true);
         }
-        return (0, purchaseResult.outQuestType != 0 ? purchaseResult.outQuestType : quests[0].questType, purchaseResult.outStreak, false);
+        return (0, purchaseResult.outQuestType != 0 ? purchaseResult.outQuestType : quests[0].questType, state.streak, false);
     }
 
     /**
@@ -1421,8 +1419,9 @@ contract DegenerusQuests is IDegenerusQuests {
      * @param amount The bet amount (wei for ETH, base units for FLIP).
      * @param paidWithEth True if bet was paid with ETH, false for FLIP.
      * @param mintPrice The next level's ticket price, priceForLevel(level + 1), in wei (0 for FLIP
-     *        bets). It prices this bet's daily and level quest targets; in a jackpot phase it
-     *        differs from the routed ticket price that a purchase's pair check uses.
+     *        bets). It prices this bet's daily and level quest targets; while tickets route to the
+     *        current level (from the request that ends a purchase phase through the jackpot
+     *        phase) it differs from the routed ticket price that a purchase's pair check uses.
      * @param day The Game's current logical day.
      * @return reward FLIP earned (whole FLIP).
      * @return questType The type of quest that was processed.
@@ -1709,7 +1708,7 @@ contract DegenerusQuests is IDegenerusQuests {
             uint256 currentPrice = 0;
             if (qType == QUEST_TYPE_DEGENERETTE_ETH) {
                 // The bet measures this target at the next level's price (GameDegeneretteBet),
-                // which differs from mintPrice in a jackpot phase.
+                // which differs from mintPrice while tickets route to the current level.
                 currentPrice = PriceLookupLib.priceForLevel(questGame.currentLvl() + 1);
             } else if (qType == QUEST_TYPE_MINT_ETH || qType == QUEST_TYPE_LOOTBOX) {
                 currentPrice = questGame.mintPrice();
@@ -2560,26 +2559,29 @@ contract DegenerusQuests is IDegenerusQuests {
     /// @dev The level-quest gates on a mint word: an active pass (deity, or a lazy/whale pass
     ///      whose window covers `lvl`, the activity score's test) alone, otherwise a whole
     ///      ticket's worth of units (400 = 4 entries x the 100x quantity scale) minted at the
-    ///      current or next ticket level AND a live levelStreak >= 5. An expired pass counts for
-    ///      nothing beyond the streak it front-loaded, which lapses like any other.
+    ///      current or next ticket level AND a live levelStreak >= 5. Liveness is the Game's
+    ///      reader rule applied at the level those units were minted at (the routed level of the
+    ///      purchase that recorded them), so a purchase that completes the quest is judged at its
+    ///      own level; a later non-purchase completion is judged at that earlier level. An expired
+    ///      pass counts for nothing beyond the streak it front-loaded, which lapses like any other.
     function _levelQuestEligible(uint24 lvl, uint256 packed) private pure returns (bool) {
         if ((packed >> BitPackingLib.HAS_DEITY_PASS_SHIFT) & 1 != 0) return true;
         uint8 passType = uint8((packed >> BitPackingLib.WHALE_PASS_TYPE_SHIFT) & 0x3);
         uint24 frozen = uint24((packed >> BitPackingLib.FROZEN_UNTIL_LEVEL_SHIFT) & BitPackingLib.MASK_24);
         if ((passType == 1 || passType == 3) && frozen >= lvl) return true;
 
-        // Activity gate: one whole ticket minted for this level's window. Jackpot-phase
-        // buys tag units with `lvl` (tickets target the current level), purchase-phase
-        // buys tag `lvl + 1` — either satisfies the quest.
+        // Activity gate: one whole ticket minted for this level's window. Buys from the request
+        // that ends the purchase phase through the jackpot days tag units with `lvl` (tickets
+        // target the current level), other buys tag `lvl + 1` — either satisfies the quest.
         uint24 unitsLvl = uint24((packed >> BitPackingLib.LEVEL_UNITS_LEVEL_SHIFT) & BitPackingLib.MASK_24);
         if (unitsLvl != lvl + 1 && unitsLvl != lvl) return false;
         uint16 units = uint16((packed >> BitPackingLib.LEVEL_UNITS_SHIFT) & BitPackingLib.MASK_16);
         if (units < 400) return false;
 
         // A pass front-loads the stored streak and it outlives the pass, so only a live run
-        // counts: dead once a whole level passes beyond its last completed level.
+        // counts: dead once the units' level is beyond the level after its last completed level.
         uint256 lastCompleted = (packed >> BitPackingLib.MINT_STREAK_LAST_COMPLETED_SHIFT) & BitPackingLib.MASK_24;
-        if (lastCompleted + 1 < lvl) return false;
+        if (lastCompleted + 1 < unitsLvl) return false;
         return uint24((packed >> BitPackingLib.LEVEL_STREAK_SHIFT) & BitPackingLib.MASK_24) >= 5;
     }
 
