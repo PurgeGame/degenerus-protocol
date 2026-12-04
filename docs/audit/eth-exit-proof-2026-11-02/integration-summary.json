@@ -3,7 +3,7 @@
     "group": "focused",
     "batch": "focused-01",
     "source_files": 13,
-    "log": "20261124T163951.753676Z-a2f8757d/focused-01.log",
+    "log": "20261204T002019.379008Z-d0af6535/focused-01.log",
     "command": [
       "forge",
       "test",
@@ -630,6 +630,10 @@
       "test/fuzz/PassAwardBatch.t.sol",
       "--skip",
       "test/fuzz/PassBoxAutoOpenEnqueue.t.sol",
+      "--skip",
+      "test/fuzz/PassStreakCallSites.t.sol",
+      "--skip",
+      "test/fuzz/PassStreakContinuity.t.sol",
       "--skip",
       "test/fuzz/PermissionlessGiftAndApproval.t.sol",
       "--skip",
@@ -1319,6 +1323,8 @@
       "--skip",
       "test/repro/C1BoxAutoOpen.t.sol",
       "--skip",
+      "test/repro/CenturyShieldSaturation.t.sol",
+      "--skip",
       "test/repro/ChainPinAdvanceDriven.t.sol",
       "--skip",
       "test/repro/ChainPinAdvanceHarness.t.sol",
@@ -1543,14 +1549,14 @@
       "test/fuzz/invariant/RngWindowFreeze.inv.t.sol",
       "test/repro/MatureComposition.t.sol"
     ],
-    "input_manifest": "20261124T163951.753676Z-a2f8757d/focused-01-inputs.json",
-    "input_manifest_sha256": "2868953b47553275e6d61db881ede2a512c3da9653ccfbb1915ee58f6b90b05a",
+    "input_manifest": "20261204T002019.379008Z-d0af6535/focused-01-inputs.json",
+    "input_manifest_sha256": "cee994bb186add13a4c5aedc4c63dca645b80241ef5797a011c901ffcf6c3b16",
     "forge_exit_code": 0,
     "suites": 17,
     "passed": 70,
     "failed": 0,
     "skipped": 0,
     "exit_code": 0,
-    "run_id": "20261124T163951.753676Z-a2f8757d"
+    "run_id": "20261204T002019.379008Z-d0af6535"
   }
 ]

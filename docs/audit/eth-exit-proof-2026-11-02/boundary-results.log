@@ -1,5 +1,5 @@
 Compiling 320 files with Solc 0.8.38
-Solc 0.8.38 finished in 180.64s
+Solc 0.8.38 finished in 189.23s
 Compiler run successful with warnings:
 Warning (6335): "error" will be promoted to keyword in the future and will not be allowed as an identifier anymore.
     --> lib/forge-std/src/Vm.sol:1339:9:
@@ -397,9 +397,9 @@ Note: The shadowed declaration is here:
    |     ^ (Relevant source part starts here and spans across multiple lines).
 
 Warning (2519): This declaration shadows an existing declaration.
-    --> contracts/storage/DegenerusGameStorage.sol:3644:43:
+    --> contracts/storage/DegenerusGameStorage.sol:3636:43:
      |
-3644 |     function _lootboxEvUsedFor(uint32 id, uint24 level)
+3636 |     function _lootboxEvUsedFor(uint32 id, uint24 level)
      |                                           ^^^^^^^^^^^^
 Note: The shadowed declaration is here:
    --> contracts/storage/DegenerusGameStorage.sol:348:5:
@@ -408,9 +408,9 @@ Note: The shadowed declaration is here:
     |     ^^^^^^^^^^^^^^^^^^^^^^^^^
 
 Warning (2519): This declaration shadows an existing declaration.
-    --> contracts/storage/DegenerusGameStorage.sol:3660:9:
+    --> contracts/storage/DegenerusGameStorage.sol:3652:9:
      |
-3660 |         uint24 level,
+3652 |         uint24 level,
      |         ^^^^^^^^^^^^
 Note: The shadowed declaration is here:
    --> contracts/storage/DegenerusGameStorage.sol:348:5:
@@ -419,9 +419,9 @@ Note: The shadowed declaration is here:
     |     ^^^^^^^^^^^^^^^^^^^^^^^^^
 
 Warning (2519): This declaration shadows an existing declaration.
-    --> contracts/storage/DegenerusGameStorage.sol:3784:41:
+    --> contracts/storage/DegenerusGameStorage.sol:3776:41:
      |
-3784 |     function _centuryUsedFor(uint32 id, uint256 level) internal view returns (uint256) {
+3776 |     function _centuryUsedFor(uint32 id, uint256 level) internal view returns (uint256) {
      |                                         ^^^^^^^^^^^^^
 Note: The shadowed declaration is here:
    --> contracts/storage/DegenerusGameStorage.sol:348:5:
@@ -430,9 +430,9 @@ Note: The shadowed declaration is here:
     |     ^^^^^^^^^^^^^^^^^^^^^^^^^
 
 Warning (2519): This declaration shadows an existing declaration.
-    --> contracts/storage/DegenerusGameStorage.sol:3790:44:
+    --> contracts/storage/DegenerusGameStorage.sol:3782:44:
      |
-3790 |     function _setCenturyUsedFor(uint32 id, uint256 level, uint256 used) internal {
+3782 |     function _setCenturyUsedFor(uint32 id, uint256 level, uint256 used) internal {
      |                                            ^^^^^^^^^^^^^
 Note: The shadowed declaration is here:
    --> contracts/storage/DegenerusGameStorage.sol:348:5:
@@ -1115,9 +1115,9 @@ Warning (5667): Unused function parameter. Remove or comment out the variable na
    |                               ^^^^^^^^^^^^^^^^^^^^
 
 Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-   --> contracts/modules/DegenerusGameLootboxModule.sol:701:67:
+   --> contracts/modules/DegenerusGameLootboxModule.sol:702:67:
     |
-701 |     function _localboxResolveAfkingBox(uint32 id, uint256 amount, uint24 day, uint256 rngWord, uint16 activityScore)
+702 |     function _localboxResolveAfkingBox(uint32 id, uint256 amount, uint24 day, uint256 rngWord, uint16 activityScore)
     |                                                                   ^^^^^^^^^^
 
 Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
@@ -1343,9 +1343,9 @@ Warning (2018): Function state mutability can be restricted to pure
     |     ^ (Relevant source part starts here and spans across multiple lines).
 
 Warning (2018): Function state mutability can be restricted to view
-    --> contracts/DegenerusAffiliate.sol:1136:5:
+    --> contracts/DegenerusAffiliate.sol:1139:5:
      |
-1136 |     function _payoutUpline(uint32 ownerId, bool second, uint256 cache)
+1139 |     function _payoutUpline(uint32 ownerId, bool second, uint256 cache)
      |     ^ (Relevant source part starts here and spans across multiple lines).
 
 Warning (2018): Function state mutability can be restricted to pure
@@ -1442,22 +1442,22 @@ Warning (4591): There are more than 256 warnings. Ignoring the rest.
 
 Ran 17 tests for test/fuzz/DeadVrfEnding.t.sol:DeadVrfEndingTest
 [PASS] test_SameStableOwnerClaimsThreeTerminalDomainsExactlyOnce() (gas: 4444027)
-[PASS] test_UnattendedPurchaseDeadlineEndsWithoutCalendarCredit() (gas: 7925491)
+[PASS] test_UnattendedPurchaseDeadlineEndsWithoutCalendarCredit() (gas: 7924697)
 [PASS] test_claimsCloseAtTheFinalSweep() (gas: 4342908)
 [PASS] test_deadEndingSplitsThePotDeterministically() (gas: 4767892)
 [PASS] test_fulfilmentAfterTheDeadLatchIsANoOp() (gas: 4061536)
-[PASS] test_lootboxOnlyMiddayRequestIsReissuedBySwap() (gas: 9030223)
+[PASS] test_lootboxOnlyMiddayRequestIsReissuedBySwap() (gas: 9029694)
 [PASS] test_pendingRedemptionResolvesAtExpectedValue() (gas: 4244281)
 [PASS] test_sdgnrsDeterministicBurnWorksAfterTheDeadEnding() (gas: 4317359)
-[PASS] test_stallAcrossDeadlineKeepsTheLevelRescuable() (gas: 21545673)
-[PASS] test_starvedPreSwapBatchCannotCloseTheSwapWindow() (gas: 229135836)
+[PASS] test_stallAcrossDeadlineKeepsTheLevelRescuable() (gas: 21544073)
+[PASS] test_starvedPreSwapBatchCannotCloseTheSwapWindow() (gas: 229135337)
 Logs:
   batchGas: 78256
   requestGas: 130973
   witnessGas: 20211
   leakGas: 0
 
-[PASS] test_starvedPreSwapBatchWithRefusingCoordinatorCannotCloseTheSwapWindow() (gas: 229036056)
+[PASS] test_starvedPreSwapBatchWithRefusingCoordinatorCannotCloseTheSwapWindow() (gas: 229035557)
 Logs:
   batchGas: 78256
   requestGas: 30846
@@ -1466,11 +1466,11 @@ Logs:
 
 [PASS] test_stuckDayWithAppliedWordEndsOnAFreshWord() (gas: 2414643)
 [PASS] test_stuckDayWithDeliveredWordEndsOnAFreshWord() (gas: 2179936)
-[PASS] test_swapDefersTheDailyRetry() (gas: 8194009)
-[PASS] test_unansweredMiddayRequestAtDeadlineEndsDeterministically() (gas: 7285054)
+[PASS] test_swapDefersTheDailyRetry() (gas: 8193714)
+[PASS] test_unansweredMiddayRequestAtDeadlineEndsDeterministically() (gas: 7285024)
 [PASS] test_weightsPastSixtyFourBitsClaimExactly() (gas: 4775179)
 [PASS] test_wordDeliveredAfterTheWindowIsDiscarded() (gas: 4080106)
-Suite result: ok. 17 passed; 0 failed; 0 skipped; finished in 309.92ms (304.22ms CPU time)
+Suite result: ok. 17 passed; 0 failed; 0 skipped; finished in 315.66ms (307.72ms CPU time)
 
 Ran 8 tests for test/fuzz/DeadVrfEnding.t.sol:DeadVrfLivenessTest
 [PASS] test_backlogWordIsNeverDead() (gas: 105838)
@@ -1481,7 +1481,7 @@ Ran 8 tests for test/fuzz/DeadVrfEnding.t.sol:DeadVrfLivenessTest
 [PASS] test_onlyAPublishedWordKeepsVrfAlivePastTheWindow() (gas: 69160)
 [PASS] test_retryBitKeepsTheWindowAndTheDay() (gas: 61798)
 [PASS] test_stallAcrossDeadlineWaitsForTheVrfDeadWindow() (gas: 61887)
-Suite result: ok. 8 passed; 0 failed; 0 skipped; finished in 311.83µs (211.44µs CPU time)
+Suite result: ok. 8 passed; 0 failed; 0 skipped; finished in 302.10µs (202.73µs CPU time)
 
 Ran 8 tests for test/fuzz/DegeneretteFreezeResolution.t.sol:DegeneretteFreezeResolutionTest
 [PASS] testBatchedPayoutEqualsPerSpinExpectation_Tier1() (gas: 453818)
@@ -1510,7 +1510,7 @@ Logs:
 
 [PASS] testResolveBetsRevertsPostGameOver_InsolvencyReproClosed() (gas: 591396)
 [PASS] test_SharedBoardAcrossPlayersCurrenciesAndBets() (gas: 639481)
-Suite result: ok. 8 passed; 0 failed; 0 skipped; finished in 11.08ms (6.36ms CPU time)
+Suite result: ok. 8 passed; 0 failed; 0 skipped; finished in 11.21ms (6.46ms CPU time)
 
 Ran 15 tests for test/fuzz/DegeneretteSingleSymbol.t.sol:DegeneretteSingleSymbolTest
 [PASS] testAllAxesAllHeroesAndWildsAgainstIndependentScoreAndRig() (gas: 398732037)
@@ -1519,7 +1519,7 @@ Ran 15 tests for test/fuzz/DegeneretteSingleSymbol.t.sol:DegeneretteSingleSymbol
 [PASS] testAutomaticWwxrpHashesItsSeedAndScoresTheRiggedReel() (gas: 3601602)
 [PASS] testDiceBetsRejectAtomicallyForEveryCurrencyAndFundingRoute() (gas: 2837742)
 [PASS] testDifferentHeroesRerollRemainingTicketButShareHouse() (gas: 2040306)
-[PASS] testFuzzPayoutBoundsAndWwxrpBonusTiers(uint128,uint8,uint8,uint16) (runs: 1000, μ: 17498, ~: 17920)
+[PASS] testFuzzPayoutBoundsAndWwxrpBonusTiers(uint128,uint8,uint8,uint16) (runs: 1000, μ: 17559, ~: 18616)
 [PASS] testHeroIsStoredOnlyInTheSelectedSymbol() (gas: 698114)
 [PASS] testHouseProducerAllColorSymbolPairsAndWildNibble() (gas: 2543558)
 [PASS] testInvalidSymbolRejectedAndNewBetJoinsUnrevealedWriteCohort() (gas: 467000)
@@ -1528,13 +1528,13 @@ Ran 15 tests for test/fuzz/DegeneretteSingleSymbol.t.sol:DegeneretteSingleSymbol
 [PASS] testSharedHeroTicketsAndPrefixAcrossPlayersBetsStakesAndEthFlip() (gas: 1783640)
 [PASS] testUnsupportedCurrenciesRejectAtomicallyForEveryFundingRoute() (gas: 700687)
 [PASS] testWildScoringAndNoGoldPremium() (gas: 15769)
-Suite result: ok. 15 passed; 0 failed; 0 skipped; finished in 548.57ms (543.83ms CPU time)
+Suite result: ok. 15 passed; 0 failed; 0 skipped; finished in 542.21ms (537.40ms CPU time)
 
 Ran 3 tests for test/fuzz/helpers/NonceCheck.t.sol:NonceCheck
 [PASS] test_deployerIsTestContract() (gas: 379)
 [PASS] test_nonceIncrements() (gas: 47513)
 [PASS] test_startingNonce() (gas: 2555)
-Suite result: ok. 3 passed; 0 failed; 0 skipped; finished in 75.10µs (22.98µs CPU time)
+Suite result: ok. 3 passed; 0 failed; 0 skipped; finished in 87.58µs (21.20µs CPU time)
 
 Ran 6 tests for test/fuzz/helpers/RunFloors.t.sol:RunFloorsTest
 [PASS] test_ContractsKeepSeparateTallies() (gas: 365631)
@@ -1543,88 +1543,88 @@ Ran 6 tests for test/fuzz/helpers/RunFloors.t.sol:RunFloorsTest
 [PASS] test_FloorNeverMetFailsOnceJudged() (gas: 127716)
 [PASS] test_InapplicableRunsAreNotCounted() (gas: 194188)
 [PASS] test_OneIdleRunDoesNotFail() (gas: 478336)
-Suite result: ok. 6 passed; 0 failed; 0 skipped; finished in 2.68ms (2.60ms CPU time)
+Suite result: ok. 6 passed; 0 failed; 0 skipped; finished in 2.61ms (2.53ms CPU time)
 
 Ran 1 test for test/fuzz/handlers/SolvencyActionHandler.t.sol:SolvencyActionHandlerDegenesis
-[PASS] testDegenesisBuyEarnsCreditAndSplitsAtTheDailyRequest() (gas: 6477429)
-Suite result: ok. 1 passed; 0 failed; 0 skipped; finished in 12.45ms (7.57ms CPU time)
+[PASS] testDegenesisBuyEarnsCreditAndSplitsAtTheDailyRequest() (gas: 6478026)
+Suite result: ok. 1 passed; 0 failed; 0 skipped; finished in 12.10ms (7.34ms CPU time)
 
 Ran 3 tests for test/fuzz/handlers/SolvencyActionHandler.t.sol:SolvencyActionHandlerShape
 [PASS] testActorsAreInDisjointRange() (gas: 36953)
 [PASS] testGhostCountersStartZero() (gas: 20076)
 [PASS] testTrackedAddrsIsCompleteCover() (gas: 27934)
-Suite result: ok. 3 passed; 0 failed; 0 skipped; finished in 4.42ms (75.09µs CPU time)
+Suite result: ok. 3 passed; 0 failed; 0 skipped; finished in 4.33ms (72.27µs CPU time)
 
 Ran 10 tests for test/fuzz/StethLossLiveness.t.sol:StethLossLiveness
-[PASS] testFuzz_stethLossAnyFractionAnyTime(uint256,uint8) (runs: 24, μ: 2392152426, ~: 2321455911)
+[PASS] testFuzz_stethLossAnyFractionAnyTime(uint256,uint8) (runs: 24, μ: 2384297530, ~: 2321456463)
 Logs:
   redemption roll: 160
   redemption pending tokens: 0
 
-[PASS] test_stethLoss100Percent_afterGameOver() (gas: 2509932929)
+[PASS] test_stethLoss100Percent_afterGameOver() (gas: 2509933492)
 Logs:
   redemption roll: 160
   redemption pending tokens: 0
 
-[PASS] test_stethLoss100Percent_beforeSweep() (gas: 2321396988)
+[PASS] test_stethLoss100Percent_beforeSweep() (gas: 2321397551)
 Logs:
   redemption roll: 160
   redemption pending tokens: 0
 
-[PASS] test_stethLoss100Percent_midGame() (gas: 2321457158)
+[PASS] test_stethLoss100Percent_midGame() (gas: 2321457721)
 Logs:
   redemption roll: 160
   redemption pending tokens: 0
 
-[PASS] test_stethLoss10Percent_afterGameOver() (gas: 2509985544)
+[PASS] test_stethLoss10Percent_afterGameOver() (gas: 2509986107)
 Logs:
   redemption roll: 160
   redemption pending tokens: 0
 
-[PASS] test_stethLoss10Percent_beforeSweep() (gas: 2321454962)
+[PASS] test_stethLoss10Percent_beforeSweep() (gas: 2321455525)
 Logs:
   redemption roll: 160
   redemption pending tokens: 0
 
-[PASS] test_stethLoss10Percent_midGame() (gas: 2321455226)
+[PASS] test_stethLoss10Percent_midGame() (gas: 2321455789)
 Logs:
   redemption roll: 160
   redemption pending tokens: 0
 
-[PASS] test_stethLoss50Percent_afterGameOver() (gas: 2509985676)
+[PASS] test_stethLoss50Percent_afterGameOver() (gas: 2509986239)
 Logs:
   redemption roll: 160
   redemption pending tokens: 0
 
-[PASS] test_stethLoss50Percent_beforeSweep() (gas: 2321454126)
+[PASS] test_stethLoss50Percent_beforeSweep() (gas: 2321454689)
 Logs:
   redemption roll: 160
   redemption pending tokens: 0
 
-[PASS] test_stethLoss50Percent_midGame() (gas: 2321454117)
+[PASS] test_stethLoss50Percent_midGame() (gas: 2321454680)
 Logs:
   redemption roll: 160
   redemption pending tokens: 0
 
-Suite result: ok. 10 passed; 0 failed; 0 skipped; finished in 68.38s (68.37s CPU time)
+Suite result: ok. 10 passed; 0 failed; 0 skipped; finished in 67.49s (67.48s CPU time)
 
 Ran 1 test for test/fuzz/TerminalLoanSettlement.t.sol:TerminalLoanPendingBatchTest
-[PASS] test_HardDeadlineBypassesUnfinishedNormalLoanBatch() (gas: 34461926)
-Suite result: ok. 1 passed; 0 failed; 0 skipped; finished in 34.57ms (29.55ms CPU time)
+[PASS] test_HardDeadlineBypassesUnfinishedNormalLoanBatch() (gas: 34462222)
+Suite result: ok. 1 passed; 0 failed; 0 skipped; finished in 34.98ms (29.91ms CPU time)
 
 Ran 7 tests for test/fuzz/TerminalLoanSettlement.t.sol:TerminalLoanSettlementTest
-[PASS] testFuzz_RandomBookSettlesOnceAtTheRepaymentPrice(uint256) (runs: 24, μ: 9209844, ~: 9268910)
-[PASS] test_ChunkedSettlementResumesAroundManualRepayment() (gas: 39749533)
+[PASS] testFuzz_RandomBookSettlesOnceAtTheRepaymentPrice(uint256) (runs: 24, μ: 9158440, ~: 9199091)
+[PASS] test_ChunkedSettlementResumesAroundManualRepayment() (gas: 39749034)
 [PASS] test_DeadVrfAtTheDecisionLeavesLoansUntouched() (gas: 6853146)
-[PASS] test_DeadlineEndingSettlesEveryLoanBeforeTheTerminalRequest() (gas: 13566705)
-[PASS] test_EmptyBookScansInOneCallThenTheEndingProceeds() (gas: 2724689)
+[PASS] test_DeadlineEndingSettlesEveryLoanBeforeTheTerminalRequest() (gas: 13566370)
+[PASS] test_EmptyBookScansInOneCallThenTheEndingProceeds() (gas: 2724190)
 [PASS] test_HardDeadlineInterruptsTerminalLoanBookWithoutReversingPaidPrefix() (gas: 19203856)
-[PASS] test_OlderWordLandingDuringSettlementChangesNothing() (gas: 6865224)
-Suite result: ok. 7 passed; 0 failed; 0 skipped; finished in 344.20ms (338.66ms CPU time)
+[PASS] test_OlderWordLandingDuringSettlementChangesNothing() (gas: 6864725)
+Suite result: ok. 7 passed; 0 failed; 0 skipped; finished in 334.93ms (329.28ms CPU time)
 
 Ran 2 tests for test/repro/VrfRotationMidDayReRoll.t.sol:VrfRotationMidDayReRoll
-[PASS] test_C1_rotationAfterMidDayWordLands_doesNotReRoll(uint256) (runs: 1000, μ: 8295255, ~: 8295255)
-[PASS] test_C1_rotationDuringGenuineMidDayFlight_stillReIssues(uint256) (runs: 1000, μ: 8405372, ~: 8405372)
-Suite result: ok. 2 passed; 0 failed; 0 skipped; finished in 14.29s (14.29s CPU time)
+[PASS] test_C1_rotationAfterMidDayWordLands_doesNotReRoll(uint256) (runs: 1000, μ: 8295403, ~: 8295403)
+[PASS] test_C1_rotationDuringGenuineMidDayFlight_stillReIssues(uint256) (runs: 1000, μ: 8405520, ~: 8405520)
+Suite result: ok. 2 passed; 0 failed; 0 skipped; finished in 14.30s (14.29s CPU time)
 
-Ran 12 test suites in 83.94s (83.94s CPU time): 81 tests passed, 0 failed, 0 skipped (81 total tests)
+Ran 12 test suites in 83.04s (83.04s CPU time): 81 tests passed, 0 failed, 0 skipped (81 total tests)
