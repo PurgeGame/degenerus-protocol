@@ -564,22 +564,26 @@ contract MiddaySwapJackpotCohort is DeployProtocol {
         vm.warp(simTime);
         for (uint256 i; i < 512 && !game.rngLocked(); ++i) game.mineRun(0);
         require(game.rngLocked(), "harness: the daily request must be in flight");
+        // A target met at the evening seal makes this request the level transition. Until
+        // the final jackpot request, tickets keep routing to the promoted level L + 1.
+        assertEq(_level(), L + 1, "harness: this request must promote L + 1");
         // Stall-window cohort: the daily lock does not block ticket buys (they land
         // on the fresh write buffer), so bypass the checked helper's lock-skip.
+        uint256 stallWriteBefore = _owedOf(_writeKeyOf(L + 1), buyer);
         _buyTicketsUnchecked();
-        // A target met at the evening seal makes this request the level transition, which
-        // routes the stall-window cohort one level up.
-        uint24 stallLvl = _level() + 1;
         assertGt(
-            _queueLen(_writeKeyOf(stallLvl)),
+            _owedOf(_writeKeyOf(L + 1), buyer),
+            stallWriteBefore,
+            "harness: the stall-window cohort must stage on L + 1's write side"
+        );
+        assertEq(
+            _owedOf(L + 2, buyer) + _owedOf((L + 2) | TICKET_SLOT_BIT, buyer),
             0,
-            "harness: the stall-window cohort must stage on the write side"
+            "the transition request must not route the stall-window cohort one level up"
         );
 
         uint256 owedBefore = _owedOf(L + 1, buyer) + _owedOf((L + 1) | TICKET_SLOT_BIT, buyer);
         assertGt(owedBefore, 0, "harness: the buyer holds queued entries at the payout key");
-        uint256 stallOwedBefore = stallLvl == L + 1 ? 0 : _owedOf(stallLvl, buyer) + _owedOf(stallLvl | TICKET_SLOT_BIT, buyer);
-        assertTrue(stallLvl == L + 1 || stallOwedBefore != 0, "harness: the stall-window entries are owed");
 
         // Dead VRF: never fulfill again; past the 14-day window the ending is deterministic.
         for (uint256 i = 0; i < 10 && !game.gameOver(); i++) {
@@ -604,18 +608,6 @@ contract MiddaySwapJackpotCohort is DeployProtocol {
             owedBefore,
             "dead ending: every queued entry is left for its claim"
         );
-        if (stallLvl != L + 1) {
-            assertGt(
-                _queueLen(stallLvl) + _queueLen(stallLvl | TICKET_SLOT_BIT),
-                0,
-                "dead ending: the stall-window cohort stays queued"
-            );
-            assertEq(
-                _owedOf(stallLvl, buyer) + _owedOf(stallLvl | TICKET_SLOT_BIT, buyer),
-                stallOwedBefore,
-                "dead ending: every stall-window entry is left for its claim"
-            );
-        }
     }
 
     /// @dev Terminal end-state: the PAYOUT key is fully drained on both parities and
