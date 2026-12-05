@@ -241,8 +241,8 @@ library MineFlipGasBounds {
     // Canonical eight-position sampler group: total reserve with tail 3.614M.
     uint256 internal constant JACKPOT_TICKET_AWARD_CHUNK = 8;
     // Cold eight-award far-future group (4 ETH, 8 ticket rolls), independent of round count:
-    // 708.3k Osaka, 2.183M Glamsterdam with 16 new slots. Each roll that lands on a never-used
-    // level queue creates one more slot (97,920); all eight give 2.967M.
+    // 734.4k Osaka, 2.209M Glamsterdam with 16 new slots. Each roll that lands on a never-used
+    // level queue creates one more slot (97,920); all eight give 2.993M.
     uint256 internal constant BAF_AWARD_GROUP = 3_600_000;
     // 60k cursor/frame plus five changed-slot repricing deltas (35.5k), with margin. Closing a
     // bracket whose board never took an entry creates its level word (one new slot, 97,920 state

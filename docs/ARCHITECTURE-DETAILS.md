@@ -499,7 +499,8 @@ Decimator seal, the keep roll and the settled pools are fixed in that transactio
 advance calls (`STAGE_JACKPOT_BAF_AWARDS`, stage 19) draw and pay awards in index order in fixed
 groups of eight. A round pair's four awards are drawn together when the pair starts
 (`DegenerusJackpots.bafPairWinners`): two trait-bucket samples, or one eight-lane far-future sample
-split between the two rounds, ranked by the frozen BAF scores. Ticket awards paid earlier in the
+split between the two rounds, ranked by the frozen BAF scores. `BafCandidates` logs every round's
+sampled spots, losers included. Ticket awards paid earlier in the
 stage can add far-future lanes a later pair samples; the state each group starts from is the same
 under every call partition, so a resumed stage redraws nothing already paid and gas selects only how
 many groups a call runs. A head award (at least a twentieth of the pool) takes half as claimable ETH

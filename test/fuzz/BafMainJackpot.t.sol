@@ -13,11 +13,9 @@ import {MineFlipGasBounds as GasBounds} from "../../contracts/libraries/MineFlip
 contract BafMainJackpotTest is BafBracketFixture {
     uint24 private constant LVL = 20;
     uint256 private constant WORD = uint256(keccak256("baf-main-board")) | 1;
-    bytes32 private constant CANDIDATES = keccak256("BafCandidates(uint24,uint24,uint16,uint24,uint8,uint32[])");
+    bytes32 private constant CANDIDATES = keccak256("BafCandidates(uint24,uint16,uint32[])");
     uint256 private constant ONE = GasBounds.BAF_AWARD_GROUP + GasBounds.BAF_AWARD_TAIL
         + GasBounds.DAILY_PHASE_TAIL + 150_000;
-
-    struct RoundEvent { uint24 sourceLevel; uint8 trait; uint32[] candidates; }
 
     function setUp() public {
         _deployProtocol();
@@ -62,24 +60,8 @@ contract BafMainJackpotTest is BafBracketFixture {
         if (hero) host.seedHero(heroQuadrant, heroSymbol, banned);
         host.daily(9_500_000);
         assertEq(host.workView().kind, 7, "existing BAF stage is armed");
-        uint8[24] memory drawnTraits;
-        uint256 seen;
-        for (uint256 calls; host.workView().kind == 7; ++calls) {
-            assertLt(calls, 32, "BAF completes");
-            vm.recordLogs();
-            host.daily(ONE);
-            Vm.Log[] memory logs = vm.getRecordedLogs();
-            for (uint256 j; j < logs.length; ++j) {
-                if (logs[j].emitter != address(game) || logs[j].topics.length == 0 || logs[j].topics[0] != CANDIDATES) continue;
-                RoundEvent memory d;
-                (d.sourceLevel, d.trait, d.candidates) = abi.decode(logs[j].data, (uint24, uint8, uint32[]));
-                assertEq(uint256(logs[j].topics[3]), seen, "each near round appears once in order");
-                assertEq(d.sourceLevel, LVL + seen / 12);
-                assertEq(d.candidates.length, 4, "losing spots are retained");
-                drawnTraits[seen++] = d.trait;
-            }
-        }
-        assertEq(seen, 24, "48 current and 48 next-level spots");
+        uint256 armed = vm.snapshotState();
+        _runBafLoggingEveryRound();
         (bool present,) = host.frozenMainBoard();
         assertFalse(present, "BAF keeps its original position before main");
         for (uint256 calls; !present; ++calls) {
@@ -92,7 +74,38 @@ contract BafMainJackpotTest is BafBracketFixture {
         if (word == 1005) assertEq(uint8(board >> 24), 253, "fixture retains Gold Six");
         // Hero changes symbols only, so the reference board's gold/solo choice remains valid.
         uint256 actual = (context & ~uint256(type(uint32).max)) | board;
-        for (uint256 r; r < 24; ++r) assertEq(drawnTraits[r], BafBoardSeed.trait(r, 48, actual), "same main non-solo trait");
+        // Replay the BAF from the armed state: its 24 near rounds sample exactly the main board's
+        // three non-solo traits, four rounds per trait at each level.
+        assertTrue(vm.revertToStateAndDelete(armed));
+        for (uint256 r; r < 6; ++r) {
+            vm.expectCall(address(game), abi.encodeWithSelector(game.sampleTraitEntries.selector,
+                r >= 3, BafBoardSeed.trait(r, 48, actual)), 4);
+        }
+        _runBafLoggingEveryRound();
+    }
+
+    /// @dev Runs the armed BAF to completion: every one of the 48 scatter rounds logs its slate in
+    ///      order, four spots each (losers and unfilled far lanes kept), and the far-future rounds
+    ///      sample live lanes.
+    function _runBafLoggingEveryRound() private {
+        uint256 seen;
+        uint256 farFilled;
+        for (uint256 calls; host.workView().kind == 7; ++calls) {
+            assertLt(calls, 32, "BAF completes");
+            vm.recordLogs();
+            host.daily(ONE);
+            Vm.Log[] memory logs = vm.getRecordedLogs();
+            for (uint256 j; j < logs.length; ++j) {
+                if (logs[j].emitter != address(game) || logs[j].topics.length == 0 || logs[j].topics[0] != CANDIDATES) continue;
+                (uint16 round, uint32[] memory candidates) = abi.decode(logs[j].data, (uint16, uint32[]));
+                assertEq(uint256(round), seen, "each round appears once in order");
+                assertEq(candidates.length, 4, "losing spots are retained");
+                if (seen >= 24) for (uint256 k; k < 4; ++k) if (candidates[k] != 0) ++farFilled;
+                ++seen;
+            }
+        }
+        assertEq(seen, 48, "every scatter round logs its slate");
+        assertGt(farFilled, 0, "far-future rounds log their sampled lanes");
     }
 
     function testFuzz_ThreeTraitsAtEveryScaleAndSolo(uint8 rawSolo, uint8 rawScale) public view {
@@ -125,11 +138,10 @@ contract BafMainJackpotTest is BafBracketFixture {
         uint256 seen;
         for (uint256 j; j < logs.length; ++j) {
             if (logs[j].emitter != address(game) || logs[j].topics.length == 0 || logs[j].topics[0] != CANDIDATES) continue;
-            RoundEvent memory d;
-                (d.sourceLevel, d.trait, d.candidates) = abi.decode(logs[j].data, (uint24, uint8, uint32[]));
-            assertEq(uint256(logs[j].topics[3]), seen++);
-            assertEq(d.candidates.length, 4);
-            for (uint256 k; k < 4; ++k) assertGt(d.candidates[k], 0);
+            (uint16 round, uint32[] memory candidates) = abi.decode(logs[j].data, (uint16, uint32[]));
+            assertEq(uint256(round), seen++);
+            assertEq(candidates.length, 4);
+            for (uint256 k; k < 4; ++k) assertGt(candidates[k], 0);
         }
         assertGt(seen, 0);
         assertEq(_creditedIn(logs), 0, "zero scores receive no prizes");

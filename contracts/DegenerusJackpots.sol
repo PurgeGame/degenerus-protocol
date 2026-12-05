@@ -373,8 +373,12 @@ contract DegenerusJackpots is IDegenerusJackpots {
             uint32[] memory tickets = band == 2
                 ? degenerusGame.sampleFarFutureTickets(pairEntropy, lvl + 2, lvl + 5)
                 : degenerusGame.sampleFarFutureTickets(pairEntropy, lvl + 6, lvl + 99);
-            (winners[0], winners[1]) = _bafRank(tickets, 0, lvl, currentEpoch);
-            (winners[2], winners[3]) = _bafRank(tickets, 4, lvl, currentEpoch);
+            for (uint256 j; j < 2; ++j) {
+                uint32[] memory slate = new uint32[](4);
+                for (uint256 k; k < 4; ++k) slate[k] = tickets[4 * j + k];
+                draws[j].candidates = slate;
+                (winners[2 * j], winners[2 * j + 1]) = _bafRank(slate, lvl, currentEpoch);
+            }
         }
     }
 
@@ -383,22 +387,20 @@ contract DegenerusJackpots is IDegenerusJackpots {
         private view returns (uint32 best, uint32 second)
     {
         draw.candidates = degenerusGame.sampleTraitEntries(nextLevel, draw.trait, entropy);
-        return _bafRank(draw.candidates, 0, lvl, epoch);
+        return _bafRank(draw.candidates, lvl, epoch);
     }
 
-    /// @dev Best and second-best BAF score among the four candidate wallet IDs from `off` (fewer
-    ///      when the sample is shorter); 0 where none qualifies. An unfilled sample slot is ID 0,
-    ///      which never holds a score.
-    function _bafRank(uint32[] memory tickets, uint256 off, uint24 lvl, uint64 currentEpoch)
+    /// @dev Best and second-best BAF score among a round's (at most four) candidate wallet IDs; 0
+    ///      where none qualifies. An unfilled sample slot is ID 0, which never holds a score.
+    function _bafRank(uint32[] memory tickets, uint24 lvl, uint64 currentEpoch)
         private
         view
         returns (uint32 best, uint32 second)
     {
-        uint256 end = off + 4;
-        if (end > tickets.length) end = tickets.length;
+        uint256 end = tickets.length;
         uint256 bestScore;
         uint256 secondScore;
-        for (uint256 i = off; i < end; ) {
+        for (uint256 i; i < end; ) {
             uint32 cand = tickets[i];
             uint256 score = _bafScore(cand, lvl, currentEpoch);
             if (score > bestScore) {

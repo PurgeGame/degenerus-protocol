@@ -28,7 +28,8 @@ pragma solidity 0.8.38;
 /// @notice Interface for the jackpot distribution contract.
 /// @dev BAF (Big Ass Flip) score tracking, winner selection and skipped-bracket WWXRP consolation.
 interface IDegenerusJackpots {
-    /// @dev A near-level round retains every sampled wallet ID, including score-check losers.
+    /// @dev Every wallet ID a scatter round sampled, including score-check losers. `trait` is a
+    ///      near-level round's bucket trait (0 for a far-future round).
     struct BafRound {
         uint8 trait;
         uint32[] candidates;
@@ -61,7 +62,8 @@ interface IDegenerusJackpots {
     /// @return winnerIds [best, second] of the even round, then of the odd round, as wallet
     ///         IDs; 0 where no candidate qualifies (no winner).
     /// @param traits The main board's three non-solo traits in quadrant order.
-    /// @return draws The two near-level candidate slates; empty for far-future pairs.
+    /// @return draws The two rounds' candidate slates: a near-level round's up to four bucket
+    ///         entries, or a far-future round's four lanes of the pair's sample (0 = unfilled).
     function bafPairWinners(uint24 lvl, uint256 rngWord, uint256 pair, uint256 rounds, uint8[3] calldata traits)
         external view returns (uint32[4] memory winnerIds, BafRound[2] memory draws);
 

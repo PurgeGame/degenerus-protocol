@@ -261,7 +261,8 @@ contract CenturyTraitRoundSeeder is DegenerusGame, BucketSeed {
 ///         trait-bucket samples, or one eight-lane far-future sample serving both rounds) and
 ///         requiring `DegenerusJackpots.bafPairWinners` to agree; head awards come from
 ///         `bafHeadWinner` on the frozen board. Every award's logs must name that winner with the
-///         schedule's amount and leg.
+///         schedule's amount and leg, and every pair's first award must log both rounds' full
+///         candidate slates.
 abstract contract BafTranscriptFixture is DeployProtocol {
     uint8 internal constant MODE_ONE_CALL = 0;
     uint8 internal constant MODE_ONE_GROUP = 1;
@@ -707,7 +708,7 @@ abstract contract BafTranscriptFixture is DeployProtocol {
                 uint256 q = i >> 2;
                 uint256 band = (q * 8) / rounds;
                 if (i & 3 == 0) {
-                    if (band < 2) p = _expectCandidates(logs, p, q, rounds);
+                    p = _expectCandidates(logs, p, q, rounds);
                     drawn = _drawPair(q, rounds, st.epoch);
                     bytes32 h = keccak256(abi.encode(drawn));
                     assertEq(keccak256(abi.encode(BafViews.pair(address(jackpots), lvl, word, q, rounds))), h,
@@ -860,24 +861,35 @@ abstract contract BafTranscriptFixture is DeployProtocol {
         return _expectRolls(logs, p, w, a, entropy, floorLvl);
     }
 
+    /// @dev Both rounds' candidate events for pair `pair`, rebuilt on the pair-start state: a
+    ///      trait round's whole bucket sample, or a far-future round's four lanes of the pair's
+    ///      eight-lane sample (lanes 0..3 for the even round, 4..7 for the odd; 0 where unfilled).
     function _expectCandidates(Vm.Log[] memory logs, uint256 p, uint256 pair, uint256 rounds)
         private view returns (uint256)
     {
-        uint256 board = BafBoardSeed.context(lvl, word, rounds);
-        uint256 base = EntropyLib.hash2(word, uint256(BAF_WINNERS_TAG));
-        bool next = pair * 8 >= rounds;
+        uint256 band = (pair * 8) / rounds;
+        uint32[] memory lanes;
+        if (band >= 2) {
+            (uint24 from, uint24 to) = _bandLevels(band);
+            lanes = game.sampleFarFutureTickets(uint256(keccak256(abi.encode(uint256(1), word, pair))), from, to);
+        }
         p = _nextKey(logs, p);
         for (uint256 j; j < 2; ++j) {
             uint256 round = 2 * pair + j;
-            uint8 trait = BafBoardSeed.trait(round, rounds, board);
-            uint32[] memory candidates = game.sampleTraitEntries(next, trait, uint256(keccak256(abi.encode(uint256(5), word, round))));
+            uint32[] memory candidates;
+            if (band < 2) {
+                candidates = game.sampleTraitEntries(band == 1, BafBoardSeed.trait(round, rounds, BafBoardSeed.context(lvl, word, rounds)),
+                    uint256(keccak256(abi.encode(uint256(5), word, round))));
+            } else {
+                candidates = new uint32[](4);
+                for (uint256 k; k < 4; ++k) candidates[k] = lanes[4 * j + k];
+            }
             assertLt(p, logs.length, "candidate event present");
             assertEq(logs[p].emitter, address(game), "candidate event emitter");
-            assertEq(logs[p].topics[0], keccak256("BafCandidates(uint24,uint24,uint16,uint24,uint8,uint32[])"));
+            assertEq(logs[p].topics[0], keccak256("BafCandidates(uint24,uint16,uint32[])"));
             assertEq(uint256(logs[p].topics[1]), lvl, "candidate bracket");
-            assertEq(uint256(logs[p].topics[2]), DAY, "candidate day");
-            assertEq(uint256(logs[p].topics[3]), round, "candidate round");
-            assertEq(logs[p].data, abi.encode(lvl + (next ? 1 : 0), trait, candidates), "all sampled candidates");
+            assertEq(logs[p].topics.length, 2, "only the bracket is indexed");
+            assertEq(logs[p].data, abi.encode(round, candidates), "the round and all its sampled candidates");
             ++p;
         }
         return p;

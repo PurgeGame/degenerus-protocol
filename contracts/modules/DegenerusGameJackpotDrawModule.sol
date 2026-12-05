@@ -139,10 +139,12 @@ abstract contract DegenerusGameJackpotDrawModule is GameJackpotEvents, Degenerus
     uint256 private constant BAF_ROUNDS_ANCHOR = 125 ether;
     uint256 private constant BAF_ROUNDS_MAX_MULTIPLIER = 32;
 
-    /// @notice Every sampled near-level spot, including zero-score candidates and score-check losers.
-    /// @dev Array order identifies each spot; wallet IDs may repeat. Empty arrays mean empty buckets.
-    event BafCandidates(uint24 indexed level, uint24 indexed day, uint16 indexed round,
-        uint24 sourceLevel, uint8 traitId, uint32[] candidates);
+    /// @notice Every sampled spot of a BAF scatter round, including zero-score candidates and
+    ///         score-check losers.
+    /// @dev Array order identifies each spot; wallet IDs may repeat. A near-level round lists up to
+    ///      four bucket entries (none when its bucket is empty); a far-future round lists four
+    ///      queue lanes, 0 where unfilled.
+    event BafCandidates(uint24 indexed level, uint16 round, uint32[] candidates);
 
     uint256 private constant JACKPOT_BATTLE_ENTRANTS = JackpotBattleFieldLib.MAX_CHUNK;
     uint256 private constant COIN_DRAW_SHARES = 50;
@@ -567,16 +569,12 @@ abstract contract DegenerusGameJackpotDrawModule is GameJackpotEvents, Degenerus
         MineFlipGas.finish(c.meter);
     }
 
-    /// @dev Draw and record each near-level pair once, when its first award executes.
+    /// @dev Draw and record each pair once, when its first award executes.
     function _drawBafPair(BafAwardWork memory c) private {
         IDegenerusJackpots.BafRound[2] memory draws;
         (c.drawn, draws) = jackpots.bafPairWinners(c.lvl, c.word, c.i >> 2, c.rounds, c.traits);
-        if (c.i < c.rounds) {
-            uint24 sourceLevel = c.lvl + (c.i >= c.rounds / 2 ? 1 : 0);
-            for (uint256 j; j < 2; ++j) {
-                emit BafCandidates(c.lvl, rngRequestDay, uint16((c.i >> 1) + j), sourceLevel,
-                    draws[j].trait, draws[j].candidates);
-            }
+        for (uint256 j; j < 2; ++j) {
+            emit BafCandidates(c.lvl, uint16((c.i >> 1) + j), draws[j].candidates);
         }
     }
 
