@@ -44,10 +44,13 @@ SOURCES = (
 # Reviewed 2026-12-04: Storage routes buys from the request that ends a purchase phase to the
 # promoted level (active = pass start - 1, which the model already enumerates); MintStreakUtils
 # NatSpec only. Loan rates, prices and whale-pass awards are unchanged, so the model is unaffected.
+# Reviewed 2026-12-05: WhaleModule refuses a lazy pass at a century level from the request that
+# promotes the level until its jackpots have ended (gate condition and NatSpec only); whale-pass
+# awards, loan rates and prices are unchanged, so the loan model is unaffected.
 SOURCE_SHA256 = {
     "contracts/storage/DegenerusGameStorage.sol": "3a11fb549d1839ac238566da7d58dc1e0b12a96f96778c0c2797ddce110007c9",
     "contracts/modules/DegenerusGameMintStreakUtils.sol": "0ed8fa138b8f087df74465e3d853ef61d8a59d4abb0aac9533ba920e24c0ddd7",
-    "contracts/modules/DegenerusGameWhaleModule.sol": "baf38bb923593527a005280bacf8400e41257d49738257e4f174eedf005f2202",
+    "contracts/modules/DegenerusGameWhaleModule.sol": "b13877a00d53aa47a28f49c968e2fc46f3865e1cc541db93c9edc9690ed24476",
     "contracts/libraries/PriceLookupLib.sol": "cbec28472ed02519f3bce1e3ffc809eb9a4cab87311c37a016dc7390c92d9a46",
 }
 
