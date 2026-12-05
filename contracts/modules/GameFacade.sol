@@ -693,7 +693,7 @@ abstract contract GameFacade is GameEntryInternals, GameActionInternals, GameRng
 
     /// @notice Purchase a 10-level lazy pass (direct in-game activation).
     /// @dev Available at levels 0-2, x9 (9, 19, 29...; not x99) and x0 (10, 20, 30...), or with a valid
-    ///      lazy pass boon. A century x00 qualifies only in its purchase phase.
+    ///      lazy pass boon. A century x00 qualifies only once its jackpots have ended.
     ///      Levels 0-2: flat 0.24 ETH. Levels 3+: sum of per-level ticket prices across 10-level window.
     function purchaseLazyPass(uint32, bytes32) external payable {
         (bool ok, bytes memory data) = ContractAddresses.GAME_WHALE_MODULE.delegatecall(msg.data);

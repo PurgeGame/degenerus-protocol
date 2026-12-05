@@ -587,7 +587,7 @@ contract DegenerusGameWhaleModule is DegenerusGameMintStreakUtils {
     /**
      * @notice Purchase a 10-level lazy pass (direct in-game activation).
      * @dev Available at levels 0-2, x9 (9, 19, 29...; not x99), any x0 (10, 20, 30...), a century
-     *      x00 during its purchase phase (blocked once jackpotPhaseFlag is set), or with a valid lazy pass boon.
+     *      x00 once its jackpots have ended (blocked from the request that promotes the level until then), or with a valid lazy pass boon.
      *      Can renew when 7 or fewer levels remain on current pass freeze; an active whale pass
      *      cannot be renewed this way.
      *      - Grants 4 entries (one whole ticket) per level for the next 10 levels (starting at current level + 1).
@@ -601,7 +601,7 @@ contract DegenerusGameWhaleModule is DegenerusGameMintStreakUtils {
      * @param buyerId The account receiving the pass (resolved by the Game; its payee takes the token payouts).
      * @param affiliateCode Affiliate/referral code for the purchase (bytes32(0) = stored code).
      * @custom:reverts OnlyDelegatecall When invoked outside the Game delegatecall context.
-     * @custom:reverts InvalidLevelForPass When the level is not 0-2, x9 (excl. x99), any x0, or a century x00 in its purchase phase, and no boon applies.
+     * @custom:reverts InvalidLevelForPass When the level is not 0-2, x9 (excl. x99), any x0, or a century x00 whose jackpots have ended, and no boon applies.
      * @custom:reverts DeityPassConflict When the buyer already holds a deity pass.
      * @custom:reverts PassNotExpired When an active frozen pass still has 8+ levels remaining, or an active whale pass would be extended.
      */
@@ -638,14 +638,14 @@ contract DegenerusGameWhaleModule is DegenerusGameMintStreakUtils {
                 boonDiscountBps = 0;
             }
         }
-        // Purchasable at levels 0-2, x9 (9,19,...; not x99), x0 (10,20,...), a century x00
-        // during its purchase phase (!jackpotPhaseFlag) — its x01-x10 window holds no century
-        // level and never overruns — or with a boon. Blocked during the x00 jackpot phase.
+        // Purchasable at levels 0-2, x9 (9,19,...; not x99), x0 (10,20,...), or with a boon. A
+        // century x00 opens once its jackpots have ended (its x01-x10 window holds no century
+        // level): it is blocked from the request that promotes the level through its jackpot phase.
         if (
             currentLevel > 2 &&
             (currentLevel % 10 != 9 || currentLevel % 100 == 99) &&
             (currentLevel % 10 != 0 ||
-                (currentLevel % 100 == 0 && jackpotPhaseFlag)) &&
+                (currentLevel % 100 == 0 && (jackpotPhaseFlag || (lastPurchaseDay && rngLockedFlag)))) &&
             !hasValidBoon
         ) revert InvalidLevelForPass();
 
