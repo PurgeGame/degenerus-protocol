@@ -781,7 +781,8 @@ same level. A purchase consumes the stage's shared work budget. Its ordinary dai
 from this level-start action.
 
 At level x99 a whale-pass purchase without an active whale boon needs at least two passes, and
-a lazy pass needs an active lazy-pass boon.
+a lazy pass needs an active lazy-pass boon. At level x00 a lazy pass also needs the boon from the
+daily request that promotes the level to x00 until that level's jackpots have ended.
 
 At century transitions the BAF reservation (when its gate wins) and the Decimator seal precede the
 tagged 5d4 future-pool keep roll; the BAF awards themselves pay from the staged reservation
