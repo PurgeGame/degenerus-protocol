@@ -8,6 +8,7 @@
 | Document | Review use |
 | --- | --- |
 | [Architecture](ARCHITECTURE.md) | Contract boundaries, daily progression and ending |
+| [Subsystem lifecycles](SUBSYSTEM-LIFECYCLES.md) | Entry, commitment, settlement, payout, retirement and safety rationale across the protocol |
 | [Accounting](ACCOUNTING.md) | Custody, obligations and reserves |
 | [Token units](TOKEN-UNITS.md) | Amount scales and rounding |
 | [Module map](MODULE-MAP.md) | External entries, implementations and nested delegate routes |
