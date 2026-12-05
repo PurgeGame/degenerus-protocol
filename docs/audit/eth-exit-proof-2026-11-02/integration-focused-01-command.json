@@ -556,6 +556,8 @@
     "--skip",
     "test/fuzz/LevelOneFlipDraw.t.sol",
     "--skip",
+    "test/fuzz/LevelQuestGateAndStreakReturn.t.sol",
+    "--skip",
     "test/fuzz/LoanSeizure.t.sol",
     "--skip",
     "test/fuzz/LootboxBoonCoexistence.t.sol",
@@ -643,6 +645,8 @@
     "test/fuzz/PrizeLegEntriesDelivery.t.sol",
     "--skip",
     "test/fuzz/PrizePoolFreeze.t.sol",
+    "--skip",
+    "test/fuzz/PromotionIntervalRouting.t.sol",
     "--skip",
     "test/fuzz/ProtocolBoonDraw.t.sol",
     "--skip",
@@ -1544,6 +1548,6 @@
     "test/fuzz/invariant/RngWindowFreeze.inv.t.sol",
     "test/repro/MatureComposition.t.sol"
   ],
-  "input_manifest": "20261204T002019.379008Z-d0af6535/focused-01-inputs.json",
-  "input_manifest_sha256": "cee994bb186add13a4c5aedc4c63dca645b80241ef5797a011c901ffcf6c3b16"
+  "input_manifest": "20261205T035148.118936Z-0aa620ae/focused-01-inputs.json",
+  "input_manifest_sha256": "8c7875b03bdc8d19deb6de7eeadfb1858d52e67fda7ebd8b07e8b44c8385aa8e"
 }
