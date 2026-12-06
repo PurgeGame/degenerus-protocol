@@ -33,7 +33,10 @@ contract QuestsWalletIdsTest is DeployProtocol {
     uint8 private constant QT_AFFILIATE = 3;
     uint8 private constant QT_FOIL = 4;
     uint8 private constant QT_DECIMATOR = 5;
+    uint8 private constant QT_LOOTBOX = 6;
     uint8 private constant QT_DEG_ETH = 7;
+    uint8 private constant QT_DEG_FLIP = 8;
+    uint8 private constant QT_MINT_FLIP = 9;
     uint8 private constant QT_CRAPS_JOIN = 10;
 
     bytes32 private constant ROLL_TAG = keccak256("affiliate-payout-roll-v1");
@@ -679,6 +682,144 @@ contract QuestsWalletIdsTest is DeployProtocol {
             (full, target, true, betPrice, _fixtureGameDay())));
         (, bool fullDone) = quests.questCompletionToday(full);
         assertTrue(fullDone, "the view's target completes it");
+    }
+
+    /// @dev Bet first, then the primary: the pair check that completes the Degenerette quest
+    ///      measures it at the bet's price too. Level 4's jackpot phase sells tickets at half the
+    ///      bet's price, so a bet at the ticket-price target falls short and stays open.
+    function test_DegeneretteEthPairCompletionMeasuresTheBetTarget() public {
+        _setLevel(4);
+        _setJackpotPhase(true);
+        uint256 ticketPrice = game.mintPrice();
+        uint256 betPrice = PriceLookupLib.priceForLevel(5);
+        assertLt(ticketPrice, betPrice, "tickets are cheaper than the bet's price here");
+        _setDaily(20, QT_DEG_ETH);
+
+        uint32 short = _giveWalletId(makeAddr("degPairShort"));
+        _betThenPrimary(short, 2 * ticketPrice, ticketPrice, betPrice);
+        (bool primaryDone, bool bonusDone) = quests.questCompletionToday(short);
+        assertTrue(primaryDone, "the purchase completes the primary");
+        assertFalse(bonusDone, "a bet short of the bet's target does not pair-complete");
+
+        uint32 full = _giveWalletId(makeAddr("degPairFull"));
+        _betThenPrimary(full, 2 * betPrice, ticketPrice, betPrice);
+        (, bonusDone) = quests.questCompletionToday(full);
+        assertTrue(bonusDone, "a bet at the bet's target pair-completes");
+    }
+
+    /// @dev Century jackpot phase: tickets sell at 0.24 ETH and the bet's price is level 101's
+    ///      0.04 ETH. A bet that met its own target while locked completes with the primary.
+    function test_DegeneretteEthPairCompletionAtACentury() public {
+        _setLevel(100);
+        _setJackpotPhase(true);
+        uint256 ticketPrice = game.mintPrice();
+        uint256 betPrice = PriceLookupLib.priceForLevel(101);
+        assertGt(ticketPrice, betPrice, "the century ticket costs more than the bet's price");
+        _setDaily(20, QT_DEG_ETH);
+
+        uint32 id = _giveWalletId(makeAddr("degPairCentury"));
+        _betThenPrimary(id, 2 * betPrice, ticketPrice, betPrice);
+        (bool primaryDone, bool bonusDone) = quests.questCompletionToday(id);
+        assertTrue(primaryDone, "the purchase completes the primary");
+        assertTrue(bonusDone, "the bet's own target, met while locked, completes with the primary");
+    }
+
+    /// @dev An ETH Degenerette bet of `bet` while the primary is open, then a ticket purchase that
+    ///      completes the primary, as the Game reports both.
+    function _betThenPrimary(uint32 id, uint256 bet, uint256 ticketPrice, uint256 betPrice) private {
+        _as(address(game), abi.encodeCall(quests.handleDegenerette_g3,
+            (id, bet, true, betPrice, _fixtureGameDay())));
+        (bool primaryDone, bool bonusDone) = quests.questCompletionToday(id);
+        assertFalse(primaryDone || bonusDone, "locked behind the primary");
+        _as(address(game), abi.encodeCall(quests.handlePurchase_g23478,
+            (_fixtureGameDay(), id, ticketPrice, 0, 0, ticketPrice, betPrice)));
+    }
+
+    // =====================================================================
+    // A secondary held behind the primary completes with it, for every secondary type
+    // =====================================================================
+
+    /// @dev Publish `qt` as today's secondary and return a fresh account with its displayed target.
+    function _heldSetup(uint8 qt, string memory label) private returns (uint32 id, uint256 amount, uint32 mints) {
+        _setDaily(20, qt);
+        QuestInfo[2] memory active = quests.getActiveQuests();
+        assertEq(active[1].questType, qt);
+        (amount, mints) = (active[1].requirements.tokenAmount, active[1].requirements.mints);
+        id = _giveWalletId(makeAddr(label));
+    }
+
+    /// @dev The secondary's own handler meets its target while the primary is open: held. The
+    ///      purchase that completes the primary then completes it too.
+    function _assertHeldThenPaired(uint32 id, address caller, bytes memory secondary) private {
+        _as(caller, secondary);
+        (bool primaryDone, bool bonusDone) = quests.questCompletionToday(id);
+        assertFalse(primaryDone || bonusDone, "held behind the primary");
+        _primary(id);
+        (primaryDone, bonusDone) = quests.questCompletionToday(id);
+        assertTrue(primaryDone, "the purchase completes the primary");
+        assertTrue(bonusDone, "and the held secondary with it");
+    }
+
+    function test_HeldFlipSecondaryCompletesWithThePrimary() public {
+        (uint32 id, uint256 amount,) = _heldSetup(QT_FLIP, "heldFlip");
+        _assertHeldThenPaired(id, address(coinflip),
+            abi.encodeCall(quests.handleFlip_g217, (id, amount, _fixtureGameDay())));
+    }
+
+    function test_HeldAffiliateSecondaryCompletesWithThePrimary() public {
+        (uint32 id, uint256 amount,) = _heldSetup(QT_AFFILIATE, "heldAffiliate");
+        _assertHeldThenPaired(id, address(coinflip),
+            abi.encodeCall(quests.handleAffiliate_g2566281, (id, amount, _fixtureGameDay())));
+    }
+
+    function test_HeldFoilSecondaryCompletesWithThePrimary() public {
+        (uint32 id,,) = _heldSetup(QT_FOIL, "heldFoil");
+        _assertHeldThenPaired(id, address(game),
+            abi.encodeCall(quests.handleFoilPurchase, (id, 0, 0, 0, price, price)));
+    }
+
+    function test_HeldDecimatorSecondaryCompletesWithThePrimary() public {
+        (uint32 id, uint256 amount,) = _heldSetup(QT_DECIMATOR, "heldDecimator");
+        _assertHeldThenPaired(id, address(coin), abi.encodeCall(quests.handleDecimator, (id, amount)));
+    }
+
+    function test_HeldLootboxSecondaryCompletesWithThePrimary() public {
+        (uint32 id, uint256 amount,) = _heldSetup(QT_LOOTBOX, "heldLootbox");
+        _assertHeldThenPaired(id, address(game),
+            abi.encodeCall(quests.handlePurchase_g23478, (_fixtureGameDay(), id, 0, 0, amount, price, price)));
+    }
+
+    function test_HeldDegeneretteEthSecondaryCompletesWithThePrimary() public {
+        (uint32 id, uint256 amount,) = _heldSetup(QT_DEG_ETH, "heldDegEth");
+        _assertHeldThenPaired(id, address(game), abi.encodeCall(quests.handleDegenerette_g3,
+            (id, amount, true, PriceLookupLib.priceForLevel(game.currentLvl() + 1), _fixtureGameDay())));
+    }
+
+    function test_HeldDegeneretteFlipSecondaryCompletesWithThePrimary() public {
+        (uint32 id, uint256 amount,) = _heldSetup(QT_DEG_FLIP, "heldDegFlip");
+        _assertHeldThenPaired(id, address(game),
+            abi.encodeCall(quests.handleDegenerette_g3, (id, amount, false, 0, _fixtureGameDay())));
+    }
+
+    function test_HeldMintFlipSecondaryCompletesWithThePrimary() public {
+        (uint32 id,, uint32 mints) = _heldSetup(QT_MINT_FLIP, "heldMintFlip");
+        _assertHeldThenPaired(id, address(game),
+            abi.encodeCall(quests.handlePurchase_g23478, (_fixtureGameDay(), id, 0, mints, 0, price, price)));
+    }
+
+    function test_HeldCrapsJoinSecondaryCompletesWithThePrimary() public {
+        (uint32 id,,) = _heldSetup(QT_CRAPS_JOIN, "heldCrapsJoin");
+        _assertHeldThenPaired(id, address(coin), abi.encodeCall(quests.recordCrapsAction_g14623, (id, 0x1)));
+    }
+
+    /// @dev Short of the target, nothing is held: the primary completes alone.
+    function test_SecondaryShortOfItsTargetIsNotHeld() public {
+        (uint32 id, uint256 amount,) = _heldSetup(QT_FLIP, "shortFlip");
+        _as(address(coinflip), abi.encodeCall(quests.handleFlip_g217, (id, amount / 2, _fixtureGameDay())));
+        _primary(id);
+        (bool primaryDone, bool bonusDone) = quests.questCompletionToday(id);
+        assertTrue(primaryDone);
+        assertFalse(bonusDone, "half the target is not held");
     }
 
     function _eligibleView(uint32 id) private view returns (bool eligible) {

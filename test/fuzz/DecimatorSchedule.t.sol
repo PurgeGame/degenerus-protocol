@@ -18,7 +18,9 @@ contract DecimatorScheduleHost is DegenerusGameAdvanceModule {
         lastDailyRequestWallDay = sealing ? _wallDay() : _wallDay() - 1;
         purchaseStartDay = day - (fast ? 1 : 3);
         lastPurchaseDay = !fast && !sealing;
-        jackpotFlags = 2; // preserve the independent pending bonus bit
+        // A slow close carries the turbo bit its seal set (that day's word cleared any pending
+        // bonus first); otherwise preserve the independent pending bonus bit.
+        jackpotFlags = !fast && !sealing ? 1 : 2;
         subsFullyProcessed = true;
         ticketsFullyProcessed = true;
         humanReadComplete = true;
@@ -59,13 +61,16 @@ contract DecimatorScheduleTest is Test {
         vm.mockCall(ContractAddresses.GAME_MINT_MODULE, abi.encodeWithSignature("redeemGnrusFlip()"), "");
         h = DecimatorScheduleHost(ContractAddresses.GAME);
     }
-    function test_RequestForcesOneDayBeforeRoutingAtBothClosureSpeeds() public {
+    /// @dev An ordinary x5 promotion request is its final jackpot request at either closure speed:
+    ///      a fast close takes turbo from the early latch, a slow close from its seal.
+    function test_X5PromotionRequestIsFinalAtBothClosureSpeeds() public {
         uint256 clean = vm.snapshotState();
         for (uint8 speed; speed < 2; ++speed) {
             assertTrue(vm.revertToState(clean)); clean = vm.snapshotState();
-            uint24 day = h.prime(5, speed == 1, false);
+            bool fast = speed == 1;
+            uint24 day = h.prime(5, fast, false);
             h.prepareRequestBoundary(day);
-            assertEq(h.flags(), 3);
+            assertEq(h.flags(), fast ? 3 : 1);
             assertTrue(h.finalDay());
             assertEq(h.routing(), 6);
         }

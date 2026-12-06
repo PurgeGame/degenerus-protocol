@@ -198,8 +198,7 @@ abstract contract PreJackpotNextLevelMintFixture is DeployProtocol {
         assertTrue(game.rngLocked());
         assertFalse(game.jackpotPhase());
         assertEq(_ceiling(), NEXT);
-        assertEq(_activatedLevel(), turbo ? NEXT : 0,
-            "turbo activates early generation; the ordinary transition retains its natural freeze");
+        assertEq(_activatedLevel(), 0, "the latch alone freezes the next pool, turbo or not");
         assertEq(_readKey(CURRENT), currentKey, "the transition commits last-purchase tickets");
         assertEq(_minted(NEXT, bob), 0, "FF entries wait for this transition's fresh callback");
 

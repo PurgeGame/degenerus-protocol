@@ -310,12 +310,10 @@ advance. A foil pack freezes its buyer's activity score at purchase; that score 
 multiplier and is the score its reward spins use. The frozen score counts a quest streak of at least
 12: an account in a live AFKing run uses the run's streak after the purchase, every other account
 uses its quest streak without completions made after the day's snapshot (a run handed back that day
-has already written its streak into that snapshot), and either is raised to 12 when lower. While
-tickets route to the current level (from the request that ends a purchase phase through the jackpot
-phase), the paired check a primary-completing purchase runs measures a Degenerette ETH secondary at
-the routed ticket price, while a bet and the quest views measure it at the next level's price; a bet
-below the displayed target that meets the target at the routed price can be completed by that
-purchase. A craps join or day pass first settles
+has already written its streak into that snapshot), and either is raised to 12 when lower. A
+secondary that meets its target while the primary is still open is recorded as met, judged once by
+its own handler at the target the quest views show, and completes when the primary does; nothing
+measures it again at another price. A craps join or day pass first settles
 the account's missed days by syncing the streak on the Game's logical day. A paid
 `buyFutureCrapsDays` purchase reports both, once per purchase whatever its day count: a day pass
 toward the level quest and a join toward the current day's join quest, so a wallet already seated
@@ -654,8 +652,8 @@ the inclusive first block above it. Read the slot directly with
 `extsload_g2807007(bytes32(uint256(47)))` and require the level tag to match.
 `TicketGenerationStarted(level, blockNumber)` preserves historical bounds. Deployment marks level 1
 (level 0 never holds tickets); level L+1 is stamped when its tickets first activate early (L's first
-fresh mid-day request after meeting its goal, or a turbo daily request) or when L's last purchase
-day latches (turbo latch included), whichever opens generation first. Repeated marks preserve the
+fresh mid-day request after meeting its goal) or when L's last purchase day latches (turbo latch
+included), whichever opens generation first. Repeated marks preserve the
 first block. The bound can precede actual generation; it is not a first-reveal timestamp.
 
 ## Jackpot phases and turbo

@@ -526,7 +526,7 @@ abstract contract ChainPinBase is DeployProtocol {
     // Assertions shared by the level-10 drives
     // ---------------------------------------------------------------------
 
-    function _assertBaf(bool turbo, bool earlyActivated) internal {
+    function _assertBaf(bool turbo) internal {
         assertEq(bafObs.length, 1, "F4: exactly one x0 consolidation observed");
         BafObs memory o = bafObs[0];
         emit log_named_uint("baf stampL", o.stampL);
@@ -549,8 +549,6 @@ abstract contract ChainPinBase is DeployProtocol {
         assertTrue(o.stampN == 11 || o.stampN == 9, "F4: parity(L+1) holds L+1 or L-1");
         assertTrue(o.idle, "F4: the ticket cursor is idle");
         assertEq(o.flags & 1, turbo ? 1 : 0, "scenario: turbo latch");
-        if (earlyActivated) assertEq(o.early, 11, "scenario: next level activated early");
-        else assertLt(o.early, 11, "scenario: no early activation of level 11");
     }
 
     function _assertPerp(uint256 deities, uint256 minClosings) internal {
@@ -664,7 +662,8 @@ contract ChainPinAdvanceDriven is ChainPinBase {
         assertGt(whaleBuys, 0, "harness: whale passes bought");
         assertGt(foilBuys, 0, "harness: foil packs bought");
         assertGt(boxBuys, 0, "harness: boxes bought");
-        _assertBaf(true, true);
+        _assertBaf(true);
+        assertLt(bafObs[0].early, 11, "scenario: no early activation of level 11");
         _assertPerp(32, 10);
     }
 
@@ -672,14 +671,16 @@ contract ChainPinAdvanceDriven is ChainPinBase {
         _driveX0(Mode.Normal, true);
         assertGt(whaleBuys, 0, "harness: whale passes bought");
         assertGt(foilBuys, 0, "harness: foil packs bought");
-        _assertBaf(false, false);
+        _assertBaf(false);
+        assertLt(bafObs[0].early, 11, "scenario: no early activation of level 11");
         _assertPerp(2, 10);
     }
 
     function test_F4_normalX0EarlyActivation() public {
         _driveX0(Mode.NormalEarly, true);
         assertGt(whaleBuys, 0, "harness: whale passes bought");
-        _assertBaf(false, true);
+        _assertBaf(false);
+        assertEq(bafObs[0].early, 11, "scenario: next level activated early");
         _assertPerp(2, 10);
     }
 }

@@ -146,8 +146,7 @@ OWNER	deityBySymbol	modules/DegenerusGameWhaleModule.sol	_registerDeity records 
 OWNER	deityPassPricePaid	modules/DegenerusGameWhaleModule.sol	purchaseDeityPass records the price paid (caps the early-gameover refund); plain assignment, one pass per buyer
 OWNER	deityPassSales	modules/DegenerusGameWhaleModule.sol	Paid deity registration increments the sale counter atomically with NFT registration.
 OWNER	deityRecipientBoonCount	modules/GameBoonActions.sol	Internalized component retains the reviewed writer role: Increments the per-deity/per-recipient lifetime boon cap before issuing the boon.
-OWNER	earlyTicketLevel	modules/DegenerusGameAdvanceModule.sol	first fresh daily or mid-day request after the goal freezes this absolute next-level pool and permanently closes its far-future queue to later entries
-OWNER	earlyTicketLevel	modules/DegenerusGameRngModule.sol	first fresh daily or mid-day request after the goal freezes this absolute next-level pool and permanently closes its far-future queue to later entries
+OWNER	earlyTicketLevel	modules/DegenerusGameRngModule.sol	first fresh mid-day request after the goal freezes this absolute next-level pool and permanently closes its far-future queue to later entries; sole writer
 OWNER	foilCursor	modules/DegenerusGameFoilCore.sol	_runFoilWork persists the resume position on budget deferral and zeroes it with the read count when the cohort drains; sole module writer
 OWNER	foilCursor	modules/DegenerusGameRngUtils.sol	_swapFoilSlot resets the cursor when swapping frozen cohorts
 OWNER	foilFirstDrawDay	modules/DegenerusGameFoilCore.sol	cohort generation stamps reset on swap and pinned on materialization

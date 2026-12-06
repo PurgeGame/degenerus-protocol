@@ -169,15 +169,15 @@ purchases made after the original seal stay in the next cohort.
 ### Settlement boundaries
 
 The first fresh mid-day RNG request after a purchase level meets its goal activates the next level's
-future-ticket pool. A daily request activates it early only on a turbo transition, where the
-early-bird draw needs those tickets. Ordinary purchase dailies leave that pool unminted for their
-jackpots. Mid-day requests keep the normal native-balance, basefee, pending-value and
-donation-credit rules. The queue freezes before its word is requested; advance calls then mint it in
-bounded batches. Later next-level purchases enter the ordinary write buffer for a subsequent word. A
-mid-day activation drains the future pool separately, leaving current-level queues for the daily
-request, including during a turbo last-purchase window. Turbo daily activation uses the ordinary
-sweep. The standard last-purchase transition drains its frozen next-level pool before jackpots, even
-without an earlier mid-day activation. An unanswered request keeps the 14-day deterministic ending.
+future-ticket pool. Ordinary purchase dailies leave that pool unminted for their jackpots. Mid-day
+requests keep the normal native-balance, basefee, pending-value and donation-credit rules. The queue
+freezes before its word is requested; advance calls then mint it in bounded batches. Later
+next-level purchases enter the ordinary write buffer for a subsequent word. A mid-day activation
+drains the future pool separately, leaving current-level queues for the daily request, including
+during a turbo last-purchase window. Without one, the pool freezes when the last purchase day latches
+(at the seal, or inside a turbo transition's own request), and the last-purchase transition drains it
+in the ordinary sweep before any jackpot, the early-bird draw included. An unanswered request keeps
+the 14-day deterministic ending.
 Early-created tickets leave the unminted future-queue jackpot-battle draw. No extra request is
 scheduled for ticket minting.
 

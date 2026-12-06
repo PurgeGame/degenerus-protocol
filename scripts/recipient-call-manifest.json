@@ -2347,7 +2347,7 @@
     "path": "contracts/DegenerusQuests.sol",
     "scope": "DegenerusQuests._crapsJoinQuest",
     "kind": "recipient-helper",
-    "expression": "_questCompleteWithPair( id, state, quests, slotIndex, quest, currentDay, 0 )",
+    "expression": "_questCompleteWithPair( id, state, quests, slotIndex, quest, currentDay )",
     "count": 1,
     "review": "TRANSITIVE_BASELINE: existing protocol/library helper reaches a pinned recipient site; complete call and caller are reviewed checkpoint routes. Any new expression or multiplicity requires review."
   },
@@ -2379,7 +2379,7 @@
     "path": "contracts/DegenerusQuests.sol",
     "scope": "DegenerusQuests._handleAffiliate",
     "kind": "recipient-helper",
-    "expression": "_questCompleteWithPair(id, state, quests, slotIndex, quest, currentDay, 0)",
+    "expression": "_questCompleteWithPair(id, state, quests, slotIndex, quest, currentDay)",
     "count": 1,
     "review": "Optimization item 2: internal helper edge; transitive actual external boundaries are individually classified in opt/item2/external-call-classification.json. Preserve existing caller authorization, settlement ordering and rollback."
   },
@@ -2403,7 +2403,7 @@
     "path": "contracts/DegenerusQuests.sol",
     "scope": "DegenerusQuests._handleFlip",
     "kind": "recipient-helper",
-    "expression": "_questCompleteWithPair(id, state, quests, slotIndex, quest, currentDay, 0)",
+    "expression": "_questCompleteWithPair(id, state, quests, slotIndex, quest, currentDay)",
     "count": 1,
     "review": "Optimization item 2: internal helper edge; transitive actual external boundaries are individually classified in opt/item2/external-call-classification.json. Preserve existing caller authorization, settlement ordering and rollback."
   },
@@ -2411,7 +2411,7 @@
     "path": "contracts/DegenerusQuests.sol",
     "scope": "DegenerusQuests._handleFoilPackQuest",
     "kind": "recipient-helper",
-    "expression": "_questCompleteWithPair( id, state, quests, slotIndex, quest, currentDay, 0 )",
+    "expression": "_questCompleteWithPair( id, state, quests, slotIndex, quest, currentDay )",
     "count": 1,
     "review": "TRANSITIVE_BASELINE: existing protocol/library helper reaches a pinned recipient site; complete call and caller are reviewed checkpoint routes. Any new expression or multiplicity requires review."
   },
@@ -2483,7 +2483,7 @@
     "path": "contracts/DegenerusQuests.sol",
     "scope": "DegenerusQuests._handlePurchase",
     "kind": "recipient-helper",
-    "expression": "_questCompleteWithPair( p.id, state, quests, slotIndex, quest, currentDay, p.mintPrice )",
+    "expression": "_questCompleteWithPair( p.id, state, quests, slotIndex, quest, currentDay )",
     "count": 1,
     "review": "P9GAS: the trusted caller supplies the Game logical day it already holds (Game dailyIdx, the Coinflip requestedDailyIdx mirror, or one read per Quests call); Quests uses it in place of a day lookup. Recipients, rewards and caller authorization are unchanged."
   },
@@ -2491,7 +2491,7 @@
     "path": "contracts/DegenerusQuests.sol",
     "scope": "DegenerusQuests._handlePurchase",
     "kind": "recipient-helper",
-    "expression": "_questHandleProgressSlot( p.id, state, quests, quest, 0, p.ethMintSpendWei, target, currentDay, p.mintPrice, p.levelQuestPrice )",
+    "expression": "_questHandleProgressSlot( p.id, state, quests, quest, 0, p.ethMintSpendWei, target, currentDay, p.levelQuestPrice )",
     "count": 1,
     "review": "P9GAS: the trusted caller supplies the Game logical day it already holds (Game dailyIdx, the Coinflip requestedDailyIdx mirror, or one read per Quests call); Quests uses it in place of a day lookup. Recipients, rewards and caller authorization are unchanged."
   },
@@ -2499,7 +2499,7 @@
     "path": "contracts/DegenerusQuests.sol",
     "scope": "DegenerusQuests._handlePurchase",
     "kind": "recipient-helper",
-    "expression": "_questHandleProgressSlot( p.id, state, quests, quest, 1, p.flipMintQty, target, currentDay, 0, p.levelQuestPrice )",
+    "expression": "_questHandleProgressSlot( p.id, state, quests, quest, 1, p.flipMintQty, target, currentDay, p.levelQuestPrice )",
     "count": 1,
     "review": "P9GAS: the trusted caller supplies the Game logical day it already holds (Game dailyIdx, the Coinflip requestedDailyIdx mirror, or one read per Quests call); Quests uses it in place of a day lookup. Recipients, rewards and caller authorization are unchanged."
   },
@@ -2529,14 +2529,6 @@
   },
   {
     "path": "contracts/DegenerusQuests.sol",
-    "scope": "DegenerusQuests._maybeCompleteOther",
-    "kind": "recipient-helper",
-    "expression": "_questReady(state, quest, slot, mintPrice)",
-    "count": 1,
-    "review": "TRANSITIVE_BASELINE: existing protocol/library helper reaches a pinned recipient site; complete call and caller are reviewed checkpoint routes. Any new expression or multiplicity requires review."
-  },
-  {
-    "path": "contracts/DegenerusQuests.sol",
     "scope": "DegenerusQuests._questComplete",
     "kind": "external",
     "expression": "questGame.recordAfkingSecondary_g3316(id, 1)",
@@ -2547,7 +2539,7 @@
     "path": "contracts/DegenerusQuests.sol",
     "scope": "DegenerusQuests._questCompleteWithPair",
     "kind": "recipient-helper",
-    "expression": "_maybeCompleteOther(id, state, quests, otherSlot, currentDay, mintPrice)",
+    "expression": "_maybeCompleteOther(id, state, quests, otherSlot, currentDay)",
     "count": 1,
     "review": "TRANSITIVE_BASELINE: existing protocol/library helper reaches a pinned recipient site; complete call and caller are reviewed checkpoint routes. Any new expression or multiplicity requires review."
   },
@@ -2587,17 +2579,9 @@
     "path": "contracts/DegenerusQuests.sol",
     "scope": "DegenerusQuests._questHandleProgressSlot",
     "kind": "recipient-helper",
-    "expression": "_questCompleteWithPair(id, state, quests, slot, quest, currentDay, mintPrice)",
+    "expression": "_questCompleteWithPair(id, state, quests, slot, quest, currentDay)",
     "count": 1,
     "review": "TRANSITIVE_BASELINE: existing protocol/library helper reaches a pinned recipient site; complete call and caller are reviewed checkpoint routes. Any new expression or multiplicity requires review."
-  },
-  {
-    "path": "contracts/DegenerusQuests.sol",
-    "scope": "DegenerusQuests._questReady",
-    "kind": "external",
-    "expression": "questGame.mintPrice()",
-    "count": 1,
-    "review": "BASELINE: typed protocol/external call retained from the reviewed call census; any expression/count change requires reachability review."
   },
   {
     "path": "contracts/DegenerusQuests.sol",
@@ -2723,7 +2707,7 @@
     "path": "contracts/DegenerusQuests.sol",
     "scope": "DegenerusQuests.handleDecimator",
     "kind": "recipient-helper",
-    "expression": "_questCompleteWithPair(id, state, quests, slotIndex, quest, currentDay, 0)",
+    "expression": "_questCompleteWithPair(id, state, quests, slotIndex, quest, currentDay)",
     "count": 1,
     "review": "TRANSITIVE_BASELINE: existing protocol/library helper reaches a pinned recipient site; complete call and caller are reviewed checkpoint routes. Any new expression or multiplicity requires review."
   },
@@ -2755,7 +2739,7 @@
     "path": "contracts/DegenerusQuests.sol",
     "scope": "DegenerusQuests.handleDegenerette_g3",
     "kind": "recipient-helper",
-    "expression": "_questHandleProgressSlot( id, state, quests, quest, slotIndex, amount, target, currentDay, mintPrice, mintPrice )",
+    "expression": "_questHandleProgressSlot( id, state, quests, quest, slotIndex, amount, target, currentDay, mintPrice )",
     "count": 1,
     "review": "TRANSITIVE_BASELINE: existing protocol/library helper reaches a pinned recipient site; complete call and caller are reviewed checkpoint routes. Any new expression or multiplicity requires review."
   },

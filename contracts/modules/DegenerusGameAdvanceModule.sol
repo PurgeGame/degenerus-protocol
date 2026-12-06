@@ -453,8 +453,7 @@ abstract contract DegenerusGameAdvanceModule is GameDailyInternals, DegenerusGam
         uint24 psd = purchaseStartDay;
         // The early turbo waits for the main launch. The first request after Degenesis is logical
         // day MAIN_LAUNCH_DAY, level 0's purchaseStartDay, so the purchase-age test also admits it.
-        if (day >= GameTimeLib.MAIN_LAUNCH_DAY && !jackpotPhaseFlag && !lastPurchaseDay && day >= psd
-            && _lrRead(LR_MID_DAY_SHIFT, LR_MID_DAY_MASK) != 1) {
+        if (day >= GameTimeLib.MAIN_LAUNCH_DAY && !jackpotPhaseFlag && !lastPurchaseDay && day >= psd) {
             if ((dailyIdx < GameTimeLib.MAIN_LAUNCH_DAY || day - psd <= 1)
                 && level % 10 != 9 && _getNextPrizePool() > _prizePoolTarget(level + 1)) {
                 lastPurchaseDay = true;
@@ -463,16 +462,11 @@ abstract contract DegenerusGameAdvanceModule is GameDailyInternals, DegenerusGam
             }
         }
         bool isTicketJackpotDay = !jackpotPhaseFlag && lastPurchaseDay;
-        // Ordinary Decimator conversion uses one physical jackpot day, at either closure speed.
-        if (isTicketJackpotDay && (level + 1) % 10 == 5 && (level + 1) % 100 != 95) {
-            jackpotFlags |= JACKPOT_TURBO;
-        }
         if (isTicketJackpotDay) {
             // Once per purchase phase GNRUS's flips settle (recording its BAF score) and its
             // spendable FLIP buys closing-level tickets; no seal or backstop settles GNRUS.
             _componentDelegate(ContractAddresses.GAME_MINT_MODULE,
                 abi.encodeWithSelector(IDegenerusGameMintModule.redeemGnrusFlip.selector));
-            if ((jackpotFlags & JACKPOT_TURBO) != 0) _activateNextTickets();
         }
         uint24 lvl = level + 1;
         rngLockedFlag = true;
@@ -853,6 +847,8 @@ abstract contract DegenerusGameAdvanceModule is GameDailyInternals, DegenerusGam
         if (day >= GameTimeLib.MAIN_LAUNCH_DAY && day >= psd
             && _getNextPrizePool() > _prizePoolTarget(purchaseLevel)) {
             lastPurchaseDay = true;
+            // Ordinary Decimator conversion uses one physical jackpot day, at either closure speed
+            // (the early latch is turbo already).
             if (purchaseLevel % 10 == 5 && purchaseLevel % 100 != 95) jackpotFlags |= JACKPOT_TURBO;
             // Level L+1's first generation window opens with this latch: its frozen pool mints
             // on the first word requested after it (a post-seal mid-day word or the
@@ -883,17 +879,6 @@ abstract contract DegenerusGameAdvanceModule is GameDailyInternals, DegenerusGam
             }
         }
         _unlockRng(day, meter);
-    }
-
-    function _activateNextTickets() private {
-        uint24 nextLvl = level + 2;
-        if (
-            !jackpotPhaseFlag && ticketsFullyProcessed && earlyTicketLevel < nextLvl
-                && _getNextPrizePool() > _prizePoolTarget(level + 1) && !_livenessTriggered()
-        ) {
-            earlyTicketLevel = nextLvl;
-            _markTicketGenerationStart(nextLvl);
-        }
     }
 
     /// @dev Base next-to-future skim for consolidation, in BPS, before the ratio adjustment,

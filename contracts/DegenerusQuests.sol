@@ -420,10 +420,14 @@ contract DegenerusQuests is IDegenerusQuests {
         uint24 lastProgressDay1;   // Slot 1: day when progress was recorded
         uint16 progress0;          // Slot 0: accumulated progress in stored units (milli-ETH / whole-FLIP / ticket count)
         uint16 progress1;          // Slot 1: accumulated progress in stored units
-        uint8 completionMask;      // Bits 0-1: per-slot completion (deduped once-per-day; each completion credits the streak, except a slot-0 completion on a later day of an active afking run or on a day an ended run already delivered)
+        uint8 completionMask;      // Bits 0-1: per-slot completion (deduped once-per-day; each completion credits the streak, except a slot-0 completion on a later day of an active afking run or on a day an ended run already delivered); bit 2: SECONDARY_MET
         uint8 streakShield;        // Stackable quest-streak shields, consumed on missed days to preserve streak
         uint24 afkingSince;        // Logical day the current afking run began (GAME-only, subscribe→finalize); 0 = not afking (runs begin on day 1 or later). While set, slot-0 completions are streak-neutral and pay no immediate reward (the run credits its days) except on the start day, which the run does not credit (unless an earlier run already delivered that day); a secondary/level completion bumps the afking sub's streak base (recordAfkingSecondary_g3316) so the unified score reflects it
     }
+
+    /// @dev completionMask bit 2: the secondary met its target while held behind the primary, which
+    ///      completes it on the same day. The day reset clears it with the slot bits.
+    uint8 private constant SECONDARY_MET = 4;
 
     /// @dev Level quest type/version positions in activeQuestsPacked.
     uint256 private constant LEVEL_QUEST_TYPE_SHIFT = 128;
@@ -889,11 +893,11 @@ contract DegenerusQuests is IDegenerusQuests {
         if (progressAfter < target) {
             return (0, quest.questType, state.streak, false);
         }
-        if (_secondaryLocked(state, slotIndex)) {
+        if (_holdMetSecondary(state, slotIndex)) {
             return (0, quest.questType, state.streak, false);
         }
 
-        return _questCompleteWithPair(id, state, quests, slotIndex, quest, currentDay, 0);
+        return _questCompleteWithPair(id, state, quests, slotIndex, quest, currentDay);
     }
 
     /**
@@ -946,10 +950,10 @@ contract DegenerusQuests is IDegenerusQuests {
         if (progressAfter < target) {
             return (0, quest.questType, state.streak, false);
         }
-        if (_secondaryLocked(state, slotIndex)) {
+        if (_holdMetSecondary(state, slotIndex)) {
             return (0, quest.questType, state.streak, false);
         }
-        (reward, questType, streak, completed) = _questCompleteWithPair(id, state, quests, slotIndex, quest, currentDay, 0);
+        (reward, questType, streak, completed) = _questCompleteWithPair(id, state, quests, slotIndex, quest, currentDay);
         if (reward != 0) {
             _questCreditFlip(id, reward);
         }
@@ -1052,7 +1056,7 @@ contract DegenerusQuests is IDegenerusQuests {
             _toNativeProgress(quest.questType, target)
         );
         if (progressAfter < target) return 0;
-        if (_secondaryLocked(state, slotIndex)) return 0;
+        if (_holdMetSecondary(state, slotIndex)) return 0;
 
         // A completion that did not happen returns a zero reward.
         (reward, , , ) = _questCompleteWithPair(
@@ -1061,8 +1065,7 @@ contract DegenerusQuests is IDegenerusQuests {
             quests,
             slotIndex,
             quest,
-            currentDay,
-            0
+            currentDay
         );
     }
 
@@ -1099,15 +1102,14 @@ contract DegenerusQuests is IDegenerusQuests {
             _toNativeProgress(quest.questType, target)
         );
         if (progressAfter < target) return;
-        if (_secondaryLocked(state, slotIndex)) return;
+        if (_holdMetSecondary(state, slotIndex)) return;
         (uint256 reward, , , ) = _questCompleteWithPair(
             id,
             state,
             quests,
             slotIndex,
             quest,
-            currentDay,
-            0
+            currentDay
         );
         if (reward != 0) _questCreditFlip(id, reward);
     }
@@ -1164,10 +1166,10 @@ contract DegenerusQuests is IDegenerusQuests {
         if (progressAfter < target) {
             return (0, quest.questType, state.streak, false);
         }
-        if (_secondaryLocked(state, slotIndex)) {
+        if (_holdMetSecondary(state, slotIndex)) {
             return (0, quest.questType, state.streak, false);
         }
-        return _questCompleteWithPair(id, state, quests, slotIndex, quest, currentDay, 0);
+        return _questCompleteWithPair(id, state, quests, slotIndex, quest, currentDay);
     }
 
     /**
@@ -1328,7 +1330,7 @@ contract DegenerusQuests is IDegenerusQuests {
                 uint256 target = _questTargetValue(quest, 0, p.mintPrice);
                 (uint256 r, uint8 qt, , bool c) = _questHandleProgressSlot(
                     p.id, state, quests, quest, 0,
-                    p.ethMintSpendWei, target, currentDay, p.mintPrice,
+                    p.ethMintSpendWei, target, currentDay,
                     p.levelQuestPrice
                 );
                 if (c) {
@@ -1352,7 +1354,7 @@ contract DegenerusQuests is IDegenerusQuests {
                 uint256 target = _questTargetValue(quest, 1, 0);
                 (uint256 r, uint8 qt, , bool c) = _questHandleProgressSlot(
                     p.id, state, quests, quest, 1,
-                    p.flipMintQty, target, currentDay, 0,
+                    p.flipMintQty, target, currentDay,
                     p.levelQuestPrice
                 );
                 // A slot-1 completion pairs nothing, so qt is MINT_FLIP here.
@@ -1385,10 +1387,10 @@ contract DegenerusQuests is IDegenerusQuests {
                 );
 
                 if (progressAfter >= target) {
-                    bool canComplete = !_secondaryLocked(state, slotIndex);
+                    bool canComplete = !_holdMetSecondary(state, slotIndex);
                     if (canComplete) {
                         (uint256 r, uint8 qt, , bool c) = _questCompleteWithPair(
-                            p.id, state, quests, slotIndex, quest, currentDay, p.mintPrice
+                            p.id, state, quests, slotIndex, quest, currentDay
                         );
                         if (c) {
                             purchaseResult.lootboxReward += r;
@@ -1419,9 +1421,7 @@ contract DegenerusQuests is IDegenerusQuests {
      * @param amount The bet amount (wei for ETH, base units for FLIP).
      * @param paidWithEth True if bet was paid with ETH, false for FLIP.
      * @param mintPrice The next level's ticket price, priceForLevel(level + 1), in wei (0 for FLIP
-     *        bets). It prices this bet's daily and level quest targets; while tickets route to the
-     *        current level (from the request that ends a purchase phase through the jackpot
-     *        phase) it differs from the routed ticket price that a purchase's pair check uses.
+     *        bets). It prices this bet's daily and level quest targets.
      * @param day The Game's current logical day.
      * @return reward FLIP earned (whole FLIP).
      * @return questType The type of quest that was processed.
@@ -1465,7 +1465,6 @@ contract DegenerusQuests is IDegenerusQuests {
             amount,
             target,
             currentDay,
-            mintPrice,
             mintPrice
         );
         if (reward != 0) {
@@ -1896,7 +1895,6 @@ contract DegenerusQuests is IDegenerusQuests {
      * @param delta Progress delta to add (units depend on quest type).
      * @param target Target to complete the quest (units depend on quest type).
      * @param currentDay Current quest day (for paired completion checks).
-     * @param mintPrice Cached mint price (wei) for daily ETH-based quests, 0 if unused.
      * @param levelQuestPrice Price for level quest target (the level + 1 price).
      *        The level quest receives the same delta under the quest's own type.
      * @return reward FLIP tokens earned (in base units).
@@ -1913,7 +1911,6 @@ contract DegenerusQuests is IDegenerusQuests {
         uint256 delta,
         uint256 target,
         uint24 currentDay,
-        uint256 mintPrice,
         uint256 levelQuestPrice
     ) private returns (uint256 reward, uint8 questType, uint32 streak, bool completed) {
         uint16 progressAfter = _clampedAddU16(
@@ -1931,10 +1928,10 @@ contract DegenerusQuests is IDegenerusQuests {
         );
         _handleLevelQuestProgress(id, quest.questType, delta, levelQuestPrice);
         if (progressAfter >= target) {
-            if (_secondaryLocked(state, slot)) {
+            if (_holdMetSecondary(state, slot)) {
                 return (0, quest.questType, state.streak, false);
             }
-            return _questCompleteWithPair(id, state, quests, slot, quest, currentDay, mintPrice);
+            return _questCompleteWithPair(id, state, quests, slot, quest, currentDay);
         }
         return (0, quest.questType, state.streak, false);
     }
@@ -2067,11 +2064,13 @@ contract DegenerusQuests is IDegenerusQuests {
         return state.lastSyncDay == quest.day && (state.completionMask & uint8(1 << slot)) != 0;
     }
 
-    /// @dev The secondary (slot 1) requires the primary (slot 0) completed that day — except
-    ///      while afking, where the run's funded auto-buy stands in for the primary, so the
-    ///      player can complete the secondary without a manual ETH mint.
-    function _secondaryLocked(PlayerQuestState storage state, uint8 slot) private view returns (bool) {
-        return slot == 1 && (state.completionMask & 1) == 0 && state.afkingSince == 0;
+    /// @dev Called once a slot meets its target. The secondary (slot 1) requires the primary (slot 0)
+    ///      completed that day, except while afking, where the run's funded auto-buy stands in for
+    ///      the primary. A held secondary records SECONDARY_MET: its own handler judged the target,
+    ///      and the primary's completion pays it (`_maybeCompleteOther`).
+    function _holdMetSecondary(PlayerQuestState storage state, uint8 slot) private returns (bool held) {
+        held = slot == 1 && (state.completionMask & 1) == 0 && state.afkingSince == 0;
+        if (held) state.completionMask |= SECONDARY_MET;
     }
 
     // -------------------------------------------------------------------------
@@ -2335,7 +2334,6 @@ contract DegenerusQuests is IDegenerusQuests {
      * @param slot The slot being completed.
      * @param quest The quest being completed.
      * @param currentDay Current quest day for pair checks.
-     * @param mintPrice Optional cached mint price in wei for ETH-based quests (0 to fetch).
      * @return reward FLIP tokens earned (in base units).
      * @return questType The completed quest type.
      * @return streak Player's streak after completion.
@@ -2347,8 +2345,7 @@ contract DegenerusQuests is IDegenerusQuests {
         DailyQuest[QUEST_SLOT_COUNT] memory quests,
         uint8 slot,
         DailyQuest memory quest,
-        uint24 currentDay,
-        uint256 mintPrice
+        uint24 currentDay
     )
         private
         returns (uint256 reward, uint8 questType, uint32 streak, bool completed)
@@ -2364,7 +2361,7 @@ contract DegenerusQuests is IDegenerusQuests {
         }
 
         // A slot-1 completion is only reachable once slot 0 is already completed, or
-        // while afking (_secondaryLocked waives the primary for an active run, whose
+        // while afking (_holdMetSecondary waives the primary for an active run, whose
         // funded auto-buy stands in for it); either way there is no other slot left
         // to complete here.
         if (slot == 1) {
@@ -2378,7 +2375,7 @@ contract DegenerusQuests is IDegenerusQuests {
             uint8 extraType,
             uint32 extraStreak,
             bool extraCompleted
-        ) = _maybeCompleteOther(id, state, quests, otherSlot, currentDay, mintPrice);
+        ) = _maybeCompleteOther(id, state, quests, otherSlot, currentDay);
 
         // Aggregate rewards from paired completion
         if (extraCompleted) {
@@ -2390,13 +2387,13 @@ contract DegenerusQuests is IDegenerusQuests {
     }
 
     /**
-     * @dev Attempts to complete the other slot if its progress meets the target.
+     * @dev Completes the secondary the primary was holding back: SECONDARY_MET records that its own
+     *      handler judged it complete earlier today, at that handler's target.
      * @param id The completing wallet, forwarded to `_questComplete`.
      * @param state Storage reference to player's quest state.
      * @param quests Memory copy of active quests.
-     * @param slot The slot to check for completion.
+     * @param slot The slot to complete (the secondary).
      * @param currentDay Current quest day for validation.
-     * @param mintPrice Optional cached mint price in wei for ETH-based quests (0 to fetch).
      * @return reward FLIP tokens earned (in base units).
      * @return questType The completed quest type.
      * @return streak Player's streak after completion.
@@ -2407,63 +2404,16 @@ contract DegenerusQuests is IDegenerusQuests {
         PlayerQuestState storage state,
         DailyQuest[QUEST_SLOT_COUNT] memory quests,
         uint8 slot,
-        uint24 currentDay,
-        uint256 mintPrice
+        uint24 currentDay
     )
         private
         returns (uint256 reward, uint8 questType, uint32 streak, bool completed)
     {
         DailyQuest memory quest = quests[slot];
-
-        // Skip if quest is not for today
-        if (quest.day == 0 || quest.day != currentDay) {
+        if (quest.day == 0 || quest.day != currentDay || (state.completionMask & SECONDARY_MET) == 0) {
             return (0, quest.questType, state.streak, false);
         }
-        // Skip if already completed
-        if ((state.completionMask & uint8(1 << slot)) != 0) {
-            return (0, quest.questType, state.streak, false);
-        }
-
-        if (!_questReady(state, quest, slot, mintPrice)) {
-            return (0, quest.questType, state.streak, false);
-        }
-
         return _questComplete(id, state, slot, quest);
-    }
-
-    /**
-     * @dev Checks if a quest slot's progress meets or exceeds the target.
-     * @param state Storage reference to player's quest state.
-     * @param quest The quest to check.
-     * @param slot The slot index.
-     * @param mintPrice Optional cached mint price in wei for ETH-based quests (0 to fetch).
-     * @return True if progress >= target.
-     */
-    function _questReady(
-        PlayerQuestState storage state,
-        DailyQuest memory quest,
-        uint8 slot,
-        uint256 mintPrice
-    ) private view returns (bool) {
-        // The sole caller (_maybeCompleteOther) has already verified
-        // quest.day == currentDay != 0, so progress freshness only needs the
-        // player's day-tag to match the quest day.
-        if (_lastProgressDayOf(state, slot) != quest.day) return false;
-        uint256 progress = _progressOf(state, slot);
-        uint256 currentPrice = mintPrice;
-        if (
-            currentPrice == 0 &&
-            (
-                quest.questType == QUEST_TYPE_MINT_ETH ||
-                quest.questType == QUEST_TYPE_LOOTBOX ||
-                quest.questType == QUEST_TYPE_DEGENERETTE_ETH
-            )
-        ) {
-            currentPrice = questGame.mintPrice();
-        }
-        uint256 target = _questTargetValue(quest, slot, currentPrice);
-        if (target == 0) return false;
-        return progress >= target;
     }
 
     // -------------------------------------------------------------------------

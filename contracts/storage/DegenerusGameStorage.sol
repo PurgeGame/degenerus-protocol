@@ -3316,9 +3316,8 @@ abstract contract DegenerusGameStorage {
 
     /// @dev True when the next fresh daily request can end the purchase phase (GNRUS's ticket buy
     ///      rides it): the phase end is latched, or prepareRequestBoundary's early turbo can latch
-    ///      it. A superset of that branch, which also needs day >= purchaseStartDay and no mid-day
-    ///      lock; nothing it reads changes before that branch runs (Degenesis pricing adds only
-    ///      to the future pool).
+    ///      it. A superset of that branch, which also needs day >= purchaseStartDay; nothing it
+    ///      reads changes before that branch runs (Degenesis pricing adds only to the future pool).
     function _dailyRequestMayEndPhase() internal view returns (bool) {
         if (jackpotPhaseFlag) return false;
         if (lastPurchaseDay) return true;

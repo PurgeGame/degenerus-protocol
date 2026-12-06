@@ -149,11 +149,10 @@ abstract contract DegenerusGameRngModule is GameDailyInternals, DegenerusGameRng
             ticketsFullyProcessed = false;
             _lrWrite(LR_MID_DAY_SHIFT, LR_MID_DAY_MASK, MID_DAY_FUTURE_POOL);
         } else {
-            // A latched one-day collapse (lastPurchaseDay with JACKPOT_TURBO set — an x0
-            // evening latch, or an armed turbo whose advance chain broke on
-            // ticket work before its request) is the same final-day shape: the
-            // next daily request is the transition that collapses every draw
-            // under its lock. The swap is skipped, so the whole day's cohort stays
+            // A latched one-day collapse (lastPurchaseDay with JACKPOT_TURBO set by the
+            // seal: an x0 sealed on purchase day 0 or 1, or an ordinary x5) is the same
+            // final-day shape: the next daily request is the transition that collapses
+            // every draw under its lock. The swap is skipped, so the whole day's cohort stays
             // together on the write side for that request's own commit.
             bool lastSwapAhead = (lastPurchaseDay && (jackpotFlags & JACKPOT_TURBO) != 0)
                 || (jackpotPhaseFlag && _isFinalJackpotDay(jackpotCounter, jackpotFlags));

@@ -57,10 +57,6 @@ contract StallCreditSeeder is DegenerusGame {
         return (_lrRead(LR_GO_LVL_SHIFT, LR_GO_LVL_MASK) != 0, _lrRead(LR_GO_DEAD_SHIFT, LR_GO_DEAD_MASK) != 0);
     }
 
-    function earlyTicketLevelView() external view returns (uint24) {
-        return earlyTicketLevel;
-    }
-
     function dayOf(uint48 t) external pure returns (uint24) {
         return _wallDayAt(t);
     }
@@ -527,9 +523,9 @@ contract MidDayStallCreditTest is StallCreditBase {
         assertTrue(goDead, "the deterministic ending latched");
     }
 
-    /// @notice A turbo transition on the day after an answered mid-day request activates the next
-    ///         level's future pool exactly as it does with no earlier request.
-    function test_turboAfterAnsweredMiddayActivatesNextTickets() public {
+    /// @notice A turbo transition on the day after an answered mid-day request latches exactly as it
+    ///         does with no earlier request: the answered request leaves no mid-day latch behind.
+    function test_turboAfterAnsweredMiddayStillLatchesTurbo() public {
         _seed(0);
         uint24 x = game.currentDayView_g542950() + 1;
         _sealDay(x);
@@ -537,17 +533,14 @@ contract MidDayStallCreditTest is StallCreditBase {
         _answer();
         StallCreditSeeder s = _seeder();
         s.setNextPool(11 ether);
-        uint24 before = s.earlyTicketLevelView();
         _restore();
-        assertLt(before, 3, "harness: not yet active");
+        uint24 lvl = game.currentLvl();
 
         _warpDays(1);
         for (uint256 i; i < 60 && !game.rngLocked(); ++i) _adv();
         assertTrue(game.rngLocked(), "the turbo transition request went out");
-        s = _seeder();
-        uint24 early = s.earlyTicketLevelView();
-        _restore();
-        assertEq(early, 3, "the turbo request activated level + 2");
+        assertEq(game.currentLvl(), lvl + 1, "the request promoted the level");
+        assertEq(game.jackpotDuration(), 1, "as a turbo: one jackpot day");
     }
 
 }
