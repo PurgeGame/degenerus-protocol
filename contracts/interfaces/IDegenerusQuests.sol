@@ -53,7 +53,7 @@ struct PlayerQuestView {
     uint128[2] progress;
     /// @notice Whether the player has completed each quest
     bool[2] completed;
-    /// @notice The last day the player completed the primary (slot 0) quest
+    /// @notice The last day the primary (slot 0) quest was credited: completed off a run, or delivered by a run that has since ended
     uint24 lastCompletedDay;
     /// @notice The player's effective (missed-day/shield-decayed) base streak
     uint32 baseStreak;

@@ -778,7 +778,7 @@ abstract contract DegenerusGameLootboxModule is GameBoxInternals, GamePurchaseBo
     ///        callers pass `0`.
     /// @param amount ETH-equivalent amount for reward calculations
     /// @param targetLevel Target level for future tickets
-    /// @param currentLevel Open level (`level + 1`, the level new tickets route to); the
+    /// @param currentLevel Open level: `level + 1` in every phase, wherever new tickets route; the
     ///        target-level roll's base and the FLIP legs' price basis.
     /// @param seed Per-resolution 256-bit keccak seed (single-source-of-entropy threaded through all sub-rolls and bit-sliced per-consumer)
     /// @dev One tagged seed per box. Queued entries use hash3(BOX_OPEN, orderRoot, nonce),
@@ -870,7 +870,7 @@ abstract contract DegenerusGameLootboxModule is GameBoxInternals, GamePurchaseBo
     /// @param activityScore Frozen whole-point activity score threaded to the Degenerette
     ///        spin rolls.
     /// @param allowEthSpin When false, the 5% ETH-spin roll awards tickets instead.
-    /// @param currentLevel Open level (`level + 1`, the level new tickets route to); the
+    /// @param currentLevel Open level: `level + 1` in every phase, wherever new tickets route; the
     ///        target-level roll's base and the FLIP legs' price basis.
     /// @param acc Running reward accumulator this roll adds its FLIP, whole tickets (by level
     ///        offset), DGNRS, WWXRP and pass output to.

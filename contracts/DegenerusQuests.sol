@@ -80,8 +80,8 @@ import {EntropyLib} from "./libraries/EntropyLib.sol";
  * -----------------------------------------------------------------------------
  * • Primary, secondary, and level quests credit the streak independently. A daily
  *   completion adds 1; a level quest adds LEVEL_QUEST_STREAK_BONUS (5). While an
- *   afking run is active after its start day, a slot-0 (primary) completion is streak-neutral
- *   locally — the afking compute-on-read owns the primary
+ *   afking run is active after its start day, or on a day an ended run delivered, a slot-0
+ *   (primary) completion is streak-neutral locally: the run credits that day's primary
  * • The streak contributes floor(questStreak / 2) whole activity-score points
  *   (uint16-capped, and bounded again by the activity-score cap)
  * • The secondary is gated behind the primary, so the missed-day reset stays keyed
@@ -390,7 +390,7 @@ contract DegenerusQuests is IDegenerusQuests {
      *   independently; each slot is deduped to once per day by `completionMask`)
      * - `baseStreak` snapshots streak at day start for consistent view rendering; an afking
      *   handback rewrites it
-     * - `lastActiveDay` tracks slot-0 (the funded primary mint) — the reset anchor
+     * - `lastActiveDay` is the reset anchor: the last slot-0 (funded primary mint) completion, streak-bonus award, foil floor or afking handback day
      * - Missing a logical day after lastActiveDay resets the streak unless shields cover it;
      *   while afking nothing is billed, the manual streak is dormant and finalizeAfking
      *   overwrites it
@@ -780,12 +780,12 @@ contract DegenerusQuests is IDegenerusQuests {
      * @notice Ends an afking run: hands the afking-computed streak back to the manual quest
      *         system. Idempotent — a no-op unless the player is currently afking.
      * @dev GAME-only, called on every run-ending path (cancel, funding expiry, loan seizure)
-     *      before the run leaves the subscriber set. Every day up to the reward endpoint is a
-     *      delivered day of the run, so the run hands back its earned streak intact and the
-     *      manual system is anchored at the endpoint: the first sync after the run bills only
-     *      the logical days after it. A manual primary completion during the run sets
-     *      `lastActiveDay` to a day no later than the endpoint, so the endpoint is the later
-     *      anchor. No miss is billed while the run is open (`_questSyncState`), so nothing here
+     *      before the run leaves the subscriber set. Every day after the start day up to the reward
+     *      endpoint is a delivered day of the run, so the run hands back its earned streak intact and
+     *      the manual system is anchored at the endpoint (the start day when the run ends on it): the
+     *      first sync after the run bills only the logical days after it. A manual primary completion
+     *      during the run sets `lastActiveDay` to a day no later than the endpoint, so the endpoint is
+     *      the later anchor. No miss is billed while the run is open (`_questSyncState`), so nothing here
      *      restores or re-bills shields. An endpoint the run delivered (any day after its start
      *      day) is stamped as that day's credited primary, so a manual primary completed later
      *      that day is streak-neutral and pays nothing. The day's streak snapshot takes the
@@ -1499,7 +1499,7 @@ contract DegenerusQuests is IDegenerusQuests {
      * @notice Returns raw player quest state for debugging/analytics.
      * @param id Wallet ID of the player to query.
      * @return streak Current streak count.
-     * @return lastCompletedDay Last day the primary (slot 0) completed.
+     * @return lastCompletedDay Last day the primary (slot 0) was credited: completed off a run, or delivered by a run that has since ended.
      * @return progress Per-slot progress values (only valid if the day matches).
      * @return completed Per-slot completion flags for current day.
      */
@@ -1629,8 +1629,8 @@ contract DegenerusQuests is IDegenerusQuests {
 
     /// @dev Single source of truth for the effective reward streak (getPlayerQuestView.baseStreak,
     ///      effectiveBaseStreak and the foil purchase's streak snapshot; an ordinary purchase
-    ///      scores with the streak its handler returns: the live streak, as of the last daily
-    ///      quest that purchase completed). `currentDay` is the Game's logical day,
+    ///      scores with the streak its handler returns: the live streak after everything that
+    ///      purchase completed). `currentDay` is the Game's logical day,
     ///      which is also the live quest day: every earlier day has rolled, so the day count is
     ///      the same one the next sync bills. A streak lapsed past its shields reads 0; once
     ///      synced today the day's baseStreak snapshot is used: the start-of-day streak, or the
@@ -1897,7 +1897,7 @@ contract DegenerusQuests is IDegenerusQuests {
      * @param target Target to complete the quest (units depend on quest type).
      * @param currentDay Current quest day (for paired completion checks).
      * @param mintPrice Cached mint price (wei) for daily ETH-based quests, 0 if unused.
-     * @param levelQuestPrice Price for level quest target (level+1 price during purchase).
+     * @param levelQuestPrice Price for level quest target (the level + 1 price).
      *        The level quest receives the same delta under the quest's own type.
      * @return reward FLIP tokens earned (in base units).
      * @return questType The completed quest type.
@@ -2259,8 +2259,8 @@ contract DegenerusQuests is IDegenerusQuests {
         }
 
         // While afking, the Game-side run owns the streak, so a completion of EITHER slot is
-        // streak-neutral here, and the slot-0 reward is part of the run's per-day settlement
-        // (paying it here too would double-credit). The
+        // streak-neutral here, and after the run's start day the slot-0 reward is part of the
+        // run's per-day settlement (paying it here too would double-credit). The
         // slot-1 (manual) quest stays fully accessible and pays its reward normally.
         uint24 afkingSince = state.afkingSince;
         bool afking = afkingSince != 0;

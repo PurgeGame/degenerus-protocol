@@ -1231,11 +1231,11 @@ abstract contract GameFacade is GameEntryInternals, GameActionInternals, GameRng
       +======================================================================+*/
 
     /// @notice Get the next-pool ratchet target for level progression.
-    /// @dev Returns the pre-skim nextPrizePool captured at the previous level
-    ///      transition, raised at century levels (x00) to the curved multiple of
-    ///      the previous century's achieved pool (2x, tapering to 1.5x above 500k
-    ///      ETH and 1.3x above 1M ETH). The current level must accumulate
-    ///      strictly more than this in nextPrizePool to trigger lastPurchaseDay.
+    /// @dev Returns the pre-skim nextPrizePool captured at the previous level transition, raised at
+    ///      century levels (x00) to the curved multiple of the previous century's achieved pool (2x,
+    ///      tapering to 1.5x above 500k ETH and 1.3x above 1M ETH). The current level must accumulate
+    ///      strictly more than this in nextPrizePool to trigger lastPurchaseDay. From the request that raises
+    ///      `level` until pool consolidation the capture is unwritten: this returns the bootstrap value or the century floor.
     /// @return The ratchet target value (ETH wei).
     function prizePoolTargetView() external view returns (uint256) {
         uint256 pool = _prizePoolTarget(level + 1);

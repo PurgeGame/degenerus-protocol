@@ -60,8 +60,8 @@ contract DegenerusGameWhaleModule is DegenerusGameMintStreakUtils {
     ///         boon-discount branch is not gated.
     error MinQuantityRequired();
     /// @notice Thrown when the current game level is not eligible for a lazy pass
-    ///         purchase (not level 0-2, x9 other than x99, x0, or a century in its purchase
-    ///         phase) and the caller has no valid lazy pass boon.
+    ///         purchase (not level 0-2, x9 other than x99, x0, or a century whose jackpots
+    ///         have ended) and the caller has no valid lazy pass boon.
     error InvalidLevelForPass();
     /// @notice Thrown when the buyer already holds a deity pass, which is incompatible
     ///         with purchasing a lazy pass.

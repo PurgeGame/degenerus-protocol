@@ -117,7 +117,7 @@ interface IDegenerusGame {
     function currentLvl() external view returns (uint24);
 
     /// @notice Get the current game phase using jackpot semantics.
-    /// @return True if jackpot phase is active, false if purchase phase.
+    /// @return True if jackpot phase is active; false in the purchase phase and from the request that raises the level until pool consolidation.
     function jackpotPhase() external view returns (bool);
 
     /// @notice Check if the game has ended (terminal state).

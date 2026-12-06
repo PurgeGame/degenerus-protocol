@@ -350,8 +350,8 @@ abstract contract DegenerusGameStorage {
     /// @notice Current game phase flag.
     ///      false = purchase phase
     ///      true  = jackpot phase
-    ///
-    ///      Only the daily advance changes it.
+    ///      Set by the pool consolidation that follows the request that raised `level`, so it
+    ///      is still false between the two. Only the daily advance changes it.
     bool internal jackpotPhaseFlag;
 
     // =========================================================================
@@ -4914,7 +4914,7 @@ abstract contract DegenerusGameStorage {
         // unrelated older inventory is outside the established terminal payout scope.
         if (terminal && lvl != _gameOverTicketLevel(level)) return false;
         if (old != 0 && !terminal) {
-            // level is completed during purchase phase, live during jackpot phase.
+            // level is live in its jackpot phase. It is live from its promoting request too, when no caller binds past level + 1.
             if (old > level || (old == level && jackpotPhaseFlag)) return false;
             if (_ticketQueueLength(old) != 0 || _ticketQueueLength(old | TICKET_SLOT_BIT) != 0
                 || _ticketQueueLength(_tqFarFutureKey(old)) != 0) return false;
