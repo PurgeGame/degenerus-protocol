@@ -648,6 +648,7 @@ abstract contract GamePurchase is
         uint256 lbShares;
         uint256 lootBoxAmount;
         uint256 totalCost;
+        uint256 boxNeed;
     }
 
     /// @dev Core purchase body. `quote` is the caller's same-frame _purchaseCostInputs snapshot
@@ -697,7 +698,7 @@ abstract contract GamePurchase is
         // rest of the purchase if anything below reverts.
         if (boxOrder != 0) {
             uint256 lbCredit;
-            (c.lootBoxAmount, c.lbShares, lbCredit, boxWord) = _beginBoxOrder(buyerId, boxOrder);
+            (c.lootBoxAmount, c.lbShares, lbCredit, boxWord, c.boxNeed) = _beginBoxOrder(buyerId, boxOrder);
             lootboxFlipCredit += lbCredit;
             // Box spend joins the minted-units tally (400 units = one ticket-price), combining
             // with the ticket leg so cumulative spend of either kind crosses the whole-ticket
@@ -763,9 +764,19 @@ abstract contract GamePurchase is
             lootboxFlipCredit += ticket.bonusCredit;
         }
 
+        // --- In distress, the box leg's split now that the ticket leg's next share is known ---
+        // The part of the box order within the level's remaining need, after this purchase's own
+        // ticket next share, goes 100% next; an order that fits whole carries the distress ticket
+        // bonus. Outside distress `_beginBoxOrder` already set the ordinary split.
+        if (c.boxNeed != 0) {
+            bool whole;
+            (c.lbShares, whole) = _boxDistressShares(c.lootBoxAmount, c.boxNeed, ticket.ticketNextShare);
+            if (whole) boxWord |= LB_DISTRESS;
+        }
+
         // --- One combined prize-pool RMW for both legs ---
         // Each leg's next/future split was computed above (ticket inside _callTicketPurchase,
-        // lootbox in the block above); summing the post-split totals lands both in a single
+        // lootbox in `_beginBoxOrder`, or in distress in the block above); summing the post-split totals lands both in a single
         // packed write. This runs before the quest-handler / affiliate calls so no
         // observer ever sees a half-applied contribution, and prizePoolFrozen never flips
         // mid-purchase, so both legs route to the same accumulator.

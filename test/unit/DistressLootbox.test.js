@@ -18,7 +18,7 @@ import {
   ZERO_BYTES32,
   errorAbi,
 } from "../helpers/testUtils.js";
-import { boCustomFloor, boNominal, boLane } from "../helpers/boxOrder.js";
+import { boCustomFloor, boNominal, boLane, boDecode } from "../helpers/boxOrder.js";
 import { compiledStorageSlot } from "../helpers/storageLayout.js";
 
 const MintPaymentKind = { DirectEth: 0, Claimable: 1, Combined: 2 };
@@ -338,21 +338,52 @@ describe("Distress-Mode Lootboxes", function () {
       expect(nextAfter - nextBefore).to.equal(eth("0.01"));
     });
 
-    it("large lootbox (100 ETH) in distress routes all to next pool", async function () {
+    it("a box larger than the remaining need gets distress terms only on the needed part", async function () {
       const { game, alice, mintModule } = await loadFixture(deployFullProtocol);
       await advanceToDistress(game);
 
       const futureBefore = await game.futurePrizePoolView();
       const nextBefore = await game.nextPrizePoolView();
+      // Distress credit runs to the level's target: next must pass it (liveness's test).
+      const need = (await game.prizePoolTargetView()) - nextBefore + 1n;
+      expect(need).to.be.gt(0n);
+      expect(need).to.be.lt(eth("100"));
       const tx = await purchaseLootbox(game, alice, eth("100"));
       const events = await getLootBoxBuyEvents(tx, mintModule);
       expect(events.length).to.equal(1);
 
-      const futureAfter = await game.futurePrizePoolView();
-      const nextAfter = await game.nextPrizePoolView();
+      // The spend beyond the need takes the ordinary split: 90% future (floored), next everything else.
+      const future = ((eth("100") - need) * 9000n) / 10000n;
+      const nextDelta = (await game.nextPrizePoolView()) - nextBefore;
+      const futureDelta = (await game.futurePrizePoolView()) - futureBefore;
+      expect(futureDelta).to.equal(future);
+      expect(nextDelta).to.equal(eth("100") - future);
+      expect(nextDelta + futureDelta).to.equal(eth("100"));
+      // The crossing box carries no distress ticket bonus.
+      const state = BigInt(await hre.ethers.provider.getStorage(await game.getAddress(), 0));
+      const entry = await boxEntryAt(await game.getAddress(), (state >> 252n) & 1n, 0);
+      expect(boDecode(entry).distress).to.equal(false);
+    });
 
-      expect(futureAfter).to.equal(futureBefore);
-      expect(nextAfter - nextBefore).to.equal(eth("100"));
+    it("a box that fits inside the need carries the distress bonus; once the need is met boxes take the ordinary split", async function () {
+      const { game, alice, bob } = await loadFixture(deployFullProtocol);
+      await advanceToDistress(game);
+      const gameAddress = await game.getAddress();
+      const buffer = (BigInt(await hre.ethers.provider.getStorage(gameAddress, 0)) >> 252n) & 1n;
+
+      await purchaseLootbox(game, alice, eth("1"));
+      expect(boDecode(await boxEntryAt(gameAddress, buffer, 0)).distress).to.equal(true);
+
+      // Fill the rest of the need and more.
+      await purchaseLootbox(game, bob, eth("100"));
+      expect((await game.nextPrizePoolView()) > (await game.prizePoolTargetView())).to.equal(true);
+
+      const futureBefore = await game.futurePrizePoolView();
+      const nextBefore = await game.nextPrizePoolView();
+      await purchaseLootbox(game, alice, eth("1"));
+      expect((await game.nextPrizePoolView()) - nextBefore).to.equal(eth("0.1"));
+      expect((await game.futurePrizePoolView()) - futureBefore).to.equal(eth("0.9"));
+      expect(boDecode(await boxEntryAt(gameAddress, buffer, 2)).distress).to.equal(false);
     });
   });
 });

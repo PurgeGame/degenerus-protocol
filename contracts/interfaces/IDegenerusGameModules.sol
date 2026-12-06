@@ -294,7 +294,7 @@ interface IDegenerusGameLootboxModule {
     /// @param id Player receiving the boxes
     /// @param amountWei Box spend in wei
     /// @param score Activity-score snapshot
-    /// @param boost Whether to consume a live lootbox-boost boon and snapshot distress
+    /// @param boost Whether to consume a live lootbox-boost boon
     /// @param count Boxes of equal value (whale: min(passes, 100)); zero for one box
     function recordCoverBox(
         uint32 id,

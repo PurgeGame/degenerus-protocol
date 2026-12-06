@@ -16,6 +16,17 @@ contract AccountStethHost is AfkingStethHost {
     function seedWallet(address who) external returns (uint32 id) {
         (id, ) = _registerWallet(who, 0);
     }
+
+    /// @dev Put the level on sale on its purchase deadline day (its session just completed, so neither
+    ///      liveness nor the stall deadman fires), still `needWei` short of its target.
+    function seedDistressNeed(uint256 needWei) external {
+        purchaseStartDay = dailyIdx - uint24(_PURCHASE_TIMEOUT_DAYS);
+        dailyComplete = true;
+        lastDailyCompletedAt = uint48(block.timestamp);
+        _setLevelPrizePool(level, _getNextPrizePool() + needWei - 1);
+    }
+
+    function distressNeed() external view returns (uint256) { return _distressNeed(); }
 }
 
 contract AfkingStethFundingTest is DeployProtocol {
@@ -92,6 +103,24 @@ contract AfkingStethFundingTest is DeployProtocol {
         assertEq(host.memberOf(player), 0, "unpaid member removed");
         assertEq(host.stateOf(player).position1, 0, "no record survives");
         assertEq(host.entries(player), 0, "no tickets delivered");
+    }
+
+    /// @notice An AFKing daily box takes the ordinary 90% future / 10% next split even while the level is
+    ///         in distress: distress terms are for direct box buys only.
+    function test_DailyBoxTakesTheOrdinarySplitInDistress() public {
+        vm.warp(block.timestamp + 40 days); // a deadline day 30 days after the purchase start
+        host.prepare();
+        uint256 cost = host.price();
+        _add(PLAYER, false, 1, cost, 1);
+        host.seedDistressNeed(10 ether);
+        assertEq(host.distressNeed(), 10 ether, "in distress");
+        uint256 nextBefore = game.nextPrizePoolView();
+        uint256 futureBefore = game.futurePrizePoolView();
+        _work();
+        assertEq(host.pendingBoxes(), 1, "the day's box was delivered");
+        uint256 future = cost * 9000 / 10_000;
+        assertEq(game.futurePrizePoolView() - futureBefore, future, "90% future");
+        assertEq(game.nextPrizePoolView() - nextBefore, cost - future, "10% next");
     }
 
     function testFuzz_OnlyResidualPaidClaimableThenPrepaidThenSteth(

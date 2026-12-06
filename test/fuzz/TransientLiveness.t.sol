@@ -24,7 +24,9 @@ contract TransientLivenessHarness is DegenerusGameStorage {
     }
     function liveness() external view returns (bool) { return _livenessTriggered(); }
     function reason() external view returns (EndingReason) { return _endingReason(); }
-    function distress() external view returns (bool) { return _isDistressMode(); }
+    function distress() external view returns (bool) { return _distressNeed() != 0; }
+    function need() external view returns (uint256) { return _distressNeed(); }
+    function freeze(uint128 pendingNext) external { prizePoolFrozen = true; _setPendingPools(pendingNext, 0); }
 }
 
 contract TransientLivenessUnitTest is Test {

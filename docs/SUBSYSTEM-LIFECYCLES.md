@@ -147,7 +147,9 @@ Coverage: [wallet identity invariants](../test/fuzz/invariant/WalletIdTruth.inv.
 
 **Lifecycle.** A purchase determines its recipient, routed level, price and funding source before
 delivering entries and rewards. ETH ticket funding generally routes 90% next / 10% future; ordinary
-box funding generally routes 10% next / 90% future, with distress-specific routing. Spending
+box funding generally routes 10% next / 90% future; from the deadline day a direct box order's spend
+within the level's remaining need, after the same purchase's ticket leg, routes 100% next
+(`_boxDistressShares`). Spending
 existing claimable or AFKing money reclassifies that value rather than counting another deposit.
 During a daily freeze, new contributions enter pending next/future balances.
 

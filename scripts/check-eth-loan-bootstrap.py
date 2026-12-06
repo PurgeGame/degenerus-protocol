@@ -50,8 +50,11 @@ SOURCES = (
 # Reviewed 2026-12-05: Storage and WhaleModule comment and NatSpec text only (the sources are
 # token-identical once comments are stripped); the loan model is unaffected.
 # Reviewed 2026-12-06: Storage NatSpec only (_dailyRequestMayEndPhase); the loan model is unaffected.
+# Reviewed 2026-12-06: Storage replaces the distress yes/no with `_distressNeed` (the ETH the level on sale
+# still needs, read only by the direct lootbox purchase split) and rewords the box-entry distress bit; loan
+# quote, rates, prices and whale-pass awards are unchanged, so the loan model is unaffected.
 SOURCE_SHA256 = {
-    "contracts/storage/DegenerusGameStorage.sol": "17b20362381e55cd35617cb00a2fe385d0566c81f9377870e2b899854279a8ea",
+    "contracts/storage/DegenerusGameStorage.sol": "76b2a1e3d723c7d6e42ec339f82e9331177dde592345ed984d622481f6ba496d",
     "contracts/modules/DegenerusGameMintStreakUtils.sol": "0ed8fa138b8f087df74465e3d853ef61d8a59d4abb0aac9533ba920e24c0ddd7",
     "contracts/modules/DegenerusGameWhaleModule.sol": "a341b090291a9c238ad2f0b81b729a76b8056cb8d69611652bbbff41b4ff97fa",
     "contracts/libraries/PriceLookupLib.sol": "cbec28472ed02519f3bce1e3ffc809eb9a4cab87311c37a016dc7390c92d9a46",

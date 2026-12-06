@@ -26,11 +26,11 @@ abstract contract GamePurchaseBox is DegenerusGameStorage {
     /// @dev Maximum spend receiving the boon uplift.
     uint256 private constant BOX_BOOST_MAX_VALUE = 10 ether;
 
-    /// @dev Rake-free: all box ETH routes to the prize pools. Distress sends 100% next;
-    ///      otherwise 90% future / 10% next.
+    /// @dev Rake-free: all box ETH routes to the prize pools, 90% future / 10% next. A direct
+    ///      buy's spend within its level's distress need goes 100% next instead (`_boxDistressShares`).
     uint16 private constant BOX_SPLIT_NEXT_BPS = 1000;
 
-    /// @dev Future-pool share outside distress.
+    /// @dev Future-pool share of the ordinary split.
     uint16 private constant BOX_SPLIT_FUTURE_BPS = 9000;
 
     /// @dev Floor for the biggest-box bounty.
@@ -72,23 +72,26 @@ abstract contract GamePurchaseBox is DegenerusGameStorage {
     }
 
     /// @notice Build a purchase's ordinary entry: validate and price the order at the active
-    ///         level, consume a live boost, snapshot distress, and arm the biggest-box bounty.
-    ///         Nothing is queued here; the caller finalizes the score and appends the entry.
+    ///         level, consume a live boost, read the level's distress need, and arm the
+    ///         biggest-box bounty. Nothing is queued here; the caller finalizes the score and
+    ///         appends the entry. Outside distress the ordinary split is final here; in distress
+    ///         (`need` > 0) the caller prices it after the ticket leg (`_boxDistressShares`).
     /// @param buyerId The buyer's wallet ID.
     /// @param boxOrder Packed purchase input: [quantity:7][kind:2][customUnits:21].
     /// @return costWei Total wei the order costs.
-    /// @return shares Prize-pool shares packed as (future << 128) | next.
+    /// @return shares Prize-pool shares packed as (future << 128) | next; zero in distress.
     /// @return flipCredit Any biggest-box bounty claim, to join the buyer's flip credit.
     /// @return word The in-flight entry word, still missing its score.
+    /// @return need The level's remaining distress need (`_distressNeed`), zero outside distress.
     function _beginBoxOrder(uint32 buyerId, uint256 boxOrder)
         internal
-        returns (uint256 costWei, uint256 shares, uint256 flipCredit, uint256 word)
+        returns (uint256 costWei, uint256 shares, uint256 flipCredit, uint256 word, uint256 need)
     {
         (word, costWei) = _decodeBoxOrder(boxOrder, _activeTicketLevel());
         // The boost is capped at a quarter of the spend, so the fraction fits its lane.
         word |= uint256(buyerId) | ((_consumeBoxBoost(buyerId, costWei) * 10_000 / costWei) << LB_BOOST_SHIFT);
-        bool distress = _isDistressMode();
-        if (distress) word |= LB_DISTRESS;
+        need = _distressNeed();
+        if (need == 0) shares = _boxSplit(costWei);
 
         // Biggest-box bounty: a CUSTOM only, and its per-box size, never the order's total.
         // Presets are excluded outright — the bounty marks deliberately going big, and a large preset
@@ -100,10 +103,35 @@ abstract contract GamePurchaseBox is DegenerusGameStorage {
                 flipCredit = coinflip.armRecord(RECORD_KIND_LUCKBOX, buyerId, candidate);
             }
         }
+    }
 
+    /// @notice A direct buy order's prize-pool split in distress, packed as (future << 128) | next:
+    ///         the part of the order's spend within the level's remaining `need` (less `aheadWei`:
+    ///         the same purchase's ticket next share, which lands in the same pool write) goes 100%
+    ///         next and the rest takes the ordinary split; `whole` when the entire order fits, the
+    ///         only case that carries the distress ticket bonus. Every wei of the order lands in one
+    ///         pool or the other.
+    /// @param costWei The order's box spend.
+    /// @param need The level's remaining distress need, read by `_beginBoxOrder`.
+    /// @param aheadWei Next-pool credit landing in the same write, ahead of the order.
+    /// @return shares Prize-pool shares packed as (future << 128) | next.
+    /// @return whole True when the whole order fits inside the remaining need.
+    function _boxDistressShares(uint256 costWei, uint256 need, uint256 aheadWei) internal pure returns (uint256 shares, bool whole) {
+        if (need <= aheadWei) return (_boxSplit(costWei), false);
         unchecked {
-            shares = (((costWei * (distress ? 0 : BOX_SPLIT_FUTURE_BPS)) / 10_000) << 128)
-                | ((costWei * (distress ? 10_000 : BOX_SPLIT_NEXT_BPS)) / 10_000);
+            need -= aheadWei;
+            if (costWei <= need) return (costWei, true);
+            // The future half of the spend beyond the need, floored; next takes everything else.
+            uint256 future = ((costWei - need) * BOX_SPLIT_FUTURE_BPS) / 10_000;
+            return ((future << 128) | (costWei - future), false);
+        }
+    }
+
+    /// @dev The ordinary split of `costWei`, packed as (future << 128) | next. Box costs are whole
+    ///      LB_VALUE_UNITs, so both floored halves are exact and sum to the cost.
+    function _boxSplit(uint256 costWei) private pure returns (uint256) {
+        unchecked {
+            return (((costWei * BOX_SPLIT_FUTURE_BPS) / 10_000) << 128) | ((costWei * BOX_SPLIT_NEXT_BPS) / 10_000);
         }
     }
 

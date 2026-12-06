@@ -281,10 +281,11 @@ contract MutationKills is DeployProtocol {
     }
 
     // ---------------------------------------------------------------------
-    // NOTE on `DegenerusGameStorage._isDistressMode` (live branch):
+    // NOTE on `DegenerusGameStorage._distressNeed` (live branch):
     //   The live-branch mutation is not killed here.
     //   It is behaviorally covered OUTSIDE the comprehensive forge-oracle union (by the JS distress
-    //   suites: test/unit/DistressLootbox.test.js, LootboxAutoResolveSilentColdBust.test.js, etc.),
+    //   suites: test/unit/DistressLootbox.test.js, LootboxAutoResolveSilentColdBust.test.js, etc.,
+    //   and by test/fuzz/PurchaseDeadline.t.sol and LootboxPurchaseQueue.t.sol),
     //   so it is a gap in the narrow forge-oracle subset, NOT a hole in the protocol's overall
     //   regression coverage. Driving the live (level != 0) branch deterministically here would
     //   require advancing the game past level 0 through the full purchase/advance flow — out of

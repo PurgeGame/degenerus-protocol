@@ -174,7 +174,17 @@ contract QueueHost is GamePurchaseBox, DegenerusGame {
         purchaseStartDay = on ? today - uint24(_PURCHASE_TIMEOUT_DAYS) : today;
     }
 
-    function distress() external view returns (bool) { return _isDistressMode(); }
+    function distress() external view returns (bool) { return _distressNeed() != 0; }
+
+    function need() external view returns (uint256) { return _distressNeed(); }
+
+    /// @dev Set the level on sale's target so it still needs `needWei` (>= 1) at the current next pool.
+    function seedNeed(uint256 needWei) external { _setLevelPrizePool(level, _getNextPrizePool() + needWei - 1); }
+
+    /// @dev Freeze the prize pool (as the daily request does) with `pendingNext` already pending.
+    function freezeWith(uint128 pendingNext) external { prizePoolFrozen = true; _setPendingPools(pendingNext, 0); }
+
+    function pending() external view returns (uint128 next, uint128 future) { return _getPendingPools(); }
 
     /// @dev Give `who` wallet ID `id` directly (the table's last positions are unreachable by push).
     function seedWalletAt(address who, uint32 id) external {

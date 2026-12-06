@@ -374,8 +374,8 @@ contract LootboxPurchaseQueueTest is DeployProtocol {
         assertEq(BoxOrderLib.boScore(host.entryAt(b, p)), score2);
     }
 
-    /// @notice A live boost is consumed by the first purchase only; distress is snapshotted per
-    ///         purchase and routes that purchase's spend wholly to next.
+    /// @notice A live boost is consumed by the first purchase only; distress is priced per
+    ///         purchase against the level's remaining need.
     function test_Modifiers_BoostOnceAndDistressToggle() public {
         _buy(alice, BoxOrderLib.boSmalls(1)); // registers alice
         host.seedBoost(alice, 3); // 25%
@@ -388,12 +388,143 @@ contract LootboxPurchaseQueueTest is DeployProtocol {
 
         vm.warp(block.timestamp + 260 days);
         host.seedDistress(true);
+        host.seedNeed(1.5 ether);
         assertTrue(host.distress());
+        // Fits whole inside the need: all of it to next, and the entry carries the bonus.
+        uint256 next0 = host.nextPrizePoolView();
+        uint256 future0 = host.futurePrizePoolView();
         (b, p) = _buy(alice, BoxOrderLib.boCustom(1 ether));
         assertTrue(BoxOrderLib.boDistress(host.entryAt(b, p)));
+        assertEq(host.nextPrizePoolView() - next0, 1 ether, "whole box to next");
+        assertEq(host.futurePrizePoolView(), future0, "no future share");
+        assertEq(host.need(), 0.5 ether, "need left");
+        // Crosses the need: the needed part to next, the rest at the ordinary split, no bonus.
+        next0 = host.nextPrizePoolView();
+        future0 = host.futurePrizePoolView();
+        (b, p) = _buy(alice, BoxOrderLib.boCustom(1 ether));
+        assertFalse(BoxOrderLib.boDistress(host.entryAt(b, p)));
+        assertEq(host.nextPrizePoolView() - next0, 0.5 ether + 0.05 ether, "need + 10% of the rest");
+        assertEq(host.futurePrizePoolView() - future0, 0.45 ether, "90% of the rest");
+        assertEq(host.need(), 0, "met");
+        assertFalse(host.distress());
+        // Met: the ordinary split, no bonus, though the deadline day is still on.
+        next0 = host.nextPrizePoolView();
+        (b, p) = _buy(alice, BoxOrderLib.boCustom(1 ether));
+        assertFalse(BoxOrderLib.boDistress(host.entryAt(b, p)));
+        assertEq(host.nextPrizePoolView() - next0, 0.1 ether, "ordinary 10% next");
         host.seedDistress(false);
         assertFalse(host.distress());
         (b, p) = _buy(alice, BoxOrderLib.boCustom(1 ether));
+        assertFalse(BoxOrderLib.boDistress(host.entryAt(b, p)));
+    }
+
+    /// @notice A combined ticket + box purchase counts its own ticket next share against the
+    ///         need first; only what is still needed after it gets distress terms.
+    function test_Modifiers_DistressTicketLegCountsFirst() public {
+        _buy(alice, BoxOrderLib.boSmalls(1)); // registers alice
+        vm.warp(block.timestamp + 260 days);
+        host.seedDistress(true);
+        uint256 price = host.mintPrice();
+        uint256 qty = 100 * 4 * 100; // 100 tickets (QTY_SCALE 100), 90% of their cost to next
+        uint256 ticketNext = 100 * price * 9000 / 10_000;
+        host.seedNeed(ticketNext + 0.25 ether);
+        uint48 b = host.writeBuffer();
+        uint256 p = host.boxWriteCount();
+        uint256 next0 = host.nextPrizePoolView();
+        vm.prank(alice);
+        host.purchaseOrderFor{value: 100 * price + 1 ether}(0, qty, BoxOrderLib.boCustom(1 ether), bytes32(0), MintPaymentKind.DirectEth, false);
+        assertFalse(BoxOrderLib.boDistress(host.entryAt(b, p)), "box crosses what the tickets left");
+        assertEq(host.nextPrizePoolView() - next0, ticketNext + 0.25 ether + 0.075 ether, "tickets, then the box's 0.25 needed + 10% of 0.75");
+        assertEq(host.need(), 0);
+    }
+
+    /// @notice The same order's ticket next share counts first: tickets that cover the need leave the
+    ///         box the ordinary split and no bonus; tickets that leave room still let a box that fits
+    ///         the rest whole carry the bonus.
+    function test_Modifiers_DistressTicketLegCoversOrLeavesRoom() public {
+        _buy(alice, BoxOrderLib.boSmalls(1)); // registers alice
+        vm.warp(block.timestamp + 260 days);
+        host.seedDistress(true);
+        uint256 price = host.mintPrice();
+        uint256 qty = 100 * 4 * 100; // 100 tickets (QTY_SCALE 100)
+        uint256 ticketNext = 100 * price * 9000 / 10_000;
+
+        host.seedNeed(ticketNext / 2);
+        uint48 b = host.writeBuffer();
+        uint256 p = host.boxWriteCount();
+        uint256 next0 = host.nextPrizePoolView();
+        vm.prank(alice);
+        host.purchaseOrderFor{value: 100 * price + 1 ether}(0, qty, BoxOrderLib.boCustom(1 ether), bytes32(0), MintPaymentKind.DirectEth, false);
+        assertFalse(BoxOrderLib.boDistress(host.entryAt(b, p)), "tickets covered the need");
+        assertEq(host.nextPrizePoolView() - next0, ticketNext + 0.1 ether, "box at the ordinary 10% next");
+
+        host.seedNeed(ticketNext + 2 ether);
+        b = host.writeBuffer();
+        p = host.boxWriteCount();
+        next0 = host.nextPrizePoolView();
+        vm.prank(alice);
+        host.purchaseOrderFor{value: 100 * price + 1 ether}(0, qty, BoxOrderLib.boCustom(1 ether), bytes32(0), MintPaymentKind.DirectEth, false);
+        assertTrue(BoxOrderLib.boDistress(host.entryAt(b, p)), "the box fits what the tickets left");
+        assertEq(host.nextPrizePoolView() - next0, ticketNext + 1 ether, "whole box to next");
+        assertEq(host.need(), 1 ether);
+    }
+
+    /// @notice An order exactly equal to the need fits whole; a multi-box order that crosses the need
+    ///         gets distress routing on the needed part only and no bonus for any of its boxes.
+    function test_Modifiers_DistressExactNeedAndMultiBoxCrossing() public {
+        _buy(alice, BoxOrderLib.boSmalls(1)); // registers alice
+        vm.warp(block.timestamp + 260 days);
+        host.seedDistress(true);
+        host.seedNeed(1 ether);
+        uint256 next0 = host.nextPrizePoolView();
+        (uint48 b, uint256 p) = _buy(alice, BoxOrderLib.boCustom(1 ether));
+        assertTrue(BoxOrderLib.boDistress(host.entryAt(b, p)), "exactly the need fits whole");
+        assertEq(host.nextPrizePoolView() - next0, 1 ether);
+        assertEq(host.need(), 0, "met by the one order");
+
+        host.seedNeed(1.2 ether);
+        next0 = host.nextPrizePoolView();
+        uint256 future0 = host.futurePrizePoolView();
+        (b, p) = _buy(alice, BoxOrderLib.boCustoms(4, 0.5 ether)); // 2 ETH in four boxes
+        assertFalse(BoxOrderLib.boDistress(host.entryAt(b, p)), "the order crosses: no bonus for any box");
+        assertEq(host.futurePrizePoolView() - future0, 0.72 ether, "90% of the 0.8 ETH beyond the need");
+        assertEq(host.nextPrizePoolView() - next0, 1.28 ether, "the need plus 10% of the rest");
+        assertEq(host.need(), 0);
+    }
+
+    /// @notice While the pool is frozen (from the daily request to the unlock) contributions go to the
+    ///         pending buffer, and the need counts what is already pending.
+    function test_Modifiers_DistressCountsPendingWhileFrozen() public {
+        _buy(alice, BoxOrderLib.boSmalls(1)); // registers alice
+        vm.warp(block.timestamp + 260 days);
+        host.seedDistress(true);
+        host.seedNeed(1.5 ether);
+        host.freezeWith(0.5 ether);
+        assertEq(host.need(), 1 ether, "pending credit already counts");
+        uint256 next0 = host.nextPrizePoolView();
+        (uint48 b, uint256 p) = _buy(alice, BoxOrderLib.boCustom(1 ether));
+        assertTrue(BoxOrderLib.boDistress(host.entryAt(b, p)));
+        (uint128 pNext, uint128 pFuture) = host.pending();
+        assertEq(pNext, 1.5 ether, "the whole box joins the pending next");
+        assertEq(pFuture, 0);
+        assertEq(host.nextPrizePoolView(), next0, "live pool untouched while frozen");
+        assertEq(host.need(), 0);
+        (b, p) = _buy(alice, BoxOrderLib.boCustom(1 ether));
+        assertFalse(BoxOrderLib.boDistress(host.entryAt(b, p)), "met through pending credit");
+        (pNext, pFuture) = host.pending();
+        assertEq(pNext, 1.6 ether);
+        assertEq(pFuture, 0.9 ether);
+    }
+
+    /// @notice Pass-bundled boxes never get distress terms.
+    function test_Modifiers_CoverBoxNoDistress() public {
+        _buy(alice, BoxOrderLib.boSmalls(1)); // registers alice
+        vm.warp(block.timestamp + 260 days);
+        host.seedDistress(true);
+        host.seedNeed(10 ether);
+        uint48 b = host.writeBuffer();
+        uint256 p = host.boxWriteCount();
+        host.grant(alice, 1 ether, 30_000, true, 0);
         assertFalse(BoxOrderLib.boDistress(host.entryAt(b, p)));
     }
 

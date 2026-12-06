@@ -265,7 +265,7 @@ abstract contract DegenerusGameLootboxModule is GameBoxInternals, GamePurchaseBo
     /// @param id Player receiving the boxes (registered; its mint word is already loaded).
     /// @param amountWei Box spend in wei.
     /// @param score Caller's activity-score snapshot.
-    /// @param boost Whether to consume a live lootbox-boost boon and snapshot distress.
+    /// @param boost Whether to consume a live lootbox-boost boon.
     /// @param count Boxes (whale: min(passes, 100)); zero for one box.
     function recordCoverBox(
         uint32 id,
@@ -280,10 +280,7 @@ abstract contract DegenerusGameLootboxModule is GameBoxInternals, GamePurchaseBo
         if (units == 0) return;
         uint256 word = uint256(id) | (units << LB_UNITS_SHIFT) | (_scoreCode(score) << LB_SCORE_SHIFT)
             | (qty << LB_QTY_SHIFT);
-        if (boost) {
-            word |= (_consumeBoxBoost(id, amountWei) * 10_000 / amountWei) << LB_BOOST_SHIFT;
-            if (_isDistressMode()) word |= LB_DISTRESS;
-        }
+        if (boost) word |= (_consumeBoxBoost(id, amountWei) * 10_000 / amountWei) << LB_BOOST_SHIFT;
         (uint48 idx, uint32 position) = _appendBoxEntry(word, amountWei);
         emit LootBoxBuy(id, idx, position, amountWei);
     }

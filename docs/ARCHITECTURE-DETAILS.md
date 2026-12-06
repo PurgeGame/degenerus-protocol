@@ -76,7 +76,8 @@ ticket price, resolved at purchase) or a custom of 0.01–2,000 ETH in 0.001 ETH
 (input `[quantity:7][kind:2][customUnits:21]`). The queue stores one 85-bit entry per order, three
 per storage word: wallet ID, per-box units, a 12-bit activity-score code (exact to 2,042, then
 14-point steps to 30,000), the boost (the capped uplift in whole basis points of the order, rounded
-down), quantity and the distress flag. Logical position `p`
+down), quantity and the distress flag (set only on a direct buy order that fits whole inside its
+level's remaining distress need, `_boxDistressShares`). Logical position `p`
 lives in word `p / 3` at bit `(p % 3) * 85`; write counts, `boxCursor`, event tags and seeds stay in
 logical positions, so the worker admits, settles and resumes one order at a time at any lane. A
 lane-0 append overwrites the whole word; lanes 1 and 2 OR into it. System grants (whale, lazy,
@@ -259,7 +260,7 @@ Each day the subscriber pass (`PrepareSubscriptions`, ahead of the daily request
 member at the active ticket level's price times quantity: in box mode one lootbox, its activity
 score frozen at delivery and opened by the `Afking` read consumer after the daily word; in ticket
 mode `quantity` tickets for the current level in a jackpot phase, otherwise the next. Box ETH routes
-90% future / 10% next (all next in distress); ticket ETH 90% next / 10% future. Payment takes
+90% future / 10% next (distress terms are for direct box buys only); ticket ETH 90% next / 10% future. Payment takes
 claimable first (above the 1-wei sentinel), then prepaid AFKing, then, except for the protocol
 seats, a stETH pull against the payee's allowance; a member that cannot pay expires, and a protocol
 seat pauses until it can.

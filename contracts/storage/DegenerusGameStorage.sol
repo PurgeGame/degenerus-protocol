@@ -1338,14 +1338,28 @@ abstract contract DegenerusGameStorage {
         return dailyTicketBudgetsPacked >> 208 != 0;
     }
 
-    /// @dev True from the purchase deadline day (the last day before liveness can fire) until
-    ///      the level's target is met: once lastPurchaseDay or jackpotPhaseFlag is set the level
-    ///      can no longer hit the purchase timeout, so there is nothing left to rescue.
-    ///      Used to activate distress-mode lootbox behaviour: 100% nextpool allocation
-    ///      and 25% ticket bonus on the distress-bought portion.
-    function _isDistressMode() internal view returns (bool) {
-        if (gameOver || lastPurchaseDay || jackpotPhaseFlag) return false;
-        return _gameDay() >= _purchaseDeadlineDay();
+    /// @dev Distress: the ETH the level on sale still needs to meet its target, from the purchase
+    ///      deadline day (the last day before liveness can fire) until the target is met. Met is
+    ///      liveness's own test, next pool > target; the next pool counts the pending credit of a
+    ///      frozen pool, which folds in at the unlock before liveness next reads it. Zero outside
+    ///      distress and once met: once lastPurchaseDay or jackpotPhaseFlag is set the level can no
+    ///      longer hit the purchase timeout. The flag and day checks come first, so outside
+    ///      distress this reads no more than a yes/no would. A direct lootbox order gets distress
+    ///      terms (100% next pool; an order that fits whole also the 25% ticket bonus) on its spend
+    ///      within it.
+    function _distressNeed() internal view returns (uint256 need) {
+        if (gameOver || lastPurchaseDay || jackpotPhaseFlag) return 0;
+        if (_gameDay() < _purchaseDeadlineDay()) return 0;
+        uint256 have = _getNextPrizePool();
+        if (prizePoolFrozen) {
+            (uint128 pendingNext, ) = _getPendingPools();
+            have += pendingNext;
+        }
+        uint256 target = _prizePoolTarget(level + 1);
+        if (have > target) return 0;
+        unchecked {
+            need = target - have + 1;
+        }
     }
 
     /// @dev Shared day boundary for distress and purchase-phase liveness.
@@ -2648,7 +2662,7 @@ abstract contract DegenerusGameStorage {
     //   [53:65]  score code  post-action activity score, 12-bit piecewise code (Lootbox module)
     //   [65:77]  boostBps    boon uplift as a fraction of the order's spend, at most 2,500
     //   [77:84]  quantity    boxes, 1..MAX_BOXES_PER_ORDER
-    //   [84]     distress    bought in distress mode
+    //   [84]     distress    a direct buy order that fit whole inside its level's distress need
     uint256 internal constant LB_ENTRY_BITS = 85;
     uint256 internal constant LB_ENTRY_MASK = 0x1FFFFFFFFFFFFFFFFFFFFF;
     uint256 internal constant LB_UNITS_SHIFT = 32;

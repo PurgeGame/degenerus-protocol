@@ -22,6 +22,30 @@ contract PurchaseDeadlineTest is Test {
             assertTrue(h.liveness());
         }
     }
+    /// @notice Distress credit is the ETH the level still needs: target - next + 1 while next <= target
+    ///         (liveness's own test), counting a frozen pool's pending next credit; zero before the
+    ///         deadline, once met, and once the level is past its purchase phase.
+    function test_DistressNeedIsTheRemainingGap() public {
+        h.seed(1, 29, true, uint48(vm.getBlockTimestamp() - 1 days));
+        assertEq(h.need(), 0, "before the deadline day");
+        h.seed(1, 30, false, uint48(vm.getBlockTimestamp() - 1 days));
+        assertEq(h.need(), 1 ether + 1, "next 9, target 10");
+        h.pool(10 ether);
+        assertEq(h.need(), 1, "next == target is still short by one wei");
+        h.pool(10 ether + 1);
+        assertEq(h.need(), 0, "met: next > target");
+        h.pool(9 ether);
+        h.freeze(0.4 ether);
+        assertEq(h.need(), 0.6 ether + 1, "pending credit of a frozen pool counts");
+        h.freeze(2 ether);
+        assertEq(h.need(), 0, "met through pending credit");
+        h.seed(1, 30, false, uint48(vm.getBlockTimestamp() - 1 days));
+        h.phase(1);
+        assertEq(h.need(), 0, "lastPurchaseDay");
+        h.phase(2);
+        assertEq(h.need(), 0, "jackpot phase");
+    }
+
     function test_FundedPhasesOnlyFaceFourteenDayHardDeadline() public {
         uint48 nowTs = uint48(vm.getBlockTimestamp());
         for (uint8 phase = 1; phase <= 2; ++phase) {
@@ -84,9 +108,17 @@ contract PurchaseDeadlineIntegrationTest is DeployProtocol {
     function test_day30DistressLootboxRescuesLevel() public {
         _seed(30);
         uint256 nextBefore = game.nextPrizePoolView();
+        uint256 futureBefore = game.futurePrizePoolView();
+        // Next 9, target 10: the level needs 1 ETH + 1 wei. The 2 ETH box crosses it, so its part
+        // within the need goes to next and the rest takes the ordinary split: 90% future (floored),
+        // next everything else, so not a wei of the box is lost.
+        uint256 need = 1 ether + 1;
+        uint256 future = (2 ether - need) * 9000 / 10_000;
         vm.prank(BUYER);
         game.purchaseOrderFor{value: 2 ether}(0, 0, BoxOrderLib.boCustom(2 ether), bytes32(0), MintPaymentKind.DirectEth, false);
-        assertEq(game.nextPrizePoolView() - nextBefore, 2 ether, "distress routes entire purchase to next");
+        assertEq(game.futurePrizePoolView() - futureBefore, future, "rest at 90% future");
+        assertEq(game.nextPrizePoolView() - nextBefore, 2 ether - future, "need plus 10% of the rest to next");
+        assertEq(game.nextPrizePoolView() - nextBefore + game.futurePrizePoolView() - futureBefore, 2 ether, "every wei lands");
 
         // Finish the funded level beyond its purchase deadline, across all three jackpot days.
         uint256 nextTimestamp = block.timestamp;

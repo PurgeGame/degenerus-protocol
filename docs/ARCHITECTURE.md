@@ -203,7 +203,9 @@ inputs separately from its committed word.
 Game days are logical: `dailyIdx` advances once, at an accepted daily VRF request, and a stall or
 unattended stretch neither skips nor backfills days. Every level, level 0 included, has a
 30-game-day purchase deadline measured from `purchaseStartDay` (`_PURCHASE_TIMEOUT_DAYS`); level 0's
-timer starts at `MAIN_LAUNCH_DAY`. Reaching `purchaseStartDay + 30` activates distress purchases,
+timer starts at `MAIN_LAUNCH_DAY`. Reaching `purchaseStartDay + 30` gives direct lootbox orders distress
+terms on their spend up to what the level still needs after the same purchase's tickets
+(`_distressNeed`),
 and game over becomes eligible once that day's session has completed and a later wall-clock reset
 day has begun, if the next-pool target is still unmet (`_endingReason`). A funded
 last-purchase/jackpot phase can finish beyond that boundary.

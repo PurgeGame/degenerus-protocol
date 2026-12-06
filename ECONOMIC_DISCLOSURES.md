@@ -296,7 +296,11 @@ Jackpot prize shapes (mechanics in [jackpot legs](docs/ARCHITECTURE-DETAILS.md#j
   no claim.
 
 Every level's purchase target, level 0 included, has a **30-game-day** window from
-`purchaseStartDay` (level 0's starts at `MAIN_LAUNCH_DAY`). Day 30 activates distress purchases; if
+`purchaseStartDay` (level 0's starts at `MAIN_LAUNCH_DAY`). From day 30 a direct lootbox order gets
+distress terms on its spend up to what the level still needs to pass its target, after the same
+purchase's tickets: that part goes wholly to the next pool, and an order whose whole cost fits inside
+the need also gets 25% more tickets from its ticket rolls. Spend beyond the need takes the ordinary
+split; AFKing boxes and pass-bundled boxes get no distress terms. If
 the target is still unmet, game over becomes eligible once that day's session has completed and a
 later wall-clock reset day has begun. A stall adds no game days; 14 days without a completed daily
 session takes the hard-stall ending instead. Funded jackpot phases can extend wall-clock time.

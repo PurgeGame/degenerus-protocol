@@ -829,8 +829,8 @@ abstract contract GameAfkingModule is GameBoxInternals, DegenerusGameMintStreakU
     }
 
     /// @dev Route a chunk's batched afking spend to the prize pools, mirroring the normal-buy
-    ///      splits: lootbox ETH 90% future / 10% next (100% next in distress, matching
-    ///      `_beginBoxOrder`), ticket ETH 90% next / 10% future (matching `_recordMintPayment`). One
+    ///      splits: lootbox ETH 90% future / 10% next (the ordinary box split; distress terms are
+    ///      for direct box buys only), ticket ETH 90% next / 10% future (matching `_recordMintPayment`). One
     ///      pooled read+write per chunk, always to the live pools: subscriber work never runs
     ///      under the daily lock, so the prize pool is never frozen here. The per-buy debit
     ///      already moved the ETH out of the funding source, so this only credits the pools
@@ -840,13 +840,9 @@ abstract contract GameAfkingModule is GameBoxInternals, DegenerusGameMintStreakU
         uint256 nextShare;
         uint256 futureShare;
         if (boxEth != 0) {
-            if (_isDistressMode()) {
-                nextShare += boxEth;
-            } else {
-                uint256 boxFuture = (boxEth * AFKING_LOOTBOX_FUTURE_BPS) / 10_000;
-                futureShare += boxFuture;
-                nextShare += boxEth - boxFuture;
-            }
+            uint256 boxFuture = (boxEth * AFKING_LOOTBOX_FUTURE_BPS) / 10_000;
+            futureShare += boxFuture;
+            nextShare += boxEth - boxFuture;
         }
         if (ticketEth != 0) {
             uint256 tFuture = (ticketEth * AFKING_TICKET_FUTURE_BPS) / 10_000;
