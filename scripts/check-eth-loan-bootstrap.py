@@ -57,8 +57,11 @@ SOURCES = (
 # mint streak (`_withPassFrontLoad`), and the whale purchase writes its pass stats through the shared
 # `_applyWhalePassStats`; mintPacked_ statistics only, so loan quote, rates, prices and whale-pass
 # awards are unchanged and the loan model is unaffected.
+# Reviewed 2026-12-06 (second edit): Storage changes three comments only (the pass front-load's order
+# wording, the far-future activation note and the early-ticket-level note); no code line differs, so
+# the loan model is unaffected.
 SOURCE_SHA256 = {
-    "contracts/storage/DegenerusGameStorage.sol": "03416f9f5f396a044c876f1dfaad316381bc497abfc3952d5a27a53707f878a2",
+    "contracts/storage/DegenerusGameStorage.sol": "c1a66d54822de575746e15eeee6e839489098008c761068c34c2a23281a4d7cd",
     "contracts/modules/DegenerusGameMintStreakUtils.sol": "0ed8fa138b8f087df74465e3d853ef61d8a59d4abb0aac9533ba920e24c0ddd7",
     "contracts/modules/DegenerusGameWhaleModule.sol": "456c2eadd4ac12c6246fc5ce08badcb706a491f39737b17d82201f1124969855",
     "contracts/libraries/PriceLookupLib.sol": "cbec28472ed02519f3bce1e3ffc809eb9a4cab87311c37a016dc7390c92d9a46",

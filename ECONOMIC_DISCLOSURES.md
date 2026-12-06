@@ -300,8 +300,10 @@ Every level's purchase target, level 0 included, has a **30-game-day** window fr
 distress terms on its spend up to what the level still needs to pass its target, after the same
 purchase's tickets: that part goes wholly to the next pool, and an order whose whole cost fits inside
 the need also gets 25% more tickets from its ticket rolls. Spend beyond the need takes the ordinary
-split; AFKing boxes and pass-bundled boxes get no distress terms. If
-the target is still unmet, game over becomes eligible once that day's session has completed and a
+split; AFKing boxes and pass-bundled boxes get no distress terms. The need is read at purchase: on
+day 30, before that day's daily jackpot has moved its 3% of the future pool into the next pool, it
+does not count that transfer, so orders placed then can get distress terms on up to that much more.
+If the target is still unmet, game over becomes eligible once that day's session has completed and a
 later wall-clock reset day has begun. A stall adds no game days; 14 days without a completed daily
 session takes the hard-stall ending instead. Funded jackpot phases can extend wall-clock time.
 Ordinary purchase dailies budget **4% of the future pool**, split 75/23/2 between ticket backing,

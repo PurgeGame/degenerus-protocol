@@ -735,8 +735,8 @@ abstract contract DegenerusGameStorage {
     ///        the write cohort.
     ///      - Unminted future levels (above _mintCeiling()): held in the far-future key space
     ///        with no traits. A fresh mid-day request after level L meets its goal can
-    ///        activate L+1 early. A turbo transition also activates it; the ordinary
-    ///        purchase daily waits. The last-purchase latch may close its far-future queue earlier;
+    ///        activate L+1 early. No daily request activates it, turbo or ordinary.
+    ///        The last-purchase latch may close its far-future queue earlier;
     ///        in either case that frozen queue mints on a word requested after the freeze,
     ///        before the last-purchase consolidation, so the BAF, the
     ///        early-bird and the jackpot-phase bonus draws all see L+1 minted.
@@ -3011,7 +3011,7 @@ abstract contract DegenerusGameStorage {
     /// @dev Front-loads a pass's freeze delta into the account's prior `mintPacked_` word `data`,
     ///      read before the caller writes the pass's freeze and LAST_LEVEL. The delta is the
     ///      `levelsToAdd` levels that end at `throughLevel`, and each of them counts once in each
-    ///      statistic, whatever order the account minted and bought in:
+    ///      statistic, minted before the pass or after it (a lower level is outside the delta):
     ///      - LEVEL_COUNT grows by the delta levels above LAST_LEVEL, saturating at the uint24
     ///        maximum. A LAST_LEVEL above the prior freeze is a level a whole-ticket mint already
     ///        counted; one at or below the prior freeze lies below the delta and removes none.
@@ -3628,7 +3628,7 @@ abstract contract DegenerusGameStorage {
     // Early Ticket Activation
     // =========================================================================
 
-    /// @dev Highest next-level pool activated by a target-met fresh RNG request. Kept after its
+    /// @dev Highest next-level pool activated by a target-met fresh mid-day request. Kept after its
     ///      drain so later entries cannot reopen that level's frozen far-future queue. The
     ///      ordinary mint ceiling catches up at the last-purchase level promotion.
     uint24 internal earlyTicketLevel;

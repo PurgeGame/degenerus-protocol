@@ -2371,7 +2371,7 @@
     "path": "contracts/DegenerusQuests.sol",
     "scope": "DegenerusQuests._handleAffiliate",
     "kind": "recipient-helper",
-    "expression": "_handleLevelQuestProgress(id, QUEST_TYPE_AFFILIATE, amount, 0, false)",
+    "expression": "_handleLevelQuestProgress(id, QUEST_TYPE_AFFILIATE, amount, 0)",
     "count": 1,
     "review": "Optimization item 2: internal helper edge; transitive actual external boundaries are individually classified in opt/item2/external-call-classification.json. Preserve existing caller authorization, settlement ordering and rollback."
   },
@@ -2395,7 +2395,7 @@
     "path": "contracts/DegenerusQuests.sol",
     "scope": "DegenerusQuests._handleFlip",
     "kind": "recipient-helper",
-    "expression": "_handleLevelQuestProgress(id, QUEST_TYPE_FLIP, flipCredit, 0, false)",
+    "expression": "_handleLevelQuestProgress(id, QUEST_TYPE_FLIP, flipCredit, 0)",
     "count": 1,
     "review": "Optimization item 2: internal helper edge; transitive actual external boundaries are individually classified in opt/item2/external-call-classification.json. Preserve existing caller authorization, settlement ordering and rollback."
   },
@@ -2443,7 +2443,7 @@
     "path": "contracts/DegenerusQuests.sol",
     "scope": "DegenerusQuests._handleLevelQuestProgress",
     "kind": "recipient-helper",
-    "expression": "_isLevelQuestEligible(id, lvl, primaryStep)",
+    "expression": "_isLevelQuestEligible(id, lvl)",
     "count": 1,
     "review": "TRANSITIVE_BASELINE: existing protocol/library helper reaches a pinned recipient site; complete call and caller are reviewed checkpoint routes. Any new expression or multiplicity requires review."
   },
@@ -2459,7 +2459,7 @@
     "path": "contracts/DegenerusQuests.sol",
     "scope": "DegenerusQuests._handlePurchase",
     "kind": "recipient-helper",
-    "expression": "_handleLevelQuestProgress( p.id, QUEST_TYPE_LOOTBOX, p.lootBoxAmount, p.levelQuestPrice, purchaseResult.primaryCompleted )",
+    "expression": "_handleLevelQuestProgress(p.id, QUEST_TYPE_LOOTBOX, p.lootBoxAmount, p.levelQuestPrice)",
     "count": 1,
     "review": "P9GAS: the trusted caller supplies the Game logical day it already holds (Game dailyIdx, the Coinflip requestedDailyIdx mirror, or one read per Quests call); Quests uses it in place of a day lookup. Recipients, rewards and caller authorization are unchanged."
   },
@@ -2467,7 +2467,7 @@
     "path": "contracts/DegenerusQuests.sol",
     "scope": "DegenerusQuests._handlePurchase",
     "kind": "recipient-helper",
-    "expression": "_handleLevelQuestProgress(p.id, QUEST_TYPE_MINT_ETH, p.ethMintSpendWei, p.levelQuestPrice, false)",
+    "expression": "_handleLevelQuestProgress(p.id, QUEST_TYPE_MINT_ETH, p.ethMintSpendWei, p.levelQuestPrice)",
     "count": 1,
     "review": "P9GAS: the trusted caller supplies the Game logical day it already holds (Game dailyIdx, the Coinflip requestedDailyIdx mirror, or one read per Quests call); Quests uses it in place of a day lookup. Recipients, rewards and caller authorization are unchanged."
   },
@@ -2475,7 +2475,7 @@
     "path": "contracts/DegenerusQuests.sol",
     "scope": "DegenerusQuests._handlePurchase",
     "kind": "recipient-helper",
-    "expression": "_handleLevelQuestProgress(p.id, QUEST_TYPE_MINT_FLIP, p.flipMintQty, p.levelQuestPrice, false)",
+    "expression": "_handleLevelQuestProgress(p.id, QUEST_TYPE_MINT_FLIP, p.flipMintQty, p.levelQuestPrice)",
     "count": 1,
     "review": "P9GAS: the trusted caller supplies the Game logical day it already holds (Game dailyIdx, the Coinflip requestedDailyIdx mirror, or one read per Quests call); Quests uses it in place of a day lookup. Recipients, rewards and caller authorization are unchanged."
   },
@@ -2571,7 +2571,7 @@
     "path": "contracts/DegenerusQuests.sol",
     "scope": "DegenerusQuests._questHandleProgressSlot",
     "kind": "recipient-helper",
-    "expression": "_handleLevelQuestProgress(id, quest.questType, delta, levelQuestPrice, primaryStep)",
+    "expression": "_handleLevelQuestProgress(id, quest.questType, delta, levelQuestPrice)",
     "count": 1,
     "review": "TRANSITIVE_BASELINE: existing protocol/library helper reaches a pinned recipient site; complete call and caller are reviewed checkpoint routes. Any new expression or multiplicity requires review."
   },
@@ -2659,7 +2659,7 @@
     "path": "contracts/DegenerusQuests.sol",
     "scope": "DegenerusQuests.getPlayerLevelQuestView",
     "kind": "recipient-helper",
-    "expression": "_isLevelQuestEligible(id, lvl, false)",
+    "expression": "_isLevelQuestEligible(id, lvl)",
     "count": 1,
     "review": "TRANSITIVE_BASELINE: existing protocol/library helper reaches a pinned recipient site; complete call and caller are reviewed checkpoint routes. Any new expression or multiplicity requires review."
   },
@@ -2699,7 +2699,7 @@
     "path": "contracts/DegenerusQuests.sol",
     "scope": "DegenerusQuests.handleDecimator",
     "kind": "recipient-helper",
-    "expression": "_handleLevelQuestProgress(id, QUEST_TYPE_DECIMATOR, burnAmount, 0, false)",
+    "expression": "_handleLevelQuestProgress(id, QUEST_TYPE_DECIMATOR, burnAmount, 0)",
     "count": 1,
     "review": "TRANSITIVE_BASELINE: existing protocol/library helper reaches a pinned recipient site; complete call and caller are reviewed checkpoint routes. Any new expression or multiplicity requires review."
   },
@@ -2723,7 +2723,7 @@
     "path": "contracts/DegenerusQuests.sol",
     "scope": "DegenerusQuests.handleDegenerette_g3",
     "kind": "recipient-helper",
-    "expression": "_handleLevelQuestProgress(id, targetType, amount, mintPrice, false)",
+    "expression": "_handleLevelQuestProgress(id, targetType, amount, mintPrice)",
     "count": 1,
     "review": "TRANSITIVE_BASELINE: existing protocol/library helper reaches a pinned recipient site; complete call and caller are reviewed checkpoint routes. Any new expression or multiplicity requires review."
   },
@@ -2827,7 +2827,7 @@
     "path": "contracts/DegenerusQuests.sol",
     "scope": "DegenerusQuests.recordCrapsAction_g14623",
     "kind": "recipient-helper",
-    "expression": "_handleLevelQuestProgress(id, QUEST_TYPE_CRAPS_DAY_PASS, QUEST_CRAPS_TARGET, 0, false)",
+    "expression": "_handleLevelQuestProgress(id, QUEST_TYPE_CRAPS_DAY_PASS, QUEST_CRAPS_TARGET, 0)",
     "count": 1,
     "review": "TRANSITIVE_BASELINE: existing protocol/library helper reaches a pinned recipient site; complete call and caller are reviewed checkpoint routes. Any new expression or multiplicity requires review. OPTFIX4: symbol-only migration; body/authorization proof unchanged."
   },

@@ -400,10 +400,10 @@ contract DegenerusQuests is IDegenerusQuests {
      * - Mismatch triggers automatic progress reset via `_questSyncProgress`
      *
      * Completion Mask Layout:
-     * +---------+---------+
-     * | bit 1   | bit 0   |
-     * | slot 1  | slot 0  |
-     * +---------+---------+
+     * +----------------+---------+---------+
+     * | bit 2          | bit 1   | bit 0   |
+     * | SECONDARY_MET  | slot 1  | slot 0  |
+     * +----------------+---------+---------+
      */
     // All fields pack into a single 32-byte slot (29 bytes used). The per-slot day and
     // progress markers are separate fields because a fixed array would take its own slot.
@@ -878,7 +878,7 @@ contract DegenerusQuests is IDegenerusQuests {
             return (0, quests[0].questType, state.streak, false);
         }
         _questSyncState(state, id, currentDay);
-        _handleLevelQuestProgress(id, QUEST_TYPE_FLIP, flipCredit, 0, false);
+        _handleLevelQuestProgress(id, QUEST_TYPE_FLIP, flipCredit, 0);
 
         (DailyQuest memory quest, uint8 slotIndex) = _currentDayQuestOfType(quests, currentDay, QUEST_TYPE_FLIP);
         if (slotIndex == type(uint8).max) {
@@ -936,7 +936,7 @@ contract DegenerusQuests is IDegenerusQuests {
             return (0, quests[0].questType, state.streak, false);
         }
         _questSyncState(state, id, currentDay);
-        _handleLevelQuestProgress(id, QUEST_TYPE_DECIMATOR, burnAmount, 0, false);
+        _handleLevelQuestProgress(id, QUEST_TYPE_DECIMATOR, burnAmount, 0);
 
         (DailyQuest memory quest, uint8 slotIndex) = _currentDayQuestOfType(quests, currentDay, QUEST_TYPE_DECIMATOR);
         if (slotIndex == type(uint8).max) {
@@ -1023,7 +1023,7 @@ contract DegenerusQuests is IDegenerusQuests {
         }
 
         if (actionFlags & CRAPS_FLAG_PASS != 0) {
-            _handleLevelQuestProgress(id, QUEST_TYPE_CRAPS_DAY_PASS, QUEST_CRAPS_TARGET, 0, false);
+            _handleLevelQuestProgress(id, QUEST_TYPE_CRAPS_DAY_PASS, QUEST_CRAPS_TARGET, 0);
         }
 
         if (actionFlags & CRAPS_FLAG_JOIN != 0) {
@@ -1152,7 +1152,7 @@ contract DegenerusQuests is IDegenerusQuests {
             return (0, quests[0].questType, state.streak, false);
         }
         _questSyncState(state, id, currentDay);
-        _handleLevelQuestProgress(id, QUEST_TYPE_AFFILIATE, amount, 0, false);
+        _handleLevelQuestProgress(id, QUEST_TYPE_AFFILIATE, amount, 0);
 
         (DailyQuest memory quest, uint8 slotIndex) = _currentDayQuestOfType(quests, currentDay, QUEST_TYPE_AFFILIATE);
         if (slotIndex == type(uint8).max) {
@@ -1349,7 +1349,7 @@ contract DegenerusQuests is IDegenerusQuests {
                     purchaseResult.primaryCompleted = true;
                 }
             } else {
-                _handleLevelQuestProgress(p.id, QUEST_TYPE_MINT_ETH, p.ethMintSpendWei, p.levelQuestPrice, false);
+                _handleLevelQuestProgress(p.id, QUEST_TYPE_MINT_ETH, p.ethMintSpendWei, p.levelQuestPrice);
             }
         }
 
@@ -1373,15 +1373,13 @@ contract DegenerusQuests is IDegenerusQuests {
                     purchaseResult.anyCompleted = true;
                 }
             } else {
-                _handleLevelQuestProgress(p.id, QUEST_TYPE_MINT_FLIP, p.flipMintQty, p.levelQuestPrice, false);
+                _handleLevelQuestProgress(p.id, QUEST_TYPE_MINT_FLIP, p.flipMintQty, p.levelQuestPrice);
             }
         }
 
         // --- Lootbox quest progress ---
         if (p.lootBoxAmount != 0) {
-            _handleLevelQuestProgress(
-                p.id, QUEST_TYPE_LOOTBOX, p.lootBoxAmount, p.levelQuestPrice, purchaseResult.primaryCompleted
-            );
+            _handleLevelQuestProgress(p.id, QUEST_TYPE_LOOTBOX, p.lootBoxAmount, p.levelQuestPrice);
 
             (DailyQuest memory quest, uint8 slotIndex) = _currentDayQuestOfType(quests, currentDay, QUEST_TYPE_LOOTBOX);
             if (slotIndex != type(uint8).max) {
@@ -1462,7 +1460,7 @@ contract DegenerusQuests is IDegenerusQuests {
         uint8 targetType = paidWithEth ? QUEST_TYPE_DEGENERETTE_ETH : QUEST_TYPE_DEGENERETTE_FLIP;
         (DailyQuest memory quest, uint8 slotIndex) = _currentDayQuestOfType(quests, currentDay, targetType);
         if (slotIndex == type(uint8).max) {
-            _handleLevelQuestProgress(id, targetType, amount, mintPrice, false);
+            _handleLevelQuestProgress(id, targetType, amount, mintPrice);
             return (0, targetType, state.streak, false);
         }
 
@@ -1937,12 +1935,7 @@ contract DegenerusQuests is IDegenerusQuests {
             uint128(_toNativeProgress(quest.questType, progressAfter)),
             _toNativeProgress(quest.questType, target)
         );
-        {
-            // Slot 0 is the purchase primary: meeting its target while still open completes it
-            // below, and the Game then steps the level mint streak.
-            bool primaryStep = slot == 0 && progressAfter >= target && (state.completionMask & 1) == 0;
-            _handleLevelQuestProgress(id, quest.questType, delta, levelQuestPrice, primaryStep);
-        }
+        _handleLevelQuestProgress(id, quest.questType, delta, levelQuestPrice);
         if (progressAfter >= target) {
             if (_holdMetSecondary(state, slot, currentDay)) {
                 return (0, quest.questType, state.streak, false);
@@ -2085,14 +2078,15 @@ contract DegenerusQuests is IDegenerusQuests {
     ///      things count as done: a primary completed today, an open afking run (its funded auto-buy
     ///      stands in for the primary), and a day whose primary is already credited
     ///      (`lastCompletedDay`, which an ended run stamps on the last day it delivered). A held
-    ///      secondary records SECONDARY_MET: its own handler judged the target, and the primary's
-    ///      completion pays it (`_maybeCompleteOther`).
+    ///      secondary records SECONDARY_MET once: its own handler judged the target, and the
+    ///      primary's completion pays it (`_maybeCompleteOther`).
     function _holdMetSecondary(PlayerQuestState storage state, uint8 slot, uint24 currentDay)
         private returns (bool held)
     {
-        held = slot == 1 && (state.completionMask & 1) == 0 && state.afkingSince == 0
-            && state.lastCompletedDay != currentDay;
-        if (held) state.completionMask |= SECONDARY_MET;
+        if (slot != 1) return false;
+        uint8 mask = state.completionMask;
+        held = (mask & 1) == 0 && state.afkingSince == 0 && state.lastCompletedDay != currentDay;
+        if (held && (mask & SECONDARY_MET) == 0) state.completionMask = mask | SECONDARY_MET;
     }
 
     // -------------------------------------------------------------------------
@@ -2347,9 +2341,9 @@ contract DegenerusQuests is IDegenerusQuests {
 
     /**
      * @dev Completes a quest and checks if the paired quest can also complete.
-     *      This function enables "combo completion" where completing one quest
-     *      can automatically complete the other if its progress already meets target.
-     *      This is a UX optimization to avoid requiring separate transactions.
+     *      Completing the primary (slot 0) also completes a secondary whose own handler
+     *      recorded its target as met earlier that day (SECONDARY_MET), so the held
+     *      secondary needs no separate transaction.
      * @param id The completing wallet, forwarded to `_questComplete` and the pair check.
      * @param state Storage reference to player's quest state.
      * @param quests Memory copy of active quests.
@@ -2390,7 +2384,7 @@ contract DegenerusQuests is IDegenerusQuests {
             return (reward, questType, streak, true);
         }
 
-        // Check the other slot; if it already meets the target, complete it now
+        // Check the other slot; if its handler recorded the target as met, complete it now
         uint8 otherSlot = slot ^ 1; // XOR to flip 0↔1
         (
             uint256 extraReward,
@@ -2523,28 +2517,9 @@ contract DegenerusQuests is IDegenerusQuests {
     ///      mint word, then the gates apply to it.
     /// @param id The wallet ID to check.
     /// @param lvl The current game level (fetched once by the caller).
-    /// @param primaryStep True for a purchase that completes the day's primary: the gates read
-    ///        the word with the level mint streak step the Game records after the purchase.
     /// @return True if the wallet holds an active pass or meets both gates.
-    function _isLevelQuestEligible(uint32 id, uint24 lvl, bool primaryStep) internal view returns (bool) {
-        uint256 packed = questGame.mintPackedOfId_g5372(id);
-        return _levelQuestEligible(lvl, primaryStep ? _withPrimaryMintStreakStep(packed) : packed);
-    }
-
-    /// @dev `packed` with the level mint streak step of a purchase that completes the day's
-    ///      primary. The Game records that step after the purchase's Quests call returns
-    ///      (`_recordMintStreakForLevel` at the routed level), and every such purchase records its
-    ///      own units at that level first, so the step's level is `LEVEL_UNITS_LEVEL`. The step
-    ///      changes the gates' verdict in one case only: a stored streak of 4 whose last completed
-    ///      level is the one before (nonzero) becomes 5.
-    function _withPrimaryMintStreakStep(uint256 packed) private pure returns (uint256) {
-        uint256 unitsLvl = (packed >> BitPackingLib.LEVEL_UNITS_LEVEL_SHIFT) & BitPackingLib.MASK_24;
-        uint256 lastCompleted = (packed >> BitPackingLib.MINT_STREAK_LAST_COMPLETED_SHIFT) & BitPackingLib.MASK_24;
-        if (
-            lastCompleted != 0 && lastCompleted + 1 == unitsLvl
-                && (packed >> BitPackingLib.LEVEL_STREAK_SHIFT) & BitPackingLib.MASK_24 == 4
-        ) packed += uint256(1) << BitPackingLib.LEVEL_STREAK_SHIFT;
-        return packed;
+    function _isLevelQuestEligible(uint32 id, uint24 lvl) internal view returns (bool) {
+        return _levelQuestEligible(lvl, questGame.mintPackedOfId_g5372(id));
     }
 
     /// @dev The level-quest gates on a mint word: an active pass (deity, or a lazy/whale pass
@@ -2613,15 +2588,11 @@ contract DegenerusQuests is IDegenerusQuests {
     /// @param handlerQuestType The quest type this handler tracks.
     /// @param delta The progress delta (units match quest type).
     /// @param mintPrice Current mint price in wei (for ETH-based targets; 0 for FLIP types).
-    /// @param primaryStep True when this call belongs to a purchase that completes the day's
-    ///        primary, whose level mint streak step the Game records after the call returns: the
-    ///        gate then reads the mint word with that step (`_withPrimaryMintStreakStep`).
     function _handleLevelQuestProgress(
         uint32 id,
         uint8 handlerQuestType,
         uint256 delta,
-        uint256 mintPrice,
-        bool primaryStep
+        uint256 mintPrice
     ) internal {
         uint256 active = _questsStorage().activeQuestsPacked;
         uint8 lqType = uint8(active >> LEVEL_QUEST_TYPE_SHIFT);
@@ -2651,7 +2622,7 @@ contract DegenerusQuests is IDegenerusQuests {
             // Gate eligibility only at completion; the level is fetched once and
             // shared with the completion event.
             uint24 lvl = questGame.currentLvl();
-            if (!_isLevelQuestEligible(id, lvl, primaryStep)) {
+            if (!_isLevelQuestEligible(id, lvl)) {
                 packed = uint256(currentVersion) | (uint256(progress) << LQ_PROGRESS_SHIFT);
                 _questsStorage().levelQuestPlayerState[id] = packed;
                 return;
@@ -2834,7 +2805,7 @@ contract DegenerusQuests is IDegenerusQuests {
             questType,
             PriceLookupLib.priceForLevel(lvl + 1)
         );
-        eligible = _isLevelQuestEligible(id, lvl, false);
+        eligible = _isLevelQuestEligible(id, lvl);
     }
 
     function _questCreditFlip(uint32 id, uint256 amount) internal virtual {

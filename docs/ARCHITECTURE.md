@@ -115,9 +115,9 @@ in [details](ARCHITECTURE-DETAILS.md#miner-bounty-admission-bounds-and-stage-eve
 
 A fresh daily request (`requestDailyRng_g8190`) runs only after the read session completed and the
 day's subscriber pass is done. Before calling the coordinator it prepares the request boundary
-(`prepareRequestBoundary`: Degenesis split and pricing, the turbo latch, early next-level ticket
-activation, the daily RNG lock `rngLockedFlag`, and the day's quest roll and any level quest roll
-from the last applied word), swaps the ticket and foil write slots, seals
+(`prepareRequestBoundary`: Degenesis split and pricing, the turbo latch, the daily RNG lock
+`rngLockedFlag`, and the day's quest roll and any level quest roll from the last applied word),
+swaps the ticket and foil write slots, seals
 hero wagers, freezes the prize pools into the pending buffer and seals the box/bet write buffer,
 then sets `dailyIdx` to the requested day. A mid-day request seals the box/bet write buffer the same
 way. For tickets it either activates the next level's future pool or swaps a nonempty, fully

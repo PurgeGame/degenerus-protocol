@@ -130,7 +130,7 @@ Source: [contracts/DegenerusQuests.sol](../contracts/DegenerusQuests.sol).
 | `activeQuestsPacked` | 0–23; 24–31; 64–87; 88–95 | Daily quest 0 day/type; daily quest 1 day/type. Each occupies a 64-bit record. |
 | `activeQuestsPacked` | 128–135; 136–159 | Level quest type; 24-bit version (`LEVEL_QUEST_*`). |
 | `levelQuestPlayerState[id]` | 0–23; 24–151; 152; 153 | 24-bit version; uint128 progress; completion; growth-bet quest flag. |
-| `PlayerQuestState.completionMask` | 0; 1 | Daily slots 0 and 1; level-quest completion has its own word. |
+| `PlayerQuestState.completionMask` | 0; 1; 2 | Daily slots 0 and 1, and `SECONDARY_MET` (a held secondary whose handler found its target met); level-quest completion has its own word. |
 
 The namespace root is `QUESTS_STORAGE_ROOT`; `activeQuestsPacked` is at root+0, `questPlayerState`
 at root+1 and `levelQuestPlayerState` at root+2. The compiler appendix gives the `PlayerQuestState`

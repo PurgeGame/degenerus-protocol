@@ -667,7 +667,7 @@ abstract contract GameFacade is GameEntryInternals, GameActionInternals, GameRng
         if (!ok) _revertGameDelegate(data);
     }
 
-    /// @notice Purchase whale pass: boosts levelCount, queues 100 levels of ticket entries, includes lootbox.
+    /// @notice Purchase whale pass: front-loads level count and mint streak, queues 100 levels of entries, includes lootbox.
     /// @dev Available at any level. 1-1,000 per call; a century (x00) pass level needs at least
     ///      2 unless a whale boon applies.
     ///      Price: 2.4 ETH (levels 0-3), 4 ETH (levels 4+), or discounted with boon.
@@ -677,7 +677,7 @@ abstract contract GameFacade is GameEntryInternals, GameActionInternals, GameRng
     ///      Every 5 passes in one purchase award one more pass's entries; price, lootbox and
     ///      credits follow the paid quantity.
     ///      Includes lootbox (10% of price, split over one box per pass bought, at most 100 boxes).
-    ///      Frozen stats don't increment until game reaches the frozen level.
+    ///      Level count and mint streak are front-loaded for the span; mints of covered levels add none.
     ///
     ///      Fund distribution - Level 0: 30% next / 70% future.
     ///      Fund distribution - Other levels: 5% next / 95% future.

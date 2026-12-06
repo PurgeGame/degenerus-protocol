@@ -802,8 +802,8 @@ abstract contract DegenerusGameLootboxModule is GameBoxInternals, GamePurchaseBo
     ///        roll's `_boxWwxrpStake` in WWXRP; `true` for every box order (queued entries and
     ///        the redemption order, through `_rollBoxes`) and `resolveAfkingBox`, `false` only
     ///        for `resolveLootboxDirect`, which stays silent on cold-bust
-    /// @param distressEth Portion of lootbox ETH bought during distress mode (pre-EV-scaling basis)
-    /// @param totalPackedEth Total packed lootbox ETH (pre-EV-scaling basis, denominator for distress fraction)
+    /// @param distressEth The order's ETH when it carries the distress marker, else 0 (pre-EV-scaling basis)
+    /// @param totalPackedEth Total packed lootbox ETH (pre-EV-scaling basis, denominator of the distress bonus)
     /// @param activityScore Frozen whole-point activity score threaded to the Degenerette spin rolls
     ///        (WWXRP / FLIP-spins / ETH-spin); identical to the score the box committed.
     /// @param allowEthSpin When false (recirc entry), the 5% ETH-spin roll awards tickets
@@ -859,10 +859,10 @@ abstract contract DegenerusGameLootboxModule is GameBoxInternals, GamePurchaseBo
     /// @param rollSeed This box's seed.
     /// @param payColdBustConsolation Whether a ticket-path cold-bust (`whole == 0`) pays the
     ///        roll's `_boxWwxrpStake` in WWXRP.
-    /// @param distressEth Portion of lootbox ETH bought during distress mode (pre-EV-scaling
-    ///        basis).
-    /// @param totalPackedEth Total packed lootbox ETH (pre-EV-scaling basis, denominator for
-    ///        distress fraction).
+    /// @param distressEth The order's ETH when it carries the distress marker, else 0
+    ///        (pre-EV-scaling basis).
+    /// @param totalPackedEth Total packed lootbox ETH (pre-EV-scaling basis, denominator of the
+    ///        distress bonus).
     /// @param isFarFuture True when rollLevel is far-future (>= base + 5) — weights the ticket budget.
     /// @param activityScore Frozen whole-point activity score threaded to the Degenerette
     ///        spin rolls.
@@ -911,7 +911,7 @@ abstract contract DegenerusGameLootboxModule is GameBoxInternals, GamePurchaseBo
 
         bool roundedUp;
         if (scaledWholeTickets != 0) {
-            // Distress-mode ticket bonus: 25% extra on the distress-bought fraction.
+            // Distress ticket bonus: 25% extra for an order that carries the distress marker.
             if (distressEth != 0 && totalPackedEth != 0) {
                 uint256 bonus =
                     (uint256(scaledWholeTickets) * distressEth * DISTRESS_TICKET_BONUS_BPS) / (totalPackedEth * 10_000);
