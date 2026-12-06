@@ -267,7 +267,7 @@ specialist references.
   steps run as stages 16/17 under the daily lock, and comps are booked once at seal. See [the
   jackpot battle](CRAPS-PREFERENCES.md#the-jackpot-battle).
 - **BAF.** The x0 consolidation reserves the ETH term of the whole award schedule in `claimablePool`
-  (debiting `futurePool`); stage 19 pays groups of eight from that reservation and returns the
+  (debiting `futurePool`); stage 19 pays groups of up to eight from that reservation and returns the
   residue to the pending future pool. A game-over latch releases the uncredited part. See
   [details](ARCHITECTURE-DETAILS.md#baf-scatter-and-staged-payout).
 - **Decimator.** At the window-close transition the sealed round's pool moves from `futurePool` into

@@ -188,7 +188,7 @@ entry type) and `decSurvivorAt(word,lvl,T,stratum)` (pure; `lvl` does not enter 
 the original-entry views `decBurnOf`, `decBurnOfById` and `decEntryAt` and the settlement queue view
 `decSettleCursorOf`. Field size, survival odds and whether the floor raised capacity are derived by
 the client. The shared heap is readable only for its active round; finished results use receipts.
-Read the Game and GameLens ABIs from the compiler artifacts in `FOUNDRY_OUT`.
+Read the Game and DegenerusGameLens ABIs from the compiler artifacts in `FOUNDRY_OUT`.
 
 Player fields in Decimator events are uint32 wallet IDs. `DecBurnRecorded` reports each burn's base
 amount, credited chips, resulting stack and board. `DecimatorReferenceUpdated` includes the

@@ -57,9 +57,11 @@ swap foil cohorts. Growth and Degenesis settlement sit behind a due daily reques
 optional midday request. Terminal work takes precedence once liveness triggers.
 
 **Why this ordering matters.** `_rngConsumerStage` and `_rngConsumersComplete` name the outstanding
-consumers explicitly. A delivered word alone cannot certify completion. A new request cannot reuse
-the read buffer while a redemption, box, bet, Decimator round, or committed Craps cohort still
-needs its word. Due loans settle before consumers can award value to the accounts being seized.
+consumers explicitly. A delivered word alone cannot certify completion. A new daily or mid-day
+request cannot reuse the read buffer while a redemption, box, bet, Decimator round, or committed
+Craps cohort still needs its word. The terminal request does not wait for them: terminal entry ends
+unfinished box, bet, Decimator and Craps consumers, and a settling redemption batch receives the
+flat terminal roll. Due loans settle before consumers can award value to the accounts being seized.
 
 Workers save progress at bounded checkpoints. The miner admits further work using gas bounds and
 return reserves; the first unit can bypass an estimate but still needs sufficient execution gas.
@@ -117,10 +119,12 @@ spend or withdraw. Operator permission is separate from permission to settle a r
 changes the account's payee while retaining its ID and history.
 
 Game balances pack claimable winnings and prepaid AFKing funding into separate halves. The
-claimable half retains a 1-wei sentinel, which is not spendable winnings. Prize settlement usually
+claimable half retains a 1-wei sentinel, which is not spendable winnings; only the final sweep takes
+it, from the three protocol sinks. Prize settlement usually
 credits the account; the account's authorized claimant later withdraws. Withdrawal debits the
 account and aggregate liability before transferring assets. Mixed payouts transfer stETH before
-the untrusted ETH receiver gets control.
+the untrusted ETH receiver gets control. After game over a claim also pays the account's entire
+prepaid AFKing half, whatever claimable amount it names.
 
 **Why it is protected.** A permissionless caller can deliver a reward without gaining the right to
 redirect it. Balance checks keep a debit from borrowing bits out of the other packed balance.
@@ -213,7 +217,9 @@ Level tags and guarded retirement prevent later levels from inheriting old owner
 Far-future sampling is sometimes **one lane per registered wallet**, rather than weighted by that
 wallet's owed tickets. Under the daily lock, a new player lane is forbidden where it would change
 such a draw; an allowed top-up does not create another lane. Protocol jackpot awards can add lanes
-in a prescribed order. This is why “every ticket input is globally immutable” would be inaccurate.
+in a prescribed order. The creator's one-time level-0 `initProtocolDeity` bootstrap is the one lane
+writer without the lock test; the deployment script runs it at deployment. This is why “every
+ticket input is globally immutable” would be inaccurate.
 
 **Thanos scaling.** The owner-governance route declares a target at least three levels ahead, with
 a shift no greater than eight and a projected-entry floor based on settled history. Once the target's
@@ -287,7 +293,8 @@ second, divided across the rounds. The remaining head awards are 10% top bettor,
 depositor and 5% word-selected third/fourth place. Rounds start at 48 and scale to at most 1,536.
 Four bands cover the current level, next level, +2..5 and +6..99; unminted bands sample wallet lanes.
 
-The worker draws round pairs and pays fixed groups of eight awards in index order. Scatter alternates
+The worker draws round pairs and pays the scatter awards in fixed groups of eight in index order,
+then the three head awards as a final group. Scatter alternates
 cash and ticket-conversion legs; large awards split between cash and tickets/passes, with sub-pass
 cash remainders included in the reservation calculation. Empty candidates pay nothing.
 
@@ -405,14 +412,16 @@ Coverage: [carry accounting](../test/fuzz/invariant/FlipCarryAccounting.inv.t.so
 
 **Lifecycle.** A purchase validates box size/count, funds it, snapshots activity and applicable
 uplift, and queues an order on the write buffer. The request commits its count. After redemption
-and AFKing work, the human-box worker resolves orders from the read word and advances its cursor.
+and AFKing work, the human-box worker stores the advanced cursor and then resolves each order from
+the read word, in one transaction.
 The lootbox module delivers tickets, token rewards, boons, passes or bounded generated spins.
 Redemption and direct/recirculated boxes use dedicated paths rather than pretending to be ordinary
 queued orders.
 
 **Why it is protected.** The committed order contains recipient, amount and pricing-relevant
 snapshots. Orders cannot be moved to a known word. Activity uplift above baseline consumes a bounded
-allowance. Queue counts hide old payload on reuse. Atomic order resolution and bounded nested
+per-level allowance, except for daily AFKing boxes, which the subscription's daily quantity bounds
+instead. Queue counts hide old payload on reuse. Atomic order resolution and bounded nested
 reward paths keep a partially processed order from duplicating rewards on retry. Direct/recirculated
 paths terminate the relevant recursive ETH-spin opportunity with tickets.
 
@@ -436,8 +445,9 @@ the cohort into quarters: restricted Vault purchase budget, sDGNRS AFKing, futur
 insurance. Only the last two leave `claimablePool` at this split.
 
 Cohorts price in order, bind a daily word, and keep that word beyond ordinary RNG-ring reuse.
-Settlement walks the cohort's fixed orders and closes it once. The seventh closure burns leftover
-Degenesis inventory. Main-game level advancement is held through the launch window.
+Settlement walks the cohort's fixed orders and closes it once. The seventh closure returns sDGNRS
+AFKing funding above 10 ETH to its claimable balance and burns leftover Degenesis inventory.
+Main-game level advancement is held through the launch window.
 
 **Why it is protected.** Eligibility credit cannot substitute for ETH. Split flags prevent duplicate
 allocation. The cohort's inventory budget is capped so the maximum aggregate award fits available
@@ -456,7 +466,7 @@ Coverage: [sale solvency](../test/fuzz/DegenesisSolvencyVectors.t.sol),
 ## 12. Foil packs, golden claims and Bingo
 
 **Foils.** Buying a pack freezes its activity basis and queues it for the next daily commitment.
-Foil generation creates four lines and records their level/generation day. Midday RNG does not
+Foil generation creates four lines and records their first eligible draw day and generation day. Midday RNG does not
 generate the pack. Match claims compare those lines with retained daily boards. Match bitmaps and
 gold-paid flags consume entitlements before delivery; a grand paid at generation cannot also be
 claimed as the lower gold ladder. Four tagged pack records are reused only after pending generation
@@ -491,7 +501,8 @@ one of the bounded symbol owners and starts perpetual ticket rights. Transition 
 rights once per transition. Deferred jackpot half-passes accumulate on the account; `claimWhalePass`
 consumes the available award and delivers its ticket grant.
 
-**Why it is protected.** Range grants use the same queue ownership and commitment rules as tickets.
+**Why it is protected.** Purchased and claimed range grants use the same queue ownership and
+commitment rules as tickets; the creator's level-0 bootstrap grant writes its lanes directly.
 Delivery adds to existing owed balances without discarding an earlier purchase. The transition
 latch prevents duplicate perpetual renewal. Deity registration is bounded by the symbol registry;
 bootstrap protocol passes are creator-only, level-zero and one-time per reserved owner. Claimed
@@ -548,8 +559,9 @@ Coverage: [pending membership](../test/repro/AfkingPendingMembership.t.sol),
 ## 15. Quests, activity, streaks and shields
 
 **Lifecycle.** Daily quests roll at the fresh daily request from the last applied word; level quests
-roll at promotion. Authorized gameplay contracts report progress. Completion flags prevent duplicate
-rewards, and primary/secondary pairing determines when a completed secondary can pay. The current
+roll at promotion. Authorized gameplay contracts report progress. Daily and level completion flags
+prevent duplicate rewards (the growth-bet quest relies on Parimutuel's one bet per wallet per
+round), and primary/secondary pairing determines when a completed secondary can pay. The current
 level quest uses the `level + 1` price even when the purchased ticket routes elsewhere. Activity
 consumers use either canonical live state or an explicit purchase/bet snapshot.
 
@@ -599,10 +611,12 @@ Coverage: [storage reuse](../test/fuzz/AffiliateStorageReuse.t.sol),
 
 ## 17. Boons and protocol deity draws
 
-**Lifecycle.** Boxes and deity gifts issue typed, expiring boons. The relevant purchase/bet path
-consumes its own eligible lane; unrelated currencies/categories remain separate. Manual paid-deity
-gifts have daily slot and lifetime recipient limits. Ordinary ETH Degenerette bets on the protocol
-deities' symbols build weighted cumulative intervals for next-day automatic boon draws.
+**Lifecycle.** Boxes and deity gifts issue typed boons. They expire, except that a box-drawn
+Decimator boon has no expiry, and Activity, Quest shield and Whale pass awards apply at once. The
+relevant purchase/bet path consumes its own eligible lane; unrelated currencies/categories remain
+separate. Manual paid-deity gifts have daily slot and lifetime recipient limits. Ordinary ETH
+Degenerette bets on the protocol deities' symbols build weighted cumulative intervals for next-day
+automatic boon draws.
 
 **Why it is protected.** Bet amount, recipient and activity weight are recorded before the future
 award word. Each issuer's three-bit awarded mask is set before delivery. Binary search over checked
@@ -647,19 +661,20 @@ Coverage: [stray ETH](../test/repro/DegeneretteStrayEthToAfking.t.sol),
 
 ## 19. Craps: seats, reservations, jackpot battle and auxiliary pools
 
-**Scheduled/custom lifecycle.** An entry burns FLIP, spends a pass or uses an authorized comp;
-it stores its board and seat terms before closing. Future reservations precede that day's price
-draw. Closure binds the field to a later RNG cohort. The table resolves seats in a persistent order
-using the bounded pure engine, credits rewards, finalizes allocations and retires the work. Saved
+**Scheduled/custom lifecycle.** An entry burns FLIP, spends a pass or uses an authorized comp; it
+stores its board and seat terms before closing. The house (sDGNRS) day seat is the exception: when
+it cannot be funded it is seated unfunded. Future reservations precede that day's price draw.
+Closure binds the field to a later RNG cohort. The table resolves seats in a persistent order using
+the bounded pure engine, credits rewards, finalizes allocations and retires the work. Saved
 preferences are defaults for future awards, not permission to rewrite an existing committed slip.
 `LootboxCraps` supplies the Game day/RNG bridge used by the table.
 
-**Jackpot battle lifecycle.** At the daily request, the field locks paid seats, fee, subsidy baseline,
-high-reserve contribution and award target. The Game then appends awarded seats sampled from the
-eligible far-future queues in fixed chunks. The last draw seals the field before any seat can
-settle. Settlement processes paid window seats, day seats and awarded seats in order. Repeated
-awards to one wallet retain separate bet identities. The high-reserve draw has its own bounded
-cursor and single final decision.
+**Jackpot battle lifecycle.** At the daily request, the field locks paid seats, fee, subsidy
+baseline, high-reserve contribution and award target. The Game then appends awarded seats sampled
+from the eligible far-future queues in chunks of up to 50 seats. The last draw seals the field
+before any seat can settle. Settlement processes paid window seats, day seats and awarded seats in
+order. Repeated awards to one wallet retain separate bet identities. The high-reserve draw has its
+own bounded cursor and single final decision.
 
 **Progressive/high/comp lifecycle.** Qualifying plays and finalizations feed their prescribed
 budgets. A qualifying run can consume a progressive share; an eligible high field can win the
@@ -700,11 +715,11 @@ closes permanently on terminal inventory destruction. It changes distribution/su
 
 **Live redemption lifecycle.** A burn removes tokens from spendable supply but keeps them in the
 open batch's escrowed holder base. It records beneficiary and first activity snapshot. The next
-fresh request closes the batch, prices its share, removes the relevant FLIP backing and protects
-its maximum cash payout in the Game reserve. Consumer stage 1 fixes the batch roll and settles each
-beneficiary. The cash leg credits Game claimable; the box leg uses that session's word. The cursor
-consumes a claim before nested delivery. Completion releases rounding leftovers and retires the
-batch's logical player count.
+fresh request closes the batch, prices its share, removes the relevant FLIP backing and protects its
+maximum payout, cash and box legs together, in the Game reserve. Consumer stage 1 fixes the batch
+roll and settles each beneficiary. The cash leg credits Game claimable; the box leg uses that
+session's word. The cursor consumes a claim before nested delivery. Completion releases rounding
+leftovers and retires the batch's logical player count.
 
 **Why it is protected.** Ordinary loans, AFKing and whale purchases cannot consume the protected
 Game reserve. Open escrow prevents a burn from prematurely shrinking the pricing denominator.
@@ -741,8 +756,8 @@ component where applicable. No Game ETH leaves merely because a loan is originat
 Before the due level, manual repayment uses fresh ETH then account balances and credits the lender.
 At promotion to the due level, bounded settlement runs before RNG consumers. Sufficient account
 funds repay automatically; otherwise the lender acquires the account, old operator control lapses,
-the subscription stops, and the explicit liquidation actions execute. Each settled loan retires
-once.
+the subscription stops, and the explicit liquidation actions execute. An operator approval the
+lender sets on an acquired account has no effect. Each settled loan retires once.
 
 **Why it is protected.** Collateral selection excludes already-created tickets and restricts the
 horizon. A protected redemption reserve is not lending liquidity. Account-wide seizure preserves
@@ -793,9 +808,9 @@ day's word. A permissionless claim checks the actual winning interval and credit
 through Coinflip. Typed WWXRP boons are consumed by their authorized application paths.
 
 At x99, qualifying burns also enter the x00 incinerator. When the century BAF gate skips, its
-Game-only resolver chooses a burn-weighted winner. Its FLIP award requires the armed depositor
-day's recorded flip to have lost; a missing result or winning day does not fund it. This does not
-consume the skipped BAF ETH pool.
+Game-only resolver chooses a winner weighted by each entry's burn, activity multiplier and boon. Its
+FLIP award requires the armed depositor day's recorded flip to have lost; a missing result or
+winning day does not fund it. This does not consume the skipped BAF ETH pool.
 
 **Why it is protected.** Entry intervals fix ownership/weight before the draw. Claimed markers
 prevent repeats and pay the stored account rather than the caller. Absolute day/bracket tags reject
@@ -841,10 +856,12 @@ Coverage: [record pool](../test/fuzz/BigRecordPool.t.sol),
 ## 25. Vault shares, owner governance and delegated spending
 
 **Shares.** DGVE represents the Vault's supported ETH/stETH reserve and game balances; DGVF has its
-separate FLIP reserve. A redemption calculates the proportional share, obtains supported Game-side
-liquidity as needed, burns shares and pays assets. Mixed exits send stETH before ETH callbacks. A
-full-supply burn uses the explicit refill rule rather than leaving later accounting with zero supply.
-The two share classes do not grant interchangeable reserve claims.
+separate FLIP reserve. A DGVE redemption calculates the proportional share, obtains supported
+Game-side liquidity as needed, burns shares and pays assets. A DGVF redemption burns shares, then
+claims Coinflip winnings up to its payout when any are claimable, and mints the FLIP. Mixed exits
+send stETH before ETH callbacks. A full-supply burn uses the explicit refill rule rather than
+leaving later accounting with zero supply. The two share classes do not grant interchangeable
+reserve claims.
 
 **Governance.** Owners escrow DGVE and can delegate voting control. A proposal binds target, value
 and calldata hash. Execution requires more than 50.1% of live supply in eligible support, excluding
@@ -879,11 +896,12 @@ Governed retries and stall-recovery coordinator proposals use the rules in the R
 Staking preserves required ETH reserves; an Admin swap exchanges supplied ETH for corresponding
 Game stETH under its authorization.
 
-**Why it is protected.** Donor request credit follows actual funding. A refused request cannot
-leave a successfully sealed but unrequested new cohort. Dependency gas floors are checked before
-calling the coordinator or stETH, so deliberately starving a call is not supposed to select the
-“dependency failed” branch. Recovery votes have their own proposer, weight, threshold, expiry and
-recovery-cancellation checks.
+**Why it is protected.** Donor request credit follows actual funding. A refused daily or mid-day
+request rolls back its seal, so no sealed cohort survives without a request. A refused terminal
+request keeps the ending's one-shot swap latch and timeout origin, and later calls retry it.
+Dependency gas floors are checked before calling the coordinator or stETH, so deliberately starving
+a call is not supposed to select the “dependency failed” branch. Recovery votes have their own
+proposer, weight, threshold, expiry and recovery-cancellation checks.
 
 **Boundary.** Governance can replace the external coordinator. The supported stETH assumptions
 include share rounding; nominal transfer events may differ by a few wei from received value.
@@ -935,20 +953,23 @@ Coverage: [final sweep cash-out](../test/gas/GnrusFinalSweepGas.t.sol),
 
 **Trigger.** The purchase timeout is based on 30 logical purchase days, session completion and a
 later wall reset with the goal still unmet. Hard-stall checks separately use 14 days without a
-completed daily session or an active request not yet published within its original timeout.
-Receipt of a callback alone does not complete a day. Funded last-purchase/jackpot work has its
-own completion rules.
+completed daily session, an active request not yet published within its original timeout, or an
+expired refused terminal-request timer. Receipt of a callback alone does not complete a day. Funded
+last-purchase/jackpot work has its own completion rules.
 
-**Latch and loans.** The first terminal step pins the payout ticket level and ending mode. It
-retires normal jackpot continuations, releases unpaid BAF cash, and stops normal admissions.
-A purchase-timeout ending settles outstanding loans before terminal randomness; a hard stall skips
-the remaining loan work. Already settled loans stay settled.
+**Latch and loans.** The first terminal step pins the payout ticket level and latches terminal
+entry. A hard stall latches the deterministic ending there; it can still take over a
+purchase-timeout ending until terminal setup latches `gameOver`. It retires normal jackpot
+continuations, releases unpaid BAF cash, and stops normal admissions. A purchase-timeout ending
+settles outstanding loans before terminal randomness; a hard stall skips the remaining loan work.
+Already settled loans stay settled.
 
 **Distribution.** With usable VRF, the ending commits/drains its terminal cohort and pays its ticket
 jackpot in checkpoints. The deterministic path tallies eligible weights and lets claims consume
 their references against a fixed `deadPot`. Setup splits Degenesis, applies only the eligible
-deterministic deity refunds, releases specified protocol launch funds, burns unallocated inventory
-and zeroes live prize pools. Existing claims and redemption reserves remain reserved.
+deterministic deity refunds, releases the Vault's Degenesis budget and all sDGNRS AFKing funding to
+the final prizes, burns all undistributed sDGNRS pool inventory (an unclaimed affiliate allocation
+included) and zeroes live prize pools. Existing claims and redemption reserves remain reserved.
 
 **Why it is protected.** Terminal setup and payout use separate latches/cursors, so resuming cannot
 reset the pot, refund twice or replace the eligible cohort. Consumed deterministic references cannot
@@ -993,10 +1014,10 @@ range before interpreting retained payload**. Cursors mark consumed prefixes; ta
 levels/days/brackets; counts hide old tails. O(1) retirement avoids a storage-clear loop whose gas
 cost grows with all historical participants.
 
-GameLens, CrapsLens and DeityBoonViewer are read interfaces, not additional payout authorities.
-Raw storage readers must use matching layouts and one block's state. Event history is needed after
-retained banks roll over. Renderer/icon configuration has its own authorization and finalization
-rules; cosmetic output is not proof of financial ownership or a committed result.
+DegenerusGameLens, CrapsLens and DeityBoonViewer are read interfaces, not additional payout
+authorities. Raw storage readers must use matching layouts and one block's state. Event history is
+needed after retained banks roll over. Renderer/icon configuration has its own authorization and
+finalization rules; cosmetic output is not proof of financial ownership or a committed result.
 
 Sources: [module map](MODULE-MAP.md), [packing](STORAGE-PACKING.md),
 [retention](STORAGE-REUSE.md), [display dependencies](DEITY-PASS-CUSTOMIZATION.md).

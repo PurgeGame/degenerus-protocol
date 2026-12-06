@@ -496,8 +496,9 @@ P/20 armed-day depositor draw, P/20 word-picked third or fourth place). R is 48 
 and doubles at each fourfold step from 500 ETH up to 1,536 at 128,000 ETH; the bands keep a quarter
 of the rounds each and the head awards are fixed. The schedule depends only on the pool, so the
 Decimator seal, the keep roll and the settled pools are fixed in that transaction. The following
-advance calls (`STAGE_JACKPOT_BAF_AWARDS`, stage 19) draw and pay awards in index order in fixed
-groups of eight. A round pair's four awards are drawn together when the pair starts
+advance calls (`STAGE_JACKPOT_BAF_AWARDS`, stage 19) draw and pay the scatter awards in index order
+in fixed groups of eight, then the three head awards as a final group. A round pair's four awards
+are drawn together when the pair starts
 (`DegenerusJackpots.bafPairWinners`): two trait-bucket samples, or one eight-lane far-future sample
 split between the two rounds, ranked by the frozen BAF scores. `BafCandidates` logs every round's
 sampled spots, losers included. Ticket awards paid earlier in the
