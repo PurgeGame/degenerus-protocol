@@ -71,12 +71,15 @@ abstract contract GameBingo is DegenerusGameStorage {
     ///      the DGNRS leg goes to the account's payee. Each account may claim at most once per
     ///      level, regardless of which qualifying symbol it uses. A level's bingo remains
     ///      claimable until L+2 takes over its parity ticket buffer; starting the next level
-    ///      alone does not expire it.
+    ///      alone does not expire it. Claims close when the ending starts (the terminal latch,
+    ///      set on the ending's first step), not when it finishes: the ending's remaining steps
+    ///      create the final level's tickets, and the sDGNRS reward pool is burned at game over.
     /// @param id The bingo owner to claim for (0 = caller, which must hold an ID; otherwise allocated).
     /// @param lvl The level to claim on (uint24 — the internal storage key width;
     ///        the ABI decoder fail-closes on an oversized value, no truncation).
     /// @param symbol Symbol 0-31 (quadrant = symbol >> 3, symInQ = symbol & 7).
     /// @param slots Per-color positions in the level's trait buckets that the owner occupies.
+    /// @custom:reverts GameOver If the ending has started (the terminal latch; game over implies it).
     /// @custom:reverts BingoExpired If a later same-parity level has taken over the ticket buffer.
     function _claimBingo(uint32 id, uint24 lvl, uint8 symbol, uint32[8] calldata slots) internal {
         // Permissionless: a settled claim only ever credits the slot owner, never the caller.
@@ -84,14 +87,16 @@ abstract contract GameBingo is DegenerusGameStorage {
         uint32 playerId = _creditAccountId(id);
         // A self claim pays the caller: its own ID is an ordinary account it controls.
         address payee = id == 0 ? msg.sender : _payee(_walletElement(playerId));
-        // ---- Validation (gameOver hard cutoff + range gates) ----
+        // ---- Validation (ending-start cutoff + range gates) ----
         // No level upper-bound guard: the 8-color ownership check below is the gate —
         // an unmaterialized bucket is empty and fails it, while a bucket the sweep has
         // already filled for a future level qualifies on ownership alone. _claimBingo
         // only READS the trait buckets (never writes them) and writes only its own claim flag,
         // so this cannot corrupt VRF state (freeze-safe). The only level gate is the expiry:
         // a level's bingo closes when L+2 actually takes over its ticket buffer.
-        if (gameOver) revert GameOver();
+        // The terminal latch is set on the ending's first step and never cleared; gameOver is set
+        // only by the payout that follows it, so this one bit, in the slot gameOver shares, covers both.
+        if (rngFlagsAndNudges & (uint16(1) << 13) != 0) revert GameOver();
         if (_ticketLevelRetired(lvl)) revert BingoExpired();
         if (symbol >= 32) revert InvalidSymbol();
         if (_bingoClaimed(lvl, playerId)) revert AlreadyClaimed();

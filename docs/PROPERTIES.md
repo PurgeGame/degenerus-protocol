@@ -397,8 +397,9 @@ settle the remaining loans later.
 - **Implementation.** `DegenerusQuests._questSyncState` and `_effectiveBaseStreak` bill misses only
   when `state.afkingSince == 0`; `beginAfking` syncs (billing the pre-run gap) before setting
   `afkingSince`; `finalizeAfking(id, earnedStreak, afkingCoveredDay)` is idempotent, anchors
-  `lastActiveDay` at the run's reward endpoint, stamps a delivered endpoint day as credited
-  (`lastCompletedDay`) and clears `afkingSince`;
+  `lastActiveDay` at a delivered reward endpoint and stamps that day as credited
+  (`lastCompletedDay`), leaves the anchor of a run that ends on its start day (anchoring an
+  account with no anchor that hands back a streak the day before), and clears `afkingSince`;
   `GameAfkingModule._finalizeAfking` passes `_afkingEndpoint()`.
 - **Tests.**
   - `test/repro/AfkingMidRunShieldBurn.t.sol::test_MidRunManualActionBurnsNoShield` ("a mid-run

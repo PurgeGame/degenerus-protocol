@@ -484,8 +484,10 @@ day and its predecessor; gold claims use the generation-day window. Both close w
 **Bingo.** A claim supplies occurrence indexes proving the account owns all eight colors of one
 symbol at the level. The contract bounds each index, checks the owner, and sets the account/level
 claim flag before reward calls. Anyone can settle it, but the owner gets the reward. The sDGNRS leg
-is bounded by the remaining Reward pool. Bingo closes at game over or when a later same-parity level
-actually takes over the ticket bank. Virtual deity weight is not eight owned ticket occurrences.
+is bounded by the remaining Reward pool. Bingo closes when the ending starts (the terminal latch set
+on its first step, before the final level's tickets are created and the Reward pool is burned) or when
+a later same-parity level actually takes over the ticket bank. Virtual deity weight is not eight owned
+ticket occurrences.
 
 Sources: [foil lifecycle](../contracts/modules/DegenerusGameFoilCore.sol),
 [Bingo](../contracts/modules/GameBingo.sol).
@@ -493,7 +495,8 @@ Coverage: [generation cohort](../test/fuzz/FoilGenerationCohort.t.sol),
 [pack reuse](../test/economics/FoilRecordReuse.t.sol),
 [batch claims](../test/economics/FoilClaimBatch.t.sol),
 [gold claims](../test/fuzz/GoldenTicketFoilPack.t.sol),
-[Bingo](../test/unit/DegenerusGameBingo.test.js).
+[Bingo](../test/unit/DegenerusGameBingo.test.js),
+[Bingo closes at ending start](../test/fuzz/PurchaseDeadline.t.sol).
 
 ## 13. Whale, lazy and deity passes
 
@@ -571,7 +574,8 @@ consumers use either canonical live state or an explicit purchase/bet snapshot.
 256 levels. Primary completion cannot be hidden by a secondary completing in the same purchase.
 Logical-day synchronization charges genuine missed days once, consumes shields once, and separates
 manual streak state from AFKing run state. Returning from AFKing preserves the delivered endpoint's
-primary credit, preventing a second reward for the same covered day.
+primary credit, preventing a second reward for the same covered day, and that day's secondary is not
+held behind a primary already credited. A run that delivered nothing does not cover its start day.
 
 **Boundary.** Quest menus based on a previously applied word are public in advance. A known quest
 menu is part of the rules; it is not evidence that future payout randomness is known. Pass purchases

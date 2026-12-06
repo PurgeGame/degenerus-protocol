@@ -239,6 +239,27 @@ contract AfkingSubscribeDayCreditTest is DeployProtocol {
         );
     }
 
+    /// @notice A run cancelled on its start day delivered nothing, so with no purchase that day is
+    ///         billed as missed at the next day's buy, exactly as if no run had existed.
+    function test_CancelOnTheStartDayLeavesTheDayBillable() public {
+        address p = makeAddr("startDayBilled");
+        uint32 id = _fund(p);
+        _buy(p);
+        assertEq(_field(id, OFF_STREAK, 16), 1, "non-vacuity: a live streak");
+        uint256 anchor = _field(id, OFF_LAST_ACTIVE, 24);
+        _deliverDay();
+        assertGt(_fixtureGameDay(), anchor, "non-vacuity: the next day");
+        _subscribe(p);
+        vm.prank(p);
+        game.subscribe(0, false, 0, 0);
+        assertEq(_field(id, OFF_AFKING_SINCE, 24), 0, "non-vacuity: the run ended");
+        assertEq(_field(id, OFF_LAST_ACTIVE, 24), anchor, "the start day is not an anchor");
+        _deliverDay();
+
+        _buy(p);
+        assertEq(_field(id, OFF_STREAK, 16), 1, "the start day was missed: reset, then the day's primary");
+    }
+
     /// @notice Ending a run after its delivered day and starting another the same day cannot
     ///         earn the start-day credit on top of the settled day.
     function test_CancelAfterThePassThenResubscribeCannotDoubleCredit() public {

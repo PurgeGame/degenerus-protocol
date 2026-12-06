@@ -6,6 +6,7 @@ import {DeployProtocol} from "./helpers/DeployProtocol.sol";
 import {TransientLivenessHarness} from "./TransientLiveness.t.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
+import {GameSlots} from "../helpers/GameSlots.sol";
 
 contract PurchaseDeadlineTest is Test {
     TransientLivenessHarness private h;
@@ -78,6 +79,7 @@ contract PurchaseDeadlineSeeder is DegenerusGame {
 
 contract PurchaseDeadlineIntegrationTest is DeployProtocol {
     address private constant BUYER = address(0xB077);
+    bytes4 private constant GAME_OVER = bytes4(keccak256("GameOver()"));
 
     function setUp() public {
         _deployProtocol();
@@ -136,6 +138,41 @@ contract PurchaseDeadlineIntegrationTest is DeployProtocol {
             vm.warp(nextTimestamp);
         }
         fail("rescued level did not finish its jackpot");
+    }
+
+    /// @dev Bit 13 of rngFlagsAndNudges: the terminal latch set on the ending's first step.
+    function _terminalLatched() private view returns (bool) {
+        uint256 word = uint256(vm.load(address(game), bytes32(GameSlots.RNG_FLAGS_AND_NUDGES)));
+        return (word >> (GameSlots.RNG_FLAGS_AND_NUDGES_OFFSET * 8)) & (1 << 13) != 0;
+    }
+
+    /// @dev The selector a claim with empty slots reverts with: it can never succeed, so which
+    ///      check stops it says whether the claim window is open.
+    function _bingoRevert(uint32 id) private returns (bytes4 sel) {
+        uint32[8] memory slots;
+        try game.claimBingo(id, 1, 0, slots) {
+            revert("an empty-slot claim cannot succeed");
+        } catch (bytes memory err) {
+            sel = bytes4(err);
+        }
+    }
+
+    function test_bingoClaimsCloseWhenTheEndingStartsNotWhenItFinishes() public {
+        uint32 id = _giveWalletId(BUYER);
+        assertTrue(_bingoRevert(id) != GAME_OVER, "normal play: the claim window is open");
+
+        _seed(31);
+        bool closedBeforeGameOver;
+        for (uint256 i; i < 30 && !game.gameOver(); ++i) {
+            _advanceWithVrf();
+            if (_terminalLatched() && !game.gameOver()) {
+                assertEq(_bingoRevert(id), GAME_OVER, "ending started, not over: claims closed");
+                closedBeforeGameOver = true;
+            }
+        }
+        assertTrue(closedBeforeGameOver, "the ending exposed a started-not-over state");
+        assertTrue(game.gameOver(), "the ending finished");
+        assertEq(_bingoRevert(id), GAME_OVER, "game over: claims closed");
     }
 
     function test_day31BlocksPurchaseAndSettlesGameOver() public {

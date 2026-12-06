@@ -241,10 +241,13 @@ run (other than the Vault's and sDGNRS's) starts only after the day's subscriber
 starts the quest-side run with `DegenerusQuests.beginAfking(id, today)`; its first purchase and
 first credited day are the next day. Changing quantity or mode settles the run first and keeps its
 start. Cancelling settles, then `finalizeAfking(id, earnedStreak, endpoint)` hands the accumulated
-streak back to Quests and anchors the manual quest streak at the run's reward endpoint. An endpoint
-the run delivered (any day after its start day) already carries that day's primary credit, so a
-manual purchase later that day completes the primary with no reward and no streak point, as on a
-run day. Unfunded
+streak back to Quests. An endpoint the run delivered (any day after its start day) anchors the
+manual quest streak and already carries that day's primary credit, so a manual purchase later that
+day completes the primary with no reward and no streak point, as on a run day, and that day's
+secondary completes without waiting for it. A run that ends on its start day delivered nothing: the
+anchor stays where the manual quest system put it, so the start day is billed as missed unless a
+primary completed it (an account with no anchor that hands back a streak is anchored the day before).
+Unfunded
 members expire at the daily pass; loan seizure stops a borrower's run and the next daily pass
 removes it (no pass runs once liveness has triggered). Either removal forfeits the days not yet
 settled: the member's own FLIP rewards and its referrer chain's affiliate base for those days are
@@ -290,7 +293,7 @@ on any later day pays nothing at the time and adds no streak, because the subscr
 day at settlement. No day a run covers is billed as a missed quest day: while `afkingSince` is set,
 quest syncs bill no misses and consume no shields, and the streak view applies no decay. Outside a
 run, each logical day strictly between the anchor day (the last primary completion, streak bonus,
-foil floor or handback) and the current Game day is a miss; shields absorb misses one each, and a
+foil floor or delivered handback endpoint) and the current Game day is a miss; shields absorb misses one each, and a
 miss with no shield left resets the streak; a streak of zero spends no shield. Misses are settled at
 the account's next quest action against the shields it holds then, so a shield received after a
 missed day and before that action still absorbs it. The decay reference is the Game's logical day.
@@ -314,7 +317,8 @@ uses its quest streak without completions made after the day's snapshot (a run h
 has already written its streak into that snapshot), and either is raised to 12 when lower. A
 secondary that meets its target while the primary is still open is recorded as met, judged once by
 its own handler at the target the quest views show, and completes when the primary does; nothing
-measures it again at another price. A craps join or day pass first settles
+measures it again at another price. On a day whose primary is already credited (a run handed back
+on a day it delivered) the secondary is not held and completes on its own. A craps join or day pass first settles
 the account's missed days by syncing the streak on the Game's logical day. A paid
 `buyFutureCrapsDays` purchase reports both, once per purchase whatever its day count: a day pass
 toward the level quest and a join toward the current day's join quest, so a wallet already seated
@@ -600,8 +604,8 @@ runs; the round drain batches seats. Queue release clears the length in constant
 open on completed inventory until that buffer is actually reassigned to L+2, so its deadline depends
 on game progress. A Bingo (all eight colors of one symbol at a level) pays a 1,000 FLIP coinflip
 stake plus 0.05% of the sDGNRS Reward pool balance, once per wallet ID per level whichever symbol
-qualifies; claims revert after game over. Unfinished normal paid ticket work and revealed foil
-drainage defer takeover. A
+qualifies; claims revert from the ending's first step (the terminal latch), before game over.
+Unfinished normal paid ticket work and revealed foil drainage defer takeover. A
 foil pack whose next-day entropy lands after its level retired is consumed without writing traits
 into the newer buffer; its record and tagged draw still support unexpired match/gold claims. Its
 old-level Bingo eligibility has expired at the same retirement boundary.

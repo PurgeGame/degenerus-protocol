@@ -554,8 +554,9 @@ abstract contract GameAfkingModule is GameBoxInternals, DegenerusGameMintStreakU
     }
 
     /// @dev Hand the afking-computed streak back to the manual quest system on a run-ending path.
-    ///      Anchors the handback at the reward endpoint, which never lags the current day: the
-    ///      run's streak hands back intact and the manual decay owns the days after it.
+    ///      Hands back at the reward endpoint, which never lags the current day: the run's streak
+    ///      hands back intact and the manual decay owns the days after its last delivered day
+    ///      (Quests anchors a delivered endpoint; a start-day end leaves the start day billable).
     ///      `quests.finalizeAfking` is idempotent (a no-op if the player is not currently afking).
     /// @param id The wallet ID of the subscriber whose run is ending.
     /// @param lane The subscriber's lane.
@@ -750,9 +751,9 @@ abstract contract GameAfkingModule is GameBoxInternals, DegenerusGameMintStreakU
                     unchecked { ++c.cursor; ++c.processed; }
                     continue;
                 }
-                // An unfunded ordinary member expires: hand its streak back (anchored at the
-                // endpoint, yesterday; the manual decay owns it from today), then remove it. What
-                // it had not settled is forfeited.
+                // An unfunded ordinary member expires: hand its streak back at the endpoint,
+                // yesterday (the manual decay owns the days after the run's last delivered day),
+                // then remove it. What it had not settled is forfeited.
                 _finalizeAfking(element, lane);
                 _removeFromSet(position + 1);
                 _setSubMetaLane(element, 0);

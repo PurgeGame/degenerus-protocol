@@ -22,6 +22,7 @@ contract QuestsWalletIdsTest is DeployProtocol {
     uint256 private constant STATE_ROOT = QaSlots.STATE;
     uint256 private constant LEVEL_ROOT = QaSlots.LEVEL;
     // PlayerQuestState byte offsets.
+    uint256 private constant OFF_LAST_COMPLETED = 0;
     uint256 private constant OFF_LAST_ACTIVE = 3;
     uint256 private constant OFF_LAST_SYNC = 6;
     uint256 private constant OFF_STREAK = 9;
@@ -820,6 +821,255 @@ contract QuestsWalletIdsTest is DeployProtocol {
         (bool primaryDone, bool bonusDone) = quests.questCompletionToday(id);
         assertTrue(primaryDone);
         assertFalse(bonusDone, "half the target is not held");
+    }
+
+    // =====================================================================
+    // AFKing handback: the delivered day's secondary and the start day's billing
+    // =====================================================================
+
+    /// @dev A run handed back on a day it delivered stamps that day's primary as credited: the
+    ///      day's secondary completes on its own (100 FLIP, +1 streak), and a later manual primary
+    ///      completes unpaid and streak-neutral without paying the secondary again.
+    function test_DeliveredDayHandbackReleasesTheSecondary() public {
+        uint32 id = _giveWalletId(makeAddr("handbackRelease"));
+        _setDaily(19, QT_FLIP);
+        _as(address(game), abi.encodeCall(quests.beginAfking, (id, 19)));
+        _setDaily(20, QT_FLIP);
+        QuestInfo[2] memory active = quests.getActiveQuests();
+        _as(address(game), abi.encodeCall(quests.finalizeAfking, (id, 7, 20)));
+        assertEq(_field(id, OFF_LAST_COMPLETED, 24), 20, "non-vacuity: the delivered day is stamped");
+
+        bytes memory ret = _as(address(coinflip),
+            abi.encodeCall(quests.handleFlip_g217, (id, active[1].requirements.tokenAmount, 20)));
+        (uint256 reward,, uint32 streak, bool completed) = abi.decode(ret, (uint256, uint8, uint32, bool));
+        (bool primaryDone, bool bonusDone) = quests.questCompletionToday(id);
+        assertTrue(completed && bonusDone, "the secondary completes without a manual primary");
+        assertFalse(primaryDone, "the primary stays open");
+        assertEq(reward, 100, "the secondary's reward");
+        assertEq(streak, 8, "+1 on the handed-back streak");
+
+        vm.recordLogs();
+        ret = _as(address(game), abi.encodeCall(quests.handlePurchase_g23478, (20, id, price, 0, 0, price, price)));
+        (reward,, streak, completed,) = abi.decode(ret, (uint256, uint8, uint32, bool, bool));
+        assertTrue(completed, "the manual primary completes");
+        assertEq(reward, 0, "unpaid on a credited day");
+        assertEq(streak, 8, "streak-neutral");
+        assertEq(_countTopic(vm.getRecordedLogs(), E_COMPLETED, id), 1, "the secondary is not paid again");
+    }
+
+    /// @dev Controls: a day with no credited primary still holds the secondary. A handback on an
+    ///      earlier delivered day stamps that day only, and a run that ends on its start day stamps
+    ///      nothing: a secondary held before it keeps its met bit and completes with the primary.
+    function test_UncreditedDayStillHoldsTheSecondary() public {
+        uint32 a = _giveWalletId(makeAddr("holdAfterEarlierStamp"));
+        _setDaily(18, QT_FLIP);
+        _as(address(game), abi.encodeCall(quests.beginAfking, (a, 18)));
+        _setDaily(19, QT_FLIP);
+        _as(address(game), abi.encodeCall(quests.finalizeAfking, (a, 3, 19)));
+        _setDaily(20, QT_FLIP);
+        QuestInfo[2] memory active = quests.getActiveQuests();
+        uint256 amount = active[1].requirements.tokenAmount;
+        _as(address(coinflip), abi.encodeCall(quests.handleFlip_g217, (a, amount, 20)));
+        (bool primaryDone, bool bonusDone) = quests.questCompletionToday(a);
+        assertFalse(primaryDone || bonusDone, "a stamp on an earlier day releases nothing today");
+
+        uint32 b = _giveWalletId(makeAddr("holdThroughStartDayRun"));
+        _as(address(coinflip), abi.encodeCall(quests.handleFlip_g217, (b, amount, 20)));
+        (primaryDone, bonusDone) = quests.questCompletionToday(b);
+        assertFalse(primaryDone || bonusDone, "held behind the primary");
+        _as(address(game), abi.encodeCall(quests.beginAfking, (b, 20)));
+        _as(address(game), abi.encodeCall(quests.finalizeAfking, (b, 0, 20)));
+        assertEq(_field(b, OFF_LAST_COMPLETED, 24), 0, "a start-day end stamps nothing");
+        _primary(b);
+        (primaryDone, bonusDone) = quests.questCompletionToday(b);
+        assertTrue(primaryDone && bonusDone, "the primary pays both, as if no run had existed");
+    }
+
+    /// @dev A run that ends on its start day delivered nothing: the anchor stays on the last day
+    ///      the manual system covered, and the next day bills the start day as missed.
+    function test_StartDayCancelBillsTheStartDay() public {
+        uint32 id = _giveWalletId(makeAddr("startDayCancel"));
+        _setDaily(19, QT_DEG_ETH);
+        _primary(id); // streak 1, anchored on day 19
+        _setDaily(20, QT_DEG_ETH);
+        _as(address(game), abi.encodeCall(quests.beginAfking, (id, 20)));
+        _as(address(game), abi.encodeCall(quests.finalizeAfking, (id, 1, 20)));
+        assertEq(_field(id, OFF_LAST_ACTIVE, 24), 19, "the start day is not an anchor");
+        assertEq(quests.effectiveBaseStreak(id), 1, "the start day itself still reads the streak");
+
+        _setDaily(21, QT_DEG_ETH);
+        assertEq(quests.getPlayerQuestView(id).baseStreak, 0, "view: the start day is missed");
+        assertEq(quests.effectiveBaseStreak(id), 0);
+        vm.recordLogs();
+        _primary(id);
+        assertEq(_countTopic(vm.getRecordedLogs(), E_RESET, id), 1, "the sync resets the streak");
+        assertEq(_field(id, OFF_STREAK, 16), 1, "reset, then the day's primary");
+    }
+
+    /// @dev The same run with one shield: the start day spends it, as any missed day does.
+    function test_StartDayCancelSpendsAShieldOnTheStartDay() public {
+        uint32 id = _giveWalletId(makeAddr("startDayShield"));
+        _setDaily(19, QT_DEG_ETH);
+        _primary(id);
+        _as(address(game), abi.encodeCall(quests.awardQuestStreakShield, (id, 1)));
+        _setDaily(20, QT_DEG_ETH);
+        _as(address(game), abi.encodeCall(quests.beginAfking, (id, 20)));
+        _as(address(game), abi.encodeCall(quests.finalizeAfking, (id, 1, 20)));
+
+        _setDaily(21, QT_DEG_ETH);
+        vm.recordLogs();
+        _primary(id);
+        assertEq(_countTopic(vm.getRecordedLogs(), E_SHIELD_USED, id), 1, "one shield covers the start day");
+        assertEq(_field(id, OFF_SHIELD, 8), 0);
+        assertEq(_field(id, OFF_STREAK, 16), 2, "the streak survives");
+    }
+
+    /// @dev Controls: a delivered endpoint anchors there, and a primary completed on the start day,
+    ///      inside the run or before it, covers that day; the next day bills nothing.
+    function test_DeliveredEndOrStartDayPrimaryBillsNothing() public {
+        uint32 a = _giveWalletId(makeAddr("deliveredEnd"));
+        uint32 b = _giveWalletId(makeAddr("primaryInsideStartDay"));
+        uint32 c = _giveWalletId(makeAddr("primaryBeforeStartDay"));
+        _setDaily(19, QT_DEG_ETH);
+        _primary(a);
+        _primary(b);
+        _primary(c);
+        _as(address(game), abi.encodeCall(quests.beginAfking, (a, 19)));
+
+        _setDaily(20, QT_DEG_ETH);
+        _as(address(game), abi.encodeCall(quests.finalizeAfking, (a, 2, 20)));
+        assertEq(_field(a, OFF_LAST_ACTIVE, 24), 20, "a delivered endpoint anchors");
+        _as(address(game), abi.encodeCall(quests.beginAfking, (b, 20)));
+        _primary(b);
+        _as(address(game), abi.encodeCall(quests.finalizeAfking, (b, 2, 20)));
+        _primary(c);
+        _as(address(game), abi.encodeCall(quests.beginAfking, (c, 20)));
+        _as(address(game), abi.encodeCall(quests.finalizeAfking, (c, 2, 20)));
+
+        _setDaily(21, QT_DEG_ETH);
+        uint32[3] memory ids = [a, b, c];
+        for (uint256 i; i < 3; ++i) {
+            vm.recordLogs();
+            _primary(ids[i]);
+            assertEq(_countTopic(vm.getRecordedLogs(), E_RESET, ids[i]), 0, "no missed day");
+            assertEq(_field(ids[i], OFF_STREAK, 16), 3, "the handed-back streak continues");
+        }
+    }
+
+    /// @dev An account with no anchor whose start-day run raised a streak (a secondary completed
+    ///      while afking) is anchored the day before the endpoint, so the start day is billed and
+    ///      the handed-back streak can lapse. With nothing handed back the account stays untouched.
+    function test_StartDayCancelWithoutAnchorBillsTheStartDay() public {
+        uint32 id = _giveWalletId(makeAddr("startDayNoAnchor"));
+        uint32 idle = _giveWalletId(makeAddr("startDayNoAnchorIdle"));
+        _setDaily(20, QT_FLIP);
+        QuestInfo[2] memory active = quests.getActiveQuests();
+        _as(address(game), abi.encodeCall(quests.beginAfking, (id, 20)));
+        _as(address(coinflip), abi.encodeCall(quests.handleFlip_g217, (id, active[1].requirements.tokenAmount, 20)));
+        (, bool bonusDone) = quests.questCompletionToday(id);
+        assertTrue(bonusDone, "non-vacuity: the secondary completed while afking");
+        assertEq(_field(id, OFF_LAST_ACTIVE, 24), 0, "non-vacuity: no anchor");
+        _as(address(game), abi.encodeCall(quests.finalizeAfking, (id, 1, 20)));
+        assertEq(_field(id, OFF_STREAK, 16), 1, "the run's secondary credit is handed back");
+        assertEq(_field(id, OFF_LAST_ACTIVE, 24), 19, "anchored the day before the endpoint");
+        _as(address(game), abi.encodeCall(quests.beginAfking, (idle, 20)));
+        _as(address(game), abi.encodeCall(quests.finalizeAfking, (idle, 0, 20)));
+        assertEq(_field(idle, OFF_LAST_ACTIVE, 24), 0, "nothing handed back: no anchor");
+
+        _setDaily(21, QT_FLIP);
+        assertEq(quests.effectiveBaseStreak(id), 0, "view: the start day is missed");
+        vm.recordLogs();
+        _primary(id);
+        assertEq(_countTopic(vm.getRecordedLogs(), E_RESET, id), 1, "the sync resets the streak");
+        assertEq(_field(id, OFF_STREAK, 16), 1, "reset, then the day's primary");
+    }
+
+    // =====================================================================
+    // Level quest: the purchase that steps the level mint streak to 5
+    // =====================================================================
+
+    /// @dev At level 1, a mint word with `streak`, last completed level 1 and 400 units at level 2
+    ///      (the units a level-2 purchase recorded before its Quests call).
+    function _stepWord(address key, uint24 streak) private {
+        _setLevel(1);
+        uint256 w = (uint256(2) << BitPackingLib.LEVEL_UNITS_LEVEL_SHIFT)
+            | (uint256(400) << BitPackingLib.LEVEL_UNITS_SHIFT)
+            | (uint256(streak) << BitPackingLib.LEVEL_STREAK_SHIFT)
+            | (uint256(1) << BitPackingLib.MINT_STREAK_LAST_COMPLETED_SHIFT);
+        vm.store(address(game), GameSlotKeys.mintPacked(key), bytes32(w));
+        _setLevelQuest(QT_MINT_ETH);
+    }
+
+    function _levelQuestBuy(uint32 id) private returns (uint256 levelCompletions) {
+        uint256 lqPrice = PriceLookupLib.priceForLevel(2);
+        vm.recordLogs();
+        _as(address(game), abi.encodeCall(quests.handlePurchase_g23478,
+            (_fixtureGameDay(), id, lqPrice * 10, 0, 0, lqPrice, lqPrice)));
+        levelCompletions = _countTopic(vm.getRecordedLogs(), E_LEVEL, id);
+    }
+
+    /// @dev Stored streak 4: the purchase that completes the primary earns the Game's 4 -> 5 step,
+    ///      so the level quest it meets completes in that call.
+    function test_PrimaryPurchaseStepQualifiesTheLevelQuest() public {
+        address p = makeAddr("lqStepFive");
+        uint32 id = _giveWalletId(p);
+        _stepWord(p, 4);
+        assertFalse(_eligibleView(id), "non-vacuity: the stored word alone is not eligible");
+        assertEq(_levelQuestBuy(id), 1, "completes in the purchase that earns the step");
+        (bool primaryDone,) = quests.questCompletionToday(id);
+        assertTrue(primaryDone, "the same purchase completed the primary");
+    }
+
+    /// @dev Controls: stored streak 3 (the step reaches 4), and streak 4 with the primary already
+    ///      completed earlier today (the purchase earns no step), keep the progress uncompleted; a
+    ///      non-purchase completion reads the stored word as it stands.
+    function test_LevelQuestStepNeedsStreakFourAndThePrimaryCompletion() public {
+        address p3 = makeAddr("lqStepThree");
+        uint32 id3 = _giveWalletId(p3);
+        _stepWord(p3, 3);
+        assertEq(_levelQuestBuy(id3), 0, "streak 3 steps to 4 only");
+        assertEq((_lq(id3) >> 152) & 1, 0, "not completed");
+
+        address done = makeAddr("lqStepPrimaryDone");
+        uint32 idDone = _giveWalletId(done);
+        _stepWord(done, 4);
+        _primary(idDone);
+        (bool primaryDone,) = quests.questCompletionToday(idDone);
+        assertTrue(primaryDone, "non-vacuity: the primary completed first");
+        assertEq(_levelQuestBuy(idDone), 0, "a purchase after the primary earns no step");
+        assertGe(uint128(_lq(idDone) >> 24), PriceLookupLib.priceForLevel(2) * 10, "the target is met");
+
+        address f = makeAddr("lqStepFlip");
+        uint32 idFlip = _giveWalletId(f);
+        _stepWord(f, 4);
+        _setLevelQuest(QT_FLIP);
+        vm.recordLogs();
+        _as(address(coinflip), abi.encodeCall(quests.handleFlip_g217, (idFlip, 20_000, _fixtureGameDay())));
+        assertEq(_countTopic(vm.getRecordedLogs(), E_LEVEL, idFlip), 0, "a flip reads the stored streak 4");
+    }
+
+    /// @dev End to end: a ten-ticket purchase at level 2 by an account at mint streak 4 through
+    ///      level 1 completes the primary, the MINT_ETH level quest in the same purchase, and the
+    ///      Game records the step to 5.
+    function test_PurchaseThatStepsTheMintStreakToFiveCompletesTheLevelQuest() public {
+        address p = makeAddr("lqStepBuy");
+        uint32 id = _giveWalletId(p);
+        _stepWord(p, 4);
+        bytes32 slot = GameSlotKeys.mintPacked(p);
+        // Units come from the purchase itself.
+        uint256 w = uint256(vm.load(address(game), slot))
+            & ~((BitPackingLib.MASK_24 << BitPackingLib.LEVEL_UNITS_LEVEL_SHIFT)
+                | (BitPackingLib.MASK_16 << BitPackingLib.LEVEL_UNITS_SHIFT));
+        vm.store(address(game), slot, bytes32(w));
+        uint256 cost = PriceLookupLib.priceForLevel(2) * 10;
+        vm.deal(p, cost);
+        vm.recordLogs();
+        vm.prank(p);
+        game.purchaseOrderFor{value: cost}(0, 4000, 0, bytes32(0), MintPaymentKind.DirectEth, false);
+        assertEq(_countTopic(vm.getRecordedLogs(), E_LEVEL, id), 1, "the level quest completes in the purchase");
+        uint256 word = game.mintPackedFor(p);
+        assertEq((word >> BitPackingLib.LEVEL_STREAK_SHIFT) & BitPackingLib.MASK_24, 5, "the Game recorded the step");
+        assertEq((word >> BitPackingLib.LEVEL_UNITS_LEVEL_SHIFT) & BitPackingLib.MASK_24, 2, "units at the step's level");
     }
 
     function _eligibleView(uint32 id) private view returns (bool eligible) {

@@ -139,7 +139,7 @@ implementation's basis for it, to be verified against the source:
 | Lender credit | The lender is sDGNRS or the Vault (never ID 0). |
 | `sDGNRS.burnForLiquidation` | Game-only, no liveness gate, a zero balance returns early, and supply always covers a holder's balance. |
 | Ownership write | A raw slot write; protocol roots never borrow. |
-| AFKing stop and `Quests.finalizeAfking` | Finalize is idempotent and only writes the handback and a delivered endpoint day's credit stamp: the streak saturates at uint16, the century-shield grant is capped and guarded, and the anchor is the reward endpoint. |
+| AFKing stop and `Quests.finalizeAfking` | Finalize is idempotent and only writes the handback and a delivered endpoint day's credit stamp: the streak saturates at uint16, the century-shield grant is capped and guarded, and the anchor moves to the reward endpoint only when the run delivered it. |
 | `DeityPass.seize` | Passes are soulbound and never burned, so a registered symbol always has an owner; the receiver is sDGNRS or the Vault. |
 
 The intended only failure is gas: a starved call reverts whole and leaves every loan and cursor as

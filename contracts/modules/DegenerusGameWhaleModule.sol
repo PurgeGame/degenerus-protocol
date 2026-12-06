@@ -198,7 +198,8 @@ contract DegenerusGameWhaleModule is DegenerusGameMintStreakUtils {
     /**
      * @notice Purchase a 100-level whale pass.
      * @dev Available at any level. The 100-level span starts at current level + 1.
-     *      - Boosts levelCount by delta between current freeze and new freeze (max 100, no double dipping).
+     *      - Front-loads levelCount and the mint streak by the levels between the current freeze
+     *        and the new freeze (max 100), each level once (`_withPassFrontLoad`).
      *      - Queues 20 × awardQty bonus entries/lvl for levels passLevel-9; the rest of the span
      *        is awarded as whole tickets (4 entries each): awardQty/2 tickets on every level, plus
      *        one ticket every 2nd level when awardQty is odd (1 pass = 1 whole ticket per 2 levels).
@@ -397,81 +398,9 @@ contract DegenerusGameWhaleModule is DegenerusGameMintStreakUtils {
         // pass lootbox is a pool-funded reward, so its LootBoxBuy must NOT be re-counted.
         emit WhalePassPurchased(buyerId, quantity, totalPrice);
 
-        uint256 prevData = mintPacked_[buyerId];
-
-        // Unpack current values
-        uint24 frozenUntilLevel = uint24(
-            (prevData >> BitPackingLib.FROZEN_UNTIL_LEVEL_SHIFT) &
-                BitPackingLib.MASK_24
-        );
-        uint24 levelCount = uint24(
-            (prevData >> BitPackingLib.LEVEL_COUNT_SHIFT) &
-                BitPackingLib.MASK_24
-        );
-
         // Pass covers 100 levels starting from the next level
         uint24 ticketStartLevel = passLevel;
-
-        // Calculate freeze extension and stat boost (delta-based, no double dipping)
-        uint24 targetFrozenLevel = ticketStartLevel + 99;
-        uint24 newFrozenLevel = frozenUntilLevel > targetFrozenLevel
-            ? frozenUntilLevel
-            : targetFrozenLevel;
-        uint24 deltaFreeze = newFrozenLevel > frozenUntilLevel
-            ? (newFrozenLevel - frozenUntilLevel)
-            : 0;
-        uint24 levelsToAdd = 100;
-        if (levelsToAdd > deltaFreeze) {
-            levelsToAdd = deltaFreeze;
-        }
-
-        uint24 newLevelCount = _satLevelCount(levelCount, levelsToAdd);
-
-        // Update mint data
-        uint256 data = prevData;
-        data = BitPackingLib.setPacked(
-            data,
-            BitPackingLib.LEVEL_COUNT_SHIFT,
-            BitPackingLib.MASK_24,
-            newLevelCount
-        );
-        data = BitPackingLib.setPacked(
-            data,
-            BitPackingLib.FROZEN_UNTIL_LEVEL_SHIFT,
-            BitPackingLib.MASK_24,
-            newFrozenLevel
-        );
-        data = BitPackingLib.setPacked(
-            data,
-            BitPackingLib.WHALE_PASS_TYPE_SHIFT,
-            3,
-            3
-        ); // 3 = 100-level pass
-        data = BitPackingLib.setPacked(
-            data,
-            BitPackingLib.LAST_LEVEL_SHIFT,
-            BitPackingLib.MASK_24,
-            newFrozenLevel
-        );
-
-        // Update mint day
-        uint24 day = _currentMintDay();
-        data = _setMintDay(
-            data,
-            day,
-            BitPackingLib.DAY_SHIFT,
-            BitPackingLib.MASK_24
-        );
-
-        // Front-load the LEVEL mint streak by the same freeze delta (survives pass expiry).
-        data = _withPassStreakFrontLoad(
-            data,
-            newFrozenLevel,
-            levelsToAdd
-        );
-
-        mintPacked_[buyerId] = data;
-        emit PassActivated(buyerId, true, ticketStartLevel, newFrozenLevel, data);
+        _applyWhalePassStats(buyerId, ticketStartLevel);
         // Cure: every pass costs more than one ticket, so it clears the curse like a qualifying buy.
         _clearCurse(buyerId);
 

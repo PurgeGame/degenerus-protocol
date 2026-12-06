@@ -14,6 +14,9 @@ const BINGO_DGNRS_BPS = 5n;
 const BPS_DENOMINATOR = 10_000n;
 const BINGO_FLIP = 1000n;
 const ZERO_SLOTS = Array(8).fill(0);
+// Slot 0: gameOver is byte 21; rngFlagsAndNudges is bytes 30..31 and its bit 13 is the terminal latch.
+const GAME_OVER_MASK = 1n << (21n * 8n);
+const TERMINAL_LATCH_MASK = 1n << (30n * 8n + 13n);
 
 let lvlTraitEntrySlot;
 let playerClaimWordSlot;
@@ -348,14 +351,58 @@ describe("DegenerusGame simple bingo", function () {
     const originalHeader = BigInt(
       await hre.ethers.provider.getStorage(gameAddress, wordHex(0n))
     );
-    const gameOverMask = 1n << (21n * 8n);
-    await setStorage(gameAddress, 0n, originalHeader | gameOverMask);
+    // Game over is only ever reached after the ending's terminal latch, which stays set.
+    await setStorage(
+      gameAddress,
+      0n,
+      originalHeader | GAME_OVER_MASK | TERMINAL_LATCH_MASK
+    );
 
     await expect(
       bingo.connect(alice).claimBingo(0, level, 9, ZERO_SLOTS)
     ).to.be.revertedWithCustomError(bingo, "GameOver");
 
     await setStorage(gameAddress, 0n, originalHeader);
+    await bingo.connect(alice).claimBingo(0, level, 9, ZERO_SLOTS);
+    expect(await coinflip.coinflipAmount(alice.address)).to.equal(BINGO_FLIP);
+  });
+
+  it("closes when the ending starts, before game over, without consuming the claim", async function () {
+    const { game, coinflip, alice } = await loadFixture(deployFullProtocol);
+    const gameAddress = await game.getAddress();
+    const bingo = await bingoAtGame(game);
+    const level = 60;
+    await seedBingo(gameAddress, level, 9, [alice.address]);
+
+    const originalHeader = BigInt(
+      await hre.ethers.provider.getStorage(gameAddress, wordHex(0n))
+    );
+    await setStorage(gameAddress, 0n, originalHeader | TERMINAL_LATCH_MASK);
+    expect(await game.gameOver()).to.equal(false);
+
+    await expect(
+      bingo.connect(alice).claimBingo(0, level, 9, ZERO_SLOTS)
+    ).to.be.revertedWithCustomError(bingo, "GameOver");
+    expect(await coinflip.coinflipAmount(alice.address)).to.equal(0n);
+
+    await setStorage(gameAddress, 0n, originalHeader);
+    await bingo.connect(alice).claimBingo(0, level, 9, ZERO_SLOTS);
+    expect(await coinflip.coinflipAmount(alice.address)).to.equal(BINGO_FLIP);
+  });
+
+  it("stays open in normal play: no terminal latch, no game over", async function () {
+    const { game, coinflip, alice } = await loadFixture(deployFullProtocol);
+    const gameAddress = await game.getAddress();
+    const bingo = await bingoAtGame(game);
+    const level = 60;
+    await seedBingo(gameAddress, level, 9, [alice.address]);
+
+    const header = BigInt(
+      await hre.ethers.provider.getStorage(gameAddress, wordHex(0n))
+    );
+    expect(header & TERMINAL_LATCH_MASK).to.equal(0n);
+    expect(await game.gameOver()).to.equal(false);
+
     await bingo.connect(alice).claimBingo(0, level, 9, ZERO_SLOTS);
     expect(await coinflip.coinflipAmount(alice.address)).to.equal(BINGO_FLIP);
   });

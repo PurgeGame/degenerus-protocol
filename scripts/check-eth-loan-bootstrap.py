@@ -53,10 +53,14 @@ SOURCES = (
 # Reviewed 2026-12-06: Storage replaces the distress yes/no with `_distressNeed` (the ETH the level on sale
 # still needs, read only by the direct lootbox purchase split) and rewords the box-entry distress bit; loan
 # quote, rates, prices and whale-pass awards are unchanged, so the loan model is unaffected.
+# Reviewed 2026-12-06: Storage's pass front-load counts each covered level once in the level count and
+# mint streak (`_withPassFrontLoad`), and the whale purchase writes its pass stats through the shared
+# `_applyWhalePassStats`; mintPacked_ statistics only, so loan quote, rates, prices and whale-pass
+# awards are unchanged and the loan model is unaffected.
 SOURCE_SHA256 = {
-    "contracts/storage/DegenerusGameStorage.sol": "76b2a1e3d723c7d6e42ec339f82e9331177dde592345ed984d622481f6ba496d",
+    "contracts/storage/DegenerusGameStorage.sol": "03416f9f5f396a044c876f1dfaad316381bc497abfc3952d5a27a53707f878a2",
     "contracts/modules/DegenerusGameMintStreakUtils.sol": "0ed8fa138b8f087df74465e3d853ef61d8a59d4abb0aac9533ba920e24c0ddd7",
-    "contracts/modules/DegenerusGameWhaleModule.sol": "a341b090291a9c238ad2f0b81b729a76b8056cb8d69611652bbbff41b4ff97fa",
+    "contracts/modules/DegenerusGameWhaleModule.sol": "456c2eadd4ac12c6246fc5ce08badcb706a491f39737b17d82201f1124969855",
     "contracts/libraries/PriceLookupLib.sol": "cbec28472ed02519f3bce1e3ffc809eb9a4cab87311c37a016dc7390c92d9a46",
 }
 

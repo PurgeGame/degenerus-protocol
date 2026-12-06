@@ -247,9 +247,9 @@ interface IDegenerusQuests {
     /// @notice Ends an afking run: hands the afking-computed streak back to the manual system
     /// @dev GAME-only, called on every run-ending path before the run leaves the subscriber set.
     ///      Idempotent (a no-op unless the player is currently afking). Hands back the
-    ///      Game-computed earned streak and anchors the manual system at the reward endpoint;
-    ///      no day a run covers is billed as missed, and a delivered endpoint day is stamped as
-    ///      that day's credited primary.
+    ///      Game-computed earned streak. A delivered endpoint (a day after the run's start day)
+    ///      becomes the manual system's anchor and is stamped as that day's credited primary; a
+    ///      run ended on its start day leaves the anchor (an unanchored streak takes the day before).
     ///      Revert-free for any input (it runs on mineRun sub-ending paths).
     /// @param id Wallet ID of the subscriber whose run is ending
     /// @param earnedStreak The run's live streak at the reward endpoint, Game-computed

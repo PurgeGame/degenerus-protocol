@@ -3008,17 +3008,37 @@ abstract contract DegenerusGameStorage {
     // Internal Helpers
     // =========================================================================
 
-    /// @dev Front-load the LEVEL mint streak by a pass's freeze delta. A run that is still alive
-    ///      under the streak readers' rule (the routed ticket level is at most `lastCompleted + 1`)
-    ///      is extended by `levelsToAdd`; a lapsed one resets to that span. `lastCompleted`
-    ///      advances to the pass horizon and never regresses. `MASK_24`-saturating. Folds into the
-    ///      packed `data` word before its single SSTORE — no ticket/freeze side effects.
-    function _withPassStreakFrontLoad(
+    /// @dev Front-loads a pass's freeze delta into the account's prior `mintPacked_` word `data`,
+    ///      read before the caller writes the pass's freeze and LAST_LEVEL. The delta is the
+    ///      `levelsToAdd` levels that end at `throughLevel`, and each of them counts once in each
+    ///      statistic, whatever order the account minted and bought in:
+    ///      - LEVEL_COUNT grows by the delta levels above LAST_LEVEL, saturating at the uint24
+    ///        maximum. A LAST_LEVEL above the prior freeze is a level a whole-ticket mint already
+    ///        counted; one at or below the prior freeze lies below the delta and removes none.
+    ///      - A mint streak run that is alive under the streak readers' rule (the routed ticket
+    ///        level is at most `lastCompleted + 1`) grows by the delta levels above
+    ///        `lastCompleted`; a lapsed run restarts at `levelsToAdd`. `MASK_24`-saturating.
+    ///      `lastCompleted` advances to `throughLevel` and never regresses. No ticket or freeze
+    ///      side effects.
+    function _withPassFrontLoad(
         uint256 data,
         uint24 throughLevel,
         uint24 levelsToAdd
     ) internal view returns (uint256) {
         if (levelsToAdd == 0) return data;
+        data = BitPackingLib.setPacked(
+            data,
+            BitPackingLib.LEVEL_COUNT_SHIFT,
+            BitPackingLib.MASK_24,
+            _satLevelCount(
+                uint24((data >> BitPackingLib.LEVEL_COUNT_SHIFT) & BitPackingLib.MASK_24),
+                _passLevelsAbove(
+                    throughLevel,
+                    uint24((data >> BitPackingLib.LAST_LEVEL_SHIFT) & BitPackingLib.MASK_24),
+                    levelsToAdd
+                )
+            )
+        );
         uint24 lastCompleted = uint24(
             (data >> BitPackingLib.MINT_STREAK_LAST_COMPLETED_SHIFT) &
                 BitPackingLib.MASK_24
@@ -3026,7 +3046,7 @@ abstract contract DegenerusGameStorage {
         uint256 prevStreak = (data >> BitPackingLib.LEVEL_STREAK_SHIFT) &
             BitPackingLib.MASK_24;
         uint256 newStreak = uint256(lastCompleted) + 1 >= _activeTicketLevel()
-            ? prevStreak + levelsToAdd
+            ? prevStreak + _passLevelsAbove(throughLevel, lastCompleted, levelsToAdd)
             : levelsToAdd;
         if (newStreak > BitPackingLib.MASK_24) newStreak = BitPackingLib.MASK_24;
         uint24 newLastCompleted = throughLevel > lastCompleted
@@ -3047,6 +3067,17 @@ abstract contract DegenerusGameStorage {
         return data;
     }
 
+    /// @dev How many of the `levelsToAdd` levels that end at `throughLevel` lie above `mark`.
+    function _passLevelsAbove(
+        uint24 throughLevel,
+        uint24 mark,
+        uint24 levelsToAdd
+    ) private pure returns (uint24) {
+        if (throughLevel <= mark) return 0;
+        uint24 above = throughLevel - mark;
+        return above < levelsToAdd ? above : levelsToAdd;
+    }
+
     /// @notice Emitted with the absolute post-write `mintPacked_` word whenever a
     ///         mint-lane path writes it (units/streak/count/day/affiliate-cache
     ///         records, the boon level-count grant, the deity/seat bit latches).
@@ -3063,8 +3094,8 @@ abstract contract DegenerusGameStorage {
 
     /// @notice Emitted on every pass activation (purchase AND award paths — this event
     ///         does not imply that the player bought the pass or received an AFKing seat).
-    ///         It is the authoritative pass signal; the shared internals below and the whale
-    ///         purchase's inline stats write all emit it. Carries the post-merge
+    ///         It is the authoritative pass signal; the two shared internals below emit it
+    ///         for every pass activation. Carries the post-merge
     ///         freeze end so stacked/overlapping passes need no span heuristics,
     ///         plus the absolute post-write mintPacked_ word (the activation also
     ///         moves levelCount / passType / front-loaded streak).
@@ -3089,9 +3120,9 @@ abstract contract DegenerusGameStorage {
     }
 
     /// @dev Activates a 10-level pass for a registered player. Shared logic for lazy pass purchases
-    ///      and awards. Updates mintPacked_ (levelCount + min(10, freeze extension), saturating;
-    ///      frozenUntilLevel, passType, lastLevel, day) and queues tickets for the 10-level range
-    ///      under the supplied wallet ID.
+    ///      and awards. Updates mintPacked_ (levelCount and mint streak front-loaded by
+    ///      min(10, freeze extension) via `_withPassFrontLoad`; frozenUntilLevel, passType,
+    ///      lastLevel, day) and queues tickets for the 10-level range under the supplied wallet ID.
     /// @param player Wallet ID receiving the pass activation.
     /// @param ticketStartLevel First level of the 10-level range.
     /// @param entriesPerLevel Entries to queue per level (4 entries = 1 whole ticket).
@@ -3109,10 +3140,6 @@ abstract contract DegenerusGameStorage {
         uint24 lastLevel = uint24(
             (prevData >> BitPackingLib.LAST_LEVEL_SHIFT) & BitPackingLib.MASK_24
         );
-        uint24 levelCount = uint24(
-            (prevData >> BitPackingLib.LEVEL_COUNT_SHIFT) &
-                BitPackingLib.MASK_24
-        );
         uint24 baseLevelsToAdd = 10;
 
         uint24 targetFrozenLevel = ticketStartLevel + 9; // Freeze for 10 levels from pass start
@@ -3127,19 +3154,13 @@ abstract contract DegenerusGameStorage {
             levelsToAdd = deltaFreeze;
         }
 
-        uint24 newLevelCount = _satLevelCount(levelCount, levelsToAdd);
-
         uint24 lastLevelTarget = newFrozenLevel > lastLevel
             ? newFrozenLevel
             : lastLevel;
 
-        uint256 data = prevData;
-        data = BitPackingLib.setPacked(
-            data,
-            BitPackingLib.LEVEL_COUNT_SHIFT,
-            BitPackingLib.MASK_24,
-            newLevelCount
-        );
+        // Front-load the level count and the mint streak by the freeze delta (both survive pass
+        // expiry), from the prior LAST_LEVEL and freeze.
+        uint256 data = _withPassFrontLoad(prevData, newFrozenLevel, levelsToAdd);
         data = BitPackingLib.setPacked(
             data,
             BitPackingLib.FROZEN_UNTIL_LEVEL_SHIFT,
@@ -3169,20 +3190,15 @@ abstract contract DegenerusGameStorage {
             BitPackingLib.MASK_24
         );
 
-        // Front-load the LEVEL mint streak by the same freeze delta (survives pass expiry).
-        data = _withPassStreakFrontLoad(
-            data,
-            newFrozenLevel,
-            levelsToAdd
-        );
-
         mintPacked_[player] = data;
 
         _queueEntryRange(player, ticketStartLevel, 10, entriesPerLevel);
         emit PassActivated(player, false, ticketStartLevel, newFrozenLevel, data);
     }
 
-    /// @dev Apply whale pass stats (levelCount/freeze/passType/lastLevel/day) without queueing tickets.
+    /// @dev Apply whale pass stats (levelCount/streak/freeze/passType/lastLevel/day) without queueing
+    ///      tickets. Shared by the whale pass purchase, the deity pass's affiliate award and the
+    ///      whale pass claim.
     /// @param player Wallet ID receiving the whale pass stats.
     /// @param ticketStartLevel First level of the 100-level range for whale pass tickets.
     function _applyWhalePassStats(
@@ -3195,12 +3211,8 @@ abstract contract DegenerusGameStorage {
             (prevData >> BitPackingLib.FROZEN_UNTIL_LEVEL_SHIFT) &
                 BitPackingLib.MASK_24
         );
-        uint24 levelCount = uint24(
-            (prevData >> BitPackingLib.LEVEL_COUNT_SHIFT) &
-                BitPackingLib.MASK_24
-        );
 
-        // Calculate freeze extension and stat boost (delta-based, no double dipping)
+        // Freeze delta: the levels the pass adds beyond the prior freeze, at most 100
         uint24 targetFrozenLevel = ticketStartLevel + 99;
         uint24 newFrozenLevel = frozenUntilLevel > targetFrozenLevel
             ? frozenUntilLevel
@@ -3213,15 +3225,9 @@ abstract contract DegenerusGameStorage {
             levelsToAdd = deltaFreeze;
         }
 
-        uint24 newLevelCount = _satLevelCount(levelCount, levelsToAdd);
-
-        uint256 data = prevData;
-        data = BitPackingLib.setPacked(
-            data,
-            BitPackingLib.LEVEL_COUNT_SHIFT,
-            BitPackingLib.MASK_24,
-            newLevelCount
-        );
+        // Front-load the level count and the mint streak by the freeze delta (both survive pass
+        // expiry), from the prior LAST_LEVEL and freeze.
+        uint256 data = _withPassFrontLoad(prevData, newFrozenLevel, levelsToAdd);
         data = BitPackingLib.setPacked(
             data,
             BitPackingLib.FROZEN_UNTIL_LEVEL_SHIFT,
@@ -3247,12 +3253,6 @@ abstract contract DegenerusGameStorage {
             day,
             BitPackingLib.DAY_SHIFT,
             BitPackingLib.MASK_24
-        );
-        // Front-load the LEVEL mint streak by the same freeze delta (survives pass expiry).
-        data = _withPassStreakFrontLoad(
-            data,
-            newFrozenLevel,
-            levelsToAdd
         );
 
         mintPacked_[player] = data;
