@@ -95,6 +95,15 @@ contract LazyPassCenturyGate is DeployProtocol {
         _assertBought(100);
     }
 
+    /// @dev The x01 purchase phase under an ordinary daily lock: the lock is held and the latch is
+    ///      not set. Open, for the holder of every covered level, whom the lock does not stop.
+    function test_centuryOpenUnderAnOrdinaryDailyLockForAHolderOfEveryCoveredLevel() public {
+        _holdTicketsOnEveryCoveredLevel(100);
+        _setPhase(false, false, true);
+        _buy();
+        _assertBought(100);
+    }
+
     /// @dev The x00 jackpot phase: refused.
     function test_centuryRefusedInItsJackpotPhase() public {
         _setLevel(100);
