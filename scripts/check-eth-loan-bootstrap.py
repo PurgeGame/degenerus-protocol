@@ -47,10 +47,12 @@ SOURCES = (
 # Reviewed 2026-12-05: WhaleModule refuses a lazy pass at a century level from the request that
 # promotes the level until its jackpots have ended (gate condition and NatSpec only); whale-pass
 # awards, loan rates and prices are unchanged, so the loan model is unaffected.
+# Reviewed 2026-12-05: Storage and WhaleModule comment and NatSpec text only (the sources are
+# token-identical once comments are stripped); the loan model is unaffected.
 SOURCE_SHA256 = {
-    "contracts/storage/DegenerusGameStorage.sol": "3a11fb549d1839ac238566da7d58dc1e0b12a96f96778c0c2797ddce110007c9",
+    "contracts/storage/DegenerusGameStorage.sol": "1e3bbfb184dee96df0bb51f09970171261ee04b27a37803e2f98733551db81cf",
     "contracts/modules/DegenerusGameMintStreakUtils.sol": "0ed8fa138b8f087df74465e3d853ef61d8a59d4abb0aac9533ba920e24c0ddd7",
-    "contracts/modules/DegenerusGameWhaleModule.sol": "b13877a00d53aa47a28f49c968e2fc46f3865e1cc541db93c9edc9690ed24476",
+    "contracts/modules/DegenerusGameWhaleModule.sol": "a341b090291a9c238ad2f0b81b729a76b8056cb8d69611652bbbff41b4ff97fa",
     "contracts/libraries/PriceLookupLib.sol": "cbec28472ed02519f3bce1e3ffc809eb9a4cab87311c37a016dc7390c92d9a46",
 }
 
