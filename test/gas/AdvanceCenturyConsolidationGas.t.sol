@@ -419,6 +419,10 @@ abstract contract CenturyConsolidationFixture is FreshWordLeg, GlamsterdamFrameP
     bytes32 internal constant TICKET_SIG = BafSchedule.TICKET_SIG;
     bytes32 internal constant WHALE_SIG = BafSchedule.WHALE_SIG;
 
+    /// @dev `futurePool` is the seeded pool before the seeder adds what the x00 accumulator move
+    ///      contributed under the earlier rule (16.5 ETH + nextPool / 200). Where the future pool is
+    ///      under six times the next pool that addition also moves the skim's ratio term, and the
+    ///      constant carries the difference (0.7, 0.17 or 0.6 ETH) so each pinned BAF pool is exact.
     struct Shape {
         uint128 nextPool;
         uint128 futurePool;
@@ -1153,7 +1157,7 @@ abstract contract CenturyConsolidationFixture is FreshWordLeg, GlamsterdamFrameP
 
 contract AdvanceCenturyConsolidationGas is CenturyConsolidationFixture {
     function _shape() internal pure override returns (Shape memory) {
-        return Shape(3500 ether, 25_118_441_764_309_335_121, 158_126_247_524_580_441_470, 100, 1, true);
+        return Shape(3500 ether, 25_818_441_764_309_335_121, 158_126_247_524_580_441_470, 100, 1, true);
     }
 
     function test_CenturyWordApplyGlamsterdam() public {
@@ -1163,13 +1167,13 @@ contract AdvanceCenturyConsolidationGas is CenturyConsolidationFixture {
 
 contract AdvanceCenturyAtHundredThreshold is CenturyConsolidationFixture {
     function _shape() internal pure override returns (Shape memory) {
-        return Shape(100 ether, 473_175_074_011_806_337_512, 100 ether, 102, 0, false);
+        return Shape(100 ether, 473_345_074_011_806_337_512, 100 ether, 102, 0, false);
     }
 }
 
 contract AdvanceCenturyAboveHundredThreshold is CenturyConsolidationFixture {
     function _shape() internal pure override returns (Shape memory) {
-        return Shape(100 ether, 473_175_074_011_806_338_512, 100 ether + 200, 100, 1, false);
+        return Shape(100 ether, 473_345_074_011_806_338_512, 100 ether + 200, 100, 1, false);
     }
 }
 
@@ -1221,7 +1225,7 @@ contract AdvanceCenturyDiverseDestinations is CenturyConsolidationFixture {
         // 178.04 ETH, inside the (100, 200) ETH band with the destination-heavy award shape:
         // 2-roll scatter legs and head halves, the top award's half deferred to whale passes.
         // This pool's level cut falls short of one whole high pass: no house pass.
-        return Shape(3000 ether, 393_385_732_667_381_139_166, 178_035_451_782_491_666_369, 100, 1, false);
+        return Shape(3000 ether, 393_985_732_667_381_139_166, 178_035_451_782_491_666_369, 100, 1, false);
     }
 }
 
