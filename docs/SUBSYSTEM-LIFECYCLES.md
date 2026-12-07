@@ -154,7 +154,8 @@ existing claimable or AFKing money reclassifies that value rather than counting 
 During a daily freeze, new contributions enter pending next/future balances.
 
 The level transition consolidates the appropriate pools, skims prescribed allocations and funds
-jackpots. At x00, 40% of accumulated insurance first enters the future pool. BAF's cash reservation
+jackpots. At x00, 40% of accumulated insurance moves to the pending future pool and joins the future
+pool when the day's lock clears, so it sizes none of that transition's draws. BAF's cash reservation
 and the Decimator seal precede the tagged future-pool keep roll. Pending contributions rejoin the
 live pools through the designated completion path.
 
