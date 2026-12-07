@@ -1277,7 +1277,7 @@ abstract contract CenturyBafTranscript is BafTranscriptFixture {
         CenturyTraitRoundSeeder(payable(address(game))).seed(WORD, _rounds());
         vm.etch(address(game), original);
         _syncCoinflipFixtureDay(game.currentDayView_g542950());
-        vm.deal(address(game), uint256(nextPool) + futurePool + 68.25 ether + uint256(nextPool) / 400);
+        vm.deal(address(game), uint256(nextPool) + futurePool + 91.25 ether + uint256(nextPool) / 400);
         mockStETH.mint(address(game), 50 ether);
         _armWord(WORD);
         assertEq(game.currentLvl(), 100, "the request pre-increments the level");

@@ -507,7 +507,7 @@ abstract contract CenturyConsolidationFixture is FreshWordLeg, GlamsterdamFrameP
         _syncCoinflipFixtureDay(game.currentDayView_g542950());
         // Total obligations + 100 ETH of actual surplus. Nonzero stETH forces the
         // mock's full shares-based balanceOf path rather than its empty fast path.
-        vm.deal(address(game), uint256(s.nextPool) + s.futurePool + 68.25 ether + uint256(s.nextPool) / 400);
+        vm.deal(address(game), uint256(s.nextPool) + s.futurePool + 91.25 ether + uint256(s.nextPool) / 400);
         mockStETH.mint(address(game), 50 ether);
         // A subscription above target keeps VRF funding out of the pool arithmetic;
         // PoolConsolidationGas measures the funded consolidation.

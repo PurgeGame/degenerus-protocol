@@ -37,10 +37,10 @@ contract CenturyConsolidationSeeder is DegenerusGame, BucketSeed {
         _setPrizePools(nextPool, futurePool);
         _setLevelPrizePool(98, (uint256(nextPool) * 8) / 10);
         _setLevelPrizePool(99, (uint256(nextPool) * 9) / 10);
-        // Seed + 23 ETH surplus share + the 1% insurance skim of nextPool reaches the x00
-        // dump, whose 40% must move the 17 ETH (+ a quarter of the skim) the pinned
-        // BAF pools were tuned for.
-        yieldAccumulator = 18.25 ether + uint256(nextPool) / 400;
+        // Seed + the 1% insurance skim of nextPool reaches the x00 dump (the level's own 23 ETH
+        // surplus share stays out of it), whose 40% must move the 17 ETH (+ a quarter of the
+        // skim) the pinned BAF pools were tuned for.
+        yieldAccumulator = 41.25 ether + uint256(nextPool) / 400;
 
         // The synthetic jump skips the bootstrap cohorts at levels 2..100.
         // Retire only their physical queue headers before binding the century's

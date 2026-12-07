@@ -89,7 +89,7 @@ contract CenturyYieldAfterWord is FreshWordLeg {
         vm.etch(address(game), original);
         _syncCoinflipFixtureDay(game.currentDayView_g542950());
         // Obligations + 100 ETH of actual surplus (50 ETH of it stETH), as in the consolidation fixture.
-        vm.deal(address(game), uint256(NEXT_POOL) + FUTURE_POOL + 68.25 ether + uint256(NEXT_POOL) / 400);
+        vm.deal(address(game), uint256(NEXT_POOL) + FUTURE_POOL + 91.25 ether + uint256(NEXT_POOL) / 400);
         mockStETH.mint(address(game), 50 ether);
         mockVRF.fundSubscription(1, 1 ether);
         _armCenturyWord(WORD, DAY);
