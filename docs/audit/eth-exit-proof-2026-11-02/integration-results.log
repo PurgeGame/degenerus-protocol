@@ -1,5 +1,5 @@
 Compiling 328 files with Solc 0.8.38
-Solc 0.8.38 finished in 406.18s
+Solc 0.8.38 finished in 198.49s
 Compiler run successful with warnings:
 Warning (6335): "error" will be promoted to keyword in the future and will not be allowed as an identifier anymore.
     --> lib/forge-std/src/Vm.sol:1339:9:
@@ -397,9 +397,9 @@ Note: The shadowed declaration is here:
    |     ^ (Relevant source part starts here and spans across multiple lines).
 
 Warning (2519): This declaration shadows an existing declaration.
-    --> contracts/storage/DegenerusGameStorage.sol:3647:43:
+    --> contracts/storage/DegenerusGameStorage.sol:3660:43:
      |
-3647 |     function _lootboxEvUsedFor(uint32 id, uint24 level)
+3660 |     function _lootboxEvUsedFor(uint32 id, uint24 level)
      |                                           ^^^^^^^^^^^^
 Note: The shadowed declaration is here:
    --> contracts/storage/DegenerusGameStorage.sol:348:5:
@@ -408,9 +408,9 @@ Note: The shadowed declaration is here:
     |     ^^^^^^^^^^^^^^^^^^^^^^^^^
 
 Warning (2519): This declaration shadows an existing declaration.
-    --> contracts/storage/DegenerusGameStorage.sol:3663:9:
+    --> contracts/storage/DegenerusGameStorage.sol:3676:9:
      |
-3663 |         uint24 level,
+3676 |         uint24 level,
      |         ^^^^^^^^^^^^
 Note: The shadowed declaration is here:
    --> contracts/storage/DegenerusGameStorage.sol:348:5:
@@ -419,9 +419,9 @@ Note: The shadowed declaration is here:
     |     ^^^^^^^^^^^^^^^^^^^^^^^^^
 
 Warning (2519): This declaration shadows an existing declaration.
-    --> contracts/storage/DegenerusGameStorage.sol:3787:41:
+    --> contracts/storage/DegenerusGameStorage.sol:3800:41:
      |
-3787 |     function _centuryUsedFor(uint32 id, uint256 level) internal view returns (uint256) {
+3800 |     function _centuryUsedFor(uint32 id, uint256 level) internal view returns (uint256) {
      |                                         ^^^^^^^^^^^^^
 Note: The shadowed declaration is here:
    --> contracts/storage/DegenerusGameStorage.sol:348:5:
@@ -430,9 +430,9 @@ Note: The shadowed declaration is here:
     |     ^^^^^^^^^^^^^^^^^^^^^^^^^
 
 Warning (2519): This declaration shadows an existing declaration.
-    --> contracts/storage/DegenerusGameStorage.sol:3793:44:
+    --> contracts/storage/DegenerusGameStorage.sol:3806:44:
      |
-3793 |     function _setCenturyUsedFor(uint32 id, uint256 level, uint256 used) internal {
+3806 |     function _setCenturyUsedFor(uint32 id, uint256 level, uint256 used) internal {
      |                                            ^^^^^^^^^^^^^
 Note: The shadowed declaration is here:
    --> contracts/storage/DegenerusGameStorage.sol:348:5:
@@ -551,27 +551,27 @@ Note: The shadowed declaration is here:
     |     ^ (Relevant source part starts here and spans across multiple lines).
 
 Warning (3149): The result type of the shift operation is equal to the type of the first operand (uint80) ignoring the (larger) type of the second operand (uint256) which might be unexpected. Silence this warning by either converting the first or the second operand to the type of the other.
-    --> contracts/storage/DegenerusGameStorage.sol:1391:22:
+    --> contracts/storage/DegenerusGameStorage.sol:1405:22:
      |
-1391 |             packed = uint80(id) << OWNER_IDX_SHIFT;
+1405 |             packed = uint80(id) << OWNER_IDX_SHIFT;
      |                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 Warning (3149): The result type of the shift operation is equal to the type of the first operand (uint80) ignoring the (larger) type of the second operand (uint256) which might be unexpected. Silence this warning by either converting the first or the second operand to the type of the other.
-    --> contracts/storage/DegenerusGameStorage.sol:1462:22:
+    --> contracts/storage/DegenerusGameStorage.sol:1476:22:
      |
-1462 |             packed = uint80(id) << OWNER_IDX_SHIFT;
+1476 |             packed = uint80(id) << OWNER_IDX_SHIFT;
      |                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 Warning (3149): The result type of the shift operation is equal to the type of the first operand (uint80) ignoring the (larger) type of the second operand (uint256) which might be unexpected. Silence this warning by either converting the first or the second operand to the type of the other.
-    --> contracts/storage/DegenerusGameStorage.sol:1529:25:
+    --> contracts/storage/DegenerusGameStorage.sol:1543:25:
      |
-1529 |         uint80 idBits = uint80(id) << OWNER_IDX_SHIFT;
+1543 |         uint80 idBits = uint80(id) << OWNER_IDX_SHIFT;
      |                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 Warning (3149): The result type of the shift operation is equal to the type of the first operand (uint80) ignoring the (larger) type of the second operand (uint256) which might be unexpected. Silence this warning by either converting the first or the second operand to the type of the other.
-    --> contracts/storage/DegenerusGameStorage.sol:1983:25:
+    --> contracts/storage/DegenerusGameStorage.sol:1997:25:
      |
-1983 |                 return (uint80(id) << OWNER_IDX_SHIFT) | uint80((lane & 0x3fffffff) << 8)
+1997 |                 return (uint80(id) << OWNER_IDX_SHIFT) | uint80((lane & 0x3fffffff) << 8)
      |                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 Warning (3149): The result type of the shift operation is equal to the type of the first operand (uint64) ignoring the (larger) type of the second operand (uint256) which might be unexpected. Silence this warning by either converting the first or the second operand to the type of the other.
@@ -1115,9 +1115,9 @@ Warning (5667): Unused function parameter. Remove or comment out the variable na
    |                               ^^^^^^^^^^^^^^^^^^^^
 
 Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-   --> contracts/modules/DegenerusGameLootboxModule.sol:702:67:
+   --> contracts/modules/DegenerusGameLootboxModule.sol:699:67:
     |
-702 |     function _localboxResolveAfkingBox(uint32 id, uint256 amount, uint24 day, uint256 rngWord, uint16 activityScore)
+699 |     function _localboxResolveAfkingBox(uint32 id, uint256 amount, uint24 day, uint256 rngWord, uint16 activityScore)
     |                                                                   ^^^^^^^^^^
 
 Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
@@ -1387,19 +1387,19 @@ Warning (2018): Function state mutability can be restricted to pure
 Warning (4591): There are more than 256 warnings. Ignoring the rest.
 
 Ran 2 tests for test/fuzz/DailyJackpotCommitmentFreeze.t.sol:DailyJackpotCommitmentFreezeTest
-[PASS] testDailyEthAndBothTicketLegsKeepCommittedOwners() (gas: 2828356166)
-[PASS] testIndependentOutcomeOracleRejectsWrongWord() (gas: 349577223)
-Suite result: ok. 2 passed; 0 failed; 0 skipped; finished in 4.40s (4.39s CPU time)
+[PASS] testDailyEthAndBothTicketLegsKeepCommittedOwners() (gas: 2828380450)
+[PASS] testIndependentOutcomeOracleRejectsWrongWord() (gas: 349577155)
+Suite result: ok. 2 passed; 0 failed; 0 skipped; finished in 1.96s (1.95s CPU time)
 
 Ran 2 tests for test/fuzz/DegeneretteV73SolvencyFuzz.t.sol:DegeneretteV73SolvencyFuzz
-[PASS] testFuzz_v73_automaticWwxrpRig(uint8,uint256) (runs: 400, μ: 52908, ~: 52636)
-[PASS] testFuzz_v73_manualFlipSolvency(uint8,uint256) (runs: 400, μ: 996291, ~: 994929)
-Suite result: ok. 2 passed; 0 failed; 0 skipped; finished in 678.78ms (667.88ms CPU time)
+[PASS] testFuzz_v73_automaticWwxrpRig(uint8,uint256) (runs: 400, μ: 52868, ~: 52636)
+[PASS] testFuzz_v73_manualFlipSolvency(uint8,uint256) (runs: 400, μ: 996165, ~: 994719)
+Suite result: ok. 2 passed; 0 failed; 0 skipped; finished in 435.54ms (430.90ms CPU time)
 
 Ran 4 tests for test/fuzz/DegenesisSolvencyVectors.t.sol:DegenesisSolvencyVectors
-[PASS] testFuzz_ExtremeLanesConserveAndSettleOnce(uint256) (runs: 1000, μ: 3838091, ~: 3841006)
-[PASS] testFuzz_WhaleQuoteChargedExactly(uint256) (runs: 1000, μ: 2250767, ~: 2264247)
-[PASS] test_RealizedScheduleAndSizeRoll() (gas: 2531240829)
+[PASS] testFuzz_ExtremeLanesConserveAndSettleOnce(uint256) (runs: 1000, μ: 3836788, ~: 3840429)
+[PASS] testFuzz_WhaleQuoteChargedExactly(uint256) (runs: 1000, μ: 2250006, ~: 2263097)
+[PASS] test_RealizedScheduleAndSizeRoll() (gas: 2531237523)
 Logs:
   FLIP-valued outcomes: 492
   WWXRP outcomes: 356
@@ -1413,8 +1413,8 @@ Logs:
   day 6 paid: 7530876489
   day 7 paid: 5259416453
 
-[PASS] test_WhaleQuantityAboveThousandReverts() (gas: 2101186)
-Suite result: ok. 4 passed; 0 failed; 0 skipped; finished in 8.58s (8.57s CPU time)
+[PASS] test_WhaleQuantityAboveThousandReverts() (gas: 2101212)
+Suite result: ok. 4 passed; 0 failed; 0 skipped; finished in 5.91s (5.90s CPU time)
 
 Ran 6 tests for test/fuzz/invariant/EthSolvency.inv.t.sol:EthSolvencyInvariant
 [PASS] invariant_balanceReconciliation() (runs: 256, calls: 32768, reverts: 0)
@@ -1513,14 +1513,14 @@ Ran 6 tests for test/fuzz/invariant/EthSolvency.inv.t.sol:EthSolvencyInvariant
 | VRFHandler   | warpTime           | 3588  | 0       | 0        |
 ╰--------------+--------------------+-------+---------+----------╯
 
-[PASS] test_reconciliationAcrossPurchasesAndSettlement() (gas: 35012955)
-[PASS] test_reconciliationDetectsMissingWei() (gas: 713649)
-Suite result: ok. 6 passed; 0 failed; 0 skipped; finished in 67.86s (67.86s CPU time)
+[PASS] test_reconciliationAcrossPurchasesAndSettlement() (gas: 35011568)
+[PASS] test_reconciliationDetectsMissingWei() (gas: 713638)
+Suite result: ok. 6 passed; 0 failed; 0 skipped; finished in 44.62s (44.62s CPU time)
 
 Ran 2 tests for test/fuzz/JackpotCommitmentFreeze.t.sol:JackpotCommitmentFreezeTest
-[PASS] test_RequestThroughFourChunksFreezesFieldAndReserveMiss() (gas: 192680776)
-[PASS] test_RequestThroughFourChunksFreezesFieldAndReserveWin() (gas: 119627930)
-Suite result: ok. 2 passed; 0 failed; 0 skipped; finished in 752.15ms (742.80ms CPU time)
+[PASS] test_RequestThroughFourChunksFreezesFieldAndReserveMiss() (gas: 192694858)
+[PASS] test_RequestThroughFourChunksFreezesFieldAndReserveWin() (gas: 119636972)
+Suite result: ok. 2 passed; 0 failed; 0 skipped; finished in 366.81ms (359.57ms CPU time)
 
 Ran 5 tests for test/fuzz/invariant/LoanAccounting.inv.t.sol:LoanAccountingInvariant
 [PASS] invariant_borrowCredit() (runs: 256, calls: 32768, reverts: 0)
@@ -1534,26 +1534,26 @@ Ran 5 tests for test/fuzz/invariant/LoanAccounting.inv.t.sol:LoanAccountingInvar
 Logs:
   LA_REPORT LA_RUNS=257
   LA_REPORT LA_CALLS=32896
-  LA_REPORT LA_BORROWS=2967
-  LA_REPORT LA_TICKET_BORROWS=266
-  LA_REPORT LA_DAY20_BORROWS=262
-  LA_REPORT LA_JACKPOT_BORROWS=761
-  LA_REPORT LA_VAULT_LOANS=0
-  LA_REPORT LA_REPAYS=1189
-  LA_REPORT LA_REPAYS_CLAIMABLE=365
-  LA_REPORT LA_REPAYS_AFKING=329
-  LA_REPORT LA_AUTO_REPAYS=833
-  LA_REPORT LA_SEIZURES=752
-  LA_REPORT LA_ORDINARY_SWEEP_REJECTS=1073
-  LA_REPORT LA_CHUNKED=657
-  LA_REPORT LA_SWEEPS=1117
-  LA_REPORT LA_CLAIMS=2078
-  LA_REPORT LA_GATE_REJECTS=4250
-  LA_REPORT LA_WORKER_ADEQUATE_GAS=351
+  LA_REPORT LA_BORROWS=2950
+  LA_REPORT LA_TICKET_BORROWS=270
+  LA_REPORT LA_DAY20_BORROWS=265
+  LA_REPORT LA_JACKPOT_BORROWS=677
+  LA_REPORT LA_VAULT_LOANS=2
+  LA_REPORT LA_REPAYS=1191
+  LA_REPORT LA_REPAYS_CLAIMABLE=360
+  LA_REPORT LA_REPAYS_AFKING=317
+  LA_REPORT LA_AUTO_REPAYS=806
+  LA_REPORT LA_SEIZURES=762
+  LA_REPORT LA_ORDINARY_SWEEP_REJECTS=1037
+  LA_REPORT LA_CHUNKED=675
+  LA_REPORT LA_SWEEPS=1118
+  LA_REPORT LA_CLAIMS=2030
+  LA_REPORT LA_GATE_REJECTS=4292
+  LA_REPORT LA_WORKER_ADEQUATE_GAS=357
   LA_REPORT LA_WORKER_STARVED=0
   LA_REPORT LA_FALLBACK_ADEQUATE_GAS=0
   LA_REPORT LA_WORKER_CHUNK_CAP_HIT=0
-  LA_REPORT LA_CLOSED=2774
+  LA_REPORT LA_CLOSED=2759
 
 [PASS] invariant_closedLoansPaidSpecOrSeized() (runs: 256, calls: 32768, reverts: 0)
 
@@ -1566,26 +1566,26 @@ Logs:
 Logs:
   LA_REPORT LA_RUNS=514
   LA_REPORT LA_CALLS=65792
-  LA_REPORT LA_BORROWS=5934
-  LA_REPORT LA_TICKET_BORROWS=535
+  LA_REPORT LA_BORROWS=5896
+  LA_REPORT LA_TICKET_BORROWS=538
   LA_REPORT LA_DAY20_BORROWS=529
-  LA_REPORT LA_JACKPOT_BORROWS=1504
-  LA_REPORT LA_VAULT_LOANS=0
-  LA_REPORT LA_REPAYS=2365
-  LA_REPORT LA_REPAYS_CLAIMABLE=722
-  LA_REPORT LA_REPAYS_AFKING=653
-  LA_REPORT LA_AUTO_REPAYS=1663
-  LA_REPORT LA_SEIZURES=1525
-  LA_REPORT LA_ORDINARY_SWEEP_REJECTS=2138
-  LA_REPORT LA_CHUNKED=1328
-  LA_REPORT LA_SWEEPS=2220
-  LA_REPORT LA_CLAIMS=4179
-  LA_REPORT LA_GATE_REJECTS=8474
-  LA_REPORT LA_WORKER_ADEQUATE_GAS=701
+  LA_REPORT LA_JACKPOT_BORROWS=1353
+  LA_REPORT LA_VAULT_LOANS=4
+  LA_REPORT LA_REPAYS=2363
+  LA_REPORT LA_REPAYS_CLAIMABLE=707
+  LA_REPORT LA_REPAYS_AFKING=630
+  LA_REPORT LA_AUTO_REPAYS=1631
+  LA_REPORT LA_SEIZURES=1523
+  LA_REPORT LA_ORDINARY_SWEEP_REJECTS=2083
+  LA_REPORT LA_CHUNKED=1356
+  LA_REPORT LA_SWEEPS=2229
+  LA_REPORT LA_CLAIMS=4053
+  LA_REPORT LA_GATE_REJECTS=8562
+  LA_REPORT LA_WORKER_ADEQUATE_GAS=705
   LA_REPORT LA_WORKER_STARVED=0
   LA_REPORT LA_FALLBACK_ADEQUATE_GAS=0
   LA_REPORT LA_WORKER_CHUNK_CAP_HIT=0
-  LA_REPORT LA_CLOSED=5553
+  LA_REPORT LA_CLOSED=5517
 
 [PASS] invariant_lenderLedger() (runs: 256, calls: 32768, reverts: 0)
 
@@ -1598,26 +1598,26 @@ Logs:
 Logs:
   LA_REPORT LA_RUNS=771
   LA_REPORT LA_CALLS=98688
-  LA_REPORT LA_BORROWS=8908
-  LA_REPORT LA_TICKET_BORROWS=801
-  LA_REPORT LA_DAY20_BORROWS=795
-  LA_REPORT LA_JACKPOT_BORROWS=2238
-  LA_REPORT LA_VAULT_LOANS=0
-  LA_REPORT LA_REPAYS=3550
-  LA_REPORT LA_REPAYS_CLAIMABLE=1073
-  LA_REPORT LA_REPAYS_AFKING=991
-  LA_REPORT LA_AUTO_REPAYS=2485
-  LA_REPORT LA_SEIZURES=2294
-  LA_REPORT LA_ORDINARY_SWEEP_REJECTS=3220
-  LA_REPORT LA_CHUNKED=1987
-  LA_REPORT LA_SWEEPS=3335
-  LA_REPORT LA_CLAIMS=6253
-  LA_REPORT LA_GATE_REJECTS=12705
-  LA_REPORT LA_WORKER_ADEQUATE_GAS=1049
+  LA_REPORT LA_BORROWS=8836
+  LA_REPORT LA_TICKET_BORROWS=805
+  LA_REPORT LA_DAY20_BORROWS=796
+  LA_REPORT LA_JACKPOT_BORROWS=2029
+  LA_REPORT LA_VAULT_LOANS=6
+  LA_REPORT LA_REPAYS=3542
+  LA_REPORT LA_REPAYS_CLAIMABLE=1051
+  LA_REPORT LA_REPAYS_AFKING=954
+  LA_REPORT LA_AUTO_REPAYS=2419
+  LA_REPORT LA_SEIZURES=2305
+  LA_REPORT LA_ORDINARY_SWEEP_REJECTS=3143
+  LA_REPORT LA_CHUNKED=2020
+  LA_REPORT LA_SWEEPS=3347
+  LA_REPORT LA_CLAIMS=6086
+  LA_REPORT LA_GATE_REJECTS=12806
+  LA_REPORT LA_WORKER_ADEQUATE_GAS=1055
   LA_REPORT LA_WORKER_STARVED=0
   LA_REPORT LA_FALLBACK_ADEQUATE_GAS=0
   LA_REPORT LA_WORKER_CHUNK_CAP_HIT=0
-  LA_REPORT LA_CLOSED=8329
+  LA_REPORT LA_CLOSED=8266
 
 [PASS] invariant_ownershipAndDueLists() (runs: 256, calls: 32768, reverts: 0)
 
@@ -1630,26 +1630,26 @@ Logs:
 Logs:
   LA_REPORT LA_RUNS=1028
   LA_REPORT LA_CALLS=131584
-  LA_REPORT LA_BORROWS=11872
-  LA_REPORT LA_TICKET_BORROWS=1068
+  LA_REPORT LA_BORROWS=11777
+  LA_REPORT LA_TICKET_BORROWS=1070
   LA_REPORT LA_DAY20_BORROWS=1060
-  LA_REPORT LA_JACKPOT_BORROWS=2944
-  LA_REPORT LA_VAULT_LOANS=1
-  LA_REPORT LA_REPAYS=4738
-  LA_REPORT LA_REPAYS_CLAIMABLE=1438
-  LA_REPORT LA_REPAYS_AFKING=1323
-  LA_REPORT LA_AUTO_REPAYS=3309
-  LA_REPORT LA_SEIZURES=3050
-  LA_REPORT LA_ORDINARY_SWEEP_REJECTS=4285
-  LA_REPORT LA_CHUNKED=2660
-  LA_REPORT LA_SWEEPS=4452
-  LA_REPORT LA_CLAIMS=8330
-  LA_REPORT LA_GATE_REJECTS=16941
-  LA_REPORT LA_WORKER_ADEQUATE_GAS=1398
+  LA_REPORT LA_JACKPOT_BORROWS=2709
+  LA_REPORT LA_VAULT_LOANS=8
+  LA_REPORT LA_REPAYS=4737
+  LA_REPORT LA_REPAYS_CLAIMABLE=1407
+  LA_REPORT LA_REPAYS_AFKING=1300
+  LA_REPORT LA_AUTO_REPAYS=3225
+  LA_REPORT LA_SEIZURES=3045
+  LA_REPORT LA_ORDINARY_SWEEP_REJECTS=4202
+  LA_REPORT LA_CHUNKED=2683
+  LA_REPORT LA_SWEEPS=4462
+  LA_REPORT LA_CLAIMS=8151
+  LA_REPORT LA_GATE_REJECTS=17104
+  LA_REPORT LA_WORKER_ADEQUATE_GAS=1385
   LA_REPORT LA_WORKER_STARVED=0
   LA_REPORT LA_FALLBACK_ADEQUATE_GAS=0
   LA_REPORT LA_WORKER_CHUNK_CAP_HIT=0
-  LA_REPORT LA_CLOSED=11097
+  LA_REPORT LA_CLOSED=11007
 
 [PASS] invariant_solvency() (runs: 256, calls: 32768, reverts: 0)
 
@@ -1662,46 +1662,46 @@ Logs:
 Logs:
   LA_REPORT LA_RUNS=1285
   LA_REPORT LA_CALLS=164480
-  LA_REPORT LA_BORROWS=14843
-  LA_REPORT LA_TICKET_BORROWS=1336
-  LA_REPORT LA_DAY20_BORROWS=1325
-  LA_REPORT LA_JACKPOT_BORROWS=3708
-  LA_REPORT LA_VAULT_LOANS=1
-  LA_REPORT LA_REPAYS=5909
-  LA_REPORT LA_REPAYS_CLAIMABLE=1786
-  LA_REPORT LA_REPAYS_AFKING=1650
-  LA_REPORT LA_AUTO_REPAYS=4142
-  LA_REPORT LA_SEIZURES=3818
-  LA_REPORT LA_ORDINARY_SWEEP_REJECTS=5362
-  LA_REPORT LA_CHUNKED=3321
-  LA_REPORT LA_SWEEPS=5570
-  LA_REPORT LA_CLAIMS=10395
-  LA_REPORT LA_GATE_REJECTS=21170
-  LA_REPORT LA_WORKER_ADEQUATE_GAS=1743
+  LA_REPORT LA_BORROWS=14732
+  LA_REPORT LA_TICKET_BORROWS=1337
+  LA_REPORT LA_DAY20_BORROWS=1323
+  LA_REPORT LA_JACKPOT_BORROWS=3410
+  LA_REPORT LA_VAULT_LOANS=10
+  LA_REPORT LA_REPAYS=5922
+  LA_REPORT LA_REPAYS_CLAIMABLE=1761
+  LA_REPORT LA_REPAYS_AFKING=1620
+  LA_REPORT LA_AUTO_REPAYS=4043
+  LA_REPORT LA_SEIZURES=3811
+  LA_REPORT LA_ORDINARY_SWEEP_REJECTS=5259
+  LA_REPORT LA_CHUNKED=3373
+  LA_REPORT LA_SWEEPS=5568
+  LA_REPORT LA_CLAIMS=10175
+  LA_REPORT LA_GATE_REJECTS=21363
+  LA_REPORT LA_WORKER_ADEQUATE_GAS=1736
   LA_REPORT LA_WORKER_STARVED=0
   LA_REPORT LA_FALLBACK_ADEQUATE_GAS=0
   LA_REPORT LA_WORKER_CHUNK_CAP_HIT=0
-  LA_REPORT LA_CLOSED=13869
+  LA_REPORT LA_CLOSED=13776
 
-Suite result: ok. 5 passed; 0 failed; 0 skipped; finished in 1691.40s (1691.39s CPU time)
+Suite result: ok. 5 passed; 0 failed; 0 skipped; finished in 969.18s (969.17s CPU time)
 
 Ran 2 tests for test/repro/MatureComposition.t.sol:MatureCompositionTest
-[PASS] testFuzz_matureLoansRedemptionsAndTerminalConserve(uint256) (runs: 64, μ: 122914065, ~: 106588354)
-[PASS] test_matureQueuedWorkTerminal_21090() (gas: 103678577)
-Suite result: ok. 2 passed; 0 failed; 0 skipped; finished in 13.18s (11.89s CPU time)
+[PASS] testFuzz_matureLoansRedemptionsAndTerminalConserve(uint256) (runs: 64, μ: 127756132, ~: 108482112)
+[PASS] test_matureQueuedWorkTerminal_21090() (gas: 103673967)
+Suite result: ok. 2 passed; 0 failed; 0 skipped; finished in 11.91s (10.79s CPU time)
 
 Ran 3 tests for test/fuzz/helpers/NonceCheck.t.sol:NonceCheck
 [PASS] test_deployerIsTestContract() (gas: 379)
 [PASS] test_nonceIncrements() (gas: 47513)
 [PASS] test_startingNonce() (gas: 2555)
-Suite result: ok. 3 passed; 0 failed; 0 skipped; finished in 102.02µs (29.01µs CPU time)
+Suite result: ok. 3 passed; 0 failed; 0 skipped; finished in 95.72µs (32.16µs CPU time)
 
 Ran 4 tests for test/fuzz/OrdinaryLootboxCommitmentBinding.t.sol:OrdinaryLootboxCommitmentBindingTest
-[PASS] testDailyFlipAndPassBinding() (gas: 706244934)
-[PASS] testDailyTicketAndSequentialDgnrsBinding() (gas: 2135197882)
-[PASS] testMiddayFlipAndPassBinding() (gas: 31666436)
-[PASS] testMiddayTicketAndSequentialDgnrsBinding() (gas: 1385615530)
-Suite result: ok. 4 passed; 0 failed; 0 skipped; finished in 11.46s (11.45s CPU time)
+[PASS] testDailyFlipAndPassBinding() (gas: 706243744)
+[PASS] testDailyTicketAndSequentialDgnrsBinding() (gas: 2135196692)
+[PASS] testMiddayFlipAndPassBinding() (gas: 31666550)
+[PASS] testMiddayTicketAndSequentialDgnrsBinding() (gas: 1385615644)
+Suite result: ok. 4 passed; 0 failed; 0 skipped; finished in 5.06s (5.04s CPU time)
 
 Ran 5 tests for test/fuzz/invariant/PoolConservation.inv.t.sol:PoolConservation
 [PASS] invariant_noUnbackedCreditMinted() (runs: 256, calls: 32768, reverts: 0)
@@ -1747,31 +1747,31 @@ Ran 5 tests for test/fuzz/invariant/PoolConservation.inv.t.sol:PoolConservation
 ╰-----------------+--------------+-------+---------+----------╯
 
 [PASS] test_invariantIsFalsifiable_unbackedCreditMint() (gas: 115891)
-[PASS] test_poolTransfersExercised_nonVacuous() (gas: 8478711)
-Suite result: ok. 5 passed; 0 failed; 0 skipped; finished in 1954.77s (1954.76s CPU time)
+[PASS] test_poolTransfersExercised_nonVacuous() (gas: 8478491)
+Suite result: ok. 5 passed; 0 failed; 0 skipped; finished in 1118.81s (1118.80s CPU time)
 
 Ran 4 tests for test/fuzz/RedemptionCommitmentBinding.t.sol:RedemptionCommitmentBindingTest
-[PASS] test_DelayedEvenWordCommitment() (gas: 47761398)
-[PASS] test_DelayedOddWordCommitment() (gas: 47638076)
-[PASS] test_NormalEvenWordCommitment() (gas: 49184962)
-[PASS] test_NormalOddWordCommitment() (gas: 48735152)
-Suite result: ok. 4 passed; 0 failed; 0 skipped; finished in 407.24ms (391.28ms CPU time)
+[PASS] test_DelayedEvenWordCommitment() (gas: 47759148)
+[PASS] test_DelayedOddWordCommitment() (gas: 47635844)
+[PASS] test_NormalEvenWordCommitment() (gas: 49184386)
+[PASS] test_NormalOddWordCommitment() (gas: 48734594)
+Suite result: ok. 4 passed; 0 failed; 0 skipped; finished in 177.50ms (169.88ms CPU time)
 
 Ran 15 tests for test/fuzz/invariant/RedemptionInvariants.inv.t.sol:RedemptionInvariants
-[PASS] invariant_ethSegregationSolvency() (runs: 256, calls: 32768, reverts: 1480)
+[PASS] invariant_ethSegregationSolvency() (runs: 256, calls: 32768, reverts: 1531)
 
 ╭--------------------+---------------------------------+-------+---------+----------╮
 | Contract           | Selector                        | Calls | Reverts | Discards |
 +===================================================================================+
-| RedemptionHandler  | action_advanceDay               | 2553  | 581     | 0        |
+| RedemptionHandler  | action_advanceDay               | 2553  | 610     | 0        |
 |--------------------+---------------------------------+-------+---------+----------|
 | RedemptionHandler  | action_burn                     | 2470  | 0       | 0        |
 |--------------------+---------------------------------+-------+---------+----------|
 | RedemptionHandler  | action_burnOnPreviousDay        | 2475  | 0       | 0        |
 |--------------------+---------------------------------+-------+---------+----------|
-| RedemptionHandler  | action_claim                    | 2488  | 293     | 0        |
+| RedemptionHandler  | action_claim                    | 2488  | 287     | 0        |
 |--------------------+---------------------------------+-------+---------+----------|
-| RedemptionHandler  | action_settle                   | 2531  | 606     | 0        |
+| RedemptionHandler  | action_settle                   | 2531  | 634     | 0        |
 |--------------------+---------------------------------+-------+---------+----------|
 | RedemptionHandler  | action_toggleStethFallback      | 2495  | 0       | 0        |
 |--------------------+---------------------------------+-------+---------+----------|
@@ -1790,18 +1790,146 @@ Ran 15 tests for test/fuzz/invariant/RedemptionInvariants.inv.t.sol:RedemptionIn
 | VRFHandler         | warpPastVrfTimeout              | 2431  | 0       | 0        |
 ╰--------------------+---------------------------------+-------+---------+----------╯
 
-[PASS] invariant_noDoubleClaim() (runs: 256, calls: 32768, reverts: 1465)
+[PASS] invariant_noDoubleClaim() (runs: 256, calls: 32768, reverts: 1432)
 
 ╭--------------------+---------------------------------+-------+---------+----------╮
 | Contract           | Selector                        | Calls | Reverts | Discards |
 +===================================================================================+
-| RedemptionHandler  | action_advanceDay               | 2553  | 571     | 0        |
+| RedemptionHandler  | action_advanceDay               | 2553  | 566     | 0        |
 |--------------------+---------------------------------+-------+---------+----------|
 | RedemptionHandler  | action_burn                     | 2470  | 0       | 0        |
 |--------------------+---------------------------------+-------+---------+----------|
 | RedemptionHandler  | action_burnOnPreviousDay        | 2475  | 0       | 0        |
 |--------------------+---------------------------------+-------+---------+----------|
-| RedemptionHandler  | action_claim                    | 2488  | 293     | 0        |
+| RedemptionHandler  | action_claim                    | 2488  | 263     | 0        |
+|--------------------+---------------------------------+-------+---------+----------|
+| RedemptionHandler  | action_settle                   | 2531  | 603     | 0        |
+|--------------------+---------------------------------+-------+---------+----------|
+| RedemptionHandler  | action_toggleStethFallback      | 2495  | 0       | 0        |
+|--------------------+---------------------------------+-------+---------+----------|
+| RedemptionHandler  | action_triggerGameOverSometimes | 2533  | 0       | 0        |
+|--------------------+---------------------------------+-------+---------+----------|
+| WrapperPathHandler | tryBurnWrapped                  | 2554  | 0       | 0        |
+|--------------------+---------------------------------+-------+---------+----------|
+| WrapperPathHandler | tryPostGameOverBurn             | 2507  | 0       | 0        |
+|--------------------+---------------------------------+-------+---------+----------|
+| WrapperPathHandler | tryUnwrapTo                     | 2449  | 0       | 0        |
+|--------------------+---------------------------------+-------+---------+----------|
+| WrapperPathHandler | tryYearSweep                    | 2678  | 0       | 0        |
+|--------------------+---------------------------------+-------+---------+----------|
+| VRFHandler         | fulfillVrf                      | 2604  | 0       | 0        |
+|--------------------+---------------------------------+-------+---------+----------|
+| VRFHandler         | warpPastVrfTimeout              | 2431  | 0       | 0        |
+╰--------------------+---------------------------------+-------+---------+----------╯
+
+[PASS] invariant_poolBalanceConservation() (runs: 256, calls: 32768, reverts: 1495)
+
+╭--------------------+---------------------------------+-------+---------+----------╮
+| Contract           | Selector                        | Calls | Reverts | Discards |
++===================================================================================+
+| RedemptionHandler  | action_advanceDay               | 2553  | 597     | 0        |
+|--------------------+---------------------------------+-------+---------+----------|
+| RedemptionHandler  | action_burn                     | 2470  | 0       | 0        |
+|--------------------+---------------------------------+-------+---------+----------|
+| RedemptionHandler  | action_burnOnPreviousDay        | 2475  | 0       | 0        |
+|--------------------+---------------------------------+-------+---------+----------|
+| RedemptionHandler  | action_claim                    | 2488  | 286     | 0        |
+|--------------------+---------------------------------+-------+---------+----------|
+| RedemptionHandler  | action_settle                   | 2531  | 612     | 0        |
+|--------------------+---------------------------------+-------+---------+----------|
+| RedemptionHandler  | action_toggleStethFallback      | 2495  | 0       | 0        |
+|--------------------+---------------------------------+-------+---------+----------|
+| RedemptionHandler  | action_triggerGameOverSometimes | 2533  | 0       | 0        |
+|--------------------+---------------------------------+-------+---------+----------|
+| WrapperPathHandler | tryBurnWrapped                  | 2554  | 0       | 0        |
+|--------------------+---------------------------------+-------+---------+----------|
+| WrapperPathHandler | tryPostGameOverBurn             | 2507  | 0       | 0        |
+|--------------------+---------------------------------+-------+---------+----------|
+| WrapperPathHandler | tryUnwrapTo                     | 2449  | 0       | 0        |
+|--------------------+---------------------------------+-------+---------+----------|
+| WrapperPathHandler | tryYearSweep                    | 2678  | 0       | 0        |
+|--------------------+---------------------------------+-------+---------+----------|
+| VRFHandler         | fulfillVrf                      | 2604  | 0       | 0        |
+|--------------------+---------------------------------+-------+---------+----------|
+| VRFHandler         | warpPastVrfTimeout              | 2431  | 0       | 0        |
+╰--------------------+---------------------------------+-------+---------+----------╯
+
+[PASS] invariant_rollBounds() (runs: 256, calls: 32768, reverts: 1517)
+
+╭--------------------+---------------------------------+-------+---------+----------╮
+| Contract           | Selector                        | Calls | Reverts | Discards |
++===================================================================================+
+| RedemptionHandler  | action_advanceDay               | 2553  | 616     | 0        |
+|--------------------+---------------------------------+-------+---------+----------|
+| RedemptionHandler  | action_burn                     | 2470  | 0       | 0        |
+|--------------------+---------------------------------+-------+---------+----------|
+| RedemptionHandler  | action_burnOnPreviousDay        | 2475  | 0       | 0        |
+|--------------------+---------------------------------+-------+---------+----------|
+| RedemptionHandler  | action_claim                    | 2488  | 290     | 0        |
+|--------------------+---------------------------------+-------+---------+----------|
+| RedemptionHandler  | action_settle                   | 2531  | 611     | 0        |
+|--------------------+---------------------------------+-------+---------+----------|
+| RedemptionHandler  | action_toggleStethFallback      | 2495  | 0       | 0        |
+|--------------------+---------------------------------+-------+---------+----------|
+| RedemptionHandler  | action_triggerGameOverSometimes | 2533  | 0       | 0        |
+|--------------------+---------------------------------+-------+---------+----------|
+| WrapperPathHandler | tryBurnWrapped                  | 2554  | 0       | 0        |
+|--------------------+---------------------------------+-------+---------+----------|
+| WrapperPathHandler | tryPostGameOverBurn             | 2507  | 0       | 0        |
+|--------------------+---------------------------------+-------+---------+----------|
+| WrapperPathHandler | tryUnwrapTo                     | 2449  | 0       | 0        |
+|--------------------+---------------------------------+-------+---------+----------|
+| WrapperPathHandler | tryYearSweep                    | 2678  | 0       | 0        |
+|--------------------+---------------------------------+-------+---------+----------|
+| VRFHandler         | fulfillVrf                      | 2604  | 0       | 0        |
+|--------------------+---------------------------------+-------+---------+----------|
+| VRFHandler         | warpPastVrfTimeout              | 2431  | 0       | 0        |
+╰--------------------+---------------------------------+-------+---------+----------╯
+
+[PASS] invariant_supplyConsistency() (runs: 256, calls: 32768, reverts: 1421)
+
+╭--------------------+---------------------------------+-------+---------+----------╮
+| Contract           | Selector                        | Calls | Reverts | Discards |
++===================================================================================+
+| RedemptionHandler  | action_advanceDay               | 2553  | 568     | 0        |
+|--------------------+---------------------------------+-------+---------+----------|
+| RedemptionHandler  | action_burn                     | 2470  | 0       | 0        |
+|--------------------+---------------------------------+-------+---------+----------|
+| RedemptionHandler  | action_burnOnPreviousDay        | 2475  | 0       | 0        |
+|--------------------+---------------------------------+-------+---------+----------|
+| RedemptionHandler  | action_claim                    | 2488  | 278     | 0        |
+|--------------------+---------------------------------+-------+---------+----------|
+| RedemptionHandler  | action_settle                   | 2531  | 575     | 0        |
+|--------------------+---------------------------------+-------+---------+----------|
+| RedemptionHandler  | action_toggleStethFallback      | 2495  | 0       | 0        |
+|--------------------+---------------------------------+-------+---------+----------|
+| RedemptionHandler  | action_triggerGameOverSometimes | 2533  | 0       | 0        |
+|--------------------+---------------------------------+-------+---------+----------|
+| WrapperPathHandler | tryBurnWrapped                  | 2554  | 0       | 0        |
+|--------------------+---------------------------------+-------+---------+----------|
+| WrapperPathHandler | tryPostGameOverBurn             | 2507  | 0       | 0        |
+|--------------------+---------------------------------+-------+---------+----------|
+| WrapperPathHandler | tryUnwrapTo                     | 2449  | 0       | 0        |
+|--------------------+---------------------------------+-------+---------+----------|
+| WrapperPathHandler | tryYearSweep                    | 2678  | 0       | 0        |
+|--------------------+---------------------------------+-------+---------+----------|
+| VRFHandler         | fulfillVrf                      | 2604  | 0       | 0        |
+|--------------------+---------------------------------+-------+---------+----------|
+| VRFHandler         | warpPastVrfTimeout              | 2431  | 0       | 0        |
+╰--------------------+---------------------------------+-------+---------+----------╯
+
+[PASS] invariant_wrapperBackingExact() (runs: 256, calls: 32768, reverts: 1472)
+
+╭--------------------+---------------------------------+-------+---------+----------╮
+| Contract           | Selector                        | Calls | Reverts | Discards |
++===================================================================================+
+| RedemptionHandler  | action_advanceDay               | 2553  | 575     | 0        |
+|--------------------+---------------------------------+-------+---------+----------|
+| RedemptionHandler  | action_burn                     | 2470  | 0       | 0        |
+|--------------------+---------------------------------+-------+---------+----------|
+| RedemptionHandler  | action_burnOnPreviousDay        | 2475  | 0       | 0        |
+|--------------------+---------------------------------+-------+---------+----------|
+| RedemptionHandler  | action_claim                    | 2488  | 296     | 0        |
 |--------------------+---------------------------------+-------+---------+----------|
 | RedemptionHandler  | action_settle                   | 2531  | 601     | 0        |
 |--------------------+---------------------------------+-------+---------+----------|
@@ -1822,50 +1950,18 @@ Ran 15 tests for test/fuzz/invariant/RedemptionInvariants.inv.t.sol:RedemptionIn
 | VRFHandler         | warpPastVrfTimeout              | 2431  | 0       | 0        |
 ╰--------------------+---------------------------------+-------+---------+----------╯
 
-[PASS] invariant_poolBalanceConservation() (runs: 256, calls: 32768, reverts: 1318)
+[PASS] invariant_wrapperBackingSufficient() (runs: 256, calls: 32768, reverts: 1487)
 
 ╭--------------------+---------------------------------+-------+---------+----------╮
 | Contract           | Selector                        | Calls | Reverts | Discards |
 +===================================================================================+
-| RedemptionHandler  | action_advanceDay               | 2553  | 521     | 0        |
+| RedemptionHandler  | action_advanceDay               | 2553  | 592     | 0        |
 |--------------------+---------------------------------+-------+---------+----------|
 | RedemptionHandler  | action_burn                     | 2470  | 0       | 0        |
 |--------------------+---------------------------------+-------+---------+----------|
 | RedemptionHandler  | action_burnOnPreviousDay        | 2475  | 0       | 0        |
 |--------------------+---------------------------------+-------+---------+----------|
-| RedemptionHandler  | action_claim                    | 2488  | 256     | 0        |
-|--------------------+---------------------------------+-------+---------+----------|
-| RedemptionHandler  | action_settle                   | 2531  | 541     | 0        |
-|--------------------+---------------------------------+-------+---------+----------|
-| RedemptionHandler  | action_toggleStethFallback      | 2495  | 0       | 0        |
-|--------------------+---------------------------------+-------+---------+----------|
-| RedemptionHandler  | action_triggerGameOverSometimes | 2533  | 0       | 0        |
-|--------------------+---------------------------------+-------+---------+----------|
-| WrapperPathHandler | tryBurnWrapped                  | 2554  | 0       | 0        |
-|--------------------+---------------------------------+-------+---------+----------|
-| WrapperPathHandler | tryPostGameOverBurn             | 2507  | 0       | 0        |
-|--------------------+---------------------------------+-------+---------+----------|
-| WrapperPathHandler | tryUnwrapTo                     | 2449  | 0       | 0        |
-|--------------------+---------------------------------+-------+---------+----------|
-| WrapperPathHandler | tryYearSweep                    | 2678  | 0       | 0        |
-|--------------------+---------------------------------+-------+---------+----------|
-| VRFHandler         | fulfillVrf                      | 2604  | 0       | 0        |
-|--------------------+---------------------------------+-------+---------+----------|
-| VRFHandler         | warpPastVrfTimeout              | 2431  | 0       | 0        |
-╰--------------------+---------------------------------+-------+---------+----------╯
-
-[PASS] invariant_rollBounds() (runs: 256, calls: 32768, reverts: 1510)
-
-╭--------------------+---------------------------------+-------+---------+----------╮
-| Contract           | Selector                        | Calls | Reverts | Discards |
-+===================================================================================+
-| RedemptionHandler  | action_advanceDay               | 2553  | 600     | 0        |
-|--------------------+---------------------------------+-------+---------+----------|
-| RedemptionHandler  | action_burn                     | 2470  | 0       | 0        |
-|--------------------+---------------------------------+-------+---------+----------|
-| RedemptionHandler  | action_burnOnPreviousDay        | 2475  | 0       | 0        |
-|--------------------+---------------------------------+-------+---------+----------|
-| RedemptionHandler  | action_claim                    | 2488  | 295     | 0        |
+| RedemptionHandler  | action_claim                    | 2488  | 280     | 0        |
 |--------------------+---------------------------------+-------+---------+----------|
 | RedemptionHandler  | action_settle                   | 2531  | 615     | 0        |
 |--------------------+---------------------------------+-------+---------+----------|
@@ -1886,111 +1982,15 @@ Ran 15 tests for test/fuzz/invariant/RedemptionInvariants.inv.t.sol:RedemptionIn
 | VRFHandler         | warpPastVrfTimeout              | 2431  | 0       | 0        |
 ╰--------------------+---------------------------------+-------+---------+----------╯
 
-[PASS] invariant_supplyConsistency() (runs: 256, calls: 32768, reverts: 1511)
-
-╭--------------------+---------------------------------+-------+---------+----------╮
-| Contract           | Selector                        | Calls | Reverts | Discards |
-+===================================================================================+
-| RedemptionHandler  | action_advanceDay               | 2553  | 608     | 0        |
-|--------------------+---------------------------------+-------+---------+----------|
-| RedemptionHandler  | action_burn                     | 2470  | 0       | 0        |
-|--------------------+---------------------------------+-------+---------+----------|
-| RedemptionHandler  | action_burnOnPreviousDay        | 2475  | 0       | 0        |
-|--------------------+---------------------------------+-------+---------+----------|
-| RedemptionHandler  | action_claim                    | 2488  | 293     | 0        |
-|--------------------+---------------------------------+-------+---------+----------|
-| RedemptionHandler  | action_settle                   | 2531  | 610     | 0        |
-|--------------------+---------------------------------+-------+---------+----------|
-| RedemptionHandler  | action_toggleStethFallback      | 2495  | 0       | 0        |
-|--------------------+---------------------------------+-------+---------+----------|
-| RedemptionHandler  | action_triggerGameOverSometimes | 2533  | 0       | 0        |
-|--------------------+---------------------------------+-------+---------+----------|
-| WrapperPathHandler | tryBurnWrapped                  | 2554  | 0       | 0        |
-|--------------------+---------------------------------+-------+---------+----------|
-| WrapperPathHandler | tryPostGameOverBurn             | 2507  | 0       | 0        |
-|--------------------+---------------------------------+-------+---------+----------|
-| WrapperPathHandler | tryUnwrapTo                     | 2449  | 0       | 0        |
-|--------------------+---------------------------------+-------+---------+----------|
-| WrapperPathHandler | tryYearSweep                    | 2678  | 0       | 0        |
-|--------------------+---------------------------------+-------+---------+----------|
-| VRFHandler         | fulfillVrf                      | 2604  | 0       | 0        |
-|--------------------+---------------------------------+-------+---------+----------|
-| VRFHandler         | warpPastVrfTimeout              | 2431  | 0       | 0        |
-╰--------------------+---------------------------------+-------+---------+----------╯
-
-[PASS] invariant_wrapperBackingExact() (runs: 256, calls: 32768, reverts: 1463)
-
-╭--------------------+---------------------------------+-------+---------+----------╮
-| Contract           | Selector                        | Calls | Reverts | Discards |
-+===================================================================================+
-| RedemptionHandler  | action_advanceDay               | 2553  | 569     | 0        |
-|--------------------+---------------------------------+-------+---------+----------|
-| RedemptionHandler  | action_burn                     | 2470  | 0       | 0        |
-|--------------------+---------------------------------+-------+---------+----------|
-| RedemptionHandler  | action_burnOnPreviousDay        | 2475  | 0       | 0        |
-|--------------------+---------------------------------+-------+---------+----------|
-| RedemptionHandler  | action_claim                    | 2488  | 294     | 0        |
-|--------------------+---------------------------------+-------+---------+----------|
-| RedemptionHandler  | action_settle                   | 2531  | 600     | 0        |
-|--------------------+---------------------------------+-------+---------+----------|
-| RedemptionHandler  | action_toggleStethFallback      | 2495  | 0       | 0        |
-|--------------------+---------------------------------+-------+---------+----------|
-| RedemptionHandler  | action_triggerGameOverSometimes | 2533  | 0       | 0        |
-|--------------------+---------------------------------+-------+---------+----------|
-| WrapperPathHandler | tryBurnWrapped                  | 2554  | 0       | 0        |
-|--------------------+---------------------------------+-------+---------+----------|
-| WrapperPathHandler | tryPostGameOverBurn             | 2507  | 0       | 0        |
-|--------------------+---------------------------------+-------+---------+----------|
-| WrapperPathHandler | tryUnwrapTo                     | 2449  | 0       | 0        |
-|--------------------+---------------------------------+-------+---------+----------|
-| WrapperPathHandler | tryYearSweep                    | 2678  | 0       | 0        |
-|--------------------+---------------------------------+-------+---------+----------|
-| VRFHandler         | fulfillVrf                      | 2604  | 0       | 0        |
-|--------------------+---------------------------------+-------+---------+----------|
-| VRFHandler         | warpPastVrfTimeout              | 2431  | 0       | 0        |
-╰--------------------+---------------------------------+-------+---------+----------╯
-
-[PASS] invariant_wrapperBackingSufficient() (runs: 256, calls: 32768, reverts: 1380)
-
-╭--------------------+---------------------------------+-------+---------+----------╮
-| Contract           | Selector                        | Calls | Reverts | Discards |
-+===================================================================================+
-| RedemptionHandler  | action_advanceDay               | 2553  | 550     | 0        |
-|--------------------+---------------------------------+-------+---------+----------|
-| RedemptionHandler  | action_burn                     | 2470  | 0       | 0        |
-|--------------------+---------------------------------+-------+---------+----------|
-| RedemptionHandler  | action_burnOnPreviousDay        | 2475  | 0       | 0        |
-|--------------------+---------------------------------+-------+---------+----------|
-| RedemptionHandler  | action_claim                    | 2488  | 271     | 0        |
-|--------------------+---------------------------------+-------+---------+----------|
-| RedemptionHandler  | action_settle                   | 2531  | 559     | 0        |
-|--------------------+---------------------------------+-------+---------+----------|
-| RedemptionHandler  | action_toggleStethFallback      | 2495  | 0       | 0        |
-|--------------------+---------------------------------+-------+---------+----------|
-| RedemptionHandler  | action_triggerGameOverSometimes | 2533  | 0       | 0        |
-|--------------------+---------------------------------+-------+---------+----------|
-| WrapperPathHandler | tryBurnWrapped                  | 2554  | 0       | 0        |
-|--------------------+---------------------------------+-------+---------+----------|
-| WrapperPathHandler | tryPostGameOverBurn             | 2507  | 0       | 0        |
-|--------------------+---------------------------------+-------+---------+----------|
-| WrapperPathHandler | tryUnwrapTo                     | 2449  | 0       | 0        |
-|--------------------+---------------------------------+-------+---------+----------|
-| WrapperPathHandler | tryYearSweep                    | 2678  | 0       | 0        |
-|--------------------+---------------------------------+-------+---------+----------|
-| VRFHandler         | fulfillVrf                      | 2604  | 0       | 0        |
-|--------------------+---------------------------------+-------+---------+----------|
-| VRFHandler         | warpPastVrfTimeout              | 2431  | 0       | 0        |
-╰--------------------+---------------------------------+-------+---------+----------╯
-
 [PASS] test_claimRedemptionRevertsOnceSwept() (gas: 983691)
-[PASS] test_seededRedemptionCompletesRealClaim() (gas: 5128193)
+[PASS] test_seededRedemptionCompletesRealClaim() (gas: 5127154)
 [PASS] test_wrapperUnwrapPairedDecrement() (gas: 137261)
 [PASS] test_yearSweepGnrusTakesTheFloorHalfAndVaultTheRest() (gas: 1081555)
 [PASS] test_yearSweepLatchesOnlyOnTheFirstCall() (gas: 990698)
 [PASS] test_yearSweepOpensExactlyOneYearAfterGameOver() (gas: 983867)
 [PASS] test_yearSweepTakesAllSdgnrsMoneyAndEndsClaims() (gas: 1057252)
 [PASS] test_yearSweepWaitsForTheGamesFinalSweep() (gas: 990371)
-Suite result: ok. 15 passed; 0 failed; 0 skipped; finished in 408.23s (408.22s CPU time)
+Suite result: ok. 15 passed; 0 failed; 0 skipped; finished in 243.00s (243.00s CPU time)
 
 Ran 5 tests for test/fuzz/invariant/RngWindowFreeze.inv.t.sol:RngWindowFreeze
 [PASS] invariant_inWindowSloadsFrozen() (runs: 256, calls: 32768, reverts: 0)
@@ -2019,11 +2019,11 @@ Ran 5 tests for test/fuzz/invariant/RngWindowFreeze.inv.t.sol:RngWindowFreeze
 | RngWindowFreezeHandler | tryMidDayPurchase    | 3166  | 0       | 0        |
 ╰------------------------+----------------------+-------+---------+----------╯
 
-[PASS] test_freezeWindowIsExercised_nonVacuous() (gas: 5682077)
-[PASS] test_invariantCatchesSeededInWindowMutation() (gas: 1863674)
-[PASS] test_invariantCatchesSeededMidDayMutation() (gas: 1620765)
-[PASS] test_midDayWindowIsExercised_nonVacuous() (gas: 2045867)
-Suite result: ok. 5 passed; 0 failed; 0 skipped; finished in 270.93s (270.90s CPU time)
+[PASS] test_freezeWindowIsExercised_nonVacuous() (gas: 5681902)
+[PASS] test_invariantCatchesSeededInWindowMutation() (gas: 1863553)
+[PASS] test_invariantCatchesSeededMidDayMutation() (gas: 1620805)
+[PASS] test_midDayWindowIsExercised_nonVacuous() (gas: 2045947)
+Suite result: ok. 5 passed; 0 failed; 0 skipped; finished in 122.73s (122.72s CPU time)
 
 Ran 6 tests for test/fuzz/helpers/RunFloors.t.sol:RunFloorsTest
 [PASS] test_ContractsKeepSeparateTallies() (gas: 365631)
@@ -2032,20 +2032,20 @@ Ran 6 tests for test/fuzz/helpers/RunFloors.t.sol:RunFloorsTest
 [PASS] test_FloorNeverMetFailsOnceJudged() (gas: 127716)
 [PASS] test_InapplicableRunsAreNotCounted() (gas: 194188)
 [PASS] test_OneIdleRunDoesNotFail() (gas: 478336)
-Suite result: ok. 6 passed; 0 failed; 0 skipped; finished in 13.71ms (11.98ms CPU time)
+Suite result: ok. 6 passed; 0 failed; 0 skipped; finished in 2.88ms (2.77ms CPU time)
 
 Ran 1 test for test/fuzz/handlers/SolvencyActionHandler.t.sol:SolvencyActionHandlerDegenesis
-[PASS] testDegenesisBuyEarnsCreditAndSplitsAtTheDailyRequest() (gas: 6481105)
-Suite result: ok. 1 passed; 0 failed; 0 skipped; finished in 27.22ms (14.39ms CPU time)
+[PASS] testDegenesisBuyEarnsCreditAndSplitsAtTheDailyRequest() (gas: 6481218)
+Suite result: ok. 1 passed; 0 failed; 0 skipped; finished in 12.63ms (7.60ms CPU time)
 
 Ran 3 tests for test/fuzz/handlers/SolvencyActionHandler.t.sol:SolvencyActionHandlerShape
 [PASS] testActorsAreInDisjointRange() (gas: 36953)
 [PASS] testGhostCountersStartZero() (gas: 20076)
 [PASS] testTrackedAddrsIsCompleteCover() (gas: 27934)
-Suite result: ok. 3 passed; 0 failed; 0 skipped; finished in 6.24ms (118.58µs CPU time)
+Suite result: ok. 3 passed; 0 failed; 0 skipped; finished in 4.51ms (80.82µs CPU time)
 
 Ran 1 test for test/fuzz/TerminalLoanConservation.t.sol:TerminalLoanConservationTest
-[PASS] testFuzz_SettlementMovesNoEth(uint256) (runs: 1000, μ: 9274483, ~: 9277082)
-Suite result: ok. 1 passed; 0 failed; 0 skipped; finished in 14.92s (14.91s CPU time)
+[PASS] testFuzz_SettlementMovesNoEth(uint256) (runs: 1000, μ: 9281268, ~: 9284499)
+Suite result: ok. 1 passed; 0 failed; 0 skipped; finished in 7.55s (7.55s CPU time)
 
-Ran 17 test suites in 4447.67s (4447.63s CPU time): 70 tests passed, 0 failed, 0 skipped (70 total tests)
+Ran 17 test suites in 2531.74s (2531.73s CPU time): 70 tests passed, 0 failed, 0 skipped (70 total tests)

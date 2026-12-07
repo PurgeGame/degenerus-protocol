@@ -5,11 +5,11 @@ No files changed, compilation skipped
 Ran 2 tests for test/unit/EthLedgerProductionReplay.t.sol:EthLedgerProductionReplay
 [PASS] testFuzz_ledgerTransitions(uint96,uint96,uint96) (runs: 1000, μ: 167721, ~: 169658)
 [PASS] test_symbolicCounterexamplesReplay() (gas: 103622)
-Suite result: ok. 2 passed; 0 failed; 0 skipped; finished in 41.94ms (41.70ms CPU time)
+Suite result: ok. 2 passed; 0 failed; 0 skipped; finished in 36.38ms (36.21ms CPU time)
 
 Ran 2 tests for test/unit/EthLoanBootstrap.t.sol:EthLoanBootstrapTest
 [PASS] testFuzz_bootstrapModelMatchesProduction(uint8,uint16,bool) (runs: 1000, μ: 4898139, ~: 5111356)
 [PASS] test_maximumBootstrapWitness() (gas: 3121842)
-Suite result: ok. 2 passed; 0 failed; 0 skipped; finished in 890.86ms (890.77ms CPU time)
+Suite result: ok. 2 passed; 0 failed; 0 skipped; finished in 515.23ms (515.16ms CPU time)
 
-Ran 2 test suites in 933.90ms (932.80ms CPU time): 4 tests passed, 0 failed, 0 skipped (4 total tests)
+Ran 2 test suites in 552.85ms (551.61ms CPU time): 4 tests passed, 0 failed, 0 skipped (4 total tests)

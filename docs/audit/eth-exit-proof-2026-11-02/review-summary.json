@@ -1,5 +1,5 @@
 {
-  "utc": "2026-12-05T05:22:28.383429+00:00",
+  "utc": "2026-12-07T02:32:35.341742+00:00",
   "concrete_test_executions": 155,
   "distinct_concrete_tests": 142,
   "symbolic_properties": 9,
@@ -13,7 +13,7 @@
       "failed": 0,
       "skipped": 0,
       "suites": 17,
-      "seconds": 4856.858,
+      "seconds": 2731.292,
       "fixture_contract_differences": []
     },
     "boundaries": {
@@ -22,7 +22,7 @@
       "failed": 0,
       "skipped": 0,
       "suites": 12,
-      "seconds": 533.693,
+      "seconds": 268.472,
       "fixture_contract_differences": []
     }
   }
