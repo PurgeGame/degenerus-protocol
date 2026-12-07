@@ -6795,7 +6795,7 @@
     "path": "contracts/modules/DegenerusGameAdvanceModule.sol",
     "scope": "DegenerusGameAdvanceModule.runDailyPhase_g2582",
     "kind": "recipient-helper",
-    "expression": "_consolidatePoolsAndRewardJackpots(lvl, purchaseLevel, day, word, purchaseStartDay)",
+    "expression": "_consolidatePoolsAndRewardJackpots(lvl, purchaseLevel, day, word, purchaseStartDay, yieldBeforeSplit)",
     "count": 1,
     "review": "TRANSITIVE_BASELINE: existing protocol/library helper reaches a pinned recipient site; complete call and caller are reviewed checkpoint routes. Any new expression or multiplicity requires review. OPTFIX4: symbol-only migration; body/authorization proof unchanged."
   },
