@@ -916,9 +916,8 @@ contract sDGNRS {
     /// @dev GAME calls once as an x00 transition closes. No external calls or backing movements.
     ///      The post-mint checkpoint counts each holder-base reduction once, including self-awards
     ///      and wrapped redemptions. The committed transition word selects one of 51 whole
-    ///      percentages; caller, timing and burn amount cannot change the roll. A live burn made
-    ///      while the word is public leaves the holder base unchanged, and the Game holds the claims
-    ///      anyone may settle for sDGNRS (Bingo, affiliate) until its RNG lock clears.
+    ///      percentages; caller, timing and burn amount cannot change the roll, and a live burn made
+    ///      while the word is public leaves the holder base, and so the refill, unchanged.
     ///      Fractional raw-unit dust expires.
     ///      Stale/non-boundary calls are no-ops. A later boundary consumes the checkpoint delta
     ///      once; it never loops over or fabricates separate missed-century budgets.

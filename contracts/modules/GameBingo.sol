@@ -97,9 +97,6 @@ abstract contract GameBingo is DegenerusGameStorage {
         // The terminal latch is set on the ending's first step and never cleared; gameOver is set
         // only by the payout that follows it, so this one bit, in the slot gameOver shares, covers both.
         if (rngFlagsAndNudges & (uint16(1) << 13) != 0) revert GameOver();
-        // sDGNRS burns what its own pool pays it, and that burn is part of the century refill's
-        // base: a claim it would receive waits while a daily word is pending or public.
-        if (payee == address(dgnrs) && rngLockedFlag) revert RngLocked();
         if (_ticketLevelRetired(lvl)) revert BingoExpired();
         if (symbol >= 32) revert InvalidSymbol();
         if (_bingoClaimed(lvl, playerId)) revert AlreadyClaimed();
@@ -167,8 +164,6 @@ abstract contract GameBingo is DegenerusGameStorage {
 
         uint24 currLevel = level;
         if (currLevel == 0) revert NotStarted();
-        // As in _claimBingo: sDGNRS burns the award, so its claim waits out the RNG lock.
-        if (payee == address(dgnrs) && rngLockedFlag) revert RngLocked();
 
         uint256 word = mintPacked_[playerId];
         // Every affiliate registered when its code was first used; no ID means no score.

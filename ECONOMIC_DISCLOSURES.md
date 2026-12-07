@@ -370,8 +370,8 @@ The phase accounting is in [Accounting](docs/ACCOUNTING.md); owner authority is 
 
 At level entry, yield surplus (custody beyond obligations) is distributed **23% each** to the Vault,
 sDGNRS and GNRUS as claimable balances and **23%** to the insurance accumulator; the remaining 8%
-stays unallocated. An x00 transition moves 40% of the accumulator into the future pool before its own
-23% is added.
+stays unallocated. An x00 transition moves 40% of the accumulator to the future pool after that
+transition's BAF, Decimator and keep roll are sized.
 
 VRF requests are paid in ETH. Funding takes untracked yield first, then sDGNRS ordinary claimable,
 then its prepaid AFKing balance: at level entry (before the 23% stakeholder distributions, and only

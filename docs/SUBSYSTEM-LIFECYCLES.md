@@ -484,11 +484,10 @@ day and its predecessor; gold claims use the generation-day window. Both close w
 **Bingo.** A claim supplies occurrence indexes proving the account owns all eight colors of one
 symbol at the level. The contract bounds each index, checks the owner, and sets the account/level
 claim flag before reward calls. Anyone can settle it, but the owner gets the reward. The sDGNRS leg
-is bounded by the remaining Reward pool. A claim whose payee is sDGNRS (its own wallet or an account
-it acquired) waits while the RNG lock is held, as does such an affiliate claim. Bingo closes when the
-ending starts (the terminal latch set on its first step, before the final level's tickets are created
-and the Reward pool is burned) or when a later same-parity level actually takes over the ticket bank.
-Virtual deity weight is not eight owned ticket occurrences.
+is bounded by the remaining Reward pool. Bingo closes when the ending starts (the terminal latch set
+on its first step, before the final level's tickets are created and the Reward pool is burned) or when
+a later same-parity level actually takes over the ticket bank. Virtual deity weight is not eight owned
+ticket occurrences.
 
 Sources: [foil lifecycle](../contracts/modules/DegenerusGameFoilCore.sol),
 [Bingo](../contracts/modules/GameBingo.sol).

@@ -33,10 +33,10 @@ contract CenturyYieldProbe is DegenerusGame {
 }
 
 /// @dev A balance sent to the Game between the fulfilment of the level-100 word and the mining call
-///      that consolidates the pools changes no draw. The yield split reads the live balance, so the
-///      x00 move of 40% of the accumulator into the future pool is taken on the accumulator as it
-///      stands before the split; the BAF pool is a fifth of that future pool and its size sets the
-///      scatter round count (48, doubled at 500 ETH).
+///      that consolidates the pools changes no draw. The yield split reads the live balance, and
+///      the x00 move of 40% of the accumulator goes to the pending future pool, which joins the
+///      future pool when the day's lock clears. The BAF pool is a fifth of the future pool as the
+///      consolidation finds it, and its size sets the scatter round count (48, doubled at 500 ETH).
 ///      Level 99 -> 100 transition, word 4 (BAF gate wins). The next pool, the future pool, the
 ///      trait buckets, far-future queues, bracket scores and the head board are seeded by storage
 ///      writes (the fixture of AdvanceCenturyConsolidationGas); the request, the fulfilment, the word
@@ -89,7 +89,7 @@ contract CenturyYieldAfterWord is FreshWordLeg {
         vm.etch(address(game), original);
         _syncCoinflipFixtureDay(game.currentDayView_g542950());
         // Obligations + 100 ETH of actual surplus (50 ETH of it stETH), as in the consolidation fixture.
-        vm.deal(address(game), uint256(NEXT_POOL) + FUTURE_POOL + 91.25 ether + uint256(NEXT_POOL) / 400);
+        vm.deal(address(game), uint256(NEXT_POOL) + FUTURE_POOL + 84.75 ether + uint256(NEXT_POOL) / 400 + uint256(NEXT_POOL) / 200);
         mockStETH.mint(address(game), 50 ether);
         mockVRF.fundSubscription(1, 1 ether);
         _armCenturyWord(WORD, DAY);
@@ -301,10 +301,10 @@ contract CenturyYieldAfterWord is FreshWordLeg {
         assertEq(w.futureAfter, a.futureAfter, string.concat(tag, ": future pool after the consolidation"));
         assertTrue(_equalWinners(a, w), string.concat(tag, ": winners, position by position"));
         assertTrue(_equalAmounts(a, w), string.concat(tag, ": award amounts"));
-        // The split did see the balance, and its share sits whole in the accumulator.
+        // The split did see the balance: the accumulator keeps 60% of its larger share.
         assertGt(w.quarter, a.quarter, string.concat(tag, ": the yield split read the sent balance"));
-        assertEq(w.yieldPost - w.quarter, a.yieldPost - a.quarter,
-            string.concat(tag, ": the accumulator beyond the split's share"));
+        assertApproxEqAbs(w.yieldPost - a.yieldPost, (w.quarter - a.quarter) * 60 / 100, 1,
+            string.concat(tag, ": 60% of the split's larger share stays in the accumulator"));
     }
 
     function test_BalanceSentAfterTheWordLeavesTheCenturyDrawUnchanged() public {
@@ -318,7 +318,7 @@ contract CenturyYieldAfterWord is FreshWordLeg {
         assertLt(a.pool, STEP, "setup: the pool lands under the first step");
         assertGt(a.quarter, 0, "setup: the level has a yield split");
         // A share of 0.23 * 0.40 * 0.20 = 0.0184 of each wei would lift the pool over the step if
-        // the split's share reached the future pool.
+        // the x00 move reached the future pool before the draws.
         uint256 delta = ((STEP - a.pool) * 10_000 / 184) * 105 / 100 + 1;
         emit log_named_uint("sent (gap / 0.0184 + 5%)", delta);
         _restore();

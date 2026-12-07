@@ -790,13 +790,13 @@ daily request that promotes the level to x00 until that level's jackpots have en
 
 At century transitions the BAF reservation (when its gate wins) and the Decimator seal precede the
 tagged 5d4 future-pool keep roll; the BAF awards themselves pay from the staged reservation
-afterwards. The keep range is 50–80%, with mean 65%. Before those draws, 40% of the insurance
-accumulator (`yieldAccumulator`) moves into the future pool, and the x00 transition leaves the next
-pool empty. The 40% is taken on the accumulator as it stands before that transition's yield split:
-the split reads the live ETH and stETH balance after the word is public, so its share stays whole in
-the accumulator and a balance sent to the Game then cannot change a draw. When the x00 jackpot phase
-ends, the level's recorded prize pool is reset to 40% of the future pool; that value is the x01
-purchase target. Consult the Advance module for the exact pool
+afterwards. The keep range is 50–80%, with mean 65%. The x00 consolidation also moves 40% of the
+insurance accumulator (`yieldAccumulator`) to the future pool through the pending buffer, so it
+joins the pool when the day's lock clears and does not size that transition's BAF, Decimator or
+keep roll: the yield split that feeds the accumulator reads the live ETH and stETH balance after the
+word is public. The x00 transition leaves the next pool empty. When the x00 jackpot phase ends, the
+level's recorded prize pool is reset to 40% of the future pool; that value is the x01 purchase
+target. Consult the Advance module for the exact pool
 snapshots and ordering; altering a pool size must not reroll winners.
 
 At the final transition close after each x00 level, sDGNRS recycles a random 25–75% of burns removed
@@ -804,9 +804,7 @@ from the holder base since the previous century close; open redemption escrow co
 batch closes. A tagged hash of the committed transition word (`hash2(RngTags.CENTURY_REFILL, word)`)
 selects one of the 51 whole percentages; the event records it, and retries cannot reroll a completed
 century. Its post-refill holder-base checkpoint captures closed-batch redemption burns and automatic
-self-award burns without per-burn accounting writes. A Bingo or affiliate claim whose payee is
-sDGNRS is refused while the RNG lock is held, so nobody can settle such a self-award into the base
-once the transition word is pending or public. New inventory is split
+self-award burns without per-burn accounting writes. New inventory is split
 Whale/Affiliate/Lootbox/Reward in a 1:3:2:1 ratio, with allocation dust to Lootbox; Degenesis and
 the wrapper receive no allocation. A processed-century marker prevents replay, and terminal pool
 destruction permanently closes the mechanism even when inventory is zero. Recycling moves no backing

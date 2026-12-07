@@ -276,11 +276,8 @@ abstract contract DegenerusGameAdvanceModule is GameDailyInternals, DegenerusGam
                         _growthOver(_growthRatchet(purchaseLevel - 2), _growthRatchet(purchaseLevel - 1), achieved))) {
                     _setGrowthSettlePending(true);
                 }
-                // The yield split reads the live balance, which anyone can raise once the word is
-                // public. An x00 dump draws on the accumulator as it stands before the split.
-                uint256 yieldBeforeSplit = yieldAccumulator;
                 _dailyDistributeYield(meter);
-                _consolidatePoolsAndRewardJackpots(lvl, purchaseLevel, day, word, purchaseStartDay, yieldBeforeSplit);
+                _consolidatePoolsAndRewardJackpots(lvl, purchaseLevel, day, word, purchaseStartDay);
                 jackpotPhaseFlag = true;
                 lastPurchaseDay = false;
                 result.progressed = true;
@@ -630,8 +627,6 @@ abstract contract DegenerusGameAdvanceModule is GameDailyInternals, DegenerusGam
         uint256 current;
         uint256 yield;
         uint256 claimable;
-        // The part of `yield` this level's yield split added.
-        uint256 fresh;
     }
 
     function _consolidatePoolsAndRewardJackpots(
@@ -639,8 +634,7 @@ abstract contract DegenerusGameAdvanceModule is GameDailyInternals, DegenerusGam
         uint24 purchaseLevel,
         uint24 day,
         uint256 rngWord,
-        uint24 psd,
-        uint256 yieldBeforeSplit
+        uint24 psd
     ) private {
         (uint128 packedNext, uint128 packedFuture) = _getPrizePools();
         PoolSettlement memory p;
@@ -648,7 +642,6 @@ abstract contract DegenerusGameAdvanceModule is GameDailyInternals, DegenerusGam
         p.current = _getCurrentPrizePool();
         p.next = packedNext;
         p.yield = yieldAccumulator;
-        p.fresh = p.yield - yieldBeforeSplit;
 
         // --- Time-based future take (batched) ---
         {
@@ -727,12 +720,15 @@ abstract contract DegenerusGameAdvanceModule is GameDailyInternals, DegenerusGam
             emit PoolSkimApplied(lvl, take, insuranceSkim);
         }
 
-        // --- x00 yield accumulator dump: 40% into futurePool (memory) ---
-        // This level's yield split stays whole in the accumulator.
+        // --- x00 yield accumulator dump: 40% into the pending future pool ---
+        // The pool is frozen from the daily request, so the move lands in the pending buffer and
+        // joins the future pool when the day's lock clears. The yield split above reads the live
+        // balance once the word is public; nothing from the accumulator sizes this
+        // transition's draws.
         if ((lvl % 100) == 0) {
-            uint256 dump = ((p.yield - p.fresh) * 40) / 100;
-            p.future += dump;
+            uint256 dump = (p.yield * 40) / 100;
             p.yield -= dump;
+            _addPrizeContribution(0, uint128(dump));
         }
 
         // --- BAF + Decimator x00: draw from futurePool BEFORE keep roll ---
