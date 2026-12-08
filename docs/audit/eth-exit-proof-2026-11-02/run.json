@@ -1,5 +1,5 @@
 {
-  "utc": "2026-12-07T01:41:14.208479+00:00",
+  "utc": "2026-12-07T22:25:10.994644+00:00",
   "configuration": "[profile.default]\nsrc = \"proofsrc\"\ntest = \"test\"\nout = \"out\"\nlibs = [\"node_modules\", \"lib\"]\nsolc_version = \"0.8.38\"\nauto_detect_solc = false\nvia_ir = true\noptimizer = true\noptimizer_runs = 1000\nevm_version = \"osaka\"\nremappings = [\"@openzeppelin/=node_modules/@openzeppelin/\", \"forge-std/=lib/forge-std/src/\"]\n\n[fuzz]\nruns = 1000\nseed = \"0xdeadbeef\"\n",
   "commands": [
     {

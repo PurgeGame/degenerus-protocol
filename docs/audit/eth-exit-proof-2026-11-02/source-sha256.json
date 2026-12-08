@@ -80,7 +80,7 @@
   "contracts/modules/CrapsLifecycleRouter.sol": "60b0d674308e46010d3f042919eb0ba160aba7abb460b87a59330ca5d033eeb9",
   "contracts/modules/CrapsLifecycleViews.sol": "4e2eb3ff75b4d021f0fecb53bf91d90886f60ae83895a3278da13e472f080fea",
   "contracts/modules/CrapsProgressiveActions.sol": "52fbdbe292fc0e4b3ed9399fb0ef0c75ddcabfdb8c0485e1421bbfa0c636ebbb",
-  "contracts/modules/DegenerusGameAdvanceModule.sol": "1cbaf306b54225c6a8132c7179ef4f0188ef2a3e5f5d3acabbc95a0393e7fcfe",
+  "contracts/modules/DegenerusGameAdvanceModule.sol": "34343af8bc06c7331af838f9e5659269c498a0475829f8f02c5b5e2f1ca39ba6",
   "contracts/modules/DegenerusGameBoonModule.sol": "3e0823536fde7a8097554501591c7a775e8691e956effa9d62d35fe69366d6b5",
   "contracts/modules/DegenerusGameBoxModule.sol": "3ca4ec2fa7af89b5c328fab59d0e8f5e5eed9e6e4bee08be1d89633d2a54b540",
   "contracts/modules/DegenerusGameDailyModule.sol": "c92ab48f5672a73f70fdc0b8e794408033c35b26cf48c3d7b1d7eb7ebf3bfa68",

@@ -1046,8 +1046,8 @@ The following source checks were run successfully during this documentation revi
 | `make check-delegatecall` | Passed: 74 directly aligned sites and 5 justified indirections among 79 discovered sites |
 | `make check-raw-selectors` | Passed with 18 documented exceptions; no unjustified raw selector/encoder sites |
 | `make check-array-delete` | Passed: ticket queue codec checks and no forbidden unbounded dynamic-array deletion |
-| `make check-rng-window` | Passed: 141 live word-access sites registered and the freeze-set enumeration present |
-| `make check-pool-writes` | Passed: 103 scoped obligation-mutation sites registered and classified |
+| `make check-rng-window` | Passed: 142 live word-access sites registered and the freeze-set enumeration present |
+| `make check-pool-writes` | Passed: 104 scoped obligation-mutation sites registered and classified |
 
 These checks establish structural consistency, not correctness of every classification. No fresh
 Foundry, Hardhat, fork or symbolic campaign was run for this documentation change. Prior evidence

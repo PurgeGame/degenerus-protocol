@@ -1062,6 +1062,8 @@
     "--skip",
     "test/gas/BoundedSupplementGas.t.sol",
     "--skip",
+    "test/gas/CenturyYieldAfterWord.t.sol",
+    "--skip",
     "test/gas/CoinflipDeepClaimWorstCaseGas.t.sol",
     "--skip",
     "test/gas/CoinflipSeedWindowGas.t.sol",
@@ -1550,6 +1552,6 @@
     "test/fuzz/invariant/RngWindowFreeze.inv.t.sol",
     "test/repro/MatureComposition.t.sol"
   ],
-  "input_manifest": "20261207T014114.679308Z-b969e387/focused-01-inputs.json",
-  "input_manifest_sha256": "01867905551cef43e8eea1ce8d7466da436570d0ebc4ea3b33d080f2cd57c38b"
+  "input_manifest": "20261207T222511.505308Z-42a6f40f/focused-01-inputs.json",
+  "input_manifest_sha256": "7c0bfb3fb146d33eed56d419d39fc9ecc3fceeee399b401751ff112a43b9750e"
 }

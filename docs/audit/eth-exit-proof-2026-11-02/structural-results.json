@@ -5,7 +5,7 @@
       "scripts/check-pool-writes.sh"
     ],
     "exitcode": 0,
-    "stdout": "SOLV pool-write drift gate\n==========================\nscanning: contracts\nmanifest: scripts/pool-write-manifest.tsv\n\nmanifest classes: DRAIN-ZERO=5, MUTATOR-DEF=17, POOL-TO-POOL=41, PRE-COUNTED=4, VALUE-OUT=3, DECL=5, VALUE-IN=16, PAIRED-CREDIT=12\nlive scoped accesses: 103   manifest rows: 103\n\n\u001b[0;32mPASS\u001b[0m every counted-term mutation is registered and classified\n",
+    "stdout": "SOLV pool-write drift gate\n==========================\nscanning: contracts\nmanifest: scripts/pool-write-manifest.tsv\n\nmanifest classes: DRAIN-ZERO=5, MUTATOR-DEF=17, POOL-TO-POOL=42, PRE-COUNTED=4, VALUE-OUT=3, DECL=5, VALUE-IN=16, PAIRED-CREDIT=12\nlive scoped accesses: 104   manifest rows: 104\n\n\u001b[0;32mPASS\u001b[0m every counted-term mutation is registered and classified\n",
     "stderr": ""
   },
   {
