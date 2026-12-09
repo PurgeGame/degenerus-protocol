@@ -13,6 +13,7 @@ import {GameSlots} from "../helpers/GameSlots.sol";
 import {RequestCostCoordinator} from "../helpers/RequestCostCoordinator.sol";
 import {GlamsterdamFrameProbe} from "../helpers/GlamsterdamFrameProbe.sol";
 import {GlamsterdamReprice} from "../helpers/GlamsterdamReprice.sol";
+import {SourceConstant} from "../helpers/SourceConstant.sol";
 
 /// @dev Last-purchase-day state one level below `lvl`; the real request pre-increments the level.
 ///      A Decimator event of `decEntrants` entrants is open for `lvl` (sealing is constant work
@@ -90,10 +91,18 @@ abstract contract PoolConsolidationFixture is FreshWordLeg, GlamsterdamFrameProb
     // WWXRP incinerator storage: `_incinHeader` slot 6, `_incinEntry` slot 7 (cum, player).
     uint256 internal constant INCIN_HEADER_SLOT = PeripheralSlots.WW_INCIN_HEADER;
     uint256 internal constant INCIN_ENTRY_SLOT = PeripheralSlots.WW_INCIN_ENTRY;
-    // DegenerusGameStorage.VRF_FUND_MIN_GAS and BoundedCall's value-call overhead: the funding
-    // call admits its minimum, the minimum's EIP-150 share and the overhead above its tail.
-    uint256 internal constant VRF_FUND_MIN_GAS = 250_000;
-    uint256 internal constant VALUE_CALL_OVERHEAD = 45_000;
+    // DegenerusGameStorage.VRF_FUND_MIN_GAS and BoundedCall's value-call overhead (private), read
+    // from the sources: the funding call admits its minimum, the minimum's EIP-150 share and the
+    // overhead above its tail.
+    function _vrfFundMinGas() internal view returns (uint256) {
+        return SourceConstant.read("contracts/storage/DegenerusGameStorage.sol",
+            "uint256 internal constant VRF_FUND_MIN_GAS = ");
+    }
+
+    function _valueCallOverhead() internal view returns (uint256) {
+        return SourceConstant.read("contracts/libraries/BoundedCall.sol",
+            "uint256 private constant VALUE_CALL_OVERHEAD = ");
+    }
 
     CenturyNativeGasHost internal host;
     uint32 internal incineratorWinner;
@@ -287,6 +296,7 @@ abstract contract PoolConsolidationFixture is FreshWordLeg, GlamsterdamFrameProb
         _logGlamsterdam(string.concat("consolidation_", label), r, GasBounds.POOL_CONSOLIDATION);
         assertLe(_glamsterdamTotal(r), GasBounds.POOL_CONSOLIDATION,
             "Glamsterdam consolidation call (phase preamble and tail included) exceeds POOL_CONSOLIDATION");
+        _assertPessimal(r, GasBounds.POOL_CONSOLIDATION);
     }
 
     function _consolidationCall() internal pure returns (bytes memory) {
@@ -376,8 +386,9 @@ abstract contract PoolConsolidationFixture is FreshWordLeg, GlamsterdamFrameProb
         uint256 tail = uint256(tailExec) + whole.stateGas - prefix.finalStateGas;
         uint256 prefixTotal = _glamsterdamTotal(prefix);
         uint256 admitted = GasBounds.POOL_CONSOLIDATION + GasBounds.DAILY_PHASE_TAIL + MineFlipGas.CHECK_RESERVE;
-        uint256 fundingAdmission = GasBounds.VRF_LEVEL_FUND_TAIL + VALUE_CALL_OVERHEAD + VRF_FUND_MIN_GAS
-            + VRF_FUND_MIN_GAS / 63 + MineFlipGas.CALL_RESERVE;
+        uint256 fundMinGas = _vrfFundMinGas();
+        uint256 fundingAdmission = GasBounds.VRF_LEVEL_FUND_TAIL + _valueCallOverhead() + fundMinGas
+            + fundMinGas / 63 + MineFlipGas.CALL_RESERVE;
 
         emit log_named_string("glamsterdam_unit", string.concat("level_entry_tail_", label));
         emit log_named_uint("  whole_osaka_frame", whole.osakaExec);

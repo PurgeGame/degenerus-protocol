@@ -223,6 +223,7 @@ contract MinerloopGlamsterdamSettlementGasTest is DeployProtocol, MinerloopGasPr
             + GasBounds.CRAPS_SETTLE_TAIL_GAS;
         _report("daily_32_first_touch", r, bound);
         assertLe(r.glamsterdamExec + r.stateGas, bound);
+        _assertPessimal(r, bound);
         assertLt(r.glamsterdamExec, 10_000_000);
     }
 
@@ -243,6 +244,7 @@ contract MinerloopGlamsterdamSettlementGasTest is DeployProtocol, MinerloopGasPr
             + GasBounds.CRAPS_SETTLE_TAIL_GAS;
         _report(string.concat("daily_gap_after_", vm.toString(prefix)), r, bound);
         assertLe(r.glamsterdamExec + r.stateGas, bound);
+        _assertPessimal(r, bound);
         assertLt(r.osakaExec, 10_000_000);
         assertLt(r.glamsterdamExec, 10_000_000);
     }
@@ -261,6 +263,7 @@ contract MinerloopGlamsterdamSettlementGasTest is DeployProtocol, MinerloopGasPr
             + GasBounds.CRAPS_SETTLE_TAIL_GAS;
         _report("paying_single_seat", r, bound);
         assertLe(r.glamsterdamExec + r.stateGas, bound);
+        _assertPessimal(r, bound);
     }
 
     function test_GlamsterdamFinalSeatFlushFinalizeAndFifoDrain() public {
@@ -277,6 +280,7 @@ contract MinerloopGlamsterdamSettlementGasTest is DeployProtocol, MinerloopGasPr
             + GasBounds.CRAPS_SETTLE_TAIL_GAS + GasBounds.CRAPS_WORK_TAIL_GAS;
         _report("final_seat_flush_finalize_fifo_drain", r, bound);
         assertLe(r.glamsterdamExec + r.stateGas, bound);
+        _assertPessimal(r, bound);
         assertLt(r.glamsterdamExec, 10_000_000);
     }
 
@@ -312,6 +316,7 @@ contract MinerloopGlamsterdamSettlementGasTest is DeployProtocol, MinerloopGasPr
             + GasBounds.CRAPS_SETTLE_TAIL_GAS + GasBounds.CRAPS_WORK_TAIL_GAS;
         _report("final_seat_all_awards_fifo_drain", r, bound);
         assertLe(r.glamsterdamExec + r.stateGas, bound);
+        _assertPessimal(r, bound);
         assertLt(r.glamsterdamExec, 10_000_000);
     }
 
@@ -335,6 +340,64 @@ contract MinerloopGlamsterdamSettlementGasTest is DeployProtocol, MinerloopGasPr
             + GasBounds.CRAPS_SETTLE_TAIL_GAS + GasBounds.CRAPS_WORK_TAIL_GAS;
         _report("final_seat_reserve_winner_credit", r, bound);
         assertLe(r.glamsterdamExec + r.stateGas, bound);
+        _assertPessimal(r, bound);
+    }
+
+    /// @notice CRAPS_SETTLE_TAIL_GAS covers, after a seat batch, its cursor write, the credit flush
+    ///         frame and return and, on a jackpot field, the high-roller reserve walk
+    ///         (`settleHighRollerReserve`, reached through the table's self-call). The walk's
+    ///         costliest batch: 32 seats, all high and all eligible (32 reservoir draws), and the
+    ///         field's last, so the draw also resolves and logs. A won reserve's FLIP credit is
+    ///         excluded: it falls in the batch that settles the final seat, whose unused
+    ///         CRAPS_SEAT_GAS_MAX covers it; the word is chosen so the reserve is not won. The
+    ///         walk is measured as the cold batch with the hook less the same cold batch with the
+    ///         hook answered empty. The cursor write is the first write to the slot-state word,
+    ///         which the field's lock already holds nonzero (the day tag and the jackpot index),
+    ///         priced cold: 2,100 + 2,900 Osaka, 2,100 + 10,100 Glamsterdam.
+    function test_GlamsterdamSettleTailReserveWalkOf32Eligible() public {
+        uint256 word = WORD;
+        while (uint256(keccak256(abi.encode(uint256(34),
+            uint256(keccak256(abi.encode(uint256(66), word))), uint256(30)))) % 10 == 0) ++word;
+        _dailyWord(32, true, word);
+        _payingDaily(32);
+        bytes memory call = abi.encodeWithSignature("resolveRngSlot_g1079(uint64,uint256)", slot, uint256(99_000_000));
+        bytes memory skipped = abi.encodeCall(JackpotBattle.settleHighRollerReserve, (slot));
+        uint256 snap = vm.snapshotState();
+        // Both cold Osaka figures come first: a recorded replay warms the accounts it touches for
+        // the rest of the test.
+        (uint256 withWalk,) = this.minerloopMeasured(address(crapsBattle), address(crapsBattle), call, 100_000_000);
+        assertTrue(vm.revertToState(snap));
+        vm.mockCall(address(crapsBattle), skipped, bytes(""));
+        (uint256 withoutWalk,) = this.minerloopMeasured(address(crapsBattle), address(crapsBattle), call, 100_000_000);
+        vm.clearMockedCalls();
+        assertTrue(vm.revertToState(snap));
+        (GlamsterdamReprice.Result memory r, MineFlipGas.Result memory p) = _resolve(slot, 99_000_000);
+        assertTrue(p.done, "one batch settles the whole field");
+        assertEq(p.rewardBasis, 32);
+        CrapsBattleStorage.HighRollerDraw memory draw = CrapsLensReader.highRollerDrawOf(address(crapsBattle), slot);
+        assertEq(draw.eligible, 32, "every seat is a reserve contender");
+        assertTrue(draw.resolved, "the last batch resolves the draw");
+        assertFalse(draw.won, "the reserve is not won");
+        assertTrue(vm.revertToState(snap));
+        vm.mockCall(address(crapsBattle), skipped, bytes(""));
+        (GlamsterdamReprice.Result memory m, MineFlipGas.Result memory pm) = _resolve(slot, 99_000_000);
+        vm.clearMockedCalls();
+        assertEq(pm.rewardBasis, 32);
+        assertFalse(CrapsLensReader.highRollerDrawOf(address(crapsBattle), slot).resolved, "the hook was skipped");
+        // The walk's Osaka gas is the difference of the cold calls; its Glamsterdam and pessimal
+        // terms are the differences of the two recordings' repricing.
+        uint256 walkOsaka = withWalk - withoutWalk;
+        uint256 walkPessimal = walkOsaka + r.pessimalExtra - m.pessimalExtra;
+        uint256 walkGlamsterdam = uint256(int256(walkOsaka) + r.execDelta - m.execDelta
+            + int256(r.stateGas) - int256(m.stateGas));
+        emit log_named_uint("reserve_walk_osaka", walkOsaka);
+        emit log_named_uint("reserve_walk_osaka_pessimal", walkPessimal);
+        emit log_named_uint("reserve_walk_glamsterdam_total", walkGlamsterdam);
+        emit log_named_uint("craps_settle_tail_bound", GasBounds.CRAPS_SETTLE_TAIL_GAS);
+        assertLe(walkOsaka + 5_000, GasBounds.CRAPS_SETTLE_TAIL_GAS, "Osaka reserve walk and cursor write");
+        assertLe(walkPessimal + 5_000, GasBounds.CRAPS_SETTLE_TAIL_GAS, "pessimal reserve walk and cursor write");
+        assertLe(walkGlamsterdam + 12_200, GasBounds.CRAPS_SETTLE_TAIL_GAS,
+            "Glamsterdam reserve walk and cursor write");
     }
 
     function test_GlamsterdamLastSeatWithFull32CreditFlush() public {
@@ -352,6 +415,7 @@ contract MinerloopGlamsterdamSettlementGasTest is DeployProtocol, MinerloopGasPr
         _report("last_seat_full_32_flush_including_prior_31_seats", r, bound);
         // Stronger than the last-seat-plus-flush obligation: include all prior seat bodies.
         assertLe(r.glamsterdamExec + r.stateGas, bound);
+        _assertPessimal(r, bound);
         assertLt(r.osakaExec, 10_000_000);
         assertLt(r.glamsterdamExec, 10_000_000);
     }
@@ -365,6 +429,7 @@ contract MinerloopGlamsterdamSettlementGasTest is DeployProtocol, MinerloopGasPr
         uint256 bound = GasBounds.CRAPS_MAINTENANCE_GAS_MAX + GasBounds.CRAPS_WORK_TAIL_GAS;
         _report("expired_fifo_head", r, bound);
         assertLe(r.glamsterdamExec + r.stateGas, bound);
+        _assertPessimal(r, bound);
     }
 
     function test_GlamsterdamMineRun101SeatsCap24() public {
@@ -451,6 +516,7 @@ contract MinerloopGlamsterdamSettlementGasTest is DeployProtocol, MinerloopGasPr
             + GasBounds.CRAPS_CREDIT_GAS_MAX + GasBounds.CRAPS_SETTLE_TAIL_GAS) + GasBounds.CRAPS_WORK_TAIL_GAS;
         _report("fifo_expiry_two_fields_and_drain", r, bound);
         assertLe(r.glamsterdamExec + r.stateGas, bound);
+        _assertPessimal(r, bound);
         assertLt(r.osakaExec, 10_000_000);
         assertLt(r.glamsterdamExec, 10_000_000);
     }
@@ -533,6 +599,8 @@ contract MinerloopGlamsterdamConstructionGasTest is JackpotBattleConstructionMax
         assertLt(r.glamsterdamExec, 10_000_000, "Glamsterdam checkpoint execution");
         assertLe(r.glamsterdamExec + r.stateGas, GasBounds.JACKPOT_BATTLE_DRAW,
             "Glamsterdam construction exceeds its admission bound");
+        emit log_named_uint("osaka_pessimal", used + r.pessimalExtra);
+        assertLe(used + r.pessimalExtra, GasBounds.JACKPOT_BATTLE_DRAW, "pessimal Osaka figure exceeds the bound");
     }
 
     function test_GlamsterdamConstructionLongPrefix() public { _construction(375906, 1); }

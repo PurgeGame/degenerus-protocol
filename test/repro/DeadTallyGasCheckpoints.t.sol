@@ -4,6 +4,8 @@ pragma solidity 0.8.38;
 import {Test} from "forge-std/Test.sol";
 import {DegenerusGameGameOverModule} from "../../contracts/modules/DegenerusGameGameOverModule.sol";
 import {BucketSeed} from "../helpers/BucketSeed.sol";
+import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
+import {MineFlipGasBounds as GasBounds} from "../../contracts/libraries/MineFlipGasBounds.sol";
 
 contract DeadTallyCheckpointHarness is DegenerusGameGameOverModule, BucketSeed {
     /// @dev The deterministic ending is latched on the passed terminal level and its payout is
@@ -27,6 +29,28 @@ contract DeadTallyCheckpointHarness is DegenerusGameGameOverModule, BucketSeed {
         uint24 key = _tqReadKey(lvl);
         for (uint256 i; i < count; ++i) _seedQueued(key, lvl, address(uint160(0x10000 + i)), uint80(100) << 8);
     }
+    /// @dev `count` far-future entries for `lvl`, each owing 100 whole entries.
+    function seedFuture(uint24 lvl, uint256 count) external {
+        level = lvl;
+        uint24 key = _tqFarFutureKey(lvl);
+        for (uint256 i; i < count; ++i) _seedQueued(key, lvl, address(uint160(0x20000 + i)), uint80(100) << 8);
+    }
+
+    /// @dev `count` foil packs for `lvl` in cohort 0, each with no filed record, so the tally
+    ///      counts all sixteen of its tickets (the branch that reads the record word).
+    function seedFoilPacks(uint24 lvl, uint256 count) external {
+        level = lvl;
+        for (uint256 i; i < count; ++i) {
+            uint256 id = uint256(_seedWallet(address(uint160(0x30000 + i))));
+            uint256 index = _foilCount(0);
+            uint256 slot = _foilSlot(0, index);
+            uint256 pack = (id << 192) | (uint256(lvl) << 160);
+            assembly ("memory-safe") { sstore(slot, pack) }
+            if (_foilWriteKey() == 0) foilWriteCount = uint32(index + 1);
+            else foilReadCount = uint32(index + 1);
+        }
+    }
+
     function tallyState() external view returns (uint8 stage, uint32 pos, uint80 uncreated) {
         return (deadTallyStage, deadTallyPos, deadUncreated);
     }
@@ -58,9 +82,9 @@ contract DeadTallyCheckpointHarness is DegenerusGameGameOverModule, BucketSeed {
 }
 
 contract DeadTallyGasCheckpointsTest is Test {
-    uint256 private constant EXPECTED_TALLY_FINAL = 2_300_000; // Independent assertion of the protocol limit
-    uint256 private constant EXPECTED_TALLY_TAIL = 250_000; // Independent assertion of the protocol limit
-    uint256 private constant ENGINE_MARGIN = 2_000; // Independent assertion of the protocol limit
+    uint256 private constant EXPECTED_TALLY_FINAL = GasBounds.TERMINAL_TALLY_FINAL;
+    uint256 private constant EXPECTED_TALLY_TAIL = GasBounds.TERMINAL_TALLY_TAIL;
+    uint256 private constant ENGINE_MARGIN = MineFlipGas.CHECK_RESERVE;
     // The call's own entry spend (state reads, frame) comes off the allowance before the scan is admitted.
     uint256 private constant ENTRY_HEADROOM = 150_000;
     /// @dev Smallest realistic plain allowance that admits the fixed 256-bucket scan from a fresh call.
@@ -116,6 +140,46 @@ contract DeadTallyGasCheckpointsTest is Test {
         (uint64 created, uint16 traits) = h.createdState();
         assertEq(created, 0, "future level must not read the retained level's counts");
         assertEq(traits, 0);
+    }
+
+    /// @dev Cold gas of one complete tally call over `n` records of one kind: 0 read-queue
+    ///      entries, 1 far-future entries, 2 foil packs. A fresh harness per call, so every
+    ///      record's slots are cold and the calls differ only in their records.
+    function _tallyRecords(uint8 kind, uint256 n) private returns (uint256 used) {
+        DeadTallyCheckpointHarness h = _harness();
+        if (kind == 0) h.seed(110, n);
+        else if (kind == 1) h.seedFuture(110, n);
+        else h.seedFoilPacks(110, n);
+        vm.cool(address(h));
+        uint256 start = gasleft();
+        assertTrue(_tally(h, 110, 30_000_000), "the tally completes");
+        used = start - gasleft();
+    }
+
+    /// @notice TERMINAL_TALLY_RECORD admits each record of the dead tally. The worst record of
+    ///         each kind reads every slot cold: a queue entry reads its queue word (a new word at
+    ///         the first and the ninth position) and its owed word; a far-future entry also reads
+    ///         its lane's queue header and lane word; a foil pack reads the pack and its record
+    ///         word and counts the pack. The per-record marginal over one to nine records, cold,
+    ///         must fit the bound. Records only read, so the figure is the same under every
+    ///         storage content and under Glamsterdam (cold reads keep their price).
+    function test_ColdTallyRecordFitsRecordBound() public {
+        uint256 overall;
+        for (uint8 kind; kind < 3; ++kind) {
+            uint256 prev = _tallyRecords(kind, 0);
+            uint256 worst;
+            for (uint256 n = 1; n <= 9; ++n) {
+                uint256 g = _tallyRecords(kind, n);
+                assertGt(g, prev, "each record adds work");
+                if (g - prev > worst) worst = g - prev;
+                prev = g;
+            }
+            emit log_named_uint(kind == 0 ? "worst_cold_queue_record" : kind == 1
+                ? "worst_cold_far_future_record" : "worst_cold_foil_record", worst);
+            if (worst > overall) overall = worst;
+        }
+        emit log_named_uint("terminal_tally_record_bound", GasBounds.TERMINAL_TALLY_RECORD);
+        assertLe(overall, GasBounds.TERMINAL_TALLY_RECORD, "a cold tally record exceeds TERMINAL_TALLY_RECORD");
     }
 
     function test_ColdTallyCheckpointsBelow10MAndLowGasHasSameWeight() public {

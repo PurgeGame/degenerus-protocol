@@ -146,6 +146,15 @@ contract CrapsMaintenanceNativeGasTest is CrapsScheduledCursorTest, ColdFirstRep
         emit log_named_uint("bound", bound);
     }
 
+    /// @dev A refund checkpoint (one refund and the sweep's cursor tail) stays under 10M: measured
+    ///      at Osaka, pessimal Osaka and Glamsterdam, and as declared with its check reserve.
+    function _assertUnderTenMillion(GlamsterdamReprice.Result memory r, uint256 bound) private pure {
+        assertLt(r.osakaExec, 10_000_000, "Osaka refund checkpoint under 10M");
+        assertLt(r.osakaPessimal, 10_000_000, "pessimal Osaka refund checkpoint under 10M");
+        assertLt(r.glamsterdamExec + r.stateGas, 10_000_000, "Glamsterdam refund checkpoint under 10M");
+        assertLt(bound + MineFlipGas.CHECK_RESERVE, 10_000_000, "declared refund checkpoint under 10M");
+    }
+
     /// @dev One refund: the fourth seat opens a cold bet word and its owner's credit word is new.
     function test_GlamsterdamFreshCreditRefundUnit() public {
         (GlamsterdamReprice.Result memory three, GlamsterdamReprice.Result memory four) = _lapsedPair(3, 4);
@@ -163,6 +172,8 @@ contract CrapsMaintenanceNativeGasTest is CrapsScheduledCursorTest, ColdFirstRep
         uint256 bound = GasBounds.CRAPS_REFUND_GAS_MAX + GasBounds.CRAPS_SWEEP_TAIL_GAS;
         _report("lapsed_day_one_fresh_refund_whole_call", one, bound);
         assertLe(one.glamsterdamExec + one.stateGas, bound, "CRAPS_REFUND_GAS_MAX + CRAPS_SWEEP_TAIL_GAS (whole call)");
+        _assertUnderTenMillion(one, bound);
+        _assertPessimal(one, bound);
         uint256 total = _reportDelta("refund_and_its_cursor_over_empty_sweep", one, empty, bound);
         assertLe(total, bound, "CRAPS_REFUND_GAS_MAX + CRAPS_SWEEP_TAIL_GAS");
     }
@@ -175,6 +186,8 @@ contract CrapsMaintenanceNativeGasTest is CrapsScheduledCursorTest, ColdFirstRep
         uint256 bound = GasBounds.CRAPS_REFUND_GAS_MAX + GasBounds.CRAPS_SWEEP_TAIL_GAS;
         _report("lapsed_day_last_window_refund_whole_call", last, bound);
         assertLe(last.glamsterdamExec + last.stateGas, bound, "CRAPS_REFUND_GAS_MAX + CRAPS_SWEEP_TAIL_GAS (whole call)");
+        _assertUnderTenMillion(last, bound);
+        _assertPessimal(last, bound);
         uint256 total = _reportDelta("window_refund_cursor_and_comps_over_empty_sweep", last, empty,
             GasBounds.CRAPS_SWEEP_TAIL_GAS);
         assertLe(total, GasBounds.CRAPS_SWEEP_TAIL_GAS, "CRAPS_SWEEP_TAIL_GAS");

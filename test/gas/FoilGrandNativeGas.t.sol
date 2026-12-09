@@ -56,6 +56,7 @@ contract FoilGrandNativeGasTest is DeployProtocol, BoundedGasProbe, MinerloopGas
         _report(label, r, Bounds.FOIL_PACK);
         emit log_named_uint("new_slots", r.newSlots);
         assertLe(r.glamsterdamExec + r.stateGas, Bounds.FOIL_PACK, "FOIL_PACK");
+        _assertPessimal(r, Bounds.FOIL_PACK);
     }
     function test_GlamsterdamGrandFourGoldLines() public { _glamsterdamGrand("foil_grand_four_gold_lines", 16, 4); }
     function test_GlamsterdamGrandTwoGoldLines() public { _glamsterdamGrand("foil_grand_two_gold_lines", 8, 2); }

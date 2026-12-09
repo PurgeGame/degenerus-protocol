@@ -12,6 +12,22 @@ import {GlamsterdamReprice} from "./GlamsterdamReprice.sol";
 ///      calls in the test can find the accounts a recorded run touched warm.
 abstract contract GlamsterdamFrameProbe is Test {
     uint256 internal constant GLAM_FRAME_CAP = 12_000_000;
+    address[] private _neverEmptyAccount;
+    bytes32[] private _neverEmptySlot;
+
+    /// @dev Names a slot that holds a nonzero value whenever the recorded units run: its first
+    ///      SSTORE is priced as a change of a nonzero value (2,900) in `osakaPessimal`. Each call
+    ///      site states, from the contract code, why the slot cannot be empty there.
+    function _neverEmpty(address account, bytes32 slot) internal {
+        _neverEmptyAccount.push(account);
+        _neverEmptySlot.push(slot);
+    }
+
+    /// @dev The unit's pessimal Osaka figure (every written slot priced from its costliest start
+    ///      value) fits the bound the unit is admitted against.
+    function _assertPessimal(GlamsterdamReprice.Result memory r, uint256 bound) internal pure {
+        assertLe(r.osakaPessimal, bound, "pessimal Osaka figure exceeds the bound");
+    }
 
     function _glamsterdamRecorded(address target, bytes memory data, uint256 osakaTx)
         internal
@@ -24,7 +40,8 @@ abstract contract GlamsterdamFrameProbe is Test {
         acc = _frameAccesses(vm.stopAndReturnStateDiff());
         vm.stopMappingRecording();
         require(ok, "the recorded run reverted");
-        r = GlamsterdamReprice.reprice(osakaTx - _intrinsicGas(data), acc, target);
+        r = GlamsterdamReprice.repriceKnown(osakaTx - _intrinsicGas(data), acc, target, _neverEmptyAccount,
+            _neverEmptySlot);
     }
 
     /// @dev Transaction intrinsic gas of a call carrying `data` (no access list).
@@ -53,6 +70,9 @@ abstract contract GlamsterdamFrameProbe is Test {
     function _logGlamsterdam(string memory label, GlamsterdamReprice.Result memory r, uint256 bound) internal {
         emit log_named_string("glamsterdam_unit", label);
         emit log_named_uint("  osaka_frame", r.osakaExec);
+        emit log_named_uint("  osaka_pessimal", r.osakaPessimal);
+        emit log_named_uint("  pessimal_raised_slots", r.pessimalRaised);
+        emit log_named_int("  osaka_pessimal_margin", int256(bound) - int256(r.osakaPessimal));
         emit log_named_uint("  glamsterdam_exec", r.glamsterdamExec);
         emit log_named_uint("  glamsterdam_state_peak", r.stateGas);
         emit log_named_uint("  glamsterdam_total", _glamsterdamTotal(r));

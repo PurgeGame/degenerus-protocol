@@ -341,6 +341,7 @@ abstract contract BafAwardGroupFixture is DeployProtocol, GlamsterdamFrameProbe 
         assertEq(abi.decode(ret, (MineFlipGas.Result)).rewardBasis, 1, "the recorded run pays one group");
         assertLe(_glamsterdamTotal(r), GasBounds.BAF_AWARD_GROUP,
             "Glamsterdam one-group call (preamble and tails included) exceeds BAF_AWARD_GROUP");
+        _assertPessimal(r, GasBounds.BAF_AWARD_GROUP);
     }
 
     function _coldCallGas() internal view returns (uint256 used) {

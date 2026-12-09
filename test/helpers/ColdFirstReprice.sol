@@ -37,7 +37,7 @@ abstract contract ColdFirstReprice is MinerloopGasProbe {
             acc[count++] = acc[i];
         }
         assembly ("memory-safe") { mstore(acc, count) }
-        r = GlamsterdamReprice.reprice(used, acc, target);
+        r = _repriceProbe(used, acc, target);
         assertTrue(vm.revertToState(snap));
         vm.deleteStateSnapshot(snap);
     }

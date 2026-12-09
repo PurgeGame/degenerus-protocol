@@ -144,6 +144,7 @@ abstract contract JackpotGlamsterdamUnits is MinerloopGasProbe {
         _report(label, r, bound);
         emit log_named_uint("new_slots", r.newSlots);
         assertLe(_total(r), bound, label);
+        _assertPessimal(r, bound);
     }
 
     /// @dev Unit = measured call minus the identical call refused before the unit.

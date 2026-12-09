@@ -34,6 +34,17 @@ contract RedemptionResolveNativeGasTest is RedemptionFixture, MinerloopGasProbe 
         emit log_named_uint("redemption_resolution_cold_frame", used);
         // Glamsterdam, from the same pre-state; recorded only after the Osaka measurement.
         assertTrue(vm.revertToState(snap));
+        // Slots the resolution writes that are never empty while a batch settles (sDGNRS layout:
+        // slot 0 packs _totalSupply | _pendingRedemptionEthValue | _openBatch; _redemptionBatches
+        // starts at slot 10, two words per batch). Slot 0: _openBatch starts at 1 and only
+        // increments. The batch's first word: its tokens, nonzero at the close
+        // (closeRedemptionBatch_g165517 refuses a batch without tokens) and lowered only by
+        // _unwindOpenClaim, which serves the open batch, never the settling one. Its second word:
+        // the batch id, written by the batch's first burn and never cleared.
+        uint256 batchBase = 10 + 2 * uint256(batch & 1);
+        _neverEmpty(address(sdgnrs), bytes32(0));
+        _neverEmpty(address(sdgnrs), bytes32(batchBase));
+        _neverEmpty(address(sdgnrs), bytes32(batchBase + 1));
         (GlamsterdamReprice.Result memory r, bytes memory returned) = _probe(address(sdgnrs), address(game),
             abi.encodeCall(sdgnrs.runRedemptionWork, (word, uint256(300_000))), 1_000_000);
         vm.stopMappingRecording();
@@ -41,6 +52,7 @@ contract RedemptionResolveNativeGasTest is RedemptionFixture, MinerloopGasProbe 
         assertFalse(abi.decode(returned, (MineFlipGas.Result)).done);
         _report("redemption_resolution", r, Bounds.REDEMPTION_RESOLVE_GAS);
         assertLe(r.glamsterdamExec + r.stateGas, Bounds.REDEMPTION_RESOLVE_GAS, "REDEMPTION_RESOLVE_GAS");
+        _assertPessimal(r, Bounds.REDEMPTION_RESOLVE_GAS);
     }
 
     function coldResolution(uint256 word) external returns (uint256 used, MineFlipGas.Result memory result) {

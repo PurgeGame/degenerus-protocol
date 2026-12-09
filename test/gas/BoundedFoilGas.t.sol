@@ -71,6 +71,7 @@ contract BoundedFoilGasTest is BoundedGasProbe, MinerloopGasProbe {
         _report(label, r, bound);
         emit log_named_uint("new_slots", r.newSlots);
         assertLe(r.glamsterdamExec + r.stateGas, bound, "packs * FOIL_PACK + 100_000 (canRun(FOIL_PACK, 100_000))");
+        _assertPessimal(r, bound);
     }
 
     /// @dev Glamsterdam: one pack filing sixteen distinct fresh trait buckets, with its loop tail.

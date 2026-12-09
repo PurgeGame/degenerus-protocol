@@ -55,6 +55,9 @@ contract GnrusFlipTicketsGasTest is DeployProtocol, MinerloopGasProbe {
         assertEq(coin.balanceOf(ContractAddresses.GNRUS), 0);
         assertLe(r.glamsterdamExec + r.stateGas, gap <= 40 ? Bounds.GNRUS_TICKET_PURCHASE : 2_000_000);
         assertLe(r.osakaExec, gap <= 40 ? Bounds.GNRUS_TICKET_PURCHASE : 2_000_000);
+        // Every gap, up to the 90-day claim window, is the one step the request admits at
+        // GNRUS_TICKET_PURCHASE.
+        _assertPessimal(r, Bounds.GNRUS_TICKET_PURCHASE);
         assertLt(r.glamsterdamExec + r.stateGas, 10_000_000);
         return r.glamsterdamExec + r.stateGas;
     }
@@ -75,6 +78,7 @@ contract GnrusFlipTicketsGasTest is DeployProtocol, MinerloopGasProbe {
             _report(string.concat("settle_only_bank_", vm.toString(bank)), r, Bounds.GNRUS_TICKET_PURCHASE);
             assertLe(r.osakaExec, Bounds.GNRUS_TICKET_PURCHASE);
             assertLe(r.glamsterdamExec + r.stateGas, Bounds.GNRUS_TICKET_PURCHASE);
+            _assertPessimal(r, Bounds.GNRUS_TICKET_PURCHASE);
             assertEq(host.readEntries(4), 0);
             assertTrue(vm.revertToState(clean));
             vm.deleteStateSnapshot(clean);
@@ -156,6 +160,7 @@ contract GnrusFlipTicketsGasTest is DeployProtocol, MinerloopGasProbe {
         assertEq(count, 1);
         assertLe(r.osakaExec, Bounds.GNRUS_TICKET_PURCHASE);
         assertLe(r.glamsterdamExec + r.stateGas, Bounds.GNRUS_TICKET_PURCHASE);
+        _assertPessimal(r, Bounds.GNRUS_TICKET_PURCHASE);
     }
     function test_ColdCenturyPattern01() public { _century(1); }
     function test_ColdCenturyPattern02() public { _century(2); }
@@ -255,7 +260,9 @@ contract GnrusFullRequestGasTest is MineFlipRequestGasTest, MinerloopGasProbe {
         _report(refill ? "gnrus_full_request_refill_close" : "gnrus_full_request_close", r, bound - 1_000_000);
         assertLe(r.osakaExec, admission);
         assertLe(r.glamsterdamExec + r.stateGas, admission);
+        _assertPessimal(r, admission);
         if (refill) assertLe(r.glamsterdamExec + r.stateGas, Bounds.VRF_DAILY_REFILL_TAIL + Bounds.GNRUS_TICKET_PURCHASE);
+        if (refill) _assertPessimal(r, Bounds.VRF_DAILY_REFILL_TAIL + Bounds.GNRUS_TICKET_PURCHASE);
         assertLt(bound, 10_000_000);
         assertLt(r.osakaExec, 10_000_000);
         assertLt(r.glamsterdamExec + r.stateGas, 10_000_000);
@@ -300,10 +307,12 @@ contract GnrusFullRequestGasTest is MineFlipRequestGasTest, MinerloopGasProbe {
             "_close_", vm.toString(redemption), "_degenesis_", vm.toString(degenesis)), r, admission);
         assertLe(r.osakaExec, admission);
         assertLe(r.glamsterdamExec + r.stateGas, admission);
+        _assertPessimal(r, admission);
         assertLt(admission + 1_000_000, 10_000_000);
         // A stronger check: the entire request, including the prefix and refill, fits the reserved tail.
         if (refill) {
             assertLe(r.glamsterdamExec + r.stateGas, Bounds.VRF_DAILY_REFILL_TAIL + Bounds.GNRUS_TICKET_PURCHASE);
+            _assertPessimal(r, Bounds.VRF_DAILY_REFILL_TAIL + Bounds.GNRUS_TICKET_PURCHASE);
             (,uint96 funded,,,) = coordinator.getSubscription(1);
             assertGt(funded, 0);
         }

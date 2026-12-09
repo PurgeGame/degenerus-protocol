@@ -255,6 +255,7 @@ contract LoanTerminalGasEmptyScan is LoanTerminalGasBase, MinerloopGasProbe {
         emit log_named_uint("new_slots", r.newSlots);
         assertLe(r.glamsterdamExec + r.stateGas, bound,
             "99 * LOAN_TERMINAL_LEVEL + LOAN_SEIZE_TAIL + ENGINE_BOUNDARY + ENGINE_RETURN");
+        _assertPessimal(r, bound);
     }
 }
 

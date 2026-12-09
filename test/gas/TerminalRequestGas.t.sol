@@ -55,6 +55,7 @@ contract TerminalRequestGasTest is DeployProtocol, MinerloopGasProbe {
         assertLe(r.osakaExec, Bounds.RNG_TERMINAL_REQUEST, "Osaka terminal request call fits RNG_TERMINAL_REQUEST");
         assertLe(r.glamsterdamExec + r.stateGas, Bounds.RNG_TERMINAL_REQUEST,
             "Glamsterdam terminal request call fits RNG_TERMINAL_REQUEST");
+        _assertPessimal(r, Bounds.RNG_TERMINAL_REQUEST);
         assertLe(r.glamsterdamExec + r.stateGas, ADMISSION,
             "Glamsterdam terminal request call fits the RNG_TERMINAL_REQUEST + 100,000 admission");
     }

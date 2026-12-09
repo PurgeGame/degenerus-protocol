@@ -8,6 +8,10 @@ import {GlamsterdamReprice} from "./GlamsterdamReprice.sol";
 /// @dev One measurement per test. Cold execution precedes state-diff recording;
 ///      the warmed replay must reproduce its exact cold-access surcharge.
 abstract contract BoundedGasProbe is Test {
+    /// @dev The last measured call's Osaka figure with every written slot priced from its
+    ///      costliest start value (GlamsterdamReprice.osakaPessimal).
+    uint256 internal lastOsakaPessimal;
+
     function boundedMeasured(address target, address sender, uint256 value, bytes calldata data) external returns (uint256 gasUsed, int64 refund)
     {
         require(msg.sender == address(this), "measurement self-call");
@@ -98,6 +102,9 @@ abstract contract BoundedGasProbe is Test {
         projectedState = g.stateGas;
         emit log_named_string("bounded_case", label);
         emit log_named_uint("osaka_frame_gross", used);
+        lastOsakaPessimal = g.osakaPessimal;
+        emit log_named_uint("osaka_pessimal", g.osakaPessimal);
+        emit log_named_uint("pessimal_raised_slots", g.pessimalRaised);
         emit log_named_int("refund_counter", refund);
         emit log_named_uint("projected_glamsterdam_exec", projectedExec);
         emit log_named_uint("projected_glamsterdam_state", projectedState);

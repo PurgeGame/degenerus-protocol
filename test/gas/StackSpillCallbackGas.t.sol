@@ -6,6 +6,7 @@ import {Vm, VmSafe} from "forge-std/Vm.sol";
 import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
 import {GlamsterdamReprice} from "../helpers/GlamsterdamReprice.sol";
+import {SourceConstant} from "../helpers/SourceConstant.sol";
 
 /// @dev Uses the actual Game runtime and a fixed cold-storage callback fixture.
 ///      Constructor, coordinator bookkeeping and purchase setup are outside the measurement.
@@ -66,8 +67,10 @@ contract StackSpillCallbackGasTest is Test {
         }
         assembly ("memory-safe") { mstore(acc, count) }
         GlamsterdamReprice.Result memory r = GlamsterdamReprice.reprice(osaka, acc, TARGET);
-        // DegenerusGameGameOverModule.VRF_CALLBACK_GAS_LIMIT, the callback gas wired at deployment.
-        uint256 limit = 150_000;
+        // DegenerusGameGameOverModule.VRF_CALLBACK_GAS_LIMIT (private), the callback gas wired at
+        // deployment; a governance rotation passes its own limit.
+        uint256 limit = SourceConstant.read("contracts/modules/DegenerusGameGameOverModule.sol",
+            "uint32 private constant VRF_CALLBACK_GAS_LIMIT = ");
         emit log_named_uint("osaka", osaka);
         emit log_named_uint("glamsterdam_exec", r.glamsterdamExec);
         emit log_named_uint("glamsterdam_state", r.stateGas);

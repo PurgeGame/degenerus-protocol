@@ -20,6 +20,24 @@ import {VmSafe} from "forge-std/Vm.sol";
 ///         `stateGas` is the peak state gas held during the call: a slot created and cleared again
 ///         inside the call draws 97,920 from gas_left until the clear refills it. `finalStateGas`
 ///         is what stays charged at the end. Admission compares `glamsterdamExec + stateGas`.
+///         `osakaPessimal` is the measured Osaka gas with every written slot priced as if the call
+///         found it holding the costliest value: the first SSTORE of a nonzero value costs 20,000
+///         (from empty) and of zero 2,900 (from a nonzero value); a later SSTORE costs 20,000 when
+///         it sets a slot that holds zero (an empty start is clean again at zero) and 100
+///         otherwise. That is the price of the slot's writes from an empty start. From a nonzero
+///         start value every write costs 100, plus 2,800 each time the slot is changed while it
+///         holds that value: the first write of a clean slot, and every later write that finds a
+///         value written earlier in the call equal to it. Each slot is charged the largest of its
+///         measured price, the empty-start price and the costliest nonzero start, so the figure
+///         bounds the recorded writes of every slot over every value the slot can hold when the
+///         call begins, and a figure under a declared bound does not depend on the test having
+///         built the costliest state. `pessimalRaised` counts the slots whose price it raised and
+///         `pessimalExtra` is the gas added. Pass a cold measurement: slot and account warmth are
+///         the caller's to correct.
+///         `repriceKnown` takes the slots that are never empty when the measured unit runs (a
+///         packed header that always holds a nonzero field, the record the unit was called to
+///         finish): their first SSTORE is priced 2,900, the most a write to a nonzero slot costs.
+///         Each such slot is a claim about the protocol and needs its own check.
 /// @dev Wrap the measured call in vm.startStateDiffRecording / vm.stopAndReturnStateDiff and
 ///      pass the accesses with `to`, the transaction's target (warm in a real transaction).
 ///      Calls at the shallowest recorded call depth are the measured frames themselves; their
@@ -47,6 +65,9 @@ library GlamsterdamReprice {
         uint256 newAccounts;
         uint256 codeReads;
         uint256 finalStateGas;
+        uint256 osakaPessimal;
+        uint256 pessimalExtra;
+        uint256 pessimalRaised;
     }
 
     struct Slots {
@@ -58,6 +79,21 @@ library GlamsterdamReprice {
         bytes32[] committed;
         bool[] pending;
         uint256[] pendingIdx;
+        // Pessimal pricing: whether the slot is written since it was last clean, and the pessimal
+        // SSTORE price of the slot less its measured price.
+        bool[] written;
+        int256[] pdiff;
+        // Nonzero-start pricing: per slot the SSTORE count, the measured SSTORE gas, the writes
+        // that found the slot clean and the later changes away from a nonzero value; `rec*` lists
+        // each of the last two with the value written (clean) or the value left.
+        uint256[] writes;
+        uint256[] paid;
+        uint256[] cleanWrites;
+        uint256[] leaves;
+        uint256[] recIdx;
+        bytes32[] recVal;
+        bool[] recClean;
+        uint256 nRec;
         uint256 n;
         uint256 nPending;
     }
@@ -67,17 +103,43 @@ library GlamsterdamReprice {
         pure
         returns (Result memory r)
     {
+        return repriceKnown(measured, acc, to, new address[](0), new bytes32[](0));
+    }
+
+    /// @param neAccount Accounts of the slots that are never empty when the unit runs.
+    /// @param neSlot Their slots, index for index.
+    function repriceKnown(
+        uint256 measured,
+        VmSafe.AccountAccess[] memory acc,
+        address to,
+        address[] memory neAccount,
+        bytes32[] memory neSlot
+    ) internal pure returns (Result memory r) {
+        require(neAccount.length == neSlot.length, "reprice: never-empty lists differ in length");
         uint64 topDepth = type(uint64).max;
+        uint256 nWrites;
+        uint256 nAccesses;
         for (uint256 i; i < acc.length; ++i) {
             if (_isCall(acc[i].kind) && acc[i].depth < topDepth) topDepth = acc[i].depth;
+            VmSafe.StorageAccess[] memory w = acc[i].storageAccesses;
+            for (uint256 j; j < w.length; ++j) {
+                if (w[j].isWrite) ++nWrites;
+            }
+            nAccesses += w.length;
         }
+        // A call touches at most as many distinct slots as it records storage accesses; sizing the
+        // slot table to that keeps the memory of several repricings in one frame small.
+        uint256 cap = nAccesses < MAX_SLOTS ? nAccesses : MAX_SLOTS;
         address[] memory warm = new address[](MAX_ACCOUNTS);
         uint256 nAccts;
         warm[nAccts++] = to;
         Slots memory s = Slots(
-            new address[](MAX_SLOTS), new bytes32[](MAX_SLOTS), new bytes32[](MAX_SLOTS),
-            new bytes32[](MAX_SLOTS), new bytes32[](MAX_SLOTS), new bool[](MAX_SLOTS),
-            new uint256[](MAX_SLOTS), 0, 0
+            new address[](cap), new bytes32[](cap), new bytes32[](cap),
+            new bytes32[](cap), new bytes32[](cap), new bool[](cap),
+            new uint256[](cap), new bool[](cap), new int256[](cap),
+            new uint256[](cap), new uint256[](cap), new uint256[](cap),
+            new uint256[](cap), new uint256[](nWrites), new bytes32[](nWrites), new bool[](nWrites),
+            0, 0, 0
         );
         int256 delta;
         uint256 held;
@@ -138,11 +200,15 @@ library GlamsterdamReprice {
                 bytes32 nv = sa[j].newValue;
                 // Osaka folds the warm term into 20,000 / 2,900 on a first change and charges 100
                 // otherwise; Amsterdam charges 100 + 10,000 on a first change and 100 otherwise.
+                uint256 osakaPaid = 100;
                 if (nv != cur && cur == s.original[idx]) {
                     ++r.firstChanges;
                     bool fresh = s.original[idx] == bytes32(0);
                     delta += int256(10_100) - (fresh ? int256(20_000) : int256(2_900));
+                    osakaPaid = fresh ? 20_000 : 2_900;
                 }
+                _recordWrite(s, idx, cur, nv, osakaPaid);
+                s.pdiff[idx] += int256(_pessimalPrice(s, idx, sa[j], cur, neAccount, neSlot)) - int256(osakaPaid);
                 held = held - _charge(s.original[idx], cur) + _charge(s.original[idx], nv);
                 if (held > r.stateGas) r.stateGas = held;
                 s.current[idx] = nv;
@@ -150,7 +216,7 @@ library GlamsterdamReprice {
                     s.committed[idx] = nv;
                     s.pending[idx] = false;
                 } else if (!s.pending[idx]) {
-                    require(s.nPending < MAX_SLOTS, "reprice: pending table full");
+                    require(s.nPending < s.pendingIdx.length, "reprice: pending table full");
                     s.pending[idx] = true;
                     s.pendingIdx[s.nPending++] = idx;
                 }
@@ -159,8 +225,16 @@ library GlamsterdamReprice {
         // A slot created and cleared again within the call refills its state gas.
         for (uint256 k; k < s.n; ++k) {
             if (s.original[k] == bytes32(0) && s.committed[k] != bytes32(0)) ++r.newSlots;
+            // Each slot pays the largest of its measured, empty-start and nonzero-start prices.
+            int256 raise = _nonzeroStartRaise(s, k);
+            if (s.pdiff[k] > raise) raise = s.pdiff[k];
+            if (raise > 0) {
+                ++r.pessimalRaised;
+                r.pessimalExtra += uint256(raise);
+            }
         }
         r.osakaExec = measured;
+        r.osakaPessimal = measured + r.pessimalExtra;
         r.execDelta = delta;
         r.glamsterdamExec = uint256(int256(measured) + delta);
         r.finalStateGas = r.newSlots * NEW_SLOT_STATE_GAS + heldAccounts;
@@ -243,7 +317,83 @@ library GlamsterdamReprice {
         held = held - _charge(s.original[idx], s.current[idx]) + _charge(s.original[idx], s.committed[idx]);
         s.current[idx] = s.committed[idx];
         s.pending[idx] = false;
+        if (s.committed[idx] == s.original[idx]) s.written[idx] = false;
         return held;
+    }
+
+    /// @dev Pessimal Osaka price of one SSTORE. The first write to a clean slot pays what a change
+    ///      from a value it does not hold costs: 20,000 for a nonzero value (from empty), 2,900 for
+    ///      zero (from a nonzero value), 2,900 for a never-empty slot. A later write pays what the
+    ///      same write pays from an empty start, where the slot is clean again whenever it holds
+    ///      zero: 20,000 to set a zero slot, 100 otherwise. A never-empty slot pays its measured
+    ///      price on later writes (its start value is the measured one).
+    function _pessimalPrice(
+        Slots memory s,
+        uint256 idx,
+        VmSafe.StorageAccess memory a,
+        bytes32 cur,
+        address[] memory neAccount,
+        bytes32[] memory neSlot
+    ) private pure returns (uint256) {
+        bool neverEmpty;
+        for (uint256 k; k < neSlot.length; ++k) {
+            if (neSlot[k] == a.slot && neAccount[k] == a.account) {
+                require(s.original[idx] != bytes32(0), "reprice: a never-empty slot was empty");
+                neverEmpty = true;
+                break;
+            }
+        }
+        bytes32 nv = a.newValue;
+        if (!s.written[idx]) {
+            s.written[idx] = true;
+            return neverEmpty || nv == bytes32(0) ? 2_900 : 20_000;
+        }
+        if (nv == cur) return 100;
+        if (neverEmpty) return cur == s.original[idx] ? 2_900 : 100;
+        return cur == bytes32(0) ? 20_000 : 100;
+    }
+
+    /// @dev Notes one SSTORE for the nonzero-start price, before `_pessimalPrice` marks the slot
+    ///      written. A clean slot holds the start value, so its write is a change from every start
+    ///      value but the one it writes. A later write is a change from the start value only when
+    ///      the value it replaces equals it.
+    function _recordWrite(Slots memory s, uint256 idx, bytes32 cur, bytes32 nv, uint256 osakaPaid) private pure {
+        ++s.writes[idx];
+        s.paid[idx] += osakaPaid;
+        if (!s.written[idx]) {
+            ++s.cleanWrites[idx];
+            s.recIdx[s.nRec] = idx;
+            s.recVal[s.nRec] = nv;
+            s.recClean[s.nRec++] = true;
+        } else if (nv != cur && cur != bytes32(0)) {
+            ++s.leaves[idx];
+            s.recIdx[s.nRec] = idx;
+            s.recVal[s.nRec++] = cur;
+        }
+    }
+
+    /// @dev The costliest nonzero start of slot `k` less its measured price. From start value c the
+    ///      slot's writes cost 100 each plus 2,800 per change away from c: every clean write of a
+    ///      value other than c, and every later change that replaces a written c. A start value the
+    ///      call never writes is left by every clean write and by nothing else.
+    function _nonzeroStartRaise(Slots memory s, uint256 k) private pure returns (int256) {
+        int256 base = int256(100 * s.writes[k]) - int256(s.paid[k]);
+        uint256 most = s.cleanWrites[k];
+        // No start value is left more often than every clean write and every later change count.
+        if (base + int256(2_800 * (most + s.leaves[k])) <= s.pdiff[k] || s.leaves[k] == 0) {
+            return base + int256(2_800 * most);
+        }
+        for (uint256 i; i < s.nRec; ++i) {
+            if (s.recIdx[i] != k || s.recClean[i]) continue;
+            bytes32 c = s.recVal[i];
+            uint256 left;
+            for (uint256 j; j < s.nRec; ++j) {
+                if (s.recIdx[j] != k) continue;
+                if (s.recClean[j] ? s.recVal[j] != c : s.recVal[j] == c) ++left;
+            }
+            if (left > most) most = left;
+        }
+        return base + int256(2_800 * most);
     }
 
     function _charge(bytes32 original, bytes32 value) private pure returns (uint256) {
@@ -254,7 +404,7 @@ library GlamsterdamReprice {
         for (uint256 k = s.n; k != 0; --k) {
             if (s.slot[k - 1] == a.slot && s.account[k - 1] == a.account) return k - 1;
         }
-        require(s.n < MAX_SLOTS, "reprice: slot table full");
+        require(s.n < s.account.length, "reprice: slot table full");
         idx = s.n++;
         s.account[idx] = a.account;
         s.slot[idx] = a.slot;

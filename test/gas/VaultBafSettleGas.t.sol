@@ -526,6 +526,7 @@ contract VaultBackstopRepricedGas is DeployProtocol, MinerloopGasProbe {
         _report(string.concat("vault_backstop_pattern_", vm.toString(pattern)), r, GasBounds.BAF_VAULT_SETTLE);
         assertLe(r.osakaExec, GasBounds.BAF_VAULT_SETTLE);
         assertLe(r.glamsterdamExec + r.stateGas, GasBounds.BAF_VAULT_SETTLE);
+        _assertPessimal(r, GasBounds.BAF_VAULT_SETTLE);
     }
     function test_ColdPattern00() public { _measure(0); }
     function test_ColdPattern01() public { _measure(1); }

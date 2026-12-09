@@ -741,6 +741,7 @@ abstract contract CenturyConsolidationFixture is FreshWordLeg, GlamsterdamFrameP
         emit log_named_uint("  cold_accounts", r.coldAccounts);
         assertLt(_glamsterdamTotal(r), CAP, "the daily apply stays under 10M under Glamsterdam");
         assertLe(_glamsterdamTotal(r), GasBounds.DAILY_APPLY, "Glamsterdam century word apply exceeds DAILY_APPLY");
+        _assertPessimal(r, GasBounds.DAILY_APPLY);
     }
 
     function _coldCallGas() private returns (uint256 used) {
@@ -832,6 +833,7 @@ abstract contract CenturyConsolidationFixture is FreshWordLeg, GlamsterdamFrameP
         _logGlamsterdam("century_consolidation", r, GasBounds.POOL_CONSOLIDATION);
         assertLe(_glamsterdamTotal(r), GasBounds.POOL_CONSOLIDATION,
             "Glamsterdam century consolidation (phase preamble and tail included) exceeds POOL_CONSOLIDATION");
+        _assertPessimal(r, GasBounds.POOL_CONSOLIDATION);
         GlamsterdamReprice.Result memory worst;
         uint256 worstGroup;
         for (uint256 g; g < groupGas.length; ++g) {
@@ -845,6 +847,7 @@ abstract contract CenturyConsolidationFixture is FreshWordLeg, GlamsterdamFrameP
             assertEq(kind, end < positions ? 7 : 0, "only the last group retires the work record");
             assertLe(_glamsterdamTotal(r), GasBounds.BAF_AWARD_GROUP,
                 "Glamsterdam one-group call (preamble and tails included) exceeds BAF_AWARD_GROUP");
+            _assertPessimal(r, GasBounds.BAF_AWARD_GROUP);
             if (_glamsterdamTotal(r) > _glamsterdamTotal(worst)) {
                 worst = r;
                 worstGroup = g;

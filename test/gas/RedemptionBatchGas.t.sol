@@ -37,7 +37,12 @@ contract RedemptionBatchGasTest is AutomaticRedemptionSettlementTest, ColdFirstR
         vm.prank(address(sdgnrs));
         game.resolveRedemptionLootbox(aliceId, amount, word, 30_000, 1);
         uint256 used = before - gasleft() + 21_000;
-        assertLe(used, GasBounds.HUMAN_ENTRY_GAS + 20 * GasBounds.HUMAN_BOX_GAS);
+        assertLe(used, GasBounds.HUMAN_ENTRY_GAS + GasBounds.REDEMPTION_BOXES_MAX * GasBounds.HUMAN_BOX_GAS);
+        // The beneficiary checkpoint that carries this leg (sDGNRS._runRedemptionWork admission)
+        // stays under 10M as declared.
+        assertLt(GasBounds.REDEMPTION_BASE_GAS + GasBounds.HUMAN_ENTRY_GAS
+            + GasBounds.REDEMPTION_BOXES_MAX * GasBounds.HUMAN_BOX_GAS + GasBounds.REDEMPTION_TAIL_GAS
+            + MineFlipGas.CHECK_RESERVE, 10_000_000, "declared redemption beneficiary checkpoint under 10M");
     }
 
     function testFuzz_ColdWholeClaimFitsItsReservation(uint256 word, uint16 rollSeed, uint128 backingSeed) public {
@@ -203,6 +208,8 @@ contract RedemptionBatchGasTest is AutomaticRedemptionSettlementTest, ColdFirstR
             uint256 total = r.glamsterdamExec + r.stateGas;
             assertLe(total, GasBounds.REDEMPTION_BASE_GAS + GasBounds.REDEMPTION_TAIL_GAS,
                 "REDEMPTION_BASE_GAS + REDEMPTION_TAIL_GAS");
+            _assertPessimal(r, GasBounds.REDEMPTION_BASE_GAS + GasBounds.REDEMPTION_TAIL_GAS);
+            assertLt(total, 10_000_000, "Glamsterdam redemption checkpoint under 10M");
             if (total > worst.glamsterdamExec + worst.stateGas) worst = r;
             if (r.newSlots > mostSlots) mostSlots = r.newSlots;
             assertTrue(vm.revertToState(base));

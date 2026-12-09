@@ -10,6 +10,7 @@ import {MineFlipGasBounds as GasBounds} from "../../contracts/libraries/MineFlip
 import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
 
 import {GNRUS} from "../../contracts/GNRUS.sol";
+import {SourceConstant} from "../helpers/SourceConstant.sol";
 
 /// Optional continuation with the real terminal module and a caller-owned gas floor.
 contract GnrusSweepHost is DegenerusGame {
@@ -79,9 +80,10 @@ contract GnrusFinalSweepGasTest is FinalSweepPayoutLegs, MinerloopGasProbe {
             r, GasBounds.TERMINAL_FINAL_SWEEP);
         assertLe(r.osakaExec, GasBounds.TERMINAL_FINAL_SWEEP);
         assertLe(r.glamsterdamExec + r.stateGas, GasBounds.TERMINAL_FINAL_SWEEP);
+        _assertPessimal(r, GasBounds.TERMINAL_FINAL_SWEEP);
         assertLt(GasBounds.TERMINAL_FINAL_SWEEP + GasBounds.TERMINAL_SWEEP_TAIL, 10_000_000);
         // Reserve also has to permit the shutdown's 1M minimum plus 250k tail and EIP-150/frame.
-        emit log_named_uint("shutdown_admission", 1_275_873);
+        emit log_named_uint("shutdown_admission", _shutdownAdmission());
         emit log_named_uint("sweep_after_read", GasBounds.TERMINAL_SWEEP_AFTER_READ);
     }
 
@@ -93,15 +95,24 @@ contract GnrusFinalSweepGasTest is FinalSweepPayoutLegs, MinerloopGasProbe {
         (GlamsterdamReprice.Result memory r,) = _probe(address(gnrus), address(game),
             abi.encodeCall(gnrus.onFinalSweep, ()), GasBounds.TERMINAL_SWEEP_AFTER_READ);
         _report("gnrus_hook_after_sinks", r, GasBounds.TERMINAL_SWEEP_AFTER_READ);
-        emit log_named_uint("hook_plus_shutdown_admission_osaka", r.osakaExec + 1_275_873);
-        emit log_named_uint("hook_plus_shutdown_admission_glamsterdam", r.glamsterdamExec + r.stateGas + 1_275_873);
+        emit log_named_uint("hook_plus_shutdown_admission_osaka", r.osakaExec + _shutdownAdmission());
+        emit log_named_uint("hook_plus_shutdown_admission_glamsterdam", r.glamsterdamExec + r.stateGas
+            + _shutdownAdmission());
         assertEq(sdgnrs.balanceOf(ContractAddresses.GNRUS), 0);
         assertEq(dgnrs.balanceOf(ContractAddresses.GNRUS), 0);
     }
 
-    // VRF shutdown admission as TERMINAL_SWEEP_AFTER_READ composes it: 1M floor + 250k reserve
-    // + 15,873 EIP-150 + 10k frame.
-    uint256 private constant SHUTDOWN_ADMISSION = 1_275_873;
+    /// @dev VRF shutdown admission as TERMINAL_SWEEP_AFTER_READ composes it, read from the sources
+    ///      (the floor and reserve are literal call arguments, the frame a private constant): a
+    ///      continuation admits reserve + frame + floor + floor / 63 (BoundedCall._remaining),
+    ///      1,275,873 at 1M floor, 250k reserve and 10k frame.
+    function _shutdownAdmission() private view returns (uint256) {
+        string memory gameOver = "contracts/modules/DegenerusGameGameOverModule.sol";
+        uint256 floor = SourceConstant.read(gameOver, "callRemaining(meter, ContractAddresses.ADMIN, ", 0);
+        uint256 reserve = SourceConstant.read(gameOver, "callRemaining(meter, ContractAddresses.ADMIN, ", 1);
+        uint256 frame = SourceConstant.read("contracts/libraries/BoundedCall.sol", "uint256 private constant CALL_OVERHEAD = ");
+        return floor + floor / 63 + reserve + frame;
+    }
 
     /// @dev The sweep with GNRUS holding no tokens (its hook makes no cash-out). Mode 0: every
     ///      payout leg is an stETH transfer into a receiver holding none, the last one finished
@@ -197,12 +208,21 @@ contract GnrusFinalSweepGasTest is FinalSweepPayoutLegs, MinerloopGasProbe {
         emit log_named_uint("glamsterdam_total", exec + state);
         emit log_named_uint("new_slots", a.newSlots - b.newSlots);
         emit log_named_uint("value_calls", a.valueCalls - b.valueCalls);
-        emit log_named_uint("plus_shutdown_admission_glamsterdam", exec + state + SHUTDOWN_ADMISSION);
+        uint256 shutdown = _shutdownAdmission();
+        emit log_named_uint("plus_shutdown_admission_glamsterdam", exec + state + shutdown);
         emit log_named_uint("bound", GasBounds.TERMINAL_SWEEP_AFTER_READ);
-        assertLe(osaka + SHUTDOWN_ADMISSION, GasBounds.TERMINAL_SWEEP_AFTER_READ,
+        assertLe(osaka + shutdown, GasBounds.TERMINAL_SWEEP_AFTER_READ,
             "Osaka legs and shutdown admission fit TERMINAL_SWEEP_AFTER_READ");
-        assertLe(exec + state + SHUTDOWN_ADMISSION, GasBounds.TERMINAL_SWEEP_AFTER_READ,
+        assertLe(exec + state + shutdown, GasBounds.TERMINAL_SWEEP_AFTER_READ,
             "Glamsterdam legs and shutdown admission fit TERMINAL_SWEEP_AFTER_READ");
+        // The legs' slots priced from their costliest start values (a slot the prefix already
+        // wrote keeps its prefix price, so the difference can only fall short of zero by rounding
+        // at a shared slot; it is clamped).
+        int256 extra = int256(a.pessimalExtra) - int256(b.pessimalExtra);
+        uint256 pessimal = extra > 0 ? osaka + uint256(extra) : osaka;
+        emit log_named_uint("osaka_pessimal", pessimal);
+        assertLe(pessimal + shutdown, GasBounds.TERMINAL_SWEEP_AFTER_READ,
+            "pessimal Osaka legs and shutdown admission fit TERMINAL_SWEEP_AFTER_READ");
     }
 
     function test_GasAfterReadFreshStethLegs() public { _afterRead(0); }
@@ -247,6 +267,7 @@ contract GnrusFinalSweepGasTest is FinalSweepPayoutLegs, MinerloopGasProbe {
         uint256 glamsterdam = r.glamsterdamExec + r.stateGas;
         assertLe(r.osakaExec, GasBounds.GNRUS_CASHOUT_BURN);
         assertLe(glamsterdam, GasBounds.GNRUS_CASHOUT_BURN);
+        _assertPessimal(r, GasBounds.GNRUS_CASHOUT_BURN);
         if (r.osakaExec > worst) worst = r.osakaExec;
         return glamsterdam > worst ? glamsterdam : worst;
     }

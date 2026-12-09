@@ -151,6 +151,18 @@ contract ParimutuelSettlementGasTest is DeployProtocol, MinerloopGasProbe {
         emit log_named_uint("new_slots", g.newSlots);
         assertLe(g.glamsterdamExec + g.stateGas, bound,
             "GROWTH_ROUND_ADVANCE_GAS + GROWTH_TAIL_GAS + winners * (GROWTH_WINNER_GAS + CRAPS_CREDIT_GAS_MAX)");
+        _assertPessimal(g, bound);
+        // Up to one credit batch of winners, the call is one checkpoint (one run and its flush);
+        // a larger round spans several, each admitted on its own.
+        if (winners <= MineFlipGasBounds.GROWTH_CREDIT_BATCH_SIZE) {
+            assertLt(g.osakaExec, 10_000_000, "Osaka growth checkpoint under 10M");
+            assertLt(g.osakaPessimal, 10_000_000, "pessimal Osaka growth checkpoint under 10M");
+            assertLt(g.glamsterdamExec + g.stateGas, 10_000_000, "Glamsterdam growth checkpoint under 10M");
+        }
+        uint256 fullCheckpoint = MineFlipGasBounds.GROWTH_ROUND_ADVANCE_GAS + MineFlipGasBounds.GROWTH_TAIL_GAS
+            + MineFlipGasBounds.GROWTH_CREDIT_BATCH_SIZE
+                * (MineFlipGasBounds.GROWTH_WINNER_GAS + MineFlipGasBounds.CRAPS_CREDIT_GAS_MAX);
+        assertLt(fullCheckpoint + MineFlipGas.CHECK_RESERVE, 10_000_000, "declared growth checkpoint under 10M");
     }
 
     function test_GlamsterdamOneFreshWinner() public { _glamsterdamFreshRound("growth_one_fresh_winner", 1); }

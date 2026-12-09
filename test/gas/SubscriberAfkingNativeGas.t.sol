@@ -422,6 +422,7 @@ contract SubscriberAfkingNativeGasTest is DeployProtocol, ColdFirstReprice {
         assertEq(out[0].rewardBasis, 0);
         _report("subscriber_empty_pass", r[0], GasBounds.SUBSCRIBER_TAIL_GAS);
         assertLe(_total(r[0]), GasBounds.SUBSCRIBER_TAIL_GAS, "SUBSCRIBER_TAIL_GAS (whole empty pass)");
+        _assertPessimal(r[0], GasBounds.SUBSCRIBER_TAIL_GAS);
         uint256 worst = 1;
         for (uint256 k = 1; k < 7; ++k) {
             assertTrue(out[k].progressed && out[k].done);
@@ -432,6 +433,7 @@ contract SubscriberAfkingNativeGasTest is DeployProtocol, ColdFirstReprice {
             emit log_named_uint("new_slots", r[k].newSlots);
             assertLe(_total(r[k]), GasBounds.SUBSCRIBER_ITEM_GAS + GasBounds.SUBSCRIBER_TAIL_GAS,
                 "SUBSCRIBER_ITEM_GAS + SUBSCRIBER_TAIL_GAS");
+            _assertPessimal(r[k], GasBounds.SUBSCRIBER_ITEM_GAS + GasBounds.SUBSCRIBER_TAIL_GAS);
             if (_total(r[k]) > _total(r[worst])) worst = k;
         }
         emit log_named_uint("worst_mode", worst - 1);
@@ -451,6 +453,7 @@ contract SubscriberAfkingNativeGasTest is DeployProtocol, ColdFirstReprice {
         _report("subscriber_100_paid_pass_whale", r, bound);
         emit log_named_uint("new_slots", r.newSlots);
         assertLe(_total(r), bound, "SUBSCRIBER_WHALE_GAS + SUBSCRIBER_TAIL_GAS");
+        _assertPessimal(r, bound);
     }
 
     /// @dev The Osaka sweep's 256 committed words, each opening one box under
@@ -476,6 +479,10 @@ contract SubscriberAfkingNativeGasTest is DeployProtocol, ColdFirstReprice {
         emit log_named_uint("osaka_peak", osakaPeak);
         _report("afking_open_worst_of_256", r[worst], bound);
         assertLe(_total(r[worst]), bound, "AFKING_OPEN_GAS + AFKING_TAIL_GAS");
+        uint256 pessimalPeak;
+        for (uint256 i; i < 256; ++i) if (r[i].osakaPessimal > pessimalPeak) pessimalPeak = r[i].osakaPessimal;
+        emit log_named_uint("osaka_pessimal_peak", pessimalPeak);
+        assertLe(pessimalPeak, bound, "pessimal Osaka figure exceeds the bound");
     }
 
     /// @dev A skipped (unbought) Vault seat ahead of the box: its step is canRun(AFKING_SKIP_GAS, AFKING_TAIL_GAS).

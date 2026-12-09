@@ -8,6 +8,29 @@ import {GlamsterdamReprice} from "./GlamsterdamReprice.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 
 abstract contract MinerloopGasProbe is Test {
+    address[] private _neverEmptyAccount;
+    bytes32[] private _neverEmptySlot;
+
+    /// @dev Names a slot that holds a nonzero value whenever the probed units run: its first
+    ///      SSTORE is priced as a change of a nonzero value (2,900) in `osakaPessimal`. Each call
+    ///      site states, from the contract code, why the slot cannot be empty there.
+    function _neverEmpty(address account, bytes32 slot) internal {
+        _neverEmptyAccount.push(account);
+        _neverEmptySlot.push(slot);
+    }
+
+    function _repriceProbe(uint256 used, VmSafe.AccountAccess[] memory acc, address target)
+        internal view returns (GlamsterdamReprice.Result memory)
+    {
+        return GlamsterdamReprice.repriceKnown(used, acc, target, _neverEmptyAccount, _neverEmptySlot);
+    }
+
+    /// @dev The unit's pessimal Osaka figure (every written slot priced from its costliest start
+    ///      value) fits the bound the unit is admitted against.
+    function _assertPessimal(GlamsterdamReprice.Result memory r, uint256 bound) internal pure {
+        assertLe(r.osakaPessimal, bound, "pessimal Osaka figure exceeds the bound");
+    }
+
     function _tableTranscript(Vm.Log[] memory logs) private pure returns (bytes32 digest) {
         // MinerWork reports measured gas; coinflip flushes can interleave differently
         // with seats. Table outcomes retain their canonical order across those splits.
@@ -70,7 +93,8 @@ abstract contract MinerloopGasProbe is Test {
         emit log_named_uint("osaka_cold_measured", used);
         emit log_named_uint("osaka_cold_rebuilt", rebuilt);
         if (rebuilt > used) used = rebuilt;
-        r = GlamsterdamReprice.reprice(used, acc, target);
+        r = _repriceProbe(used, acc, target);
+        if (vm.envOr("PESSIMAL_DETAIL", false)) _logFirstWrites(acc);
         bytes32 replayState = _poststate(acc);
         assertTrue(vm.revertToState(coldPost));
         assertEq(_poststate(acc), replayState, "cold and recorded replay: all touched storage agrees");
@@ -78,9 +102,33 @@ abstract contract MinerloopGasProbe is Test {
         vm.deleteStateSnapshot(snap);
     }
 
+    /// @dev The first SSTORE to each slot in the recorded frames, with the value it found.
+    function _logFirstWrites(VmSafe.AccountAccess[] memory acc) private {
+        bytes32[] memory seen = new bytes32[](4096);
+        uint256 n;
+        for (uint256 i; i < acc.length; ++i) {
+            VmSafe.StorageAccess[] memory sa = acc[i].storageAccesses;
+            for (uint256 j; j < sa.length; ++j) {
+                if (!sa[j].isWrite) continue;
+                bytes32 key = keccak256(abi.encode(sa[j].account, sa[j].slot));
+                bool dup;
+                for (uint256 k; k < n; ++k) if (seen[k] == key) { dup = true; break; }
+                if (dup) continue;
+                seen[n++] = key;
+                emit log_named_address("first_write_account", sa[j].account);
+                emit log_named_bytes32("  slot", sa[j].slot);
+                emit log_named_bytes32("  found", sa[j].previousValue);
+                emit log_named_bytes32("  wrote", sa[j].newValue);
+            }
+        }
+    }
+
     function _report(string memory label, GlamsterdamReprice.Result memory r, uint256 bound) internal {
         emit log_named_string("unit", label);
         emit log_named_uint("osaka_exec", r.osakaExec);
+        emit log_named_uint("osaka_pessimal", r.osakaPessimal);
+        emit log_named_uint("pessimal_raised_slots", r.pessimalRaised);
+        emit log_named_int("osaka_pessimal_margin", int256(bound) - int256(r.osakaPessimal));
         emit log_named_uint("glamsterdam_exec", r.glamsterdamExec);
         emit log_named_uint("glamsterdam_state", r.stateGas);
         emit log_named_uint("glamsterdam_total", r.glamsterdamExec + r.stateGas);

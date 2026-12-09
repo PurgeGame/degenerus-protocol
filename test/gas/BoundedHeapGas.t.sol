@@ -54,6 +54,7 @@ contract BoundedHeapGasTest is BoundedGasProbe {
             + GasBounds.DECIMATOR_WORK_TAIL_GAS;
         emit log_named_uint("composed_admission", admitted);
         assertLe(exec + state, admitted, "Glamsterdam total fits the composed admission of the units it ran");
+        assertLe(lastOsakaPessimal, admitted, "pessimal Osaka figure fits the composed admission");
     }
     function test_G5_FirstHeapWord() public { _run("G5_first", 0, false, false); }
     function test_G5_FinalHeapPosition() public { _run("G5_fill200", 199, false, false); }
