@@ -59,6 +59,103 @@ compare Game delegates and Craps lifecycle delegates with their respective stora
 deployment checks with the intended production addresses; fixture pins are not deployment addresses.
 The retained Glamsterdam files remain outside the contest target.
 
+## Deployment verification
+
+The contracts are not upgradeable and auditors review source at a tag, so the deployment itself is
+checked after the fact. `scripts/deploy.js` records the deployer, starting nonce, every address, the
+git commit, the compiler settings and the transaction and block of each deployment in
+`deployments/<network>-<stamp>/manifest.json`, next to the patched `ContractAddresses.sol` it
+compiled. `scripts/verify-deployment.js` reads that record and the chain and checks:
+
+1. the chain id equals the expected one;
+2. every address, aliases included, is the CREATE address of the deployer at its nonce, and the
+   two Vault-created share tokens are at the Vault's nonces 1 and 2;
+3. the archived `ContractAddresses.sol` differs from the checked-in copy at git HEAD only in the
+   constants `scripts/lib/patchContractAddresses.js` patches, and those values agree with the
+   record;
+4. every deployed runtime equals the local Hardhat build of that patched source, with the CBOR
+   metadata trailer stripped (its length must match) and immutable ranges masked; the table of
+   size and keccak256 of the stripped code and the immutable values are printed; and every
+   deployment transaction comes from the deployer at its nonce and carries the reference creation
+   code, metadata included, followed by canonically encoded constructor arguments, which fixes
+   each constructor and so each immutable value (the Vault's creation code embeds the share
+   tokens');
+5. the Game and the Admin hold the patched VRF coordinator, subscription id and key hash, the Admin
+   owns the subscription, the Game is its only consumer, and the coordinator accepts the lane;
+6. `STETH_TOKEN` and `VRF_COORDINATOR` hold code and, on a chain listed in
+   `scripts/lib/knownExternals.js`, equal the pinned addresses of `test/fork/ForkPins.sol`;
+7. the state of a deployment no player has touched (level, price, supplies, deity passes,
+   Icons32Data contents, share tokens), and that the first, the Game's and the last deployment
+   lie on the day `DEPLOY_DAY_BOUNDARY` names or, after one 22:57 UTC crossing, the next;
+8. who holds the Vault owner tokens, that `isVaultOwner` names the OwnerGovernance contract, and who
+   owns the VRF subscription.
+
+Check 4 means "equals the audited tag" only for a clean checkout of that tag. The script itself
+requires `git status` to show no change besides `contracts/ContractAddresses.sol`, every file of
+`docs/audit/source-sha256.txt` to match (`contracts/ContractAddresses.sol` by its HEAD blob; the
+same comparison as `sha256sum -c` or `make check-audit-snapshot`), and the Hardhat build-info to
+hold the working-tree sources and the archived `ContractAddresses.sol` with the settings of
+`hardhat.config.js` and of the record. `VERIFY_EXPECTED_REF` additionally pins HEAD to a tag or
+commit. `VERIFY_ALLOW_DIRTY=1` skips the git and manifest checks and is for local rehearsal only;
+check 3 still compares with the git HEAD copy and is skipped when there is none.
+
+```sh
+git checkout audit-2026-12-08
+npm ci
+RECORD=<the record directory scripts/deploy.js wrote>
+cp "$RECORD/ContractAddresses.sol" contracts/ContractAddresses.sol
+PROFILE=eip170 npx hardhat compile --force
+VERIFY_RECORD="$RECORD" VERIFY_CHAIN_ID=1 VERIFY_DEPLOYER=0x... \
+  VERIFY_VAULT_OWNER=0x... VERIFY_EXPECTED_REF=audit-2026-12-08 \
+  PROFILE=eip170 npx hardhat run scripts/verify-deployment.js --network mainnet
+git checkout contracts/ContractAddresses.sol
+```
+
+The script stops at the first failed check and exits non-zero. `VERIFY_ALL=1` runs every check and
+prints a PASS, FAIL or SKIP line for each; the exit status is the same either way. A skipped check
+passes only on chain id 31337; on any other chain a skip makes the result INCOMPLETE and the exit
+status non-zero. `VERIFY_ALLOW_MOCKS=1` accepts mock dependencies and is refused for any chain id
+but 31337. `VERIFY_ALLOW_UNPINNED=1` accepts external addresses on a chain without a pinned set and
+does not relax a chain that has one. Run the script directly after deployment: the state checks of
+5 and 7 describe a protocol before its first request and before any share transfer.
+
+The verifier does not cover contracts deployed outside the record (the lenses and the boon viewer),
+the ENS registrar address, the transactions the deployer sends after the last deployment beyond
+the state checks above, the behaviour of Chainlink and Lido, or the correctness of the compiler and
+of Hardhat's artifacts.
+
+`scripts/deploy.js` makes all of its checks before its first transaction. On any chain id but
+31337 it refuses a tree that is not a clean commit (`ALLOW_DIRTY_DEPLOY=1` overrides and is
+recorded), and it refuses to start within `DEPLOY_DAY_MARGIN_SECONDS` (default 1800) of the 22:57
+UTC boundary, checked before patching and again after compiling. It requires `STETH_TOKEN` and
+`VRF_COORDINATOR` to hold code and to match the pinned set on known chains, and every build-info to
+hold the patched `ContractAddresses.sol` it archives. When the `initProtocolDeity` gas estimate
+fails, the genesis call is sent with the 16,777,216 per-transaction cap and a warning; the call uses
+about 5.8M gas.
+
+The margin protects the span from the Game's creation to sDGNRS's. Once the Game exists, a daily
+request is due from the next boundary on (`_dailyRequestDue` in
+`contracts/storage/DegenerusGameStorage.sol`), and the Vault and sDGNRS constructors subscribe to
+AFKing, which reverts `RngLocked` while one is due (`subscribe` in
+`contracts/modules/GameAfkingModule.sol`). A crossing after the Game is created and before sDGNRS
+is created therefore ends the deployment at the Vault or sDGNRS, and the contracts already created
+are lost. `test/deploy/DeployDayCrossing.test.js` places a crossing before each CREATE: every
+other placement completes and then plays exactly like a deployment that did not cross through
+eight daily cycles, Degenesis purchases on the first and last sale days and the main launch day,
+with equal state and events. When the Game itself is created after the boundary, every daily
+request, and with it the Degenesis sale and the main launch, comes one calendar day later.
+`scripts/deploy.js` reports a crossing in a completed deployment, and the verifier accepts and
+names one crossing.
+
+The tests are `test/deploy/VerifyDeployment.test.js`, `test/deploy/BytecodeCompare.test.js`,
+`test/deploy/DeployGuards.test.js`, `test/deploy/DeployDayCrossing.test.js` and
+`test/deploy/DeployEndToEnd.test.js`. The last runs `scripts/deploy.js` itself on the in-process
+network, with the coordinator's lane table answered by the test (the mock coordinator has none),
+and then the verifier on the record and archive the script wrote. It takes about two and a half
+minutes, nearly all of it the script's forced compile, and runs on its own with
+`npx hardhat test test/deploy/DeployEndToEnd.test.js`. The test files that deploy put back the
+`contracts/ContractAddresses.sol` they started with when their tests end or the process exits.
+
 ## Source and tooling gates
 
 ```sh
@@ -71,11 +168,15 @@ make test-assurance-tools
 python3 scripts/check-eth-loan-bootstrap.py --json-output "$AUDIT_SCRATCH/loan-bootstrap.json"
 ```
 
-`check-compiler-bugs` pins the compiler release and the bugs Solidity has published for it, and
-re-checks from source that no struct type reaches itself through a dynamic array, directly or
-through other structs, the precondition of the one bug published for 0.8.38 (SOL-2026-8, listed for
-both the legacy and via-IR pipelines); `python3 scripts/check-compiler-bugs.py --online` also
-compares the pinned list with Solidity's current one. Compiler-AST gates need the pinned compiler
+`check-compiler-bugs` pins the compiler release and the bugs Solidity has published for it
+(SOL-2026-8, listed for both pipelines, SOL-2026-9 and SOL-2026-10) and re-checks each: that no
+struct type reaches itself through a dynamic array, directly or through other structs; that both
+build configurations compile via IR and no source selects ABI coder v1; and that the contract
+sources are the ones whose optimizer-removed writes were reviewed
+([compiler bugs](audit/COMPILER-BUGS.md)), so a contract change fails the gate until
+`scripts/store-eliminator-diff.py` is rerun and its report reviewed.
+`python3 scripts/check-compiler-bugs.py --online` also compares the pinned list with Solidity's
+current one. Compiler-AST gates need the pinned compiler
 installed. Manifests detect unclassified or changed sites; passing a classification gate does not
 prove its annotations correct. Documentation references can be regenerated and checked with
 `scripts/generate-audit-references.py` as described in [Module map](MODULE-MAP.md) and [Storage

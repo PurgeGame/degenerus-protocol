@@ -5,6 +5,20 @@ import { fileURLToPath } from "node:url";
 import { selectProfile } from "./selectProfile.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
+
+// Everything a deployment may change in ContractAddresses.sol: the protocol address constants
+// (every alias of the selected profile), the external addresses below and these scalars.
+// scripts/lib/contractAddressesDiff.js compares an archived file with the checked-in one modulo
+// exactly this set.
+export const PATCHED_EXTERNAL_ADDRESSES = ["STETH_TOKEN", "VRF_COORDINATOR", "CREATOR", "ENS_REVERSE_REGISTRAR"];
+export const PATCHED_SCALARS = [
+  { type: "uint48", name: "DEPLOY_DAY_BOUNDARY", pattern: "\\d+" },
+  { type: "bytes32", name: "VRF_KEY_HASH", pattern: "0x[0-9a-fA-F]+" },
+  { type: "uint256", name: "VRF_LANE_MAX_GAS_PRICE", pattern: "\\d+" },
+  { type: "uint256", name: "VRF_NATIVE_PREMIUM", pattern: "\\d+" },
+];
+const scalarSpec = (name) => PATCHED_SCALARS.find((scalar) => scalar.name === name);
+
 const DEFAULT_CONTRACT_FILE = resolve(
   __dirname,
   "../../contracts/ContractAddresses.sol"
@@ -45,7 +59,7 @@ export function patchContractAddresses(
 
   // Optional integrations belong to this build, never to a previous patch.
   const externalAddresses = { ...external };
-  for (const key of ["ENS_REVERSE_REGISTRAR"]) {
+  for (const key of ["ENS_REVERSE_REGISTRAR"]) { // the optional member of PATCHED_EXTERNAL_ADDRESSES
     externalAddresses[key] ||= "0x0000000000000000000000000000000000000000";
   }
   for (const [key, addr] of Object.entries(externalAddresses)) {
@@ -56,29 +70,17 @@ export function patchContractAddresses(
   }
 
   // Patch DEPLOY_DAY_BOUNDARY
-  src = replaceScalarConstant(
-    src,
-    "uint48",
-    "DEPLOY_DAY_BOUNDARY",
-    "\\d+",
-    `${deployDayBoundary}`
-  );
+  src = patchScalar(src, "DEPLOY_DAY_BOUNDARY", `${deployDayBoundary}`);
 
   // Patch VRF_KEY_HASH
   if (vrfKeyHash) {
-    src = replaceScalarConstant(
-      src,
-      "bytes32",
-      "VRF_KEY_HASH",
-      "0x[0-9a-fA-F]+",
-      vrfKeyHash
-    );
+    src = patchScalar(src, "VRF_KEY_HASH", vrfKeyHash);
   }
 
   const effectiveKeyHash = vrfKeyHash || src.match(/bytes32 internal constant VRF_KEY_HASH =\s*(0x[0-9a-fA-F]+);/)[1];
   const native = vrfNativeConfig(effectiveKeyHash);
-  src = replaceScalarConstant(src, "uint256", "VRF_LANE_MAX_GAS_PRICE", "\\d+", String(native.laneMaxGasPrice));
-  src = replaceScalarConstant(src, "uint256", "VRF_NATIVE_PREMIUM", "\\d+", String(native.premium));
+  src = patchScalar(src, "VRF_LANE_MAX_GAS_PRICE", String(native.laneMaxGasPrice));
+  src = patchScalar(src, "VRF_NATIVE_PREMIUM", String(native.premium));
   writeFileSync(CONTRACT_FILE, src, "utf8");
 }
 
@@ -97,6 +99,11 @@ export function cleanupBackup(contractFilePath) {
 }
 
 // --- Internal ---
+
+function patchScalar(src, name, value) {
+  const { type, pattern } = scalarSpec(name);
+  return replaceScalarConstant(src, type, name, pattern, value);
+}
 
 function replaceScalarConstant(src, typeName, constantName, valuePattern, value) {
   // The `=` may be followed by whitespace including a newline/indent when the

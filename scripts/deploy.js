@@ -8,6 +8,7 @@ import {
   existsSync,
   copyFileSync,
   readdirSync,
+  realpathSync,
 } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -28,26 +29,37 @@ import {
   verifyAddresses,
   wireIcons32,
 } from "./lib/deployHelpers.js";
-
-// Genesis initialization gas: the estimate plus 20%, kept at or below the EIP-7825 per-transaction cap
-// (2^24) when the estimate fits under it (today's rules), above it only where the network allows that
-// (Glamsterdam's state-gas reservoir).
-async function genesisGasLimit(game) {
-  const CAP = 16_777_216n;
-  const estimate = await game.initProtocolDeity.estimateGas();
-  const limit = (estimate * 12n) / 10n;
-  return estimate <= CAP && limit > CAP ? CAP : limit;
-}
+import { PROFILE } from "./lib/deploymentProfiles.js";
+import {
+  assertDeployTree,
+  assertExternals,
+  assertBoundaryMargin,
+  boundaryMarginSeconds,
+  deployDayOffset,
+  genesisGasLimit,
+} from "./lib/deployGuards.js";
+import { sha256Hex, describeBuild, loadBuild, PATCHED_FILE } from "./lib/buildProvenance.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
-async function main() {
+/**
+ * The whole deployment. `npx hardhat run scripts/deploy.js` runs it with the default directory;
+ * test/deploy/DeployEndToEnd.test.js imports it and passes a temporary one.
+ * @param {{deploymentsDir?: string}} [options] where the record and its archive are written
+ * @returns {Promise<{manifestPath: string, archiveDir: string, manifest: object}>}
+ */
+export async function main({ deploymentsDir = resolve(__dirname, "../deployments") } = {}) {
   const [deployer] = await hre.ethers.getSigners();
   const startingNonce = await deployer.getNonce();
   const network = hre.network.name;
 
+  const chainId = (await hre.ethers.provider.getNetwork()).chainId;
+  const tree = assertDeployTree({ root: resolve(__dirname, ".."), networkName: network, chainId, env: process.env });
+
   console.log(`Deployer: ${deployer.address}`);
-  console.log(`Network:  ${network}`);
+  console.log(`Network:  ${network} (chain ${chainId})`);
+  console.log(`Profile:  ${PROFILE}`);
+  console.log(`Commit:   ${tree.git.available ? tree.git.commit : "unavailable"}${tree.git.available && tree.git.dirty.length ? " (dirty)" : ""}`);
   console.log(`Nonce:    ${startingNonce}`);
   console.log(`Deploying ${DEPLOY_ORDER.length} contracts (including DGNRS liquid wrapper)...\n`);
 
@@ -57,6 +69,10 @@ async function main() {
   // 2. Compute deploy day boundary
   const block = await hre.ethers.provider.getBlock("latest");
   const deployDayBoundary = computeDeployDayBoundary(block.timestamp);
+  const margin = boundaryMarginSeconds(process.env.DEPLOY_DAY_MARGIN_SECONDS);
+  if (!tree.local) {
+    console.log(`Day boundary margin: ${assertBoundaryMargin(block.timestamp, margin)}s to the next 22:57 UTC.`);
+  }
 
   // 3. External addresses from environment
   const vrfKeyHash = process.env.VRF_KEY_HASH;
@@ -79,6 +95,8 @@ async function main() {
     external.ENS_REVERSE_REGISTRAR = process.env.ENS_REVERSE_REGISTRAR;
   }
 
+  await assertExternals({ provider: hre.ethers.provider, chainId, external, vrfKeyHash });
+
   const vrfConfig = vrfNativeConfig(vrfKeyHash, true);
   const nativeVrfSeed = nativeSeed(vrfConfig, process.env.VRF_NATIVE_SEED);
   if (await hre.ethers.provider.getBalance(deployer.address) < nativeVrfSeed) {
@@ -99,9 +117,37 @@ async function main() {
   // 5. Recompile
   console.log("Recompiling...");
   await hre.run("compile", { force: true, quiet: true });
+  // Every build-info of a deployed contract must hold the patched ContractAddresses.sol as it is
+  // on disk now; that copy, the one solc compiled, is what gets archived.
+  const contractAddressesSource = readFileSync(resolve(__dirname, "../contracts/ContractAddresses.sol"), "utf8");
+  const buildCache = new Map();
+  const compilers = new Map();
+  for (const name of new Set(Object.values(KEY_TO_CONTRACT))) {
+    const { build } = await loadBuild(hre.artifacts, name, buildCache);
+    if (build.input.sources[PATCHED_FILE]?.content !== contractAddressesSource) {
+      throw new Error(`The build of ${name} did not compile the patched ContractAddresses.sol`);
+    }
+    const info = describeBuild(build);
+    compilers.set(JSON.stringify(info), info);
+  }
+  if (compilers.size !== 1) throw new Error("The deployed contracts were not built with one compiler configuration");
+  const contractAddressesSha256 = sha256Hex(contractAddressesSource);
+  const compiler = [...compilers.values()][0];
+  console.log(`Compiler: solc ${compiler.solcLongVersion}, viaIR ${compiler.viaIR}, optimizer ${JSON.stringify(compiler.optimizer)}, evm ${compiler.evmVersion}`);
+
+  // Again after compiling, before the first transaction: a crossing between the Game's and
+  // sDGNRS's creation ends the deployment (see deployDayOffset in scripts/lib/deployGuards.js).
+  if (!tree.local) {
+    const now = await hre.ethers.provider.getBlock("latest");
+    if (computeDeployDayBoundary(now.timestamp) !== deployDayBoundary) {
+      throw new Error("The 22:57 UTC boundary passed while compiling; nothing was sent. Run the deployment again.");
+    }
+    console.log(`Day boundary margin after compiling: ${assertBoundaryMargin(now.timestamp, margin)}s.`);
+  }
 
   // 6. Deploy in order
   const deployed = new Map();
+  const deploymentBlocks = {};
   const affiliateBootstrap = parseAffiliateBootstrap();
   const affiliatePreReferrals = parseAffiliatePreReferrals();
   checkAffiliateBootstrap(affiliateBootstrap, affiliatePreReferrals, predicted);
@@ -132,6 +178,9 @@ async function main() {
       deployed.set(key, addr);
       console.log(` ${addr}`);
 
+      // The transaction hash needs no RPC call; its block is looked up after the last CREATE.
+      deploymentBlocks[key] = { txHash: contract.deploymentTransaction().hash };
+
       // Fail at the FIRST divergence, not after the full deployment. Every address is baked
       // into ContractAddresses.sol as a compile-time constant, so once one lands
       // off-prediction the whole deployment is unusable — there is nothing to
@@ -153,6 +202,28 @@ async function main() {
     for (const [alias, addr] of expandAliases(deployed)) deployed.set(alias, addr);
     verifyAddresses(predicted, deployed);
     console.log("All addresses match predictions.\n");
+
+    // Record each deployment's block. Informational: a failed lookup or a crossed 22:57 UTC
+    // boundary is reported and never stops a deployment whose contracts are already on chain.
+    const crossed = [];
+    for (const [key, entry] of Object.entries(deploymentBlocks)) {
+      try {
+        const receipt = await hre.ethers.provider.getTransactionReceipt(entry.txHash);
+        const deployBlock = await hre.ethers.provider.getBlock(receipt.blockNumber);
+        entry.blockNumber = receipt.blockNumber;
+        entry.blockTimestamp = deployBlock.timestamp;
+        if (deployDayOffset(deployDayBoundary, deployBlock.timestamp) !== 0) crossed.push(key);
+      } catch {
+        console.log(`  WARN: block of the ${key} deployment not found; the record keeps its transaction hash only`);
+      }
+    }
+    if (crossed.length > 0) {
+      console.log(
+        `  NOTE: ${crossed.join(", ")} landed after the 22:57 UTC boundary following DEPLOY_DAY_BOUNDARY ` +
+          `${deployDayBoundary}. The deployment completed, so the crossing came before the Game or ` +
+          `after sDGNRS; it plays like one that did not cross${crossed.includes("GAME") ? ", one calendar day later" : ""}.\n`
+      );
+    }
 
     // Seed directly: deployment funding earns no donor credit. Keep every CREATE nonce fixed.
     const admin = await hre.ethers.getContractAt("DegenerusAdmin", deployed.get("ADMIN"), deployer);
@@ -218,15 +289,25 @@ async function main() {
     // 9. Save deployment manifest
     const manifest = {
       network,
+      chainId: chainId.toString(),
+      profile: PROFILE,
       deployer: deployer.address,
       startingNonce,
       nativeVrfSeed: nativeVrfSeed.toString(),
       deployDayBoundary,
       timestamp: block.timestamp,
+      icons32Finalize: finalizeIcons,
+      build: {
+        gitCommit: tree.git.available ? tree.git.commit : null,
+        gitDirty: !tree.git.available || tree.git.dirty.length > 0,
+        dirtyOverride: tree.overridden,
+        contractAddressesSha256,
+        ...compiler,
+      },
+      deploymentBlocks,
       contracts: Object.fromEntries(deployed),
     };
 
-    const deploymentsDir = resolve(__dirname, "../deployments");
     if (!existsSync(deploymentsDir)) {
       mkdirSync(deploymentsDir, { recursive: true });
     }
@@ -249,10 +330,7 @@ async function main() {
       resolve(archiveDir, "manifest.json"),
       JSON.stringify(manifest, null, 2)
     );
-    copyFileSync(
-      resolve(__dirname, "../contracts/ContractAddresses.sol"),
-      resolve(archiveDir, "ContractAddresses.sol")
-    );
+    writeFileSync(resolve(archiveDir, "ContractAddresses.sol"), contractAddressesSource, "utf8");
 
     const buildInfoDir = resolve(__dirname, "../artifacts/build-info");
     let buildInfoCount = 0;
@@ -300,6 +378,7 @@ async function main() {
           "from the archived ContractAddresses.sol."
       );
     }
+    return { manifestPath, archiveDir, manifest };
   } finally {
     // ContractAddresses.sol is generated on demand — leave it as-patched and
     // just purge any stale backup so it can't resurrect a removed constant.
@@ -520,10 +599,16 @@ function checkAffiliateBootstrap(bootstrap, preReferrals, predicted) {
   }
 }
 
-main().catch((err) => {
-  console.error(err);
-  try {
-    cleanupBackup();
-  } catch {}
-  process.exit(1);
-});
+// Run only when executed as the script (`hardhat run` forks node on this file); an import runs nothing.
+const invokedAsScript =
+  process.argv[1] !== undefined &&
+  realpathSync(resolve(process.argv[1])) === realpathSync(fileURLToPath(import.meta.url));
+if (invokedAsScript) {
+  main().catch((err) => {
+    console.error(err);
+    try {
+      cleanupBackup();
+    } catch {}
+    process.exit(1);
+  });
+}
