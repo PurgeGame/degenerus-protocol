@@ -16,6 +16,7 @@
 | [Properties](PROPERTIES.md) | Critical properties and assertion locations |
 | [RNG domains](audit/RNG-DOMAINS.md) | Requests, words, consumers and commitment boundaries |
 | [ETH exit assurance](audit/ETH-EXIT-ASSURANCE.md) | Helper proofs, composition evidence and limits |
+| [Compiler bugs](audit/COMPILER-BUGS.md) | Bugs published for the pinned compiler and why none affects the build |
 | [Owner governance](OWNER_GOVERNANCE.md) | DGVE escrow, delegation and execution |
 
 ## Mechanism references

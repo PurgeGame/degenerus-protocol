@@ -125,3 +125,14 @@ include_push_bytes = true
 [profile.halmos]
 out = "forge-out-halmos"
 skip = ["test/access/**", "test/craps/**", "test/deploy/**", "test/differential/**", "test/economics/**", "test/edge/**", "test/fuzz/**", "test/gas/**", "test/governance/**", "test/integration/**", "test/invariant/**", "test/mutation/**", "test/repro/**", "test/stat/**", "test/unit/**", "test/validation/**"]
+
+# Assessment build for Solidity bug SOL-2026-10 only (docs/audit/COMPILER-BUGS.md): the default Yul
+# step sequence of solc 0.8.38 with the UnusedStoreEliminator step ("S") removed. Nothing is
+# deployed or tested from this profile; scripts/store-eliminator-diff.py compares its optimized
+# IR with the default build's.
+[profile.no_store_eliminator.optimizer_details]
+yul = true
+
+[profile.no_store_eliminator.optimizer_details.yulDetails]
+stackAllocation = true
+optimizerSteps = "dfDvulfnTUtnIfxa[r]EscLMVcul [j]Trpeulxa[r]cLvifMCTUca[r]LsTFOtfDnca[r]IulcscCTUtvifMx[scCTUt] TOntnfDIulvifMjmul[jul] VcTOcul jmul:fDnTOcmuO"
