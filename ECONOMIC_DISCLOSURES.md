@@ -28,7 +28,8 @@ tables and reward curves.
   below **0.01 ETH** is not paid and stays in the backing. A live redemption needs at least 0.01 ETH
   of backing value. After game over a burn pays its proportional backing directly, with no roll. A
   burn made before the terminal payout completes is priced on the backing at that moment, without
-  terminal winnings sDGNRS has not yet been credited.
+  terminal winnings sDGNRS has not yet been credited. sDGNRS cannot be bought or transferred, only
+  earned, so when a holder burns relative to changes in the backing is the holder's choice.
 - At the final transition close after levels **100, 200, 300, etc.**, a random **25–75%** (a whole
   percentage from the committed transition word; mean 50%) of the sDGNRS holder-base reduction since
   the previous such close (the first interval starts at deployment) is minted back into the ongoing
@@ -256,7 +257,9 @@ Jackpot prize shapes (mechanics in [jackpot legs](docs/ARCHITECTURE-DETAILS.md#j
   converts to full whale passes at 4.5 ETH each, starting at 18 ETH; the quadrant's first ETH
   winner receives all its passes in addition to its ETH prize (the solo winner holds both), the rest
   pays the quadrant's ETH winners, and the pass cost goes to futurePrizePool. The passes are a
-  longer-term participation claim, not a cash claim.
+  longer-term participation claim, not a cash claim. The 4.5 ETH rate (2.25 ETH a half pass) is the
+  face value of a pass's tickets, not the pass purchase price, and a prize may convert to any number
+  of passes.
 - **Orange King.** On a jackpot-phase ETH draw without an active Decimator jackpot plan, an Orange
   King drawn in Cards moves half of the Cards allocation to the solo quadrant, or, when Cards is
   itself solo, half of each other quadrant's allocation to Cards. It applies before pass conversion
@@ -370,8 +373,10 @@ The phase accounting is in [Accounting](docs/ACCOUNTING.md); owner authority is 
 
 At level entry, yield surplus (custody beyond obligations) is distributed **23% each** to the Vault,
 sDGNRS and GNRUS as claimable balances and **23%** to the insurance accumulator; the remaining 8%
-stays unallocated. An x00 transition moves 40% of the accumulator to the future pool after that
-transition's BAF, Decimator and keep roll are sized.
+stays unallocated. An x00 transition moves 40% of the accumulator to the pending future pool, which
+joins the future pool when that day's RNG lock clears. Everything sized from the future pool before
+then is sized without it: that transition's BAF, Decimator and keep roll, that day's early-bird
+budget, a golden ticket resolved that day and, in a turbo x00, the level-100 prize pool reset.
 
 VRF requests are paid in ETH. Funding takes untracked yield first, then sDGNRS ordinary claimable,
 then its prepaid AFKing balance: at level entry (before the 23% stakeholder distributions, and only

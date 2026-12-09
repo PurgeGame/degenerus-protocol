@@ -386,6 +386,10 @@ These are registered `NON-RNG` in the manifest and take no VRF input:
 - Weighted populations, effective symbol totals and probability denominators remain inputs to
   selection arithmetic. Keeping financial values out of hash preimages does not remove economic
   weighting or eligibility conditions.
+- Foil match currency and spin derive from the saved draw seed and the ticket index only, so every
+  claimant of the same day and ticket index gets the same currency and the same spin outcome.
+- A player may spend a held boon after a word is public, so that a boon the word rolls is not
+  discarded by the upgrade-only rule. Boon delivery reads held boons when it applies the boon.
 
 ## Verification
 

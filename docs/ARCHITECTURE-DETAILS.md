@@ -366,7 +366,8 @@ above each call's first 1M (`MIN_REWARDED_GAS`) at the basefee, capped at 0.5 gw
 per 30 minutes the work waits (1.2x after one hour, 2.1x from two hours). The clock is the later of
 the latest VRF request and the day's reset. A caller with a deity pass, or a lazy/whale pass
 covering the current level, earns double. A call that starts while the daily RNG lock is held earns
-double again. The bounty is Coinflip credit (`MinerBounty`).
+double again. The bounty is Coinflip credit (`MinerBounty`). Any caller may mine at any time, so a
+caller who waits for a higher multiplier leaves the work open to every other caller.
 
 Admission bounds live in `MineFlipGasBounds` (cold-path, including new-state gas, with no reservoir
 assumed unless a constant says so). Among the largest: `LEVEL_ONE_DRAW` 7.7M, `DAILY_APPLY` 7.2M,

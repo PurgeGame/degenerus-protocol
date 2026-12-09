@@ -6,9 +6,13 @@
 profile**, selected by `PROFILE=eip170`, with deployment order and aliases in
 [deployments/eip170.json](../deployments/eip170.json). Runtime and initcode ceilings are 24,576 and
 49,152 bytes per deployment. Compiler settings are Solidity 0.8.38, via IR, optimizer runs 1,000 and
-EVM Osaka. Solidity lists one bug for 0.8.38 (SOL-2026-8, a storage copy between overlapping
-recursive structs); it needs a struct type that contains a dynamic array of its own type, and no
-contract here declares one (`make check-compiler-bugs`).
+EVM Osaka. Solidity lists three bugs for 0.8.38, and `make check-compiler-bugs` pins and re-checks
+each. SOL-2026-8 (a storage copy between overlapping recursive structs) needs a struct type that
+contains a dynamic array of its own type; no contract here declares one. SOL-2026-9 needs ABI coder
+v1 in the legacy pipeline; the build is via IR. SOL-2026-10 (the Yul optimizer's
+UnusedStoreEliminator can remove a needed write) has no fixed release and no source precondition:
+every write the step removes from the deploy set is reviewed against a build without the step, and
+none is needed ([compiler bugs](audit/COMPILER-BUGS.md)).
 
 [scope.txt](../scope.txt) lists the deployment import closure plus optional lenses and readers. Its
 final **display data: dependency review only** section separates artwork and renderer code;
@@ -47,6 +51,20 @@ game day**. Findings that require callers to stop partway or leave the chain sta
 unless the chain itself cannot complete. A reachable revert, gas-limit failure, unbounded work or
 inconsistent cursor that prevents completion remains in scope.
 
+Reward sizes are not capped to a work budget. A very large lucky payout can queue millions of ticket
+entries for one wallet: a single lootbox roll saturates at 4,294,967,295 scaled units, about 42.9
+million whole tickets. Draining such a position takes thousands of mining transactions, each inside
+its per-chunk gas bound, and daily work that depends on the queue waits until it is drained. That is
+intended. It is finite work in bounded chunks, not the unbounded work named above.
+
+Mining, box opening and the other in-order work are open to every caller. Which caller runs a step
+first, or when, is not an outcome choice: a finding needs a party who can force or withhold a step
+against every other caller.
+
+Packed counters and amounts are sized for the reachable range. A width that only unrealistic sizes
+exceed is accepted as a loss of value to the account concerned. It is in scope when the truncation
+or wrap can revert or stall mining, a claim, a withdrawal or the ending.
+
 [SECURITY.md](../SECURITY.md) defines owner powers, DGVE delegation, sDGNRS governance, supported
 stETH behavior, coordinator authentication and the coordinator's one-fulfillment assumption.
 [KNOWN-ISSUES.md](../KNOWN-ISSUES.md) lists the owner's accepted implementation limitations.
@@ -75,8 +93,10 @@ dependency's cold call uses on the mainnet fork at Glamsterdam prices
 re-raised, never swallowed. Nested funding can refuse a caller's calibration. A failed attempt alone
 is not a protocol stall if another caller can complete
 the chain. Caller gas must not select a committed outcome or turn an out-of-gas failure into a
-semantic fallback. Terminal ETH distribution is reviewed independently of unfinished FLIP
-bookkeeping.
+semantic fallback. Settlement that reads live state (pools, balances, scores, held positions) can
+give different amounts depending on which other transactions land between two chunks; that is
+accepted and is distinct from caller gas or the multiplier selecting an outcome of a committed word.
+Terminal ETH distribution is reviewed independently of unfinished FLIP bookkeeping.
 
 ## Navigation and verification
 

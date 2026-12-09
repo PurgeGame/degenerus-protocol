@@ -115,6 +115,8 @@ deity account cannot gift itself.
   the boon weight table with the decimator and deity-pass bands excluded (`_deityBoonForSlot`). If
   `word(D)` is missing (deployment day), the menu uses `word(D+1)` instead, so that menu becomes
   known only at settlement; winners use a separate hash domain.
+- Outside that case the menu is public once `word(D)` is recorded, while the pool still takes
+  entries, so a player may enter after seeing which boons it holds. That is intended.
 - Each winner roll is `hash4(PROTOCOL_BOON_WINNER, word(D+1), issuerId, slot)` modulo the pool's
   total weight; the word is day-specific, so the participation day is not hashed separately.
   Participation closes before that word is requested. There are no empty-bucket draws or prize-pool

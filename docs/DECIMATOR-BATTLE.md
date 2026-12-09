@@ -122,7 +122,8 @@ W = K                         // S >= K at every field size
 
 The 20-place target is always subject to the **50% entrant cap, rounded down**, even when more
 entries survive. x00 and original-only fallbacks use the same rule. One entry means zero prize
-places even if it is eligible. Entries count, not distinct wallets.
+places even if it is eligible. Entries count, not distinct wallets. A thin field concentrates its
+pool on few places, and that is intended.
 
 | Field entries | Maximum prize places |
 |---:|---:|

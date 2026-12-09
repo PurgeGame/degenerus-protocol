@@ -129,7 +129,9 @@ enter the next cohort.
 Every request passes `VRF_NATIVE_EXTRA_ARGS` (`nativePayment: true`). Normal and terminal requests
 use `_boundedVrfRequest`; coordinator-swap re-issues call `requestRandomWords` directly. Daily and
 terminal requests use 6 confirmations, mid-day requests 4, and `retryRng` and the coordinator-swap
-re-issue use 6 under the daily lock and 4 otherwise. The callback gas limit is
+re-issue use 6 under the daily lock and 4 otherwise. A reorg deeper than the confirmation count can
+replace a delivered word with another word; no further finality depth is required, and an outcome
+changed that way is accepted. The callback gas limit is
 `VRF_CALLBACK_GAS_LIMIT` (150,000) unless a governed coordinator swap sets another. Funding sources
 are in [details](ARCHITECTURE-DETAILS.md#request-state-queue-tags-and-vrf-funding) and the mid-day
 gates in [details](ARCHITECTURE-DETAILS.md#mid-day-requests).
