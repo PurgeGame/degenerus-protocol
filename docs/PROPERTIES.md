@@ -344,6 +344,16 @@ The equations and per-phase transitions are in [Accounting](ACCOUNTING.md).
   [Accounting](ACCOUNTING.md#obligation-equation). The conservation oracles beside them fail on one
   missing wei (`EthSolvency.inv.t.sol::test_reconciliationDetectsMissingWei`,
   `AnyInputSafety.inv.t.sol::test_conservationDetectsMissingWei`).
+- **Tests: the surplus ledger.** Before an ending, custody minus the obligation sum changes over
+  every handler action by exactly the amounts the two yield sinks log (`VrfFunded.fromYield` and
+  four times `YieldSurplusDistributed`), so a credit or payment with no matching debit fails even
+  when spare backing exists:
+  `test/fuzz/invariant/AnyInputSafety.inv.t.sol::invariant_anyInputSafety` property (h) ("(h)
+  SURPLUS LEDGER"), also run by `AnyInputSafetyDegenesis.inv.t.sol`;
+  `test/fuzz/invariant/AnyInputSurplus.inv.t.sol` runs the same campaign on a Game that holds a
+  yield surplus, so the yield split spends through the ledger;
+  `AnyInputSafety.inv.t.sol::test_SurplusLedgerDetectsOneWeiEitherWay` shows the oracle sees one
+  wei on either side. The check stops at an ending, where the terminal pot replaces the pools.
 - **Tests: the full `claimablePool` identity.** Balance words above their sentinels plus unsplit
   Degenesis volume, Vault budget, redemption reserve, staged BAF reservation and sealed Decimator
   rounds (`test/fuzz/helpers/ClaimablePoolIdentity.sol`):

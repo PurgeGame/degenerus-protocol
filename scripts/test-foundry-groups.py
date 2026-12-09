@@ -86,6 +86,7 @@ INVARIANT_COST_MINUTES = {
     "test/fuzz/invariant/FlipCarryWidths.inv.t.sol": 7,
     "test/fuzz/invariant/FlipCarryAccounting.inv.t.sol": 6,
     "test/fuzz/invariant/AnyInputSafety.inv.t.sol": 5,
+    "test/fuzz/invariant/AnyInputSurplus.inv.t.sol": 5,
     "test/fuzz/invariant/WalletIdTruth.inv.t.sol": 5,
     "test/fuzz/invariant/Composition.inv.t.sol": 4,
     "test/fuzz/invariant/SeatCapDegenesis.inv.t.sol": 4,

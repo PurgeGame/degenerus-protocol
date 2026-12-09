@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 import {OwnerTargetCall} from "../../helpers/OwnerTargetCall.sol";
+import {GameSlots} from "../../helpers/GameSlots.sol";
 
 import {console} from "forge-std/console.sol";
 import {StdInvariant} from "forge-std/StdInvariant.sol";
@@ -53,7 +54,7 @@ contract AnyInputPrematureLatcher {
 }
 
 /// @title AnyInputSafety -- arbitrary inputs on the player doors no other handler drives
-/// @notice One campaign, seven properties, checked after every handler call:
+/// @notice One campaign, eight properties, checked after every handler call:
 ///         (a) ETH solvency: Game ETH + stETH >= SolvencyObligations.obligations(game).
 ///         (b) A passive BYSTANDER (funded in setUp through normal flows, never acts again, approves
 ///             no operator) never loses any tracked holding: afking funding, claimable winnings,
@@ -83,6 +84,13 @@ contract AnyInputPrematureLatcher {
 ///         (g) A guided claim door (AnyInputHandler) that finds a valid claim in live state must
 ///             see it accepted where acceptance is certain, and every accepted guided claim
 ///             must have its documented effect (payout amount, claim cleared).
+///         (h) Surplus ledger: before an ending, Game custody minus the obligation sum of
+///             `_untrackedYield` changes across a handler action by exactly the amounts the two
+///             yield sinks log (VrfFunded.fromYield and four times YieldSurplusDistributed). A fall
+///             beyond them is a credit or a payment with no matching debit; a rise is an obligation
+///             removed with no payment. No handler action sends the Game value outside its ledgers,
+///             so the comparison is an equality. This fixture holds no surplus; AnyInputSurplus
+///             seeds one so the sinks run.
 contract AnyInputSafety is DeployProtocol {
     AnyInputHandler public handler;
     address[] internal actors;
@@ -249,7 +257,19 @@ contract AnyInputSafety is DeployProtocol {
         _checkClaimablePoolIdentity();
         _checkEndings();
         _checkGuided();
+        _checkSurplusLedger();
         _checkLiveness();
+    }
+
+    /// @dev (h) Before an ending, Game custody minus counted obligations changes only by the amounts
+    ///      its two yield sinks log. The handler compares after every action.
+    function _checkSurplusLedger() internal view {
+        if (handler.surplusBreaks() == 0) return;
+        console.log("SURPLUS LEDGER break during action", handler.actionName(handler.surplusBreakAction()));
+        console.log("  surplus before", handler.surplusBreakBefore());
+        console.log("  surplus after", handler.surplusBreakAfter());
+        console.log("  logged sinks", handler.surplusBreakLogged());
+        revert("(h) SURPLUS LEDGER: custody minus obligations moved by more or less than the logged yield sinks");
     }
 
     function _checkEndings() internal view {
@@ -486,8 +506,19 @@ contract AnyInputSafety is DeployProtocol {
         vm.setEnv(_counterKey("ANY_DMBURNS"), vm.toString(vm.envOr(_counterKey("ANY_DMBURNS"), uint256(0)) + handler.ghost_deadmanBurns()));
         uint256 maxLvl = vm.envOr(_counterKey("ANY_MAXLEVEL"), uint256(0));
         if (game.currentLvl() > maxLvl) vm.setEnv(_counterKey("ANY_MAXLEVEL"), vm.toString(uint256(game.currentLvl())));
+        _surplusReport();
         _printReport(runs, n);
         _assertCoverage(runs, n);
+    }
+
+    /// @dev Surplus-ledger totals over the campaign's runs, for the non-vacuity floors.
+    function _surplusReport() internal {
+        string memory ck = _counterKey("ANY_SURPLUS_CHECKS");
+        vm.setEnv(ck, vm.toString(vm.envOr(ck, uint256(0)) + handler.surplusChecks()));
+        string memory lk = _counterKey("ANY_SURPLUS_LOGGED");
+        vm.setEnv(lk, vm.toString(vm.envOr(lk, uint256(0)) + handler.surplusLoggedTotal()));
+        console.log("ANY_REPORT surplus ledger: actions compared", vm.envOr(ck, uint256(0)));
+        console.log("ANY_REPORT surplus ledger: wei through logged sinks", vm.envOr(lk, uint256(0)));
     }
 
     /// @dev Non-vacuity over the accumulated report. Measured over 65 default-profile runs: 41 levels gained,
@@ -507,6 +538,8 @@ contract AnyInputSafety is DeployProtocol {
         if (runs < 16) return;
         assertGt(vm.envOr(_counterKey("ANY_LEVELS"), uint256(0)), 0, "vacuous: no run ever gained a level");
         assertGt(vm.envOr(_counterKey("ANY_LIVE_CHECKS"), uint256(0)), 0, "vacuous: the liveness probe never ran");
+        assertGt(vm.envOr(_counterKey("ANY_SURPLUS_CHECKS"), uint256(0)), 0, "vacuous: the surplus ledger never compared an action");
+        _assertSurplusSinks();
         if (runs < 48) return;
         assertGt(vm.envOr(_counterKey("ANY_GAMEOVER"), uint256(0)), 0, "vacuous: no run ever reached game over");
         assertGt(vm.envOr(_counterKey("ANY_JUSTIFIED"), uint256(0)), 0, "vacuous: the ending oracle never judged an ending");
@@ -517,6 +550,9 @@ contract AnyInputSafety is DeployProtocol {
                 string.concat("vacuous: door never succeeded: ", handler.actionName(id)));
         }
     }
+
+    /// @dev A fixture with no surplus never runs a yield sink; a seeded one requires them.
+    function _assertSurplusSinks() internal view virtual {}
 
     /// @dev Doors that must succeed at least once by run 48 (handler action ids).
     function _requiredDoors(uint256 n) internal pure returns (bool[] memory req) {
@@ -837,6 +873,23 @@ contract AnyInputSafety is DeployProtocol {
         _checkConservation();
         vm.deal(address(game), address(game).balance - 1);
         assertEq(_trackedTotal() + 1, startTotal, "oracle must see the wei");
+    }
+
+    /// @notice The surplus ledger sees one wei on either side: an obligation booked with no asset
+    ///         behind it, then one removed with no payment. The invariant then reports the break.
+    function test_SurplusLedgerDetectsOneWeiEitherWay() public {
+        handler.prog_warp(1);
+        assertEq(handler.surplusBreaks(), 0, "a quiet action leaves the ledger exact");
+        bytes32 slot = bytes32(GameSlots.YIELD_ACCUMULATOR);
+        uint256 acc = uint256(vm.load(address(game), slot));
+        vm.store(address(game), slot, bytes32(acc + 1));
+        handler.prog_warp(1);
+        assertEq(handler.surplusBreaks(), 1, "an obligation with no asset behind it is seen");
+        vm.store(address(game), slot, bytes32(acc));
+        handler.prog_warp(1);
+        assertEq(handler.surplusBreaks(), 2, "an obligation removed with no payment is seen");
+        vm.expectRevert(bytes("(h) SURPLUS LEDGER: custody minus obligations moved by more or less than the logged yield sinks"));
+        this.invariant_anyInputSafety();
     }
 
     /// @notice The bystander oracle sees a decrease (simulated by the bystander itself spending).

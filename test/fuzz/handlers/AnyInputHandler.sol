@@ -11,6 +11,7 @@ import {MockStETH} from "../../../contracts/mocks/MockStETH.sol";
 import {BoxOrderLib} from "../../helpers/BoxOrderLib.sol";
 import {TicketQueueStorage} from "../helpers/TicketQueueStorage.sol";
 import {EndingWitness} from "../helpers/EndingWitness.sol";
+import {SolvencyObligations} from "../helpers/SolvencyObligations.sol";
 import {AnyInputProbe} from "../helpers/AnyInputProbe.sol";
 
 interface IAnyBalance {
@@ -119,6 +120,24 @@ contract AnyInputHandler is Test {
     uint256 public violationAfter;
     uint256 public seatId;
 
+    // ------------------------------------------------------------------ surplus ledger
+    // The Game's surplus is its ETH + stETH minus every counted obligation (the sum
+    // `_untrackedYield` uses). No handler action sends the Game value outside its ledgers, so
+    // before an ending the surplus changes only through two logged sinks: VrfFunded.fromYield
+    // and YieldSurplusDistributed (four equal shares). A fall beyond the logged amounts is value
+    // credited or paid with no matching debit; a rise is an obligation removed with no payment.
+    bytes32 internal constant VRF_FUNDED_TOPIC = keccak256("VrfFunded(uint24,uint256,uint256)");
+    bytes32 internal constant YIELD_SPLIT_TOPIC = keccak256("YieldSurplusDistributed(uint256)");
+    int256 public surplusSeen;
+    bool internal _surplusEnded;
+    uint256 public surplusChecks;
+    uint256 public surplusLoggedTotal;
+    uint256 public surplusBreaks;
+    uint256 public surplusBreakAction;
+    int256 public surplusBreakBefore;
+    int256 public surplusBreakAfter;
+    uint256 public surplusBreakLogged;
+
     // ------------------------------------------------------------------ progress ghosts
     uint256 public ghost_levels;
     uint256 public ghost_vrf;
@@ -162,6 +181,9 @@ contract AnyInputHandler is Test {
         _probeCode = address(new AnyInputProbe()).code;
         uint256[N_FIELDS] memory h = holdings();
         for (uint256 i; i < N_FIELDS; ++i) lastSeen[i] = h[i];
+        vm.recordLogs();
+        surplusSeen = signedSurplus();
+        _surplusEnded = EndingWitness.latched(address(game));
     }
 
     // =====================================================================================
@@ -329,8 +351,58 @@ contract AnyInputHandler is Test {
         }
     }
 
+    /// @notice Game custody minus counted obligations; negative when obligations exceed custody.
+    function signedSurplus() public view returns (int256) {
+        (uint256 pendingNext, uint256 pendingFuture) = SolvencyObligations.pendingPools(game);
+        uint256 owed = game.currentPrizePoolView() + game.nextPrizePoolView() + game.futurePrizePoolView()
+            + game.claimablePoolView() + game.yieldAccumulatorView() + pendingNext + pendingFuture;
+        return int256(SolvencyObligations.backing(game)) - int256(owed);
+    }
+
+    function _checkSurplus(uint256 id) internal {
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        uint256 logged;
+        for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].emitter != address(game) || logs[i].topics.length == 0) continue;
+            bytes32 t = logs[i].topics[0];
+            if (t == VRF_FUNDED_TOPIC) {
+                (, uint256 fromYield,) = abi.decode(logs[i].data, (uint24, uint256, uint256));
+                logged += fromYield;
+            } else if (t == YIELD_SPLIT_TOPIC) {
+                logged += 4 * abi.decode(logs[i].data, (uint256));
+            }
+        }
+        int256 now_ = signedSurplus();
+        bool ended = EndingWitness.latched(address(game));
+        // An ending replaces the pool obligations with the terminal pot, so the ledger stops there.
+        if (!_surplusEnded && !ended) {
+            ++surplusChecks;
+            surplusLoggedTotal += logged;
+            if (now_ != surplusSeen - int256(logged)) {
+                if (surplusBreaks == 0) {
+                    surplusBreakAction = id;
+                    surplusBreakBefore = surplusSeen;
+                    surplusBreakAfter = now_;
+                    surplusBreakLogged = logged;
+                }
+                ++surplusBreaks;
+            }
+        }
+        if (ended) _surplusEnded = true;
+        surplusSeen = now_;
+    }
+
+    /// @notice Fixture hook (not a fuzz target): give the Game stETH outside its ledgers, so the
+    ///         yield sinks have a surplus to spend, and restart the ledger from there.
+    function surplusSeed(uint256 amount) external {
+        steth.mint(address(game), amount);
+        vm.getRecordedLogs();
+        surplusSeen = signedSurplus();
+    }
+
     function _checkBystander(uint256 id) internal {
         _checkLatch(id);
+        _checkSurplus(id);
         _checkActorEth(id);
         uint256[N_FIELDS] memory h = holdings();
         bool swept = game.isFinalSwept();

@@ -154,7 +154,11 @@ Specific gaps prevent promoting these results to a global proof:
    `PoolConservation` starts with substantial spare backing and checks inequalities, so its name
    must not be read as an exact proof that every credit has a matching source debit. Custody
    reconciliation detects missing assets, but by itself also cannot distinguish a rightful payment
-   from a payment to the wrong entitled account.
+   from a payment to the wrong entitled account. `AnyInputSafety` property (h) narrows the first
+   half: across its campaigns, custody minus obligations changes over every action by exactly the
+   logged yield sinks, so a credit with no matching debit fails whatever spare backing exists. It
+   covers the actions those campaigns reach, and it does not check which account a funded credit
+   goes to.
 2. **Terminal liabilities have a different representation.** The shared `SolvencyObligations` test
    helper counts only `claimablePool` after game over. Outstanding dead-VRF entitlement is converted
    into claimable when tickets are consumed. Proving all terminal entitlements therefore also

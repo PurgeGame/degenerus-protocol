@@ -26,6 +26,15 @@ contract CenturyYieldProbe is DegenerusGame {
         return (n, f);
     }
 
+    function pending() external view returns (uint256 next, uint256 future) {
+        (uint128 n, uint128 f) = _getPendingPools();
+        return (n, f);
+    }
+
+    function frozen() external view returns (bool) {
+        return prizePoolFrozen;
+    }
+
     function bafWork() external view returns (uint8 kind, uint16 cursor, uint32 count, uint128 pool) {
         JackpotWork storage work = jackpotWork;
         return (work.kind, work.winner, work.traits, work.budget);
@@ -70,6 +79,7 @@ contract CenturyYieldAfterWord is FreshWordLeg {
     bytes32 internal constant CANDIDATES = keccak256("BafCandidates(uint24,uint16,uint32[])");
     bytes32 internal constant SETTLED = keccak256("PoolsSettled(uint24,uint24,uint24,uint256,uint256,uint256,uint256,uint256,uint256)");
     bytes32 internal constant YIELD = keccak256("YieldSurplusDistributed(uint256)");
+    bytes32 internal constant SKIM = keccak256("PoolSkimApplied(uint24,uint256,uint256)");
 
     uint256 internal snap;
     bytes internal gameCode;
@@ -343,5 +353,78 @@ contract CenturyYieldAfterWord is FreshWordLeg {
         _sameDraw(a, b1, "B1");
         _sameDraw(a, b2, "B2");
         _sameDraw(a, c, "C");
+    }
+
+    // ------------------------------------------------------------------ where the move lands
+
+    struct Step {
+        uint256 yieldAcc;
+        uint256 future;
+        uint256 pendingFuture;
+        bool frozen;
+    }
+
+    function _step() internal returns (Step memory s) {
+        vm.etch(address(game), type(CenturyYieldProbe).runtimeCode);
+        CenturyYieldProbe probe = CenturyYieldProbe(payable(address(game)));
+        s.yieldAcc = probe.yieldAcc();
+        (, s.future) = probe.pools();
+        (, s.pendingFuture) = probe.pending();
+        s.frozen = probe.frozen();
+        vm.etch(address(game), gameCode);
+    }
+
+    /// @notice The x00 move leaves the accumulator for the pending future pool while the pools are
+    ///         frozen, and the future pool takes it when the day's lock clears.
+    function test_TheCenturyMoveWaitsInThePendingPoolUntilTheUnlock() public {
+        Step memory start = _step();
+        assertTrue(start.frozen, "setup: the pools are frozen from the daily request");
+        Step memory prev = start;
+        bool settled;
+        bool unlocked;
+        uint256 moved;
+        for (uint256 calls; calls < 400 && !unlocked; ++calls) {
+            vm.recordLogs();
+            (bool ok, bytes memory why) =
+                address(game).call{gas: 10_000_000}(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
+            Vm.Log[] memory logs = vm.getRecordedLogs();
+            if (!ok) {
+                emit log_named_uint("mineRun reverted at call", calls);
+                emit log_named_bytes("revert data", why);
+                revert("mineRun reverted");
+            }
+            uint256 quarter;
+            uint256 skim;
+            bool settledNow;
+            for (uint256 i; i < logs.length; ++i) {
+                if (logs[i].topics.length == 0 || logs[i].emitter != address(game)) continue;
+                if (logs[i].topics[0] == YIELD) quarter = abi.decode(logs[i].data, (uint256));
+                else if (logs[i].topics[0] == SKIM) (, skim) = abi.decode(logs[i].data, (uint256, uint256));
+                else if (logs[i].topics[0] == SETTLED) settledNow = true;
+            }
+            Step memory now_ = _step();
+            if (settledNow && !settled) {
+                settled = true;
+                // The accumulator the move reads: its balance, the yield split's share and the
+                // transition's insurance skim of the next pool.
+                uint256 beforeMove = start.yieldAcc + quarter + skim;
+                moved = beforeMove * 40 / 100;
+                emit log_named_uint("moved (40% of the accumulator)", moved);
+                assertGt(quarter, 0, "setup: the level has a yield split");
+                assertGt(skim, 0, "setup: the transition skims the next pool");
+                assertTrue(now_.frozen, "the pools stay frozen through the consolidation");
+                assertEq(now_.yieldAcc, beforeMove - moved, "the accumulator gives up exactly the move");
+                assertEq(now_.pendingFuture, start.pendingFuture + moved, "the pending future pool takes exactly the move");
+            } else if (settled && !now_.frozen) {
+                unlocked = true;
+                emit log_named_uint("pending future pool before the unlock", prev.pendingFuture);
+                assertGe(prev.pendingFuture, moved, "the move is still pending before the unlock");
+                assertEq(now_.pendingFuture, 0, "the pending pool is empty after the unlock");
+                assertEq(now_.future, prev.future + prev.pendingFuture, "the future pool takes the pending amount at the unlock");
+            }
+            prev = now_;
+        }
+        assertTrue(settled, "the consolidation ran");
+        assertTrue(unlocked, "the day's lock cleared");
     }
 }
