@@ -142,6 +142,8 @@ contract TerminalSetupBoundGasTest is DeployProtocol, MinerloopGasProbe {
         // Every refund credits a registered deity's claimable word, which registration seeds with
         // the 1-wei sentinel that no debit removes (_registerWallet, _spendClaimable).
         for (uint256 i; i < paid.length; ++i) _neverEmpty(address(game), GameSlotKeys.balances(paid[i]));
+        // The settling batch the dead ending resolves holds tokens and its id.
+        _declareRedemptionBatches();
         (GlamsterdamReprice.Result memory r,) = _probe(address(game), address(this),
             abi.encodeCall(TerminalSetupNativeHost.nativeTerminalSetup, (uint256(3_000_000))), 10_000_000);
         assertTrue(game.gameOver(), "the setup latched the ending");

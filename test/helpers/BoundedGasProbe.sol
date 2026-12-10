@@ -11,6 +11,8 @@ abstract contract BoundedGasProbe is Test {
     /// @dev The last measured call's Osaka figure with every written slot priced from its
     ///      costliest start value (GlamsterdamReprice.osakaPessimal).
     uint256 internal lastOsakaPessimal;
+    /// @dev The last measured call's projected Glamsterdam total with the same pessimal raise.
+    uint256 internal lastGlamsterdamPessimal;
 
     function boundedMeasured(address target, address sender, uint256 value, bytes calldata data) external returns (uint256 gasUsed, int64 refund)
     {
@@ -91,7 +93,15 @@ abstract contract BoundedGasProbe is Test {
         }
         uint256 used = warm ? warmGas : coldGas;
         int64 refund = warm ? warmRefund : coldRefund;
-        GlamsterdamReprice.Result memory g = GlamsterdamReprice.reprice(used, acc, target);
+        (address[] memory neAccount, bytes32[] memory neSlot) = _boundedNeverEmpty(acc);
+        if (neSlot.length != 0 && vm.envOr("GLAM_DETAIL", false)) {
+            _logBoundedRaised("undeclared", GlamsterdamReprice.repriceFull(used, acc, target,
+                new address[](0), new bytes32[](0), new address[](0)));
+        }
+        GlamsterdamReprice.Result memory g =
+            GlamsterdamReprice.repriceFull(used, acc, target, neAccount, neSlot, new address[](0));
+        emit log_named_uint("never_empty_declared", neSlot.length);
+        _logBoundedRaised("declared", g);
         // The repricer counts value calls, new accounts and code reads from the access records;
         // the opcode census and the record scan must agree with it.
         assertEq(g.codeReads, extcodes, "EXTCODESIZE/EXTCODECOPY census matches the access records");
@@ -103,6 +113,10 @@ abstract contract BoundedGasProbe is Test {
         emit log_named_string("bounded_case", label);
         emit log_named_uint("osaka_frame_gross", used);
         lastOsakaPessimal = g.osakaPessimal;
+        // The projected Glamsterdam total plus the Glamsterdam pessimal raise of the slots and
+        // accounts (the same terms GlamsterdamReprice adds to its own Glamsterdam total).
+        lastGlamsterdamPessimal = projectedExec + projectedState + g.glamsterdamPessimalExtra;
+        emit log_named_uint("glamsterdam_pessimal", lastGlamsterdamPessimal);
         emit log_named_uint("osaka_pessimal", g.osakaPessimal);
         emit log_named_uint("pessimal_raised_slots", g.pessimalRaised);
         emit log_named_int("refund_counter", refund);
@@ -117,6 +131,31 @@ abstract contract BoundedGasProbe is Test {
         emit log_named_uint("new_slots", g.newSlots);
         emit log_named_uint("sstores", g.sstores);
 
+    }
+
+    /// @dev Slots the measured unit finds nonzero on every run, priced as never empty (the repricer
+    ///      requires each one it meets to be found nonzero). A suite overrides this with the
+    ///      slots and their reasons; the records of the measured call are passed in.
+    function _boundedNeverEmpty(VmSafe.AccountAccess[] memory)
+        internal
+        view
+        virtual
+        returns (address[] memory neAccount, bytes32[] memory neSlot)
+    {
+        return (new address[](0), new bytes32[](0));
+    }
+
+    function _logBoundedRaised(string memory tag, GlamsterdamReprice.Result memory g) internal {
+        if (!vm.envOr("GLAM_DETAIL", false)) return;
+        emit log_named_string("bounded_raised", tag);
+        emit log_named_uint("glam_raised_slots", g.glamsterdamPessimalRaised);
+        emit log_named_uint("glam_dead_accounts", g.deadAccountsRaised);
+        for (uint256 i; i < g.raisedSlot.length; ++i) {
+            emit log_named_address("raised_account", g.raisedAccount[i]);
+            emit log_named_bytes32("  raised_slot", g.raisedSlot[i]);
+            emit log_named_bytes32("  raised_found", g.raisedFound[i]);
+            emit log_named_uint("  raised_glamsterdam", g.raisedGlamsterdam[i]);
+        }
     }
 
     function _surcharge(VmSafe.AccountAccess[] memory acc, address sender, address target) private view returns (uint256 charge, uint256 accountCount, uint256 firstWrites) {

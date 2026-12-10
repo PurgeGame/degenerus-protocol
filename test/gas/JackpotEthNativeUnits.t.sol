@@ -6,6 +6,7 @@ import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 import {MineFlipGasBounds as Bounds} from "../../contracts/libraries/MineFlipGasBounds.sol";
 import {JackpotBucketLib} from "../../contracts/libraries/JackpotBucketLib.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
+import {GameSlots} from "../helpers/GameSlots.sol";
 import {Coinflip} from "../../contracts/Coinflip.sol";
 import {IDegenerusGameJackpotModule, IDegenerusGameWhaleModule} from "../../contracts/interfaces/IDegenerusGameModules.sol";
 import {GlamsterdamReprice} from "../helpers/GlamsterdamReprice.sol";
@@ -145,6 +146,16 @@ abstract contract JackpotGlamsterdamUnits is MinerloopGasProbe {
         emit log_named_uint("new_slots", r.newSlots);
         assertLe(_total(r), bound, label);
         _assertPessimal(r, bound);
+    }
+
+    /// @dev As `_check`, with the first-write Glamsterdam figure held to `firstWriteBound`.
+    function _checkSteady(string memory label, GlamsterdamReprice.Result memory r, uint256 bound,
+        uint256 firstWriteBound) internal
+    {
+        _report(label, r, bound);
+        emit log_named_uint("new_slots", r.newSlots);
+        assertLe(_total(r), bound, label);
+        _assertPessimalSteady(r, bound, firstWriteBound);
     }
 
     /// @dev Unit = measured call minus the identical call refused before the unit.
@@ -334,6 +345,11 @@ contract JackpotSetupAndTicketGlamsterdamTest is JackpotGlamsterdamUnits {
         host.primeFreshDay(LVL, true);
         host.primeLiveFields(word);
         host.armGoldenTicket(GOLD_HOLDER, 0, traits[0] & 7);
+        // B: goldenTicket is written only through _resolveGoldenTicket, entered when bit 189 of
+        // the loaded word is set (_startDailyEth); a jackpot-day budget is a share of
+        // the current pool, so currentPrizePool is nonzero before the payout writes it.
+        _declare(address(host), bytes32(GameSlots.GOLDEN_TICKET), DECL_B);
+        _declare(address(host), bytes32(GameSlots.CURRENT_PRIZE_POOL), DECL_B);
         GlamsterdamReprice.Result memory r = _setup(host, true, word);
         assertEq(host.ticketKind(), 2, "the setup checkpoint only");
         assertGt(host.halfPassesOf(GOLD_HOLDER), 0, "the grand paid its passes");
@@ -347,10 +363,18 @@ contract JackpotSetupAndTicketGlamsterdamTest is JackpotGlamsterdamUnits {
         host.primeFreshDay(LVL, false);
         host.primeLiveFields(word);
         host.armGoldenTicket(GOLD_HOLDER, 0, traits[0] & 7);
+        // B: goldenTicket as on the jackpot day; prizePoolsPacked is written only when the slice
+        // is nonzero, so the future pool is nonzero first (_startDailyEth).
+        _declare(address(host), bytes32(GameSlots.GOLDEN_TICKET), DECL_B);
+        _declare(address(host), bytes32(GameSlots.PRIZE_POOLS_PACKED), DECL_B);
         GlamsterdamReprice.Result memory r = _setup(host, false, word);
         assertEq(host.ticketKind(), 1, "the setup checkpoint only");
         assertGt(host.halfPassesOf(GOLD_HOLDER), 0, "the grand paid its passes");
-        _check("purchase-day setup with golden grand (JACKPOT_SETUP_GAS)", r, Bounds.JACKPOT_SETUP_GAS);
+        // The first-write figure is a one-time state: the game's first write of the daily ticket
+        // budget word and the first write of that day parity's foil draw word coinciding with a
+        // golden grand. It is held to the setup bound plus its tail; the steady figure to the bound.
+        _checkSteady("purchase-day setup with golden grand (JACKPOT_SETUP_GAS)", r, Bounds.JACKPOT_SETUP_GAS,
+            Bounds.JACKPOT_SETUP_GAS + Bounds.JACKPOT_TAIL_GAS);
     }
 
     /// @dev Early-bird leg over four 512-holder buckets whose surplus converts to whole passes.
@@ -427,6 +451,10 @@ contract JackpotSetupAndTicketGlamsterdamTest is JackpotGlamsterdamUnits {
         DeployedJackpotHost host = new DeployedJackpotHost();
         host.seed(LVL, WORD, false);
         uint8 trait = JackpotBucketLib.getRandomTraits(WORD)[0];
+        // B: the pass recipient for this word is wallet 320, a registered bucket holder: its
+        // element holds its address (_registerWallet) and the award keeps the low 160 bits
+        // (_addHalfPasses).
+        _declare(address(host), _walletElementSlot(320), DECL_B);
         GlamsterdamReprice.Result memory r = _glam(address(host),
             abi.encodeCall(host.awardDeployedPass, (LVL, trait, 200, uint256(keccak256("pass")))));
         assertEq(r.sstores, 1, "one claim write");

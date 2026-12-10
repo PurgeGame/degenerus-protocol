@@ -9,6 +9,8 @@ import {WalletTableLib} from "../../contracts/libraries/WalletTableLib.sol";
 import {CrapsPreferenceLib} from "../../contracts/libraries/CrapsPreferenceLib.sol";
 import {CrapsLensReader} from "../../contracts/CrapsLens.sol";
 import {GameSlots, CrapsSlots} from "../helpers/GameSlots.sol";
+import {PeripheralSlots} from "../helpers/PeripheralSlots.sol";
+import {MockStETH} from "../../contracts/mocks/MockStETH.sol";
 
 /// @dev Reads `.slot` / `.offset` straight off the audited Game storage declarations.
 contract GameSlotHarness is DegenerusGameStorage {
@@ -80,6 +82,8 @@ contract GameSlotHarness is DegenerusGameStorage {
     function s_deityBySymbol() external pure returns (uint256 s, uint256 o) { assembly { s := deityBySymbol.slot o := deityBySymbol.offset } }
     function s_degenesisActive() external pure returns (uint256 s, uint256 o) { assembly { s := degenesisActive.slot o := degenesisActive.offset } }
     function s_vrfCoordinator() external pure returns (uint256 s, uint256 o) { assembly { s := vrfCoordinator.slot o := vrfCoordinator.offset } }
+    function farFutureKeyBit() external pure returns (uint256) { return TICKET_FAR_FUTURE_BIT; }
+    function s_lastDailyCompletedAt() external pure returns (uint256 s, uint256 o) { assembly { s := lastDailyCompletedAt.slot o := lastDailyCompletedAt.offset } }
     function s_vrfCallbackGasLimit() external pure returns (uint256 s, uint256 o) { assembly { s := vrfCallbackGasLimit.slot o := vrfCallbackGasLimit.offset } }
     function s_vrfKeyHash() external pure returns (uint256 s, uint256 o) { assembly { s := vrfKeyHash.slot o := vrfKeyHash.offset } }
     function s_vrfSubscriptionId() external pure returns (uint256 s, uint256 o) { assembly { s := vrfSubscriptionId.slot o := vrfSubscriptionId.offset } }
@@ -181,6 +185,11 @@ contract CrapsSlotHarness is CrapsBattleStorage {
     function dailyRequestWallDayPin() external pure returns (uint256) { return DAILY_REQUEST_WALL_DAY_SLOT; }
 }
 
+/// @dev Reads the stETH mock's share mapping slot.
+contract StethSlotHarness is MockStETH {
+    function sharesOfSlot() external pure returns (uint256 s) { assembly { s := sharesOf.slot } }
+}
+
 /// @dev Exposes WWXRP's internal Game boon-slot pin.
 contract WwxrpSlotHarness is WWXRP {
     function boonPackedSlot() external pure returns (uint256) { return GAME_BOON_PACKED_SLOT; }
@@ -272,6 +281,7 @@ contract StorageSlotPinsTest is Test {
         (uint256 s, uint256 o) = c.firstWindowDay();
         assertEq(CrapsSlots.FIRST_WINDOW_DAY, s, "CrapsSlots.FIRST_WINDOW_DAY");
         assertEq(CrapsSlots.FIRST_WINDOW_DAY_OFFSET, o, "CrapsSlots.FIRST_WINDOW_DAY_OFFSET");
+        assertEq(CrapsSlots.HIGH_ROLLER_RESERVE, c.lens__highRollerReserve(), "CrapsSlots.HIGH_ROLLER_RESERVE");
     }
 
     function test_GameSlotsLibrary() public view {
@@ -345,6 +355,9 @@ contract StorageSlotPinsTest is Test {
         (s, o) = h.s_deityBySymbol(); assertEq(s, GameSlots.DEITY_BY_SYMBOL, "deityBySymbol.slot"); assertEq(o, 0, "deityBySymbol.offset");
         (s, o) = h.s_degenesisActive(); assertEq(s, GameSlots.DEGENESIS_ACTIVE, "degenesisActive.slot"); assertEq(o, 0, "degenesisActive.offset");
         (s, o) = h.s_vrfCoordinator(); assertEq(s, GameSlots.VRF_COORDINATOR, "vrfCoordinator.slot"); assertEq(o, 0, "vrfCoordinator.offset");
+        assertEq(GameSlots.TICKET_FAR_FUTURE_KEY_BIT, h.farFutureKeyBit(), "GameSlots.TICKET_FAR_FUTURE_KEY_BIT");
+        (s, o) = h.s_lastDailyCompletedAt(); assertEq(s, GameSlots.LAST_DAILY_COMPLETED_AT, "lastDailyCompletedAt.slot"); assertEq(o, GameSlots.LAST_DAILY_COMPLETED_AT_OFFSET, "lastDailyCompletedAt.offset");
+        (s, o) = h.s_vrfCallbackGasLimit(); assertEq(s, GameSlots.VRF_CALLBACK_GAS_LIMIT, "vrfCallbackGasLimit.slot"); assertEq(o, GameSlots.VRF_CALLBACK_GAS_LIMIT_OFFSET, "vrfCallbackGasLimit.offset");
         (s, o) = h.s_vrfCallbackGasLimit(); assertEq(s, GameSlots.VRF_COORDINATOR, "vrfCallbackGasLimit.slot"); assertEq(o, 20, "vrfCallbackGasLimit.offset");
         (s, o) = h.s_vrfKeyHash(); assertEq(s, GameSlots.VRF_KEY_HASH, "vrfKeyHash.slot"); assertEq(o, 0, "vrfKeyHash.offset");
         (s, o) = h.s_vrfSubscriptionId(); assertEq(s, GameSlots.VRF_SUBSCRIPTION_ID, "vrfSubscriptionId.slot"); assertEq(o, 0, "vrfSubscriptionId.offset");
@@ -420,5 +433,20 @@ contract StorageSlotPinsTest is Test {
         (s, o) = h.s_degenesisDays(); assertEq(s, GameSlots.DEGENESIS_DAYS, "degenesisDays.slot"); assertEq(o, 0, "degenesisDays.offset");
         (s, o) = h.s_redemptionReserveStored(); assertEq(s, GameSlots.REDEMPTION_RESERVE_STORED); assertEq(o, 0);
         (s, o) = h.s_degenesisOrders(); assertEq(s, GameSlots.DEGENESIS_ORDERS, "degenesisOrders.slot"); assertEq(o, 0, "degenesisOrders.offset");
+    }
+
+    function test_StethSharesSlot() public {
+        assertEq(PeripheralSlots.STETH_SHARES_OF, new StethSlotHarness().sharesOfSlot(), "PeripheralSlots.STETH_SHARES_OF");
+    }
+
+    /// @dev The Quests ERC-7201 root: the namespace formula for "degenerus.storage.quests.v1" and the
+    ///      literal the contract declares.
+    function test_QuestsStorageRoot() public view {
+        bytes32 derived = keccak256(abi.encode(uint256(keccak256("degenerus.storage.quests.v1")) - 1))
+            & ~bytes32(uint256(0xff));
+        assertEq(PeripheralSlots.QUESTS_ROOT, derived, "PeripheralSlots.QUESTS_ROOT (ERC-7201)");
+        string memory src = vm.readFile("contracts/DegenerusQuests.sol");
+        assertTrue(vm.contains(src, string.concat("QUESTS_STORAGE_ROOT = ", vm.toString(PeripheralSlots.QUESTS_ROOT), ";")),
+            "DegenerusQuests declares PeripheralSlots.QUESTS_ROOT");
     }
 }

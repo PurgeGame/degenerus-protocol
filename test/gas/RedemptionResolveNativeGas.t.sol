@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 
+import {PeripheralSlots} from "../helpers/PeripheralSlots.sol";
 import {RedemptionFixture} from "../fuzz/helpers/RedemptionFixture.sol";
 import {RedemptionTerminalSeeder} from "../fuzz/AutomaticRedemptionSettlement.t.sol";
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
@@ -41,8 +42,8 @@ contract RedemptionResolveNativeGasTest is RedemptionFixture, MinerloopGasProbe 
         // (closeRedemptionBatch_g165517 refuses a batch without tokens) and lowered only by
         // _unwindOpenClaim, which serves the open batch, never the settling one. Its second word:
         // the batch id, written by the batch's first burn and never cleared.
-        uint256 batchBase = 10 + 2 * uint256(batch & 1);
-        _neverEmpty(address(sdgnrs), bytes32(0));
+        uint256 batchBase = PeripheralSlots.SD_BATCHES + 2 * uint256(batch & 1);
+        _neverEmpty(address(sdgnrs), bytes32(PeripheralSlots.SD_OPEN_BATCH));
         _neverEmpty(address(sdgnrs), bytes32(batchBase));
         _neverEmpty(address(sdgnrs), bytes32(batchBase + 1));
         (GlamsterdamReprice.Result memory r, bytes memory returned) = _probe(address(sdgnrs), address(game),

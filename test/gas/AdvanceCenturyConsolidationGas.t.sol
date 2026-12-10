@@ -827,6 +827,7 @@ abstract contract CenturyConsolidationFixture is FreshWordLeg, GlamsterdamFrameP
     ///      must fit its unit's bound alone.
     function _glamsterdamCentury(uint256 consolidationTx, uint256[] memory groupGas) private {
         CenturyNativeGasHost host = CenturyNativeGasHost(payable(address(game)));
+        _declareConsolidation(100);
         (GlamsterdamReprice.Result memory r,,) = _glamsterdamRecorded(
             address(game), abi.encodeCall(CenturyNativeGasHost.dailyOnly, ()), consolidationTx
         );
@@ -834,6 +835,8 @@ abstract contract CenturyConsolidationFixture is FreshWordLeg, GlamsterdamFrameP
         assertLe(_glamsterdamTotal(r), GasBounds.POOL_CONSOLIDATION,
             "Glamsterdam century consolidation (phase preamble and tail included) exceeds POOL_CONSOLIDATION");
         _assertPessimal(r, GasBounds.POOL_CONSOLIDATION);
+        // The consolidation's declarations are its own; the award groups are priced without them.
+        _clearDeclarations();
         GlamsterdamReprice.Result memory worst;
         uint256 worstGroup;
         for (uint256 g; g < groupGas.length; ++g) {

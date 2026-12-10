@@ -7,6 +7,8 @@ import {DecimatorSamplingLib as Sampling} from "../../contracts/libraries/Decima
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {CrapsEngine} from "../../contracts/CrapsEngine.sol";
 import {MineFlipGasBounds as GasBounds} from "../../contracts/libraries/MineFlipGasBounds.sol";
+import {VmSafe} from "forge-std/Vm.sol";
+import {GameSlots} from "../helpers/GameSlots.sol";
 
 contract BoundedHeapRedemptionState {
     function redemptionSettlementPending_g153837() external pure returns (bool) { return false; }
@@ -55,7 +57,49 @@ contract BoundedHeapGasTest is BoundedGasProbe {
         emit log_named_uint("composed_admission", admitted);
         assertLe(exec + state, admitted, "Glamsterdam total fits the composed admission of the units it ran");
         assertLe(lastOsakaPessimal, admitted, "pessimal Osaka figure fits the composed admission");
+        assertLe(lastGlamsterdamPessimal, admitted, "pessimal Glamsterdam figure fits the composed admission");
     }
+    /// @dev Never empty when the payout writes them: each paid winner's balancesPacked word. Every
+    ///      wallet registration stores a 1 wei sentinel (_registerWallet); every debit keeps it
+    ///      (_claimWinningsInternal, _processMintPayment, _sweepAccounts, _autoRepayLoan,
+    ///      _settleShortfallNoPool), and only the final sweep zeroes the protocol sinks
+    ///      (_takeSinkBalance). A winner's wallet element holds its owner key in the low 160 bits,
+    ///      which _addHalfPasses keeps. A winner is a registered wallet
+    ///      (id 1 .. wallets.length - 1) whose balance or wallet element the call writes.
+    function _boundedNeverEmpty(VmSafe.AccountAccess[] memory acc)
+        internal
+        view
+        override
+        returns (address[] memory neAccount, bytes32[] memory neSlot)
+    {
+        uint256 ids = uint256(vm.load(address(host), bytes32(GameSlots.WALLETS))) - 1;
+        bytes32[] memory balance = new bytes32[](ids + 1);
+        bytes32 elements = keccak256(abi.encode(GameSlots.WALLETS));
+        for (uint256 id = 1; id <= ids; ++id) {
+            balance[id] = keccak256(abi.encode(id, GameSlots.BALANCES_PACKED));
+        }
+        uint256 cap;
+        for (uint256 i; i < acc.length; ++i) cap += acc[i].storageAccesses.length;
+        neAccount = new address[](cap);
+        neSlot = new bytes32[](cap);
+        uint256 n;
+        for (uint256 i; i < acc.length; ++i) {
+            VmSafe.StorageAccess[] memory sa = acc[i].storageAccesses;
+            for (uint256 j; j < sa.length; ++j) {
+                if (!sa[j].isWrite || sa[j].account != address(host)) continue;
+                bool winner;
+                uint256 slot = uint256(sa[j].slot);
+                if (slot > uint256(elements) && slot - uint256(elements) <= ids) winner = true;
+                for (uint256 id = 1; !winner && id <= ids; ++id) winner = sa[j].slot == balance[id];
+                if (!winner) continue;
+                bool seen;
+                for (uint256 k; k < n && !seen; ++k) seen = neSlot[k] == sa[j].slot;
+                if (!seen) (neAccount[n], neSlot[n++]) = (address(host), sa[j].slot);
+            }
+        }
+        assembly ("memory-safe") { mstore(neAccount, n) mstore(neSlot, n) }
+    }
+
     function test_G5_FirstHeapWord() public { _run("G5_first", 0, false, false); }
     function test_G5_FinalHeapPosition() public { _run("G5_fill200", 199, false, false); }
     function test_G5_RootReplacement() public { _run("G5_replace200", 200, false, false); }

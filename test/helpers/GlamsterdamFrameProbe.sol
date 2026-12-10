@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 
-import {Test} from "forge-std/Test.sol";
+import {GasDeclarations} from "./GasDeclarations.sol";
 import {VmSafe} from "forge-std/Vm.sol";
 import {GlamsterdamReprice} from "./GlamsterdamReprice.sol";
 
@@ -10,24 +10,8 @@ import {GlamsterdamReprice} from "./GlamsterdamReprice.sol";
 ///      recorded run of the same call from the same state supplies the accesses and leaves the
 ///      post-state. Every cold measurement of a test runs before its first recorded run: later
 ///      calls in the test can find the accounts a recorded run touched warm.
-abstract contract GlamsterdamFrameProbe is Test {
+abstract contract GlamsterdamFrameProbe is GasDeclarations {
     uint256 internal constant GLAM_FRAME_CAP = 12_000_000;
-    address[] private _neverEmptyAccount;
-    bytes32[] private _neverEmptySlot;
-
-    /// @dev Names a slot that holds a nonzero value whenever the recorded units run: its first
-    ///      SSTORE is priced as a change of a nonzero value (2,900) in `osakaPessimal`. Each call
-    ///      site states, from the contract code, why the slot cannot be empty there.
-    function _neverEmpty(address account, bytes32 slot) internal {
-        _neverEmptyAccount.push(account);
-        _neverEmptySlot.push(slot);
-    }
-
-    /// @dev The unit's pessimal Osaka figure (every written slot priced from its costliest start
-    ///      value) fits the bound the unit is admitted against.
-    function _assertPessimal(GlamsterdamReprice.Result memory r, uint256 bound) internal pure {
-        assertLe(r.osakaPessimal, bound, "pessimal Osaka figure exceeds the bound");
-    }
 
     function _glamsterdamRecorded(address target, bytes memory data, uint256 osakaTx)
         internal
@@ -38,10 +22,10 @@ abstract contract GlamsterdamFrameProbe is Test {
         bool ok;
         (ok, ret) = target.call{gas: GLAM_FRAME_CAP}(data);
         acc = _frameAccesses(vm.stopAndReturnStateDiff());
-        vm.stopMappingRecording();
         require(ok, "the recorded run reverted");
-        r = GlamsterdamReprice.repriceKnown(osakaTx - _intrinsicGas(data), acc, target, _neverEmptyAccount,
-            _neverEmptySlot);
+        r = _repriceDeclared(osakaTx - _intrinsicGas(data), acc, target);
+        _logRaised(r);
+        vm.stopMappingRecording();
     }
 
     /// @dev Transaction intrinsic gas of a call carrying `data` (no access list).
@@ -78,5 +62,10 @@ abstract contract GlamsterdamFrameProbe is Test {
         emit log_named_uint("  glamsterdam_total", _glamsterdamTotal(r));
         emit log_named_uint("  new_slots", r.newSlots);
         emit log_named_uint("  bound", bound);
+        emit log_named_uint("  glamsterdam_pessimal", r.glamsterdamPessimal);
+        emit log_named_uint("  glamsterdam_pessimal_raised_slots", r.glamsterdamPessimalRaised);
+        emit log_named_uint("  dead_accounts_raised", r.deadAccountsRaised);
+        emit log_named_int("  glamsterdam_pessimal_margin", int256(bound) - int256(r.glamsterdamPessimal));
+        emit log_named_uint("  glamsterdam_pessimal_steady", r.steadyGlamsterdamPessimal);
     }
 }

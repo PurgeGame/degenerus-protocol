@@ -292,6 +292,7 @@ abstract contract PoolConsolidationFixture is FreshWordLeg, GlamsterdamFrameProb
         internal
         returns (GlamsterdamReprice.Result memory r, VmSafe.AccountAccess[] memory acc)
     {
+        _declareConsolidation(_level());
         (r, acc,) = _glamsterdamRecorded(address(host), _consolidationCall(), osakaTx);
         _logGlamsterdam(string.concat("consolidation_", label), r, GasBounds.POOL_CONSOLIDATION);
         assertLe(_glamsterdamTotal(r), GasBounds.POOL_CONSOLIDATION,
@@ -344,6 +345,9 @@ abstract contract PoolConsolidationFixture is FreshWordLeg, GlamsterdamFrameProb
             _glamsterdamRecorded(address(host), _consolidationCall(), referenceTx);
         vm.revertToState(seeded);
         vm.deleteStateSnapshot(seeded);
+        // A state revert also reverts this contract's storage, so the declarations made for the
+        // plain run are gone: declare them again for the prefix repricing.
+        _declareConsolidation(_level());
         _glamsterdamFundingSplit(label, plain.osakaExec, whole, acc, prefixTx - _intrinsicGas(_consolidationCall()));
     }
 
@@ -407,6 +411,19 @@ abstract contract PoolConsolidationFixture is FreshWordLeg, GlamsterdamFrameProb
         assertLe(tail, GasBounds.VRF_LEVEL_FUND_TAIL, "Glamsterdam level entry after its VRF top-up exceeds VRF_LEVEL_FUND_TAIL");
         assertLe(prefixTotal + fundingAdmission, admitted,
             "Glamsterdam prefix plus the funding admission exceeds POOL_CONSOLIDATION + DAILY_PHASE_TAIL");
+        // The prefix priced from its costliest storage contents (the consolidation's declarations
+        // apply). The funding call counts at its admission (its forwarded gas), so a slot the
+        // coordinator writes inside it is priced as found (the funded figures).
+        _fundingCallee = address(mockVRF);
+        GlamsterdamReprice.Result memory pess = _repriceDeclared(prefixOsaka, acc, address(host));
+        _fundingCallee = address(0);
+        _logRaised(pess);
+        emit log_named_uint("  prefix_glamsterdam_pessimal_steady", pess.fundedSteadyGlamsterdamPessimal);
+        emit log_named_uint("  prefix_glamsterdam_pessimal_first_write", pess.fundedGlamsterdamPessimal);
+        assertLe(pess.fundedSteadyGlamsterdamPessimal + fundingAdmission, admitted,
+            "steady pessimal prefix plus the funding admission exceeds POOL_CONSOLIDATION + DAILY_PHASE_TAIL");
+        assertLe(pess.fundedGlamsterdamPessimal + fundingAdmission, admitted,
+            "first-write pessimal prefix plus the funding admission exceeds POOL_CONSOLIDATION + DAILY_PHASE_TAIL");
     }
 
     /// @dev Index of the first record after the funding call's own records: the value call to the
@@ -418,7 +435,8 @@ abstract contract PoolConsolidationFixture is FreshWordLeg, GlamsterdamFrameProb
         }
         uint64 depth = acc[i].depth;
         for (++i; i < acc.length; ++i) {
-            if (acc[i].depth <= depth && acc[i].account != address(mockVRF)) return i;
+            bool resumes = acc[i].account == address(mockVRF) && acc[i].kind == VmSafe.AccountAccessKind.Resume;
+            if (acc[i].depth <= depth && !resumes) return i;
         }
         revert("no access after the funding call");
     }

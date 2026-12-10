@@ -5,6 +5,7 @@ import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
 import {GnrusTicketHost, GnrusFlipSeeder} from "../fuzz/GnrusFlipTickets.t.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {PeripheralSlots} from "../helpers/PeripheralSlots.sol";
+import {GameSlots} from "../helpers/GameSlots.sol";
 import {MinerloopGasProbe} from "../helpers/MinerloopGasProbe.sol";
 import {GlamsterdamReprice} from "../helpers/GlamsterdamReprice.sol";
 import {MineFlipRequestGasTest, RequestGameSeeder, RequestCharitySeeder} from "./MineFlipRequestGas.t.sol";
@@ -248,13 +249,39 @@ contract GnrusFullRequestGasTest is MineFlipRequestGasTest, MinerloopGasProbe {
         }
     }
 
+    /// @dev Class B declarations for a daily request (guards hold for every request shape):
+    ///      - Game lootboxRngPacked: bits 0-23 hold the sealed day (>= 2), written only by
+    ///        _sealHeroWagers inside the request; every LR field starts at bit 30. A request that
+    ///        can end a purchase phase comes after earlier requests (purchaseStartDay =
+    ///        MAIN_LAUNCH_DAY in the GameFacade constructor; requestDailyRng_g8190 needs
+    ///        day == dailyIdx + 1).
+    ///      - Game _afkingResetDay: requestDailyRng_g8190 needs day == _afkingResetDay, which is
+    ///        written only as dailyIdx + 1 >= 2 (_mineFlip).
+    ///      - GNRUS currentSlate words (20 words): a pickCharity flush writes only slots with a
+    ///        pending edit; an edit is queued only for an occupied slot (setCharity).
+    ///      - GNRUS balanceOf[GNRUS]: INITIAL_SUPPLY from the GNRUS constructor; pickCharity keeps
+    ///        98%; only burnAtGameOver zeroes it.
+    ///      - sDGNRS batch words: see _declareRedemptionBatches.
+    function _declareRequestFamily() private {
+        _declare(ContractAddresses.GAME, bytes32(GameSlots.LOOTBOX_RNG_PACKED), DECL_B);
+        _declare(ContractAddresses.GAME, bytes32(GameSlots.AFKING_RESET_DAY), DECL_B);
+        for (uint256 w; w < 20; ++w) {
+            _declare(ContractAddresses.GNRUS, bytes32(PeripheralSlots.GNR_CURRENT_SLATE + w), DECL_B);
+        }
+        _declare(ContractAddresses.GNRUS,
+            _mapSlot(uint256(uint160(ContractAddresses.GNRUS)), PeripheralSlots.GNR_BALANCE_OF), DECL_B);
+        _declareRedemptionBatches();
+    }
+
     function _fullRequest(bool refill) private {
+        _declareRequestFamily();
         this.configure(Scenario.DailyRedeem);
         this.seedRequestHistory(refill);
         // A phase-ending request: the miner admission and refill tail both carry GNRUS's buy.
         uint256 admission = Bounds.RNG_DAILY_REQUEST + Bounds.GNRUS_TICKET_PURCHASE + Bounds.DEGENESIS_REQUEST_GAS
             + Bounds.RNG_REDEMPTION_CLOSE;
         uint256 bound = admission + 1_000_000;
+        _fundingCallee = refill ? address(coordinator) : address(0);
         (GlamsterdamReprice.Result memory r,) = _probe(address(host), address(this),
             abi.encodeCall(host.requestOnly, (true)), bound);
         _report(refill ? "gnrus_full_request_refill_close" : "gnrus_full_request_close", r, bound - 1_000_000);
@@ -262,7 +289,9 @@ contract GnrusFullRequestGasTest is MineFlipRequestGasTest, MinerloopGasProbe {
         assertLe(r.glamsterdamExec + r.stateGas, admission);
         _assertPessimal(r, admission);
         if (refill) assertLe(r.glamsterdamExec + r.stateGas, Bounds.VRF_DAILY_REFILL_TAIL + Bounds.GNRUS_TICKET_PURCHASE);
-        if (refill) _assertPessimal(r, Bounds.VRF_DAILY_REFILL_TAIL + Bounds.GNRUS_TICKET_PURCHASE);
+        // The refill is admitted at its forwarded gas, so a slot the coordinator writes inside it is
+        // priced as found (the funded figures).
+        if (refill) _assertPessimalFunded(r, Bounds.VRF_DAILY_REFILL_TAIL + Bounds.GNRUS_TICKET_PURCHASE);
         assertLt(bound, 10_000_000);
         assertLt(r.osakaExec, 10_000_000);
         assertLt(r.glamsterdamExec + r.stateGas, 10_000_000);
@@ -274,6 +303,7 @@ contract GnrusFullRequestGasTest is MineFlipRequestGasTest, MinerloopGasProbe {
     }
 
     function _measureShape(uint8 shapeIndex, bool refill, bool redemption, bool degenesis) private {
+        _declareRequestFamily();
         this.configure(redemption ? Scenario.DailyRedeem : Scenario.Transition);
         this.seedRequestHistory(refill);
         uint24[6] memory closing = [uint24(4), 4, 5, 10, 100, 101];
@@ -301,6 +331,12 @@ contract GnrusFullRequestGasTest is MineFlipRequestGasTest, MinerloopGasProbe {
         // Every shape closes a purchase phase, so its admission carries GNRUS's buy.
         uint256 admission = Bounds.RNG_DAILY_REQUEST + Bounds.GNRUS_TICKET_PURCHASE
             + (degenesis ? Bounds.DEGENESIS_REQUEST_GAS : 0) + (redemption ? Bounds.RNG_REDEMPTION_CLOSE : 0);
+        if (shapeIndex >= 4) {
+            // B: closing level 100 or 101, so GNRUS currentLevel already holds level + 1 >= 100
+            // (pickCharity is its only writer and only advances it).
+            _declare(ContractAddresses.GNRUS, bytes32(PeripheralSlots.GNR_CURRENT_LEVEL), DECL_B);
+        }
+        _fundingCallee = refill ? address(coordinator) : address(0);
         (GlamsterdamReprice.Result memory r,) = _probe(address(host), address(this),
             abi.encodeCall(host.requestOnly, (true)), admission + 1_000_000);
         _report(string.concat("request_shape_", vm.toString(shapeIndex), "_refill_", vm.toString(refill),
@@ -312,7 +348,9 @@ contract GnrusFullRequestGasTest is MineFlipRequestGasTest, MinerloopGasProbe {
         // A stronger check: the entire request, including the prefix and refill, fits the reserved tail.
         if (refill) {
             assertLe(r.glamsterdamExec + r.stateGas, Bounds.VRF_DAILY_REFILL_TAIL + Bounds.GNRUS_TICKET_PURCHASE);
-            _assertPessimal(r, Bounds.VRF_DAILY_REFILL_TAIL + Bounds.GNRUS_TICKET_PURCHASE);
+            // The refill is admitted at its forwarded gas, so a slot the coordinator writes inside it
+            // is priced as found (the funded figures).
+            _assertPessimalFunded(r, Bounds.VRF_DAILY_REFILL_TAIL + Bounds.GNRUS_TICKET_PURCHASE);
             (,uint96 funded,,,) = coordinator.getSubscription(1);
             assertGt(funded, 0);
         }

@@ -6,6 +6,7 @@ import {VmSafe} from "forge-std/Vm.sol";
 import {MinerloopGasProbe} from "../helpers/MinerloopGasProbe.sol";
 import {GlamsterdamReprice} from "../helpers/GlamsterdamReprice.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
+import {PeripheralSlots} from "../helpers/PeripheralSlots.sol";
 import {MineFlipGasBounds as GasBounds} from "../../contracts/libraries/MineFlipGasBounds.sol";
 import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
 
@@ -122,8 +123,10 @@ contract GnrusFinalSweepGasTest is FinalSweepPayoutLegs, MinerloopGasProbe {
         this.seedSweep(mode == 2 ? 1 : 2, false);
         if (mode != 0) return;
         address[3] memory sinks = [ContractAddresses.VAULT, ContractAddresses.SDGNRS, ContractAddresses.GNRUS];
-        // MockStETH.sharesOf is slot 0: each receiver's share word starts empty.
-        for (uint256 i; i < 3; ++i) vm.store(address(mockStETH), keccak256(abi.encode(sinks[i], uint256(0))), 0);
+        // Each receiver's MockStETH.sharesOf word starts empty.
+        for (uint256 i; i < 3; ++i) {
+            vm.store(address(mockStETH), keccak256(abi.encode(sinks[i], PeripheralSlots.STETH_SHARES_OF)), 0);
+        }
         // stETH above every sink's balance, so each of the three legs takes a share of it.
         mockStETH.mint(address(game), 1000 ether);
         vm.deal(address(game), 1);
@@ -196,8 +199,10 @@ contract GnrusFinalSweepGasTest is FinalSweepPayoutLegs, MinerloopGasProbe {
         for (uint256 k; k < shutdownRecord; ++k) toShutdown[k] = acc[k];
         VmSafe.AccountAccess[] memory toRead = new VmSafe.AccountAccess[](readRecord);
         for (uint256 k; k < readRecord; ++k) toRead[k] = acc[k];
-        GlamsterdamReprice.Result memory a = GlamsterdamReprice.reprice(atRead, toShutdown, address(game));
-        GlamsterdamReprice.Result memory b = GlamsterdamReprice.reprice(atRead, toRead, address(game));
+        GlamsterdamReprice.Result memory a = _legsRepriced(atRead, toShutdown);
+        GlamsterdamReprice.Result memory b = _legsRepriced(atRead, toRead);
+        _logUndeclared(atRead, toShutdown, toRead);
+        _logLegsRaised(a, b, "declared");
         uint256 osaka = atRead - atShutdown;
         uint256 exec = uint256(int256(osaka) + a.execDelta - b.execDelta);
         uint256 state = a.finalStateGas - b.finalStateGas;
@@ -223,6 +228,63 @@ contract GnrusFinalSweepGasTest is FinalSweepPayoutLegs, MinerloopGasProbe {
         emit log_named_uint("osaka_pessimal", pessimal);
         assertLe(pessimal + shutdown, GasBounds.TERMINAL_SWEEP_AFTER_READ,
             "pessimal Osaka legs and shutdown admission fit TERMINAL_SWEEP_AFTER_READ");
+        int256 glamExtra = int256(a.glamsterdamPessimalExtra) - int256(b.glamsterdamPessimalExtra);
+        uint256 glamPessimal = glamExtra > 0 ? exec + state + uint256(glamExtra) : exec + state;
+        emit log_named_uint("glamsterdam_pessimal", glamPessimal);
+        assertLe(glamPessimal + shutdown, GasBounds.TERMINAL_SWEEP_AFTER_READ,
+            "pessimal Glamsterdam legs and shutdown admission fit TERMINAL_SWEEP_AFTER_READ");
+    }
+
+    /// @dev The sweep's records `recs` repriced with the legs' never-empty slots:
+    ///      - GNRUS sweptAt (its slot also holds finalized): the final sweep needs GO_TIME
+    ///        (_handleFinalSweep), written by _finishTerminalPayout after the game-over latch
+    ///        (_handleGameOverDrain) has called burnAtGameOver, which sets finalized before the
+    ///        leg stores sweptAt (onFinalSweep).
+    ///      - The Game's stETH share word: a leg transfers part of a balance the read found positive.
+    function _legsRepriced(uint256 atRead, VmSafe.AccountAccess[] memory recs)
+        private
+        view
+        returns (GlamsterdamReprice.Result memory)
+    {
+        address[] memory neAccount = new address[](2);
+        bytes32[] memory neSlot = new bytes32[](2);
+        (neAccount[0], neSlot[0]) = (ContractAddresses.GNRUS, bytes32(PeripheralSlots.GNR_SWEPT_AT));
+        (neAccount[1], neSlot[1]) = (ContractAddresses.STETH_TOKEN,
+            keccak256(abi.encode(address(game), PeripheralSlots.STETH_SHARES_OF)));
+        return GlamsterdamReprice.repriceFull(atRead, recs, address(game), neAccount, neSlot, new address[](0));
+    }
+
+    function _logUndeclared(uint256 atRead, VmSafe.AccountAccess[] memory toShutdown,
+        VmSafe.AccountAccess[] memory toRead) private {
+        if (!vm.envOr("GLAM_DETAIL", false)) return;
+        _logLegsRaised(GlamsterdamReprice.reprice(atRead, toShutdown, address(game)),
+            GlamsterdamReprice.reprice(atRead, toRead, address(game)), "undeclared");
+    }
+
+    /// @dev Logs the slots the whole sweep raises that the prefix up to the read does not raise.
+    function _logLegsRaised(GlamsterdamReprice.Result memory a, GlamsterdamReprice.Result memory b, string memory tag)
+        private
+    {
+        if (!vm.envOr("GLAM_DETAIL", false)) return;
+        emit log_named_string("legs_raised", tag);
+        for (uint256 i; i < a.raisedSlot.length; ++i) {
+            if (_raisedIn(b, a.raisedAccount[i], a.raisedSlot[i])) continue;
+            emit log_named_address("raised_account", a.raisedAccount[i]);
+            emit log_named_bytes32("  raised_slot", a.raisedSlot[i]);
+            emit log_named_bytes32("  raised_found", a.raisedFound[i]);
+            emit log_named_uint("  raised_glamsterdam", a.raisedGlamsterdam[i]);
+        }
+    }
+
+    function _raisedIn(GlamsterdamReprice.Result memory r, address account, bytes32 slot)
+        private
+        pure
+        returns (bool)
+    {
+        for (uint256 j; j < r.raisedSlot.length; ++j) {
+            if (r.raisedSlot[j] == slot && r.raisedAccount[j] == account) return true;
+        }
+        return false;
     }
 
     function test_GasAfterReadFreshStethLegs() public { _afterRead(0); }
@@ -241,6 +303,12 @@ contract GnrusFinalSweepGasTest is FinalSweepPayoutLegs, MinerloopGasProbe {
     ///         or mixed Game means GNRUS may hold no stETH yet, so the burn's stETH leg can write a
     ///         fresh balance. Every case fits GNRUS_CASHOUT_BURN at Osaka and Glamsterdam prices.
     function test_GasCashoutBurnsFitTheirAdmission() public {
+        // B: the wrapped burn needs DGNRS totalSupply >= amount > 0 (DGNRS totalSupply) and sDGNRS backing
+        // held by DGNRS >= amount (sDGNRS balanceOf[DGNRS]), so both words are nonzero
+        // when the burn writes them.
+        _declare(ContractAddresses.DGNRS, bytes32(PeripheralSlots.DGN_TOTAL_SUPPLY), DECL_B);
+        _declare(ContractAddresses.SDGNRS,
+            _mapSlot(uint256(uint160(ContractAddresses.DGNRS)), PeripheralSlots.SD_BALANCE_OF), DECL_B);
         uint256 worst;
         for (uint8 assets; assets < 3; ++assets) {
             uint256 snap = vm.snapshotState();

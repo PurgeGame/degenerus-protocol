@@ -117,6 +117,10 @@ library GameSlots {
     uint256 internal constant DEITY_BY_SYMBOL = 595;
     uint256 internal constant DEGENESIS_ACTIVE = 20;
     uint256 internal constant VRF_COORDINATOR = 21;
+    uint256 internal constant VRF_CALLBACK_GAS_LIMIT = 21;
+    uint256 internal constant VRF_CALLBACK_GAS_LIMIT_OFFSET = 20;
+    /// @dev ticketQueue key bit of the far-future key space (TICKET_FAR_FUTURE_BIT).
+    uint256 internal constant TICKET_FAR_FUTURE_KEY_BIT = 1 << 22;
     uint256 internal constant VRF_REQUEST_ID = 21;
     uint256 internal constant VRF_REQUEST_ID_OFFSET = 24;
     uint256 internal constant VRF_KEY_HASH = 22;
@@ -230,6 +234,7 @@ library CrapsSlots {
     uint256 internal constant PASS_CREDITS_BY_ID = 9;
     uint256 internal constant FIRST_WINDOW_DAY = 11;
     uint256 internal constant FIRST_WINDOW_DAY_OFFSET = 16;
+    uint256 internal constant HIGH_ROLLER_RESERVE = 12;
 }
 
 /// @title GameSlotKeys

@@ -12,6 +12,7 @@ import {GlamsterdamReprice} from "../helpers/GlamsterdamReprice.sol";
 import {VmSafe} from "forge-std/Vm.sol";
 import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
 import {MinerloopGasProbe} from "../helpers/MinerloopGasProbe.sol";
+import {GasDeclarations} from "../helpers/GasDeclarations.sol";
 import {CrapsBattle} from "../../contracts/CrapsBattle.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {RecyclingState} from "../helpers/RecyclingState.sol";
@@ -396,6 +397,16 @@ contract MinerloopGlamsterdamSettlementGasTest is DeployProtocol, MinerloopGasPr
         emit log_named_uint("craps_settle_tail_bound", GasBounds.CRAPS_SETTLE_TAIL_GAS);
         assertLe(walkOsaka + 5_000, GasBounds.CRAPS_SETTLE_TAIL_GAS, "Osaka reserve walk and cursor write");
         assertLe(walkPessimal + 5_000, GasBounds.CRAPS_SETTLE_TAIL_GAS, "pessimal reserve walk and cursor write");
+        // Glamsterdam pessimal walk: the walk's Glamsterdam figure plus the difference of the two
+        // recordings' pessimal raises, steady and first write.
+        uint256 walkGlamSteady = walkGlamsterdam + (r.steadyGlamsterdamPessimal - (r.glamsterdamExec + r.stateGas))
+            - (m.steadyGlamsterdamPessimal - (m.glamsterdamExec + m.stateGas));
+        uint256 walkGlamFirst = walkGlamsterdam + (r.glamsterdamPessimal - (r.glamsterdamExec + r.stateGas))
+            - (m.glamsterdamPessimal - (m.glamsterdamExec + m.stateGas));
+        emit log_named_uint("reserve_walk_glamsterdam_pessimal_steady", walkGlamSteady);
+        emit log_named_uint("reserve_walk_glamsterdam_pessimal_first_write", walkGlamFirst);
+        assertLe(walkGlamSteady + 12_200, GasBounds.CRAPS_SETTLE_TAIL_GAS, "steady pessimal Glamsterdam walk and cursor");
+        assertLe(walkGlamFirst + 12_200, GasBounds.CRAPS_SETTLE_TAIL_GAS, "first-write pessimal Glamsterdam walk and cursor");
         assertLe(walkGlamsterdam + 12_200, GasBounds.CRAPS_SETTLE_TAIL_GAS,
             "Glamsterdam reserve walk and cursor write");
     }
@@ -553,7 +564,7 @@ contract MinerloopGlamsterdamProtocolSealGasTest is VaultSealChunkGasSlowRebuy, 
 
 /// @notice Reprice production construction checkpoints with the existing adversarial
 /// unique-wallet/colliding-fingerprint fixture. No outcome injection or production edits.
-contract MinerloopGlamsterdamConstructionGasTest is JackpotBattleConstructionMaximumGasTest {
+contract MinerloopGlamsterdamConstructionGasTest is JackpotBattleConstructionMaximumGasTest, GasDeclarations {
     function measuredConstruction(uint256 word) external returns (uint256 used) {
         require(msg.sender == address(this));
         MineFlipGas.Result memory result = BattleConstructionGameSeed(address(game)).runDraw{gas: 6_000_000}(
@@ -579,7 +590,7 @@ contract MinerloopGlamsterdamConstructionGasTest is JackpotBattleConstructionMax
             acc[count++] = acc[i];
         }
         assembly ("memory-safe") { mstore(acc, count) }
-        GlamsterdamReprice.Result memory r = GlamsterdamReprice.reprice(used, acc, address(game));
+        GlamsterdamReprice.Result memory r = _repriceDeclared(used, acc, address(game));
         (uint64 slot,, bool started,) = JackpotBattle(address(crapsBattle)).jackpotProgress();
         (CrapsBattleStorage.JackpotRound memory round,, uint64 cursor) =
             CrapsLensReader.jackpotBattleOf(address(crapsBattle), slot);
@@ -601,6 +612,11 @@ contract MinerloopGlamsterdamConstructionGasTest is JackpotBattleConstructionMax
             "Glamsterdam construction exceeds its admission bound");
         emit log_named_uint("osaka_pessimal", used + r.pessimalExtra);
         assertLe(used + r.pessimalExtra, GasBounds.JACKPOT_BATTLE_DRAW, "pessimal Osaka figure exceeds the bound");
+        emit log_named_uint("glamsterdam_pessimal", r.glamsterdamPessimal);
+        assertLe(r.steadyGlamsterdamPessimal, GasBounds.JACKPOT_BATTLE_DRAW,
+            "steady pessimal Glamsterdam figure exceeds the bound");
+        assertLe(r.glamsterdamPessimal, GasBounds.JACKPOT_BATTLE_DRAW,
+            "first-write pessimal Glamsterdam figure exceeds the bound");
     }
 
     function test_GlamsterdamConstructionLongPrefix() public { _construction(375906, 1); }

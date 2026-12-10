@@ -27,7 +27,6 @@ abstract contract ColdFirstReprice is MinerloopGasProbe {
         vm.startStateDiffRecording();
         (, bytes memory replay) = this.minerloopMeasured(target, sender, data, cap);
         VmSafe.AccountAccess[] memory acc = vm.stopAndReturnStateDiff();
-        vm.stopMappingRecording();
         assertEq(keccak256(replay), resultHash, "replay returns the cold result");
         uint256 count;
         for (uint256 i; i < acc.length; ++i) {
@@ -38,6 +37,8 @@ abstract contract ColdFirstReprice is MinerloopGasProbe {
         }
         assembly ("memory-safe") { mstore(acc, count) }
         r = _repriceProbe(used, acc, target);
+        _logRaised(r);
+        vm.stopMappingRecording();
         assertTrue(vm.revertToState(snap));
         vm.deleteStateSnapshot(snap);
     }

@@ -201,6 +201,12 @@ contract RedemptionBatchGasTest is AutomaticRedemptionSettlementTest, ColdFirstR
         GlamsterdamReprice.Result memory worst;
         uint256 mostSlots;
         for (uint256 c; c < 96; ++c) {
+            // B: the batch words of the settling batch, and the beneficiary's claimable word (a
+            // redemption needs a wallet id, _submitGamblingClaimFrom; registration seeds the 1-wei
+            // sentinel, _registerWallet, which no debit removes). Declared in every case: the
+            // revert to `base` also reverts this contract's storage.
+            _declareRedemptionBatches();
+            _declare(address(game), _balancesSlot(game.walletIdOf_g3120(alice)), DECL_B);
             _singleClaim(0.01 ether, 175, uint256(keccak256(abi.encode("chunk shape", uint256(0), c >> 1))), c & 1 == 1);
             data = abi.encodeCall(sdgnrs.runRedemptionWork, (settlementWord, uint256(9_000_000)));
             GlamsterdamReprice.Result memory r =
