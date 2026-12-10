@@ -1222,9 +1222,9 @@ abstract contract DegenerusGameLootboxModule is GameBoxInternals, GamePurchaseBo
         uint256 adjustedBudget = (budgetWei * _ticketVarianceBps(seed)) / 10_000;
         uint256 scaled = (adjustedBudget * QTY_SCALE) / priceWei;
         // Saturate at the uint32 ceiling instead of wrapping. The ceiling (4,294,967,295
-        // scaled units, ~42.9M whole tickets in a single roll) is only reachable at
-        // economically-impossible box sizes; a graceful cap avoids a silent modular wrap to
-        // a tiny count.
+        // scaled units, ~42.9M whole tickets in a single roll) is far above any purchased box.
+        // A box that carries a very large ETH-spin win can reach it, and the count then stays
+        // at the ceiling instead of wrapping to a tiny one.
         scaledWholeTickets = scaled > type(uint32).max ? type(uint32).max : uint32(scaled);
     }
 
