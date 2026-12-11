@@ -522,7 +522,7 @@ day's applied result (`playCoinflip(1, 0)`). Only direct deposits made after the
 draw, each weighted by its raw principal; a deposit made earlier the same day stakes the same flip
 day without draw weight, and bonuses, boon boosts and record claims never carry weight. Each
 seal-capable x0 purchase leg keeps `BAF_VAULT_SETTLE` (3.5M) in its tail, in addition to
-`DAILY_PHASE_TAIL` (250k). The separate stage-22 checkpoint settles Vault every 45 resolved days.
+`DAILY_PHASE_TAIL` (500k). The separate stage-22 checkpoint settles Vault every 45 resolved days.
 `_settleVaultFlips` stamps `vaultFlipSettledDay` after success; failure rolls back the claim and
 stamp. This field retains Game slot 4, byte offset 20. Zero-deposit gifts cannot withdraw or spend
 the account's winnings. See `test/gas/VaultBafSettleGas.t.sol` for cold settlement and full
