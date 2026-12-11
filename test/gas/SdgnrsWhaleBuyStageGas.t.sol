@@ -7,6 +7,7 @@ import {MineFlipGasBounds as GasBounds} from "../../contracts/libraries/MineFlip
 import {GameSlots} from "../helpers/GameSlots.sol";
 import {VmSafe} from "forge-std/Vm.sol";
 import {GlamsterdamReprice} from "../helpers/GlamsterdamReprice.sol";
+import {PessimalRaise} from "../helpers/PessimalRaise.sol";
 
 /// @title SdgnrsWhaleBuyStageGas -- calibration of the sDGNRS whale purchase checkpoint.
 /// @notice Measures the COLD incremental gas of sDGNRS's automatic whale purchase inside the
@@ -39,6 +40,8 @@ contract SdgnrsWhaleBuyStageGas is DeployProtocol {
     uint256 private _t;
     /// @dev State-inclusive Glamsterdam total of the last measured call.
     uint256 internal _lastRepriced;
+    /// @dev Declared pessimal raise of the last measured call (survey logging only).
+    PessimalRaise.Raise internal _lastRaise;
 
     function setUp() public {
         _deployProtocol();
@@ -67,14 +70,22 @@ contract SdgnrsWhaleBuyStageGas is DeployProtocol {
         vm.revertToState(snap);
         // Recorded replays of the no-purchase, 100-pass and 1,000-pass calls, re-priced.
         uint256[3] memory r;
+        PessimalRaise.Raise[3] memory w;
         _measureFirstAdvanceOfDay(10 ether, TOP_UP_TARGET, 0, g[0]);
         r[0] = _lastRepriced;
+        w[0] = _lastRaise;
         vm.revertToState(snap);
         _measureFirstAdvanceOfDay(1_600 ether + TOP_UP_TARGET, 0, 100, g[3]);
         r[1] = _lastRepriced;
+        w[1] = _lastRaise;
         vm.revertToState(snap);
         _measureFirstAdvanceOfDay(16_000 ether + TOP_UP_TARGET, 0, 1000, g[4]);
         r[2] = _lastRepriced;
+        w[2] = _lastRaise;
+        PessimalRaise.check("whale_increment_100_passes", "SUBSCRIBER_WHALE_GAS", GasBounds.SUBSCRIBER_WHALE_GAS,
+            g[3] - g[0], r[1] - r[0], PessimalRaise.minus(w[1], w[0]));
+        PessimalRaise.check("whale_increment_1000_passes", "SUBSCRIBER_WHALE_GAS", GasBounds.SUBSCRIBER_WHALE_GAS,
+            g[4] - g[0], r[2] - r[0], PessimalRaise.minus(w[2], w[0]));
         emit log_named_uint("repriced increment incl. state gas, 100 passes", r[1] - r[0]);
         emit log_named_uint("repriced increment incl. state gas, 1,000 passes", r[2] - r[0]);
         assertLe(r[2] - r[0], GasBounds.SUBSCRIBER_WHALE_GAS, "state-inclusive 1,000-pass increment <= bound");
@@ -143,6 +154,7 @@ contract SdgnrsWhaleBuyStageGas is DeployProtocol {
             VmSafe.AccountAccess[] memory accesses = vm.stopAndReturnStateDiff();
             GlamsterdamReprice.Result memory r = GlamsterdamReprice.reprice(coldUsed, accesses, address(game));
             _lastRepriced = r.glamsterdamExec + r.stateGas;
+            _lastRaise = PessimalRaise.raise(coldUsed, accesses, address(game));
         }
 
         // The attempt latches the level either way; the claimable debit tells buy from no-buy.

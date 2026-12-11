@@ -4,6 +4,7 @@ pragma solidity 0.8.38;
 import {Test} from "forge-std/Test.sol";
 import {VmSafe} from "forge-std/Vm.sol";
 import {GlamsterdamReprice} from "./GlamsterdamReprice.sol";
+import {PessimalRaise} from "./PessimalRaise.sol";
 
 /// @dev Glamsterdam repricing of calls measured through a meter contract whose first return word
 ///      is the gas it measured around the call. Isolated suites only: every top-level call is its
@@ -19,6 +20,9 @@ abstract contract GlamsterdamMeterReplay is Test {
         uint256 osaka;
         uint256 exec;
         uint256 state;
+        // Declared pessimal raise of the same records (survey logging only; zero when the
+        // repricing is skipped below its floor).
+        PessimalRaise.Raise w;
     }
 
     /// @dev A Glamsterdam pass. `recording` is set once the pass has recorded a call.
@@ -78,6 +82,7 @@ abstract contract GlamsterdamMeterReplay is Test {
         if (p.osaka + bound <= floor) return (p, ret);
         GlamsterdamReprice.Result memory r = GlamsterdamReprice.reprice(p.osaka, acc, meter);
         (p.exec, p.state) = (r.glamsterdamExec, r.stateGas);
+        p.w = PessimalRaise.raise(p.osaka, acc, meter);
     }
 
     /// @dev The cold-access surcharges, and an upper bound of the repricing's increase: every write

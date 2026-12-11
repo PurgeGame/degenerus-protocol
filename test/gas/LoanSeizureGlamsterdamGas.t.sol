@@ -5,6 +5,9 @@ import {VmSafe} from "forge-std/Vm.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {MineFlipGasBounds} from "../../contracts/libraries/MineFlipGasBounds.sol";
 import {GlamsterdamReprice} from "../helpers/GlamsterdamReprice.sol";
+import {PessimalRaise} from "../helpers/PessimalRaise.sol";
+import {GameSlots} from "../helpers/GameSlots.sol";
+import {PeripheralSlots} from "../helpers/PeripheralSlots.sol";
 import {OwnerTargetCall} from "../helpers/OwnerTargetCall.sol";
 import {LoanSeizureGasBase, SeizureGasSeeder} from "./LoanSeizureGas.t.sol";
 
@@ -79,6 +82,9 @@ abstract contract LoanSeizureGlamsterdamBase is LoanSeizureGasBase {
         emit log_named_uint("cold_accounts", r.coldAccounts);
         emit log_named_uint("bound", bound);
         emit log_named_int("margin", int256(bound) - int256(total));
+        _declareSettlement();
+        PessimalRaise.check(label, "LOAN_SEIZE + LOAN_SEIZE_TAIL", bound, used, total,
+            PessimalRaise.raise(used, acc, address(game)));
         (, address actual, ) = game.resolveAccount_g7029(root, address(0));
         assertEq(actual, payee, "the unit took the intended branch");
         assertEq(deityPass.balanceOf(_lender()), passesBefore + (deity && payee == _lender() ? 1 : 0),
@@ -87,6 +93,41 @@ abstract contract LoanSeizureGlamsterdamBase is LoanSeizureGasBase {
         assertEq(r.newSlots, 0, "no unit-created slot: a new one adds 97,920 state gas");
         assertLe(used, bound, "Osaka: the admission bound covers the cold unit");
         assertLe(total, bound, "Glamsterdam: the admission bound covers the cold unit");
+    }
+
+    /// @dev The settlement writes only words its guards find nonzero (B unless noted):
+    ///      - _loans[id]: every entry from the cursor on is an open loan (_settleLoans);
+    ///      - the account is a registered borrower (PessimalRaise.declareWallet), and
+    ///        walletIds[borrower] holds its id, which seizeLoan clears down to the identity half,
+    ///        set at registration;
+    ///      - its AFKing lane word holds its lane: cancelLiquidatedSubscription writes it only for a
+    ///        member (position1 != 0), and Quests' finalizeAfking writes the player state only
+    ///        while afkingSince != 0, a field of the same word;
+    ///      - the seized pass's owner word holds the borrower (seize refuses an unowned token);
+    ///      - A: the lender's DeityPass balance is at least the protocol pass minted to it by
+    ///        initProtocolDeity; passes are soulbound and leave an account only through seize,
+    ///        which takes them from borrowers, and Vault and sDGNRS never borrow.
+    function _declareSettlement() private {
+        PessimalRaise.declare(address(game), PessimalRaise.mapSlot(root, GameSlots.LOANS), PessimalRaise.B);
+        PessimalRaise.declareWallet(address(game), root);
+        PessimalRaise.declare(address(game), PessimalRaise.mapSlot(uint160(borrower), GameSlots.WALLET_IDS),
+            PessimalRaise.B);
+        uint256 meta = uint256(vm.load(address(game), PessimalRaise.mapSlot(root >> 2, GameSlots.SUB_META)));
+        uint256 position1 = uint64(meta >> ((root & 3) * 64)) & 0x3fff;
+        if (position1 != 0) {
+            PessimalRaise.declare(address(game),
+                bytes32(uint256(PessimalRaise.arrayData(GameSlots.SUBSCRIBERS)) + (position1 - 1) / 3), PessimalRaise.B);
+            // questPlayerState is the second field of the Quests ERC-7201 struct.
+            PessimalRaise.declare(address(quests),
+                PessimalRaise.mapSlot(root, uint256(PeripheralSlots.QUESTS_ROOT) + 1), PessimalRaise.B);
+        }
+        for (uint256 symbol; symbol < 32; ++symbol) {
+            if (uint256(vm.load(address(game), bytes32(GameSlots.DEITY_BY_SYMBOL + symbol))) != root) continue;
+            PessimalRaise.declare(address(deityPass), PessimalRaise.mapSlot(symbol, PeripheralSlots.DP_OWNERS),
+                PessimalRaise.B);
+        }
+        PessimalRaise.declare(address(deityPass), PessimalRaise.mapSlot(uint160(_lender()), PeripheralSlots.DP_BALANCES),
+            PessimalRaise.A);
     }
 
     function _logNewSlots(VmSafe.AccountAccess[] memory acc) private {

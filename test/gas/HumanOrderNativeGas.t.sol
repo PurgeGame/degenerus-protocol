@@ -13,6 +13,7 @@ import {PriceLookupLib} from "../../contracts/libraries/PriceLookupLib.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {VmSafe} from "forge-std/Vm.sol";
 import {GlamsterdamReprice} from "../helpers/GlamsterdamReprice.sol";
+import {PessimalRaise} from "../helpers/PessimalRaise.sol";
 
 /// @dev Each repricing replay gets fresh memory; the large scratch tables must not accumulate
 ///      across a many-word sweep inside the test contract's single call frame.
@@ -192,6 +193,8 @@ contract HumanOrderNativeGasTest is DeployProtocol {
         GlamsterdamReprice.Result memory r = repricer.quote(measured, accesses, address(host));
         execution = r.glamsterdamExec;
         total = execution + r.stateGas;
+        PessimalRaise.check(string.concat("fresh_cap_entry ", vm.toString(word)), "HUMAN_ENTRY_GAS + n x HUMAN_BOX_GAS",
+            bound, measured, total, PessimalRaise.raise(measured, accesses, address(host)));
         assertLe(measured, bound, "fresh-cap Osaka admission");
         assertLe(total, bound, "fresh-cap state-inclusive admission");
         headroom = bound - total;

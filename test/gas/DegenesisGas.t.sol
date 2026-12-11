@@ -19,6 +19,8 @@ import {PriceLookupLib} from "../../contracts/libraries/PriceLookupLib.sol";
 import {GameTimeLib} from "../../contracts/libraries/GameTimeLib.sol";
 import {BucketSeed} from "../helpers/BucketSeed.sol";
 import {GlamsterdamReprice} from "../helpers/GlamsterdamReprice.sol";
+import {PessimalRaise} from "../helpers/PessimalRaise.sol";
+import {GameSlots} from "../helpers/GameSlots.sol";
 import {RequestCostCoordinator} from "../helpers/RequestCostCoordinator.sol";
 import {IVRFCoordinator} from "../../contracts/interfaces/IVRFCoordinator.sol";
 import {GNRUS} from "../../contracts/GNRUS.sol";
@@ -281,6 +283,8 @@ abstract contract DegenesisGasBase is DegenesisDeployProtocol {
         uint256 exec;
         uint256 state;
         uint256 slots;
+        // Declared pessimal raise of the same records (survey logging only).
+        PessimalRaise.Raise w;
     }
 
     function _etchHost() internal {
@@ -342,10 +346,21 @@ abstract contract DegenesisGasBase is DegenesisDeployProtocol {
         m.exec = r.glamsterdamExec;
         m.state = r.stateGas;
         m.slots = r.newSlots;
+        m.w = PessimalRaise.raise(m.osaka, acc, target);
     }
 
     function _total(Measured memory m) internal pure returns (uint256) {
         return m.exec + m.state;
+    }
+
+    /// @dev B for the cohort splits (_splitDegenesisCohorts): a cohort header is rewritten only
+    ///      when its volume is nonzero, and the split's checked claimablePool debit of half the
+    ///      volume finds claimablePool (in the current pool's word) at least that amount.
+    function _declareSplits() internal {
+        for (uint256 c = 1; c <= 7; ++c) {
+            PessimalRaise.declare(address(game), PessimalRaise.mapSlot(c, GameSlots.DEGENESIS_DAYS), PessimalRaise.B);
+        }
+        PessimalRaise.declare(address(game), bytes32(GameSlots.CURRENT_PRIZE_POOL), PessimalRaise.B);
     }
 
     /// @dev Worst of the Osaka figure and the no-reservoir Glamsterdam total.
@@ -367,6 +382,7 @@ abstract contract DegenesisGasBase is DegenesisDeployProtocol {
         d.exec = a.exec - b.exec;
         d.state = a.state - b.state;
         d.slots = a.slots - b.slots;
+        d.w = PessimalRaise.minus(a.w, b.w);
     }
 }
 
@@ -568,6 +584,9 @@ abstract contract DegenesisSettleGas is DegenesisGasBase {
         emit log_named_uint("orders", n);
         emit log_named_uint("coin credits", credits);
         emit log_named_uint("admitted reserve n x branch + tail + credits x flush", admitted);
+        PessimalRaise.check("settle_chunk_minus_refused", "n x branch + DEGENESIS_TAIL_GAS + credits x FLUSH_PER_CREDIT",
+            admitted, chunk.osaka, _total(chunk), chunk.w);
+        PessimalRaise.check("settle_whole_chunk_osaka_exec", "10M ceiling", 10_000_000, chunk.osaka, chunk.exec, chunk.w);
         assertLe(chunk.osaka, admitted, "Osaka chunk within its admission");
         assertLe(_total(chunk), admitted, "no-reservoir Glamsterdam chunk within its admission");
         // Between two checkpoints: one order, or the last order plus the flush and close.
@@ -637,6 +656,9 @@ contract DegenesisSettleCreditChunkGas is DegenesisSettleGas {
         emit log_named_uint("per fresh recipient, osaka", perOsaka);
         emit log_named_uint("per fresh recipient, glamsterdam execution", (d.exec + 126) / 127);
         emit log_named_uint("per fresh recipient, no-reservoir total", perTotal);
+        PessimalRaise.check("flush_per_fresh_recipient", "DEGENESIS_FLUSH_PER_CREDIT", GasBounds.DEGENESIS_FLUSH_PER_CREDIT,
+            perOsaka, perTotal, PessimalRaise.per(d.w, 127));
+        PessimalRaise.check("flush_128_exec", "10M ceiling", 10_000_000, f128.osaka, f128.exec, f128.w);
         assertEq(f128.slots, 128, "one new stake slot per distinct recipient");
         assertLe(perTotal, GasBounds.DEGENESIS_FLUSH_PER_CREDIT, "per-recipient flush reserve");
         assertLt(f128.osaka, 10_000_000, "the full flush executes under 10M on Osaka");
@@ -692,6 +714,9 @@ contract DegenesisSettleCreditOneGas is DegenesisSettleGas {
         _log("one coin-credit order + seventh close with the burn (cold)", one);
         emit log_named_uint("tail, osaka", tailOsaka);
         emit log_named_uint("tail, no-reservoir total", tailTotal);
+        PessimalRaise.check("settle_tail_flush_close_burn", "DEGENESIS_TAIL_GAS + DEGENESIS_BOON_GAS",
+            GasBounds.DEGENESIS_TAIL_GAS + GasBounds.DEGENESIS_BOON_GAS, tailOsaka, tailTotal,
+            PessimalRaise.minus(one.w, refused.w));
         assertGe(one.slots, 1, "fresh stake slot plus any additional boon writes");
         assertLe(tailOsaka > tailTotal ? tailOsaka : tailTotal,
             GasBounds.DEGENESIS_TAIL_GAS + GasBounds.DEGENESIS_BOON_GAS, "settlement tail plus atomic boons");
@@ -723,6 +748,7 @@ abstract contract DegenesisPrepareGas is DegenesisGasBase {
     }
 
     function test_PrepareFitsRequestAddition() public {
+        _declareSplits();
         Measured memory m = _measure(abi.encodeCall(DegenesisGasHost.hostPrepare, (DAY)));
         _log("prepareDegenesis_g47", m);
         uint256 snap = vm.snapshotState();
@@ -731,6 +757,7 @@ abstract contract DegenesisPrepareGas is DegenesisGasBase {
         emit log_named_uint("cohorts closed", closed);
         emit log_named_uint("priced", active == 0 ? 0 : 1);
         vm.revertToState(snap);
+        PessimalRaise.check("prepare_degenesis", "DEGENESIS_REQUEST_GAS", GasBounds.DEGENESIS_REQUEST_GAS, m.osaka, _total(m), m.w);
         assertLe(_worst(m), GasBounds.DEGENESIS_REQUEST_GAS, "request addition covers the Degenesis step");
         assertLe((_worst(m) * 120 + 99) / 100, GasBounds.DEGENESIS_REQUEST_GAS,
             "cold request addition retains 20% margin");
@@ -783,6 +810,8 @@ contract DegenesisWordCopyGas is DegenesisGasBase {
         uint256 reads = 2_100 + 100;
         _log("copy", copy);
         emit log_named_uint("copy + cold degenesisActive read + slot-0 read, no-reservoir", _total(copy) + reads);
+        PessimalRaise.check("word_copy_plus_reads", "DEGENESIS_WORD_COPY_GAS", GasBounds.DEGENESIS_WORD_COPY_GAS,
+            copy.osaka + reads, _total(copy) + reads, copy.w);
         assertEq(copy.slots, 1, "the copy creates one slot");
         assertLe(_worst(copy) + reads, GasBounds.DEGENESIS_WORD_COPY_GAS, "apply and gap addition");
     }
@@ -813,6 +842,8 @@ contract DegenesisTopUpGas is DegenesisGasBase {
         assertEq(packed >> 128, 10 ether, "top-up to target");
         vm.revertToState(snap);
         emit log_named_uint("prior whale witness + top-up", PRIOR_WHALE_WITNESS + _worst(m));
+        PessimalRaise.check("topup_plus_prior_whale_witness", "SUBSCRIBER_WHALE_GAS", GasBounds.SUBSCRIBER_WHALE_GAS,
+            PRIOR_WHALE_WITNESS + m.osaka, PRIOR_WHALE_WITNESS + _total(m), m.w);
         assertLe(PRIOR_WHALE_WITNESS + _worst(m), GasBounds.SUBSCRIBER_WHALE_GAS, "whale checkpoint");
     }
 }
@@ -837,6 +868,7 @@ contract DegenesisTerminalGas is DegenesisGasBase {
     }
 
     function test_TerminalAdditionFits() public {
+        _declareSplits();
         Measured memory m = _measure(abi.encodeCall(DegenesisGasHost.hostTerminalDegenesis, ()));
         _log("terminal split + release + active clear", m);
         uint256 snap = vm.snapshotState();
@@ -851,6 +883,7 @@ contract DegenesisTerminalGas is DegenesisGasBase {
         // change a live slot; the repriced state gas is already the call's peak.
         uint256 peak = _worst(m);
         emit log_named_uint("no-reservoir peak", peak);
+        PessimalRaise.check("terminal_degenesis", "DEGENESIS_TERMINAL_GAS", GasBounds.DEGENESIS_TERMINAL_GAS, m.osaka, _total(m), m.w);
         assertLe(peak, GasBounds.DEGENESIS_TERMINAL_GAS, "terminal setup addition");
         assertLe((peak * 120 + 99) / 100, GasBounds.DEGENESIS_TERMINAL_GAS,
             "terminal addition retains 20% margin");
@@ -922,6 +955,11 @@ contract DegenesisDayCloseGas is DegenesisGasBase {
         Measured memory branch = _sub(admitted, refused);
         _log("Degenesis day branch", branch);
         emit log_named_uint("seat draw paid", seatDraw ? 1 : 0);
+        PessimalRaise.check("degenesis_day_branch", "DEGENESIS_DAY_CLOSE", GasBounds.DEGENESIS_DAY_CLOSE,
+            branch.osaka, _total(branch), branch.w);
+        PessimalRaise.check("degenesis_day_whole_stage", "ENGINE_BOUNDARY + DEGENESIS_DAY_CLOSE + DAILY_PHASE_TAIL",
+            GasBounds.ENGINE_BOUNDARY + GasBounds.DEGENESIS_DAY_CLOSE + GasBounds.DAILY_PHASE_TAIL,
+            admitted.osaka, _total(admitted), admitted.w);
         assertLe(_worst(branch), GasBounds.DEGENESIS_DAY_CLOSE, "branch bound");
         assertLe(_worst(admitted), GasBounds.ENGINE_BOUNDARY + GasBounds.DEGENESIS_DAY_CLOSE + GasBounds.DAILY_PHASE_TAIL,
             "whole stage call within boundary + branch + tail");
@@ -987,8 +1025,33 @@ abstract contract DegenesisDayNineRequestGas is DegenesisGasBase {
         require(top == winnerId, "fixture: affiliate winner");
     }
 
+    /// @dev The request's writes the fixture finds nonzero, B unless noted:
+    ///      - GNRUS pickCharity: its own balance word, from which a nonzero distribution (2% of
+    ///        it) is paid, and every flushed slate entry: an edit is queued only for a filled
+    ///        slot (setCharity) and a slot empties only in the flush that clears every pending bit;
+    ///      - sDGNRS transferFromPool: a pool word and the contract's own balance are written only
+    ///        after `available != 0` is read from that pool, and the pools are part of that balance;
+    ///      - the cohort split (_declareSplits) when Degenesis is open;
+    ///      - with the early turbo: prizePoolsPacked, since the turbo latches only with the next
+    ///        pool above the level-1 target (prepareRequestBoundary), which the split leaves as it is.
+    function _declareRequest() private {
+        PessimalRaise.declare(address(gnrus), PessimalRaise.mapSlot(uint160(address(gnrus)), PeripheralSlots.GNR_BALANCE_OF),
+            PessimalRaise.B);
+        for (uint256 i = 3; i < 20; ++i) {
+            PessimalRaise.declare(address(gnrus), bytes32(PeripheralSlots.GNR_CURRENT_SLATE + i), PessimalRaise.B);
+        }
+        for (uint256 w; w < 3; ++w) {
+            PessimalRaise.declare(address(sdgnrs), bytes32(PeripheralSlots.SD_POOL_BALANCES + w), PessimalRaise.B);
+        }
+        PessimalRaise.declare(address(sdgnrs), PessimalRaise.mapSlot(uint160(address(sdgnrs)), PeripheralSlots.SD_BALANCE_OF),
+            PessimalRaise.B);
+        if (_degenesis()) _declareSplits();
+        if (_turbo()) PessimalRaise.declare(address(game), bytes32(GameSlots.PRIZE_POOLS_PACKED), PessimalRaise.B);
+    }
+
     function test_DayNineRequest() public {
         vm.fee(1 gwei);
+        _declareRequest();
         Measured memory m = _measure(abi.encodeCall(DegenesisGasHost.hostRequestOnly, ()));
         _log("day-9 daily request", m);
         uint256 snap = vm.snapshotState();
@@ -1010,6 +1073,7 @@ abstract contract DegenesisDayNineRequestGas is DegenesisGasBase {
             assertEq(uint24(active >> 160), GameTimeLib.MAIN_LAUNCH_DAY, "cohort 7 bound to the day-9 word");
         }
         uint256 bound = GasBounds.RNG_DAILY_REQUEST + (_degenesis() ? GasBounds.DEGENESIS_REQUEST_GAS : 0);
+        PessimalRaise.check("daily_request", "RNG_DAILY_REQUEST (+ DEGENESIS_REQUEST_GAS)", bound, m.osaka, _total(m), m.w);
         assertLe(_worst(m), bound, "request admission");
     }
 }
@@ -1161,6 +1225,7 @@ abstract contract DegenesisBattleShortcutGas is DegenesisGasBase {
         vm.revertToState(snap);
         assertTrue(progressed && started, "sealed");
         assertEq(drawn, 0, "no awarded seats");
+        PessimalRaise.check("zero_award_seal", "JACKPOT_BATTLE_DRAW", GasBounds.JACKPOT_BATTLE_DRAW, m.osaka, _total(m), m.w);
         assertLe(_worst(m), GasBounds.JACKPOT_BATTLE_DRAW, "shortcut within the full draw bound");
     }
 }
@@ -1211,6 +1276,9 @@ contract DegenesisSettleCreditResumeGas is DegenesisSettleGas {
         uint256 orderTotal = _total(admittedOne) - _total(refused) - FRESH_SLOT_GLAMSTERDAM;
         emit log_named_uint("worst coin-credit order before its flush, osaka", orderOsaka);
         emit log_named_uint("worst coin-credit order before its flush, no-reservoir total", orderTotal);
+        PessimalRaise.check("coin_credit_order_before_flush", "DEGENESIS_FLIP_CREDIT_GAS + DEGENESIS_BOON_GAS",
+            GasBounds.DEGENESIS_FLIP_CREDIT_GAS + GasBounds.DEGENESIS_BOON_GAS, orderOsaka, orderTotal,
+            PessimalRaise.minus(admittedOne.w, refused.w));
         assertGe(admittedOne.slots, 1, "fresh recipient stake plus any additional boon slots");
         assertLe(orderOsaka > orderTotal ? orderOsaka : orderTotal, GasBounds.DEGENESIS_FLIP_CREDIT_GAS + GasBounds.DEGENESIS_BOON_GAS,
             "coin-credit order plus boon bound");

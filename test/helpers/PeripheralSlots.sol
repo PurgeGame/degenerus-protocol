@@ -32,6 +32,11 @@ library PeripheralSlots {
     uint256 internal constant STETH_SHARES_OF = 0;
     uint256 internal constant JP_LAST_BAF_RESOLVED_DAY = 2;
     uint256 internal constant DGN_TOTAL_SUPPLY = 0;
+    uint256 internal constant DP_OWNERS = 0;
+    uint256 internal constant DP_BALANCES = 1;
+    uint256 internal constant SD_POOL_BALANCES = 2;
+    uint256 internal constant CF_STAKE_RING = 0;
+    uint256 internal constant CF_PLAYER_STATE = 2;
     bytes32 internal constant QUESTS_ROOT = 0x04343aaa474371a66bb47cad27e6432f6ed56b02c7b23c6e11e4d1818f7af200;
     uint256 internal constant JP_BAF_TOP = 3;
     uint256 internal constant JP_BAF_LEVEL = 1;

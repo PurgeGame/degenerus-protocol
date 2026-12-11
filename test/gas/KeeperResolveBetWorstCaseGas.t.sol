@@ -8,6 +8,7 @@ import {Vm, VmSafe} from "forge-std/Vm.sol";
 import {DegeneretteReference as Ref} from "../helpers/DegeneretteReference.sol";
 import {DegeneretteQueue as DQ} from "../helpers/DegeneretteQueue.sol";
 import {GlamsterdamReprice} from "../helpers/GlamsterdamReprice.sol";
+import {PessimalRaise} from "../helpers/PessimalRaise.sol";
 import {ColdAccessPremium} from "../helpers/ColdAccessPremium.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {MineFlipGasBounds as GasBounds} from "../../contracts/libraries/MineFlipGasBounds.sol";
@@ -86,6 +87,8 @@ contract KeeperResolveBetWorstCaseGas is DeployProtocol {
         uint256 osaka;
         uint256 exec;
         uint256 state;
+        // Declared pessimal raise of the same records (survey logging only).
+        PessimalRaise.Raise w;
     }
 
     /// @dev State snapshot from just before the last `_crankResolve`, for its later re-pricing.
@@ -673,6 +676,7 @@ contract KeeperResolveBetWorstCaseGas is DeployProtocol {
         GlamsterdamReprice.Result memory p = GlamsterdamReprice.reprice(
             uint256(used.gasLimit) - uint256(used.gasRemaining) + premium, acc, address(game));
         (r.osaka, r.exec, r.state) = (p.osakaExec, p.glamsterdamExec, p.stateGas);
+        r.w = PessimalRaise.raise(uint256(used.gasLimit) - uint256(used.gasRemaining) + premium, acc, address(game));
     }
 
     /// @dev The crank from snapshot `pre` re-priced: the same measured call and empty-queue baseline,
@@ -696,8 +700,23 @@ contract KeeperResolveBetWorstCaseGas is DeployProtocol {
         emit log_named_int(string.concat("glamsterdam state: ", label), int256(full.state) - int256(base.state));
         emit log_named_uint(string.concat("glamsterdam total: ", label), total);
         emit log_named_uint(string.concat("glamsterdam admission: ", label), admission);
+        _checkPessimal(label, admission, osaka, total, full.w, base.w);
         assertLe(osaka, admission, string.concat(label, ": cold Osaka frame exceeds its declared admission"));
         assertLe(total, admission, string.concat(label, ": Glamsterdam total exceeds its declared admission"));
+    }
+
+    /// @dev The stage's pessimal figures: the crank's raise less the empty-queue baseline's.
+    function _checkPessimal(string memory label, uint256 admission, uint256 osaka, uint256 total,
+        PessimalRaise.Raise memory full, PessimalRaise.Raise memory base) private pure
+    {
+        PessimalRaise.Raise memory w = _unitRaise(full, base);
+        PessimalRaise.check(label, "declared stage admission", admission, osaka, total, w);
+    }
+
+    function _unitRaise(PessimalRaise.Raise memory full, PessimalRaise.Raise memory base)
+        private pure returns (PessimalRaise.Raise memory)
+    {
+        return PessimalRaise.minus(full, base);
     }
 
     /// @dev The engine's admission for one ETH bet of `spins` (MineFlipGasBounds), plus the stage's

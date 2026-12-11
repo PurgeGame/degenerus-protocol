@@ -6,6 +6,7 @@ import {Vm, VmSafe} from "forge-std/Vm.sol";
 import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
 import {GlamsterdamReprice} from "../helpers/GlamsterdamReprice.sol";
+import {PessimalRaise} from "../helpers/PessimalRaise.sol";
 import {SourceConstant} from "../helpers/SourceConstant.sol";
 
 /// @dev Uses the actual Game runtime and a fixed cold-storage callback fixture.
@@ -76,6 +77,8 @@ contract StackSpillCallbackGasTest is Test {
         emit log_named_uint("glamsterdam_state", r.stateGas);
         emit log_named_uint("glamsterdam_total", r.glamsterdamExec + r.stateGas);
         emit log_named_uint("bound", limit);
+        PessimalRaise.check("vrf_fulfillment", "VRF_CALLBACK_GAS_LIMIT", limit, osaka,
+            r.glamsterdamExec + r.stateGas, PessimalRaise.raise(osaka, acc, TARGET));
         assertEq(r.sstores, 1, "one callback SSTORE");
         assertEq(r.newSlots, 0, "the callback creates no slot");
         assertEq(r.stateGas, 0, "no state gas");

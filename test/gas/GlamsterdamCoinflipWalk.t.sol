@@ -4,6 +4,7 @@ pragma solidity 0.8.38;
 import {VmSafe} from "forge-std/Vm.sol";
 import {CoinflipDeepClaimWorstCaseGas} from "./CoinflipDeepClaimWorstCaseGas.t.sol";
 import {GlamsterdamReprice} from "../helpers/GlamsterdamReprice.sol";
+import {PessimalRaise} from "../helpers/PessimalRaise.sol";
 
 /// @notice Re-prices the worst-case 90-day coinflip claim walks under the Glamsterdam
 ///         schedule (EIP-8037 / EIP-8038) from their recorded storage and account accesses;
@@ -43,6 +44,8 @@ contract GlamsterdamCoinflipWalk is CoinflipDeepClaimWorstCaseGas {
         emit log_named_uint("glamsterdam_exec_gas", r.glamsterdamExec);
         emit log_named_uint("glamsterdam_state_gas", r.stateGas);
         emit log_named_uint("glamsterdam_total_if_no_reservoir", r.glamsterdamExec + r.stateGas);
+        PessimalRaise.check(label, "GAS_TARGET (10M ceiling)", GAS_TARGET, r.osakaExec,
+            r.glamsterdamExec + r.stateGas, PessimalRaise.raise(exec, acc, address(coinflip)));
         assertLt(r.glamsterdamExec, GAS_TARGET, "90-day walk execution under Glamsterdam stays under 10M");
         assertLt(r.glamsterdamExec + r.stateGas, GAS_TARGET, "and with its state gas");
         vm.deleteStateSnapshot(snap);

@@ -18,7 +18,7 @@ import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {RecyclingState} from "../helpers/RecyclingState.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {Craps} from "../../contracts/Craps.sol";
-import {VaultSealChunkGasSlowRebuy, VaultSettleSeeder, VaultSettleHost} from "./VaultBafSettleGas.t.sol";
+import {VaultSealChunkGas, VaultSettleSeeder, VaultSettleHost} from "./VaultBafSettleGas.t.sol";
 
 contract GlamsterdamMinerGameSeed is BattleConstructionGameSeed {
     function readSession(uint24 day) external {
@@ -542,7 +542,13 @@ contract MinerloopGlamsterdamSettlementGasTest is DeployProtocol, MinerloopGasPr
 }
 
 /// @notice The real x0 Vault-only seal, with a maximum-carry 90-day walk and a final loss.
-contract MinerloopGlamsterdamProtocolSealGasTest is VaultSealChunkGasSlowRebuy, MinerloopGasProbe {
+/// @dev The slow rebuy configuration of VaultSealChunkGasSlowRebuy on the abstract rig: that
+///      suite's own outcome-pattern test runs there and is not inherited here.
+contract MinerloopGlamsterdamProtocolSealGasTest is VaultSealChunkGas, MinerloopGasProbe {
+    function _slow() internal pure override returns (bool) { return true; }
+    function _presettle() internal pure override returns (bool) { return false; }
+    function _rebuy() internal pure override returns (bool) { return true; }
+
     function test_GlamsterdamProtocol90DaySeal() public {
         assertEq(game.walletIdOf_g3120(ContractAddresses.VAULT), 1);
         assertEq(game.walletIdOf_g3120(ContractAddresses.GNRUS), 3);

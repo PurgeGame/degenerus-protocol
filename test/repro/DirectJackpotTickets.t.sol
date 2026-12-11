@@ -5,6 +5,8 @@ import {ProfileModules} from "../helpers/ProfileModules.sol";
 import {Test, Vm} from "forge-std/Test.sol";
 import {VmSafe} from "forge-std/Vm.sol";
 import {GlamsterdamReprice} from "../helpers/GlamsterdamReprice.sol";
+import {PessimalRaise} from "../helpers/PessimalRaise.sol";
+import {GameSlots} from "../helpers/GameSlots.sol";
 import {DegenerusGameJackpotModule} from "../../contracts/modules/DegenerusGameJackpotModule.sol";
 import {DegenerusGameTicketModule} from "../../contracts/modules/DegenerusGameTicketModule.sol";
 import {DegenerusGamePassModule} from "../../contracts/modules/DegenerusGamePassModule.sol";
@@ -408,7 +410,21 @@ contract DirectRoundGasTest is Test {
         assertTrue(vm.revertToStateAndDelete(snap));
     }
 
-    function _repricedRound(uint256 seed, uint256 measured) private returns (uint256 glam, uint256 exec) {
+    /// @dev B: the rare-colour headers hold seven lanes (prepare). A rare-colour group appends one
+    ///      occurrence per owner (the split branch of _runQuadrant), and a one-occurrence append
+    ///      completes the occurrence word only from a live header's own tail (fill = len & 7,
+    ///      _bucketAppendRun), so every rare header it rewrites is nonzero; into an empty header
+    ///      it writes the header alone. The common-colour headers start empty and are priced so.
+    function _declareRareHeaders() private {
+        uint256 base = GameSlots.LVL_TRAIT_ENTRY + (uint256(TARGET) & 1) * 256;
+        for (uint256 t; t < 256; ++t) {
+            if (((t >> 3) & 7) >= 6) PessimalRaise.declare(address(h), bytes32(base + t), PessimalRaise.B);
+        }
+    }
+
+    function _repricedRound(uint256 seed, uint256 measured)
+        private returns (uint256 glam, uint256 exec, PessimalRaise.Raise memory w)
+    {
         uint256 snap = vm.snapshotState();
         vm.startStateDiffRecording();
         h.materialize(TARGET, _lanes(), ROUND_WINNERS, seed);
@@ -416,7 +432,18 @@ contract DirectRoundGasTest is Test {
         GlamsterdamReprice.Result memory r = repricer.quote(measured, accesses, address(h));
         glam = r.glamsterdamExec + r.stateGas;
         exec = r.glamsterdamExec;
+        _declareRareHeaders();
+        w = PessimalRaise.raise(measured, accesses, address(h));
         assertTrue(vm.revertToStateAndDelete(snap));
+    }
+
+    /// @dev The extrapolated theoretical round's raise: common + 8 x (rare - common) / 5, per figure.
+    function _worstRaise(PessimalRaise.Raise memory c, PessimalRaise.Raise memory r)
+        private pure returns (PessimalRaise.Raise memory w)
+    {
+        w.osaka = c.osaka + (r.osaka > c.osaka ? MAX_RARE_GROUPS * (r.osaka - c.osaka) / RARE_GROUPS : 0);
+        w.steady = c.steady + (r.steady > c.steady ? MAX_RARE_GROUPS * (r.steady - c.steady) / RARE_GROUPS : 0);
+        w.first = c.first + (r.first > c.first ? MAX_RARE_GROUPS * (r.first - c.first) / RARE_GROUPS : 0);
     }
 
     /// @dev Independent domain/trait decoder keeps the marginal-cost fixtures
@@ -452,8 +479,9 @@ contract DirectRoundGasTest is Test {
         uint256 common = _round(COMMON_SEED);
         uint256 rare = _round(RARE_SEED);
         // Neither recording pass may warm the other seed's cold measurement.
-        (uint256 commonGlam, uint256 commonExec) = _repricedRound(COMMON_SEED, common);
-        (uint256 rareGlam, uint256 rareExec) = _repricedRound(RARE_SEED, rare);
+        (uint256 commonGlam, uint256 commonExec, PessimalRaise.Raise memory commonRaise) =
+            _repricedRound(COMMON_SEED, common);
+        (uint256 rareGlam, uint256 rareExec, PessimalRaise.Raise memory rareRaise) = _repricedRound(RARE_SEED, rare);
         uint256 perRareGroup = (rare - common) / RARE_GROUPS;
         uint256 worst = common + MAX_RARE_GROUPS * perRareGroup;
         emit log_named_uint("direct round, 16 fresh common groups (realistic heavy)", common);
@@ -478,5 +506,14 @@ contract DirectRoundGasTest is Test {
         assertLe(glamWorst, CHECKPOINT_TARGET_GAS, "the Glamsterdam round stays below the checkpoint target");
         assertLe(declared + 4 * h.groupGas() + GasBounds.TICKET_TAIL + MineFlipGas.CHECK_RESERVE,
             NO_RESERVOIR_GAS_LIMIT, "state-inclusive admission and tails fit without a reservoir");
+        // The same three admissions at the pessimal figures: the common round against the round
+        // admission, and the extrapolated theoretical round (Osaka) against it and (Glamsterdam,
+        // state gas included) against the checkpoint target, as above.
+        PessimalRaise.check("direct_round_common", "DIRECT_ROUND_GAS_MAX", declared, common, commonGlam, commonRaise);
+        PessimalRaise.Raise memory worstRaise = _worstRaise(commonRaise, rareRaise);
+        PessimalRaise.check("direct_round_theoretical_osaka", "DIRECT_ROUND_GAS_MAX", declared, worst, 0,
+            PessimalRaise.Raise(worstRaise.osaka, 0, 0, 0));
+        PessimalRaise.check("direct_round_theoretical", "CHECKPOINT_TARGET_GAS", CHECKPOINT_TARGET_GAS, worst, glamWorst,
+            worstRaise);
     }
 }

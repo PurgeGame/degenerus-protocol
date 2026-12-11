@@ -10,6 +10,8 @@ import {MineFlipGasBounds as Bounds} from "../../contracts/libraries/MineFlipGas
 import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
 import {GlamsterdamReprice} from "../helpers/GlamsterdamReprice.sol";
+import {PessimalRaise} from "../helpers/PessimalRaise.sol";
+import {PeripheralSlots} from "../helpers/PeripheralSlots.sol";
 
 /// @dev Three sealed 100-box orders ensure work exceeds the unpaid million-gas floor.
 ///      Removed before execution/export: the benchmark runs only production bytecode.
@@ -86,9 +88,10 @@ contract EngineStubWorker {
 /// @dev Occupies a wallet's ring word for the next credit's page with a live later page, so the
 ///      next credit spills into a fresh overflow word and re-flags the ring word.
 contract XaStakeSpillSeed is Coinflip {
-    function occupy(uint32 id) external {
+    function occupy(uint32 id) external returns (uint256 index) {
         uint24 page = (requestedDailyIdx + 1) / 7;
-        coinflipStakeRing[id][page % 15] = (uint256(page + 16) << 224) | 1;
+        index = page % 15;
+        coinflipStakeRing[id][index] = (uint256(page + 16) << 224) | 1;
     }
 }
 
@@ -199,8 +202,14 @@ contract XaNativeMinerTest is DeployProtocol {
         if (spill) {
             bytes memory code = address(coinflip).code;
             vm.etch(address(coinflip), type(XaStakeSpillSeed).runtimeCode);
-            XaStakeSpillSeed(address(coinflip)).occupy(game.walletIdOf_g3120(MINER));
+            uint32 minerId = game.walletIdOf_g3120(MINER);
+            uint256 index = XaStakeSpillSeed(address(coinflip)).occupy(minerId);
             vm.etch(address(coinflip), code);
+            // B: the spill flags the ring word only when it holds another page's live stake
+            // (word != 0 and not reusable, _addFlipStake); an empty ring word takes the credit
+            // itself, the fresh-credit unit.
+            PessimalRaise.declare(address(coinflip),
+                bytes32(uint256(PessimalRaise.mapSlot(minerId, PeripheralSlots.CF_STAKE_RING)) + index), PessimalRaise.B);
         }
         (uint256 frame, uint8 first, uint256 used, uint256 reward, VmSafe.AccountAccess[] memory acc) = _engineRun();
         assertEq(first, ACTION_HUMAN_BOXES, "one box checkpoint ran");
@@ -237,6 +246,10 @@ contract XaNativeMinerTest is DeployProtocol {
         emit log_named_uint("glamsterdam_total", exec + state);
         emit log_named_uint("new_slots", all.newSlots - pre.newSlots);
         emit log_named_uint("bound", Bounds.ENGINE_RETURN);
+        // The unit is the records after the head: the whole frame's raise less the head's.
+        PessimalRaise.check(label, "ENGINE_RETURN", Bounds.ENGINE_RETURN, osaka, exec + state,
+            PessimalRaise.minus(PessimalRaise.raise(frame, acc, address(game)),
+                PessimalRaise.raise(frame, head, address(game))));
         assertLe(osaka, Bounds.ENGINE_RETURN, "Osaka return and credit fit ENGINE_RETURN");
         assertLe(exec + state, Bounds.ENGINE_RETURN, "Glamsterdam return and credit fit ENGINE_RETURN");
     }
@@ -267,6 +280,8 @@ contract XaNativeMinerTest is DeployProtocol {
         emit log_named_uint("glamsterdam_total", exec + r.stateGas);
         emit log_named_uint("first_changes", r.firstChanges);
         emit log_named_uint("bound", Bounds.ENGINE_BOUNDARY);
+        PessimalRaise.check("engine_loop_three_selections_two_boundaries", "ENGINE_BOUNDARY", Bounds.ENGINE_BOUNDARY,
+            used, exec + r.stateGas, PessimalRaise.raise(frame, acc, address(game)));
         assertLe(used, Bounds.ENGINE_BOUNDARY, "Osaka engine loop fits ENGINE_BOUNDARY");
         assertLe(exec + r.stateGas, Bounds.ENGINE_BOUNDARY, "Glamsterdam engine loop fits ENGINE_BOUNDARY");
     }

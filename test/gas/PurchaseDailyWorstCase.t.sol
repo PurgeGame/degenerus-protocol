@@ -17,6 +17,7 @@ import {RngTags} from "../../contracts/libraries/RngTags.sol";
 import {MineFlipGasBounds as GasBounds} from "../../contracts/libraries/MineFlipGasBounds.sol";
 import {IDegenerusGameAdvanceModule} from "../../contracts/interfaces/IDegenerusGameModules.sol";
 import {GlamsterdamReprice} from "../helpers/GlamsterdamReprice.sol";
+import {PessimalRaise} from "../helpers/PessimalRaise.sol";
 import {NewSlotCensus} from "../helpers/NewSlotCensus.sol";
 
 /// @title PurchaseDailyWorstCase — the purchase-phase daily stages at their winner caps.
@@ -756,6 +757,8 @@ contract PurchaseDailyLevelOneSaturated is PurchaseDailyLevelOneStage {
         emit log_named_uint("new slots", full.r.newSlots);
         emit log_named_uint("LEVEL_ONE_DRAW", GasBounds.LEVEL_ONE_DRAW);
         emit log_named_int("margin", int256(GasBounds.LEVEL_ONE_DRAW) - int256(total));
+        PessimalRaise.check("level_one_draw_unit", "LEVEL_ONE_DRAW", GasBounds.LEVEL_ONE_DRAW, osaka, total,
+            PessimalRaise.minus(PessimalRaise.held(full.r), PessimalRaise.held(declined.r)));
         _logCensus(full.census);
         // The most one draw can create: a stake slot per share, the seat-draw stake slot and the
         // day's draw slot (no main-phase day has recorded one yet).
@@ -800,6 +803,7 @@ contract PurchaseDailyLevelOneSaturated is PurchaseDailyLevelOneStage {
         for (uint256 i; i < acc.length; ++i) if (acc[i].account != address(vm)) acc[count++] = acc[i];
         assembly ("memory-safe") { mstore(acc, count) }
         m.r = GlamsterdamReprice.reprice(m.osaka, acc, address(game));
+        PessimalRaise.declared(m.r, m.osaka, acc, address(game));
         m.census = NewSlotCensus.created(acc);
     }
 

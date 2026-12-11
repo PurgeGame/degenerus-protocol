@@ -9,6 +9,7 @@ import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 import {MineFlipGasBounds as GasBounds} from "../../contracts/libraries/MineFlipGasBounds.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
 import {GlamsterdamReprice} from "../helpers/GlamsterdamReprice.sol";
+import {PessimalRaise} from "../helpers/PessimalRaise.sol";
 import {HumanOrderRepricer} from "./HumanOrderNativeGas.t.sol";
 
 /// @dev Seeds compact entries straight into the sealed read buffer (three 85-bit lanes per word)
@@ -160,6 +161,9 @@ contract LootboxCompactOrderLivenessGas is DeployProtocol {
                 if (osaka > peakOsaka) peakOsaka = osaka;
                 if (total > peakTotal) peakTotal = total;
                 if (osaka > codePeak) codePeak = osaka;
+                PessimalRaise.check(string.concat("eth_2000_box_entry code ", vm.toString(codes[k]), " w ",
+                    vm.toString(w)), "HUMAN_ENTRY_GAS + 100 x HUMAN_BOX_GAS", bound, osaka, total,
+                    PessimalRaise.raise(osaka, acc, address(game)));
                 assertLe(osaka, bound, "Osaka entry within its bound");
                 assertLe(total, bound, "no-reservoir Glamsterdam entry within its bound");
                 vm.revertToStateAndDelete(base);

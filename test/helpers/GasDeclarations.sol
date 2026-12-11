@@ -67,6 +67,11 @@ abstract contract GasDeclarations is Test {
         _existAccount.push(account);
     }
 
+    /// @dev Ends the existing-account declarations.
+    function _clearExisting() internal {
+        delete _existAccount;
+    }
+
     function _mapSlot(uint256 key, uint256 slot) internal pure returns (bytes32) {
         return keccak256(abi.encode(key, slot));
     }
@@ -156,6 +161,13 @@ abstract contract GasDeclarations is Test {
             bytes32 base = _mapSlot(id, GameSlots.FAR_FUTURE_OWED);
             for (uint256 w; w < 13; ++w) (a[n], s[n], k[n++]) = (game, bytes32(uint256(base) + w), DECL_A);
         }
+        // _afkingEndpointDay (in the subscriber cursor word) is 1 from the GameFacade constructor
+        // and is only ever set to a processed day (_runSubscriberWork).
+        (a[n], s[n], k[n++]) = (game, bytes32(GameSlots.AFKING_ENDPOINT_DAY), DECL_A);
+        // lootboxRngPacked holds lootboxRngThreshold = 1000 from its declaration; the only writer
+        // of that field refuses zero (_actionSetLootboxRngThreshold) and every other write masks
+        // its own fields.
+        (a[n], s[n], k[n++]) = (game, bytes32(GameSlots.LOOTBOX_RNG_PACKED), DECL_A);
         // F: dailyTicketBudgetsPacked keeps bit 73 in every write (_handleGameOverAdvance,
         // _startDailyEth, _runTicketWork); empty only before its first write.
         (a[n], s[n], k[n++]) = (game, bytes32(GameSlots.DAILY_TICKET_BUDGETS_PACKED), DECL_F);
@@ -174,11 +186,20 @@ abstract contract GasDeclarations is Test {
         // only with century >= 1 and sets lastRecycledCentury.
         (a[n], s[n], k[n++]) = (sdgnrs, bytes32(PeripheralSlots.SD_CENTURY_CHECKPOINT), DECL_A);
 
+        // DeityPass _balances of the Vault and sDGNRS: initProtocolDeity mints each its protocol
+        // pass; passes are soulbound and leave an account only through seize, which takes them from
+        // a borrower's account, and the Vault and sDGNRS never borrow.
+        (a[n], s[n], k[n++]) = (ContractAddresses.DEITY_PASS, _mapSlot(uint160(ContractAddresses.VAULT), PeripheralSlots.DP_BALANCES), DECL_A);
+        (a[n], s[n], k[n++]) = (ContractAddresses.DEITY_PASS, _mapSlot(uint160(sdgnrs), PeripheralSlots.DP_BALANCES), DECL_A);
         // JackpotBattle: _firstWindowDay is set only in the CrapsBattleCore constructor;
         // _highRollerReserve is 1 from that constructor and only ever = 1 or +=
         // (_settleHighRollerReserve, lockJackpotBattle).
         (a[n], s[n], k[n++]) = (ContractAddresses.JACKPOT_BATTLE, bytes32(CrapsSlots.FIRST_WINDOW_DAY), DECL_A);
         (a[n], s[n], k[n++]) = (ContractAddresses.JACKPOT_BATTLE, bytes32(CrapsSlots.HIGH_ROLLER_RESERVE), DECL_A);
+        // Coinflip playerState[GNRUS] first word: the CoinflipCore constructor sets its lastClaim,
+        // auto-rebuy start day and initialized flag; initialized is never cleared and lastClaim only
+        // advances (_claimCoinflipsInternal).
+        (a[n], s[n], k[n++]) = (ContractAddresses.COINFLIP, _mapSlot(3, PeripheralSlots.CF_PLAYER_STATE), DECL_A);
         // Coinflip recordDayFlip is 1 from the CoinflipCore constructor and otherwise a logical
         // day (_stampRecordDay).
         (a[n], s[n], k[n++]) = (ContractAddresses.COINFLIP, bytes32(PeripheralSlots.CF_RECORD_DAY_FLIP), DECL_A);

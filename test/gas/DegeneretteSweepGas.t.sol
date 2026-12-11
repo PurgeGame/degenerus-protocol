@@ -7,6 +7,7 @@ import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
 import {DegeneretteReference as Ref} from "../helpers/DegeneretteReference.sol";
 import {DegeneretteQueue as DQ} from "../helpers/DegeneretteQueue.sol";
 import {GlamsterdamReprice} from "../helpers/GlamsterdamReprice.sol";
+import {PessimalRaise} from "../helpers/PessimalRaise.sol";
 import {ColdAccessPremium} from "../helpers/ColdAccessPremium.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {EntropyLib} from "../../contracts/libraries/EntropyLib.sol";
@@ -42,6 +43,8 @@ contract DegeneretteSweepGas is DeployProtocol {
         uint256 exec;
         uint256 state;
         uint256 slots;
+        // Declared pessimal raise of the same records (survey logging only).
+        PessimalRaise.Raise w;
     }
 
     address private bettor;
@@ -154,6 +157,7 @@ contract DegeneretteSweepGas is DeployProtocol {
         GlamsterdamReprice.Result memory r = GlamsterdamReprice.reprice(
             uint256(used.gasLimit) - uint256(used.gasRemaining) + premium, acc, address(game));
         (g.osaka, g.exec, g.state, g.slots) = (r.osakaExec, r.glamsterdamExec, r.stateGas, r.newSlots);
+        g.w = PessimalRaise.raise(uint256(used.gasLimit) - uint256(used.gasRemaining) + premium, acc, address(game));
     }
 
     function _total(Glam memory g) private pure returns (uint256) {
@@ -169,6 +173,8 @@ contract DegeneretteSweepGas is DeployProtocol {
         emit log_named_int(string.concat("GLAM new slots x100 ", label), (int256(a.slots) - int256(b.slots)) * 100 / int256(n));
         emit log_named_int(string.concat("GLAM total ", label), total);
         emit log_named_uint(string.concat("GLAM admission ", label), admission);
+        PessimalRaise.check(label, "declared per-bet admission", admission, a.osaka > b.osaka ? (a.osaka - b.osaka) / n : 0, total > 0 ? uint256(total) : 0,
+            PessimalRaise.per(PessimalRaise.minus(a.w, b.w), n));
         assertLe((int256(a.osaka) - int256(b.osaka)) / int256(n), int256(admission),
             string.concat("cold Osaka frame exceeds its admission: ", label));
         assertLe(total, int256(admission), string.concat("Glamsterdam no-reservoir total exceeds its admission: ", label));
@@ -323,6 +329,8 @@ contract DegeneretteSweepGas is DeployProtocol {
         emit log_named_uint(string.concat("FRESH_STEP worst new slots ", sh.label), worst.slots);
         emit log_named_uint(string.concat("FRESH_STEP worst glamsterdam total ", sh.label), _total(worst));
         emit log_named_uint(string.concat("DECLARED_PER_BET ", sh.label), bound);
+        PessimalRaise.check(string.concat("fresh_step_worst ", sh.label), "declared per-bet (base + spins)", bound,
+            worst.osaka, _total(worst), worst.w);
         assertLe(worstOsaka, bound, string.concat("worst fresh-recipient bet exceeds its declared bound: ", sh.label));
         assertLe(_total(worst), bound,
             string.concat("worst fresh-recipient bet exceeds base + spins under Glamsterdam: ", sh.label));
@@ -331,7 +339,10 @@ contract DegeneretteSweepGas is DeployProtocol {
     /// @dev Bet n's step (sweep n less sweep n - 1), logged with its win-box roll.
     function _step(Shape memory sh, Glam memory g, Glam memory prev, uint256 n) private returns (Glam memory s) {
         uint256 total = _total(g) - _total(prev);
-        s = Glam(g.osaka - prev.osaka, g.exec - prev.exec, 0, g.slots - prev.slots);
+        s.osaka = g.osaka - prev.osaka;
+        s.exec = g.exec - prev.exec;
+        s.slots = g.slots - prev.slots;
+        s.w = PessimalRaise.minus(g.w, prev.w);
         s.state = total > s.exec ? total - s.exec : 0;
         string memory bet = string.concat("  step bet ", vm.toString(n));
         emit log_named_uint(string.concat(bet, " box roll"), _boxRoll(sh.word, n));
@@ -362,6 +373,9 @@ contract DegeneretteSweepGas is DeployProtocol {
         emit log_named_int(string.concat("SPIN_TERM glamsterdam per extra spin ", sh.label), glam);
         emit log_named_int(string.concat("SPIN_TERM new slots from extra spins ", sh.label), slots);
         emit log_named_uint(string.concat("DECLARED_PER_SPIN ", sh.label), perSpinBound);
+        PessimalRaise.check(string.concat("spin_term ", sh.label), "declared per-spin term", perSpinBound, osaka > 0 ? uint256(osaka) : 0,
+            glam > 0 ? uint256(glam) : 0, PessimalRaise.per(PessimalRaise.minus(PessimalRaise.minus(g[3].w, g[2].w),
+            PessimalRaise.minus(g[1].w, g[0].w)), uint256(extra)));
         assertLe(osaka, int256(perSpinBound), string.concat("extra spin exceeds its per-spin term: ", sh.label));
         assertLe(glam, int256(perSpinBound),
             string.concat("extra spin exceeds its per-spin term under Glamsterdam: ", sh.label));
@@ -504,7 +518,16 @@ contract DegeneretteSweepGas is DeployProtocol {
         (uint256 plain, Glam memory gPlain) = _sweep(1, sh, reprice);
         assertEq(_recordFlagOfLastPlaced(), 0, "an out-of-reach mark arms nothing");
         vm.revertToStateAndDelete(snap);
-        if (reprice) (zero, armed, plain) = (_total(gZero), _total(gArmed), _total(gPlain));
+        if (reprice) {
+            (zero, armed, plain) = (_total(gZero), _total(gArmed), _total(gPlain));
+            PessimalRaise.check(string.concat("record_claim_delta ", vm.toString(word)), "DEGENERETTE_RECORD_GAS",
+                GasBounds.DEGENERETTE_RECORD_GAS, gArmed.osaka > gPlain.osaka ? gArmed.osaka - gPlain.osaka : 0,
+                armed > plain ? armed - plain : 0, PessimalRaise.minus(gArmed.w, gPlain.w));
+            PessimalRaise.check(string.concat("record_first_bet ", vm.toString(word)),
+                "declared(0,1) + RECORD + TAIL + ENGINE_BOUNDARY", _declared(0, 1) + GasBounds.DEGENERETTE_RECORD_GAS
+                + GasBounds.DEGENERETTE_TAIL_GAS + GasBounds.ENGINE_BOUNDARY, gArmed.osaka > gZero.osaka ? gArmed.osaka - gZero.osaka : 0, armed - zero,
+                PessimalRaise.minus(gArmed.w, gZero.w));
+        }
         c[0] = armed > plain ? armed - plain : 0;
         c[1] = armed - zero;
     }

@@ -6,6 +6,7 @@ import {DecimatorSampleReference as Sample} from "../helpers/DecimatorSamplingRe
 import {Test} from "forge-std/Test.sol";
 import {Vm, VmSafe} from "forge-std/Vm.sol";
 import {GlamsterdamReprice} from "../helpers/GlamsterdamReprice.sol";
+import {PessimalRaise} from "../helpers/PessimalRaise.sol";
 import {DecimatorJackpotHarness} from "../fuzz/DecimatorJackpotIntegration.t.sol";
 import {BucketSeed} from "../helpers/BucketSeed.sol";
 import {GameMiner} from "../../contracts/modules/GameMiner.sol";
@@ -22,6 +23,7 @@ import {BitPackingLib} from "../../contracts/libraries/BitPackingLib.sol";
 import {Craps} from "../../contracts/Craps.sol";
 import {CrapsBattle} from "../../contracts/CrapsBattle.sol";
 import {GlamsterdamMeterReplay} from "../helpers/GlamsterdamMeterReplay.sol";
+import {GameSlots} from "../helpers/GameSlots.sol";
 
 contract DecimatorGasCoinflip {
     mapping(uint32 => uint256) public credited;
@@ -209,6 +211,13 @@ contract DecimatorJackpotGasTest is GlamsterdamMeterReplay {
         terms.targets = [uint16(256), 128, 32, 1];
         terms.solo = 3;
         uint256 allowance = GasBounds.DECIMATOR_PLAN_GAS_MAX + GasBounds.DECIMATOR_WORK_TAIL_GAS + PLAN_FRAME_GAS;
+        _declarePlanAndRound();
+        // B: the funding write runs only for funding != 0 and subtracts it from the current pool
+        // with checked math (_initializeJackpot), so the current pool word holds at least it; the
+        // terms' shares are bucketShares of the leg's budget (_resumeEth), so funding != 0 means
+        // jackpotWork's budget word is nonzero.
+        PessimalRaise.declare(address(h), bytes32(GameSlots.CURRENT_PRIZE_POOL), PessimalRaise.B);
+        PessimalRaise.declare(address(h), bytes32(GameSlots.JACKPOT_WORK), PessimalRaise.B);
         uint256 snap = vm.snapshotState();
         vm.cool(address(h));
         (uint256 used, MineFlipGas.Result memory r) = workMeter.run(h, terms, allowance);
@@ -225,6 +234,8 @@ contract DecimatorJackpotGasTest is GlamsterdamMeterReplay {
         _logPriced("cold plan initialization and worker frame", g, GasBounds.DECIMATOR_PLAN_GAS_MAX);
         uint256 resume = GasBounds.DECIMATOR_PLAN_GAS_MAX + GasBounds.DECIMATOR_WORK_TAIL_GAS + 40_000;
         emit log_named_uint("Jackpot resume admission", resume);
+        PessimalRaise.check("plan_init_worker_frame", "DECIMATOR_PLAN_GAS_MAX", GasBounds.DECIMATOR_PLAN_GAS_MAX,
+            g.osaka, _glam(g), g.w);
         assertEq(g.state, 0, "plan initialization creates no slot");
         assertLt(_glam(g), GasBounds.DECIMATOR_PLAN_GAS_MAX,
             "Glamsterdam plan initialization and worker frame fit DECIMATOR_PLAN_GAS_MAX");
@@ -260,6 +271,7 @@ contract DecimatorJackpotGasTest is GlamsterdamMeterReplay {
         _coolSolo();
         (uint256 refusedFrame, MineFlipGas.Result memory refused) = workMeter.daily(h, 6, low);
         assertFalse(refused.progressed);
+        _declareSolo();
         _coolSolo();
         // A cooled account is no longer touched; re-touch the host so the snapshot keeps its state.
         vm.deal(address(h), address(h).balance);
@@ -300,7 +312,7 @@ contract DecimatorJackpotGasTest is GlamsterdamMeterReplay {
     ///      canRun site. The refused call's cold Osaka frame is subtracted: its own repricing can
     ///      only raise it, so the difference is an upper bound.
     function _checkSoloGlamsterdam(uint256 refusedFrame, uint256 beforeUsed, uint256 high, uint256 used) private {
-        GlamsterdamReprice.Result memory g = _glamsterdamDaily(beforeUsed, high, used);
+        (GlamsterdamReprice.Result memory g, PessimalRaise.Raise memory w) = _glamsterdamDaily(beforeUsed, high, used);
         uint256 unit = g.glamsterdamExec + g.stateGas - refusedFrame;
         uint256 bound = GasBounds.JACKPOT_ETH_WINNER_GAS_MAX + GasBounds.JACKPOT_ETH_FIRST_GROUP_GAS;
         emit log_named_uint("osaka solo unit", used - refusedFrame);
@@ -310,15 +322,35 @@ contract DecimatorJackpotGasTest is GlamsterdamMeterReplay {
         emit log_named_uint("glamsterdam total solo unit", unit);
         emit log_named_uint("glamsterdam bound (WINNER + FIRST_GROUP)", bound);
         emit log_named_uint("glamsterdam admission (WINNER + FIRST_GROUP + TAIL)", bound + GasBounds.JACKPOT_TAIL_GAS);
+        // The refused frame is subtracted unrepriced, so the whole call's raise stays on the unit.
+        PessimalRaise.check("solo_first_group_with_completion", "JACKPOT_ETH_WINNER_GAS_MAX + FIRST_GROUP + JACKPOT_TAIL_GAS",
+            bound + GasBounds.JACKPOT_TAIL_GAS, used - refusedFrame, unit, w);
         assertLe(unit, bound + GasBounds.JACKPOT_TAIL_GAS,
             "Glamsterdam solo first group with completion fits WINNER + FIRST_GROUP + TAIL");
+    }
+
+    /// @dev The solo payout writes only nonzero words:
+    ///      - B: jackpotWork's two words hold the live leg (kind != 0 and its level in the second;
+    ///        the budget the solo share comes from in the first, _resumeEth);
+    ///      - B: the current pool word, from which the payout is subtracted with checked math
+    ///        (_resumeDecimatorEth), holds at least the payout;
+    ///      - B: each winner is a bucket holder, a registered wallet (PessimalRaise.declareWallet).
+    function _declareSolo() private {
+        PessimalRaise.declare(address(h), bytes32(GameSlots.JACKPOT_WORK), PessimalRaise.B);
+        PessimalRaise.declare(address(h), bytes32(GameSlots.JACKPOT_WORK + 1), PessimalRaise.B);
+        PessimalRaise.declare(address(h), bytes32(GameSlots.CURRENT_PRIZE_POOL), PessimalRaise.B);
+        for (uint160 q; q < 4; ++q) {
+            for (uint160 k; k < 2; ++k) {
+                PessimalRaise.declareWallet(address(h), h.idOf(address(0xc000 + q + k * 0x1000)));
+            }
+        }
     }
 
     /// @dev Replays `workMeter.daily` from `pre` with state-diff recording and reprices the cold
     ///      figure from the replay's accesses; the post-call state is restored afterwards. The
     ///      recorded replay can run warmer than the cold call, so only its accesses are used.
     function _glamsterdamDaily(uint256 pre, uint256 allowance, uint256 osaka)
-        private returns (GlamsterdamReprice.Result memory)
+        private returns (GlamsterdamReprice.Result memory, PessimalRaise.Raise memory)
     {
         uint256 post = vm.snapshotState();
         assertTrue(vm.revertToState(pre));
@@ -344,7 +376,8 @@ contract DecimatorJackpotGasTest is GlamsterdamMeterReplay {
             acc[n++] = acc[i];
         }
         assembly ("memory-safe") { mstore(acc, n) }
-        return GlamsterdamReprice.reprice(osaka, acc, address(workMeter));
+        return (GlamsterdamReprice.reprice(osaka, acc, address(workMeter)),
+            PessimalRaise.raise(osaka, acc, address(workMeter)));
     }
 
     function _touchedState(VmSafe.AccountAccess[] memory acc) private view returns (bytes32 digest) {
@@ -353,6 +386,24 @@ contract DecimatorJackpotGasTest is GlamsterdamMeterReplay {
             for (uint256 j; j < sa.length; ++j) {
                 digest = keccak256(abi.encode(digest, sa[j].account, sa[j].slot, vm.load(sa[j].account, sa[j].slot)));
             }
+        }
+    }
+
+    /// @dev B: plan.mode is set to 1 only for a sealed round with entries (count != 0; the seal in
+    ///      DegenerusGameDecimatorModule returns early on an empty round), and the plan and round
+    ///      records are never deleted, so the plan word (mode 1 or 2) and the round's first word
+    ///      (count) are nonzero whenever runDecimatorJackpotAwards or runDecimatorWork writes them.
+    function _declarePlanAndRound() private {
+        PessimalRaise.declare(address(h), PessimalRaise.mapSlot(5, GameSlots.DEC_JACKPOT_PLANS), PessimalRaise.B);
+        PessimalRaise.declare(address(h), PessimalRaise.mapSlot(5, GameSlots.DEC_BATTLE_ROUNDS), PessimalRaise.B);
+    }
+
+    /// @dev B: every heap position below the round's winner count holds an entry of the round,
+    ///      whose low 64 bits are its id (>= 1); _insert writes only those positions and, when
+    ///      filling, the next position, which is the one write a fresh heap can find empty.
+    function _declareHeap(uint256 winners) private {
+        for (uint256 i; i < winners; ++i) {
+            PessimalRaise.declare(address(h), bytes32(GameSlots.DEC_BATTLE_HEAP + i), PessimalRaise.B);
         }
     }
 
@@ -381,6 +432,7 @@ contract DecimatorJackpotGasTest is GlamsterdamMeterReplay {
         vm.cool(address(h)); vm.cool(ContractAddresses.CRAPS);
         vm.mockCallRevert(ContractAddresses.CRAPS, abi.encodeWithSignature("extsload_g2807007(bytes32)"), hex"12345678");
         bytes memory payload = abi.encodeCall(workMeter.run, (h, terms, SKIP_ONLY_ALLOWANCE));
+        _declarePlanAndRound();
         vm.recordLogs();
         uint256 skipSnap = vm.snapshotState();
         (uint256 used, MineFlipGas.Result memory r) = workMeter.run(h, terms, SKIP_ONLY_ALLOWANCE);
@@ -408,6 +460,10 @@ contract DecimatorJackpotGasTest is GlamsterdamMeterReplay {
             GasBounds.DECIMATOR_SAMPLE_SKIP_GAS_MAX + GasBounds.DECIMATOR_WORK_TAIL_GAS);
         _logPriced("refused generated survivor frame", refused, 0);
         emit log_named_uint("Glamsterdam incremental skipped stratum", _glam(skip) - _glam(refused));
+        PessimalRaise.check("skip_natural_stratum_and_worker_frame", "DECIMATOR_SAMPLE_SKIP_GAS_MAX + DECIMATOR_WORK_TAIL_GAS",
+            GasBounds.DECIMATOR_SAMPLE_SKIP_GAS_MAX + GasBounds.DECIMATOR_WORK_TAIL_GAS, skip.osaka, _glam(skip), skip.w);
+        PessimalRaise.check("skip_natural_stratum_incremental", "DECIMATOR_SAMPLE_SKIP_GAS_MAX", GasBounds.DECIMATOR_SAMPLE_SKIP_GAS_MAX,
+            skip.osaka - refused.osaka, _glam(skip) - _glam(refused), PessimalRaise.minus(skip.w, refused.w));
         assertLt(_glam(skip), GasBounds.DECIMATOR_SAMPLE_SKIP_GAS_MAX + GasBounds.DECIMATOR_WORK_TAIL_GAS,
             "Glamsterdam skip and worker frame fit DECIMATOR_SAMPLE_SKIP + WORK_TAIL");
         assertLt(_glam(skip) - _glam(refused), GasBounds.DECIMATOR_SAMPLE_SKIP_GAS_MAX,
@@ -457,6 +513,8 @@ contract DecimatorJackpotGasTest is GlamsterdamMeterReplay {
         _logPriced("first skipped stratum and worker frame", skip, admitted);
         _logPriced("refused skip frame", refused, 0);
         emit log_named_uint("Glamsterdam incremental skip and cursor checkpoint", _glam(skip) - _glam(refused));
+        PessimalRaise.check("first_skipped_stratum_incremental", "DECIMATOR_SAMPLE_SKIP_GAS_MAX + DECIMATOR_WORK_TAIL_GAS", admitted,
+            skip.osaka - refused.osaka, _glam(skip) - _glam(refused), PessimalRaise.minus(skip.w, refused.w));
         assertEq(skip.state, 97_920, "the cursor checkpoint creates the round's second slot");
         assertLt(used - refusedFrame, admitted, "skip and cursor checkpoint fit SAMPLE_SKIP + WORK_TAIL");
         assertLt(_glam(skip) - _glam(refused), admitted,
@@ -481,6 +539,8 @@ contract DecimatorJackpotGasTest is GlamsterdamMeterReplay {
         (uint256 engine, uint256 engineSeed) = _engineCeiling();
         uint256[4] memory glamFrame;
         uint256[4] memory glamRefused;
+        uint256[4] memory itemRaise;
+        uint256[4] memory itemOsaka;
         uint256 clean = vm.snapshotState();
         for (uint256 k; k < ns.length; ++k) {
             assertTrue(vm.revertToState(clean));
@@ -507,6 +567,8 @@ contract DecimatorJackpotGasTest is GlamsterdamMeterReplay {
             h.lastEntry();
             h.seedTiedOwnerHeap(word);
             vm.etch(ContractAddresses.CRAPS_ENGINE, type(DecimatorGeneratedFlatEngine).runtimeCode);
+            _declarePlanAndRound();
+            _declareHeap(200);
             _coolGenerated();
             (Priced memory refused, MineFlipGas.Result memory wait) = _work(terms, 70_000, pass);
             assertFalse(wait.progressed);
@@ -520,6 +582,9 @@ contract DecimatorJackpotGasTest is GlamsterdamMeterReplay {
             assertTrue(h.ownerSlot(id - n) != address(0));
             assertTrue(vm.revertToStateAndDelete(snap));
             h.seedFillingHeap();
+            PessimalRaise.clear();
+            _declarePlanAndRound();
+            _declareHeap(199);
             _coolGenerated();
             (Priced memory filling,) = _work(terms,
                 GasBounds.DECIMATOR_GENERATED_GAS_MAX + GasBounds.DECIMATOR_WORK_TAIL_GAS + 40_000, pass);
@@ -532,11 +597,13 @@ contract DecimatorJackpotGasTest is GlamsterdamMeterReplay {
                 _logPriced("scale refused generated frame", refused, 0);
             }
             (glamFrame[k], glamRefused[k]) = (_glam(frame) > _glam(filling) ? _glam(frame) : _glam(filling), _glam(refused));
+            itemRaise[k] = PessimalRaise.pack(PessimalRaise.minus(PessimalRaise.max(frame.w, filling.w), refused.w));
             if (filling.osaka > frame.osaka) frame = filling;
             // The identical refused frame measures sampling/dispatch before admission.
             // Its subtraction leaves the indivisible generated item and its completion;
             // adding the whole cold 511-roll engine call remains conservative (flat call retained).
             uint256 item = frame.osaka - refused.osaka + engine;
+            itemOsaka[k] = item;
             assertLt(item, GasBounds.DECIMATOR_GENERATED_GAS_MAX);
             assertLt(frame.osaka + engine, GasBounds.DECIMATOR_GENERATED_GAS_MAX + GasBounds.DECIMATOR_WORK_TAIL_GAS);
             emit log_named_uint("scale item original count", n);
@@ -554,6 +621,9 @@ contract DecimatorJackpotGasTest is GlamsterdamMeterReplay {
             emit log_named_uint("scale item original count", ns[k]);
             emit log_named_uint("Glamsterdam largest generated item ceiling", item);
             emit log_named_uint("Glamsterdam cold item including worker frame ceiling", glamFrame[k] + _glam(engineG));
+            PessimalRaise.check(string.concat("generated_item_", vm.toString(ns[k])), "DECIMATOR_GENERATED_GAS_MAX",
+                GasBounds.DECIMATOR_GENERATED_GAS_MAX, itemOsaka[k], item,
+                PessimalRaise.plus(PessimalRaise.unpack(itemRaise[k]), engineG.w));
             assertLt(item, GasBounds.DECIMATOR_GENERATED_GAS_MAX,
                 "Glamsterdam generated item fits DECIMATOR_GENERATED_GAS_MAX");
             assertLt(glamFrame[k] + _glam(engineG),

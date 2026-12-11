@@ -6675,7 +6675,7 @@
     "path": "contracts/modules/DegenerusGameAdvanceModule.sol",
     "scope": "DegenerusGameAdvanceModule._unlockRng",
     "kind": "recipient-helper",
-    "expression": "_boundedStethBalance(meter, 150_000)",
+    "expression": "_boundedStethBalance(meter, GasBounds.DAILY_UNLOCK_AFTER_READ)",
     "count": 1,
     "review": "P7A: explicit call-local meter and scaled admission/tail; target, value, bounded return prefix, authorization and rollback policy retained. Prior scope review: ISOLATED: calls an F0-bounded helper; the helper defines the non-reverting failure meaning. Interface-bound selector call. Review target authorization, argument forwarding, caller/value context and rollback at the implementation. The selected-profile dispatch is listed in docs/MODULE-MAP.md; this site inventory does not prove ABI preservation. TRANSITIVE_BASELINE: existing protocol/library helper reaches a pinned recipient site; complete call and caller are reviewed checkpoint routes. Any new expression or multiplicity requires review."
   },

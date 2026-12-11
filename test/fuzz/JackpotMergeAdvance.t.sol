@@ -85,8 +85,9 @@ contract JackpotMergeAdvanceTest is DeployProtocol {
     uint64 private slot;
     uint256 private requestId;
     bytes32 private constant ADVANCE = keccak256("Advance(uint8,uint24)");
-    /// @dev Admits bounded 50-entry checkpoints; cheaper storage can fit multiple groups.
-    uint256 private constant DRAW_GAS = 5_000_000;
+    /// @dev Admits bounded 50-entry checkpoints (one draw checkpoint, the daily phase tail and 50k of
+    ///      headroom); cheaper storage can fit multiple groups.
+    uint256 private constant DRAW_GAS = 5_250_000;
     uint256 private constant SETTLE_GAS = 10_500_000 - 21_192;
 
     function setUp() public {

@@ -6,6 +6,8 @@ import {DegenerusGameTicketModule} from "../../contracts/modules/DegenerusGameTi
 import {Test, Vm} from "forge-std/Test.sol";
 import {VmSafe} from "forge-std/Vm.sol";
 import {GlamsterdamReprice} from "../helpers/GlamsterdamReprice.sol";
+import {PessimalRaise} from "../helpers/PessimalRaise.sol";
+import {GameSlots} from "../helpers/GameSlots.sol";
 import {JackpotCheckpointHarness} from "./JackpotCheckpoints.t.sol";
 import {DegenerusGameFoilPackModule} from "../../contracts/modules/DegenerusGameFoilPackModule.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
@@ -328,7 +330,7 @@ abstract contract ReproGlamsterdam is Test {
     }
 
     function _reprice(uint256 osaka, VmSafe.AccountAccess[] memory acc, address host)
-        internal view returns (GlamsterdamReprice.Result memory r, uint256 total)
+        internal returns (GlamsterdamReprice.Result memory r, uint256 total)
     {
         uint256 n;
         for (uint256 i; i < acc.length; ++i) {
@@ -338,6 +340,7 @@ abstract contract ReproGlamsterdam is Test {
         assembly ("memory-safe") { mstore(acc, n) }
         r = GlamsterdamReprice.reprice(osaka, acc, host);
         total = r.glamsterdamExec + r.stateGas + WARM_ACCOUNT_GAS * r.coldAccounts;
+        PessimalRaise.declared(r, osaka, acc, host);
     }
 
     function _logNewSlots(VmSafe.AccountAccess[] memory acc) internal {
@@ -360,6 +363,13 @@ abstract contract ReproGlamsterdam is Test {
         emit log_named_uint("new_slots", r.newSlots);
         emit log_named_uint("other_accounts", r.coldAccounts);
         emit log_named_uint("bound", bound);
+    }
+
+    /// @dev The unit's pessimal figures (its records' raise on the measured figures) fit `bound`.
+    function _checkUnit(string memory label, string memory boundName, uint256 bound,
+        GlamsterdamReprice.Result memory r, uint256 osaka, uint256 total) internal pure
+    {
+        PessimalRaise.check(label, boundName, bound, osaka, total, PessimalRaise.held(r));
     }
 }
 
@@ -450,7 +460,9 @@ contract JackpotTicketChunkGasTest is ReproGlamsterdam {
     }
 
     /// @dev Reprices a measured early-bird call from its pre-state; the current state is kept.
-    function _glamTx(Measured memory m, string memory label) private returns (uint256 total) {
+    function _glamTx(Measured memory m, string memory label)
+        private returns (uint256 total, GlamsterdamReprice.Result memory r)
+    {
         uint256 here = vm.snapshotState();
         assertTrue(vm.revertToState(m.pre));
         vm.startStateDiffRecording();
@@ -459,7 +471,6 @@ contract JackpotTicketChunkGasTest is ReproGlamsterdam {
         vm.stopMappingRecording();
         _checkReplay(m, acc, keccak256(abi.encode(replay)));
         assertTrue(vm.revertToState(here));
-        GlamsterdamReprice.Result memory r;
         (r, total) = _reprice(m.frame, acc, address(h));
         _glamLog(label, r, total, m.allowance);
     }
@@ -564,11 +575,15 @@ contract JackpotTicketChunkGasTest is ReproGlamsterdam {
         uint256 total;
         (g, total) = _reprice(draw, _drawAccesses(uint8(N)), address(h));
         _glamLog("draw of 192 positions, 512-holder bucket", g, total, N * GasBounds.JACKPOT_TICKET_DRAW_GAS_MAX);
+        _checkUnit("draw of 192 positions, 512-holder bucket", "192 * JACKPOT_TICKET_DRAW_GAS_MAX",
+            N * GasBounds.JACKPOT_TICKET_DRAW_GAS_MAX, g, g.osakaExec, total);
         assertEq(g.firstChanges + g.coldAccounts, 0, "a draw only reads the host's storage");
         assertLe(total, N * GasBounds.JACKPOT_TICKET_DRAW_GAS_MAX, "Glamsterdam draw per winner, shallow bucket");
 
         (g, total) = _reprice(oneAward, _awardAccesses(_holders(1)), address(h));
         _glamLog("one award, never-used queue", g, total, GasBounds.JACKPOT_TICKET_AWARD_GAS_MAX);
+        _checkUnit("one award, never-used queue", "JACKPOT_TICKET_AWARD_GAS_MAX", GasBounds.JACKPOT_TICKET_AWARD_GAS_MAX,
+            g, g.osakaExec, total);
         assertLe(total, GasBounds.JACKPOT_TICKET_AWARD_GAS_MAX, "Glamsterdam fresh award (JACKPOT_TICKET_AWARD_GAS_MAX)");
         // The harness draw also pays the quadrant's length, deity and level reads, which production
         // pays in the plan; the production one-award unit is measured in JackpotEthNativeUnits.
@@ -579,15 +594,21 @@ contract JackpotTicketChunkGasTest is ReproGlamsterdam {
 
         (g, total) = _reprice(groupAward, _awardAccesses(_holders(CHUNK)), address(h));
         _glamLog("award of one group, never-used queue", g, total, CHUNK * GasBounds.JACKPOT_TICKET_AWARD_GAS_MAX);
+        _checkUnit("award of one group, never-used queue", "8 * JACKPOT_TICKET_AWARD_GAS_MAX",
+            CHUNK * GasBounds.JACKPOT_TICKET_AWARD_GAS_MAX, g, g.osakaExec, total);
         assertEq(g.newSlots, CHUNK + 2, "every pending word, the queue word and the queue header are new");
         total += deepGroup + (CHUNK - 1) * REDRAW_GAS;
         emit log_named_uint("Glamsterdam worst cold group (deep, deity, 7 redraws, fresh queue)", total);
+        _checkUnit("worst_cold_group_deep_draw_redraws_fresh_award", "8 * (DRAW + AWARD)", _groupBound(), g,
+            deepGroup + (CHUNK - 1) * REDRAW_GAS + groupAward, total);
         assertLe(total, _groupBound(), "Glamsterdam worst group (8 * (DRAW + AWARD))");
 
         h.seedMany(LVL, trait, 4096, 0x5000000);
         h.setDeity(trait, DEITY);
         (g, total) = _reprice(deep, _drawAccesses(uint8(N)), address(h));
         _glamLog("draw of 192 positions, 4096-holder bucket with deity", g, total, N * GasBounds.JACKPOT_TICKET_DRAW_GAS_MAX);
+        _checkUnit("draw of 192 positions, 4096-holder bucket with deity", "192 * JACKPOT_TICKET_DRAW_GAS_MAX",
+            N * GasBounds.JACKPOT_TICKET_DRAW_GAS_MAX, g, g.osakaExec, total);
         assertEq(g.firstChanges + g.coldAccounts, 0, "a draw only reads the host's storage");
         assertLe(total, N * GasBounds.JACKPOT_TICKET_DRAW_GAS_MAX, "Glamsterdam draw per winner (JACKPOT_TICKET_DRAW_GAS_MAX)");
         assertTrue(vm.revertToState(snap));
@@ -619,11 +640,15 @@ contract JackpotTicketChunkGasTest is ReproGlamsterdam {
         assertLt(worst, 13_000_000);
 
         // Glamsterdam replays follow every cold figure of this test.
-        uint256 glam = _glamTx(realistic, "resumed one-group call");
+        (uint256 glam, GlamsterdamReprice.Result memory g) = _glamTx(realistic, "resumed one-group call");
         assertLe(glam, realistic.allowance, "Glamsterdam: the realistic resumed group spends inside its admission");
-        glam = _glamTx(deepRun, "deep resumed one-group call") + (CHUNK - 1) * REDRAW_GAS;
+        _checkUnit("resumed one-group call", "smallest admitting allowance", realistic.allowance, g, g.osakaExec, glam);
+        (glam, g) = _glamTx(deepRun, "deep resumed one-group call");
+        glam += (CHUNK - 1) * REDRAW_GAS;
         emit log_named_uint("Glamsterdam worst resumed group frame (+ 7 redraws)", glam);
         assertLe(glam, deepRun.allowance, "Glamsterdam: admission covers the worst resumed group");
+        _checkUnit("deep resumed one-group call (+ 7 redraws)", "smallest admitting allowance", deepRun.allowance, g,
+            g.osakaExec + (CHUNK - 1) * REDRAW_GAS, glam);
     }
 }
 
@@ -689,7 +714,9 @@ contract JackpotEthQuadrantGasTest is ReproGlamsterdam {
     }
 
     /// @dev Reprices a measured call from its pre-state; the current state is kept.
-    function _glamCall(Measured memory m, string memory label, uint256 bound) private returns (uint256 total) {
+    function _glamCall(Measured memory m, string memory label, uint256 bound)
+        private returns (uint256 total, GlamsterdamReprice.Result memory r)
+    {
         uint256 here = vm.snapshotState();
         assertTrue(vm.revertToState(m.pre));
         vm.startStateDiffRecording();
@@ -698,7 +725,6 @@ contract JackpotEthQuadrantGasTest is ReproGlamsterdam {
         vm.stopMappingRecording();
         _checkReplay(m, acc, keccak256(abi.encode(replay)));
         assertTrue(vm.revertToState(here));
-        GlamsterdamReprice.Result memory r;
         (r, total) = _reprice(m.frame, acc, address(h));
         _logNewSlots(acc);
         _glamLog(label, r, total, bound);
@@ -775,12 +801,37 @@ contract JackpotEthQuadrantGasTest is ReproGlamsterdam {
     ///      runs as many groups as its spend leaves room for, so a warmer replay need not repeat it;
     ///      the first group is measured on its own in JackpotEthNativeUnits.
     function _checkGlamsterdamEth(Measured memory leg, uint256 all, Measured memory next) private {
-        uint256 glam = _glamCall(leg, "whole ETH leg after setup", all * GasBounds.JACKPOT_ETH_WINNER_GAS_MAX);
+        _declarePayouts();
+        // A: the header word holds dailyIdx, 1 from the GameFacade constructor and only ever
+        // the next day (requestDailyRng_g8190).
+        PessimalRaise.declare(address(h), bytes32(GameSlots.DAILY_IDX), PessimalRaise.A);
+        (uint256 glam, GlamsterdamReprice.Result memory g) =
+            _glamCall(leg, "whole ETH leg after setup", all * GasBounds.JACKPOT_ETH_WINNER_GAS_MAX);
         emit log_named_uint("Glamsterdam ETH per winner incl. quadrant fixed costs", glam / all);
         assertLe(glam / all, GasBounds.JACKPOT_ETH_WINNER_GAS_MAX, "Glamsterdam ETH per winner (JACKPOT_ETH_WINNER_GAS_MAX)");
-        glam = _glamCall(next, "cold continuation group call", next.allowance);
+        _checkUnit("whole ETH leg after setup", "winners * JACKPOT_ETH_WINNER_GAS_MAX",
+            all * GasBounds.JACKPOT_ETH_WINNER_GAS_MAX, g, g.osakaExec, glam);
+        (glam, g) = _glamCall(next, "cold continuation group call", next.allowance);
         assertLe(glam + CHUNK * REDRAW_GAS, next.allowance,
             "Glamsterdam: admission covers the theoretical worst group (+ 8 redraws)");
+        _checkUnit("cold continuation group call (+ 8 redraws)", "smallest admitting allowance", next.allowance, g,
+            g.osakaExec + CHUNK * REDRAW_GAS, glam + CHUNK * REDRAW_GAS);
+    }
+
+    /// @dev The ETH payouts write only words their guards find nonzero (B):
+    ///      - jackpotWork's two words hold the live leg (kind != 0, its level and budget);
+    ///      - the current pool word, from which each paid group is subtracted with checked math
+    ///        (_resumeEth), holds at least the payment. That debit exists only on a jackpot-phase
+    ///        leg (kind 2); a purchase-phase or terminal leg pays from the next or future pool and
+    ///        grows claimablePool without it, so this declaration is for jackpot-phase legs only
+    ///        (both callers here run runDailyJackpot with inJackpot = true);
+    ///      - each winner is a bucket holder, a registered wallet (PessimalRaise.declareWallets).
+    function _declarePayouts() private {
+        PessimalRaise.declare(address(h), bytes32(GameSlots.JACKPOT_WORK), PessimalRaise.B);
+        PessimalRaise.declare(address(h), bytes32(GameSlots.JACKPOT_WORK + 1), PessimalRaise.B);
+        PessimalRaise.declare(address(h), bytes32(GameSlots.CURRENT_PRIZE_POOL), PessimalRaise.B);
+        uint256 wallets = uint256(vm.load(address(h), bytes32(GameSlots.WALLETS)));
+        PessimalRaise.declareWallets(address(h), 1, uint32(wallets - 1));
     }
 
     function test_EveryPartitionMatchesTheSingleCall() public {

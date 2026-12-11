@@ -7,6 +7,7 @@ import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage
 import {Test, Vm} from "forge-std/Test.sol";
 import {VmSafe} from "forge-std/Vm.sol";
 import {GlamsterdamReprice} from "../helpers/GlamsterdamReprice.sol";
+import {PessimalRaise} from "../helpers/PessimalRaise.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
 
 
@@ -203,6 +204,16 @@ contract ChunkHarness is MintBucketSeed {
 
     function round() external view returns (uint32) {
         return ticketRound;
+    }
+
+    /// @dev Root slot (length word) of the queue the drain reads for `lvl`.
+    function queueRoot(uint24 lvl) external view returns (bytes32 root) {
+        uint256[] storage queue = ticketQueue[_ticketQueueStorageKey(_tqReadKey(lvl))];
+        assembly ("memory-safe") { root := queue.slot }
+    }
+
+    function walletCount() external view returns (uint256) {
+        return wallets.length;
     }
 
     function queueLength(uint24 key) external view returns (uint256) {
@@ -402,10 +413,45 @@ contract RoundDrainChunkGas is TicketChunkProbe {
         ProfileModules.installGame(vm);
     }
 
+    /// @dev The drain's writes the fixtures find nonzero (B unless noted):
+    ///      - the drained queue's root word holds its length (at least the seated entries) when the
+    ///        finished drain releases it (_releaseTicketQueue keeps the occupying level);
+    ///      - an owner's ticketPending word holds the lane its owed amount was read from
+    ///        (_entryPacked, _readOwed: owed > 0 only from a set lane), and every write keeps bit 255
+    ///        (_setEntryOwed);
+    ///      - with header tails (`tails`): every header of the level holds seven lanes, and each
+    ///        append here adds one occurrence (a round's split append always does, _runQuadrant;
+    ///        the solo fixtures land each entry on its own trait). A one-occurrence append
+    ///        completes the occurrence word only from a live header's own tail (fill = len & 7,
+    ///        _bucketAppendRun), so each header it rewrites is nonzero; into an empty header it
+    ///        writes the header alone, which the fresh-headers fixture prices.
+    ///        Within one round a header takes at most one append per quadrant: a split quadrant
+    ///        appends one occurrence for each seat to symbol (n + rot) & 7 of its colour, n
+    ///        counting the seats, so eight seats reach eight distinct headers; quadrants use
+    ///        disjoint trait ranges. A gold-six replacement can send a second one-occurrence
+    ///        append to another header of the quadrant; it finds that header written by the first
+    ///        append, and from an empty start neither append completes a word. The only append
+    ///        that completes a word from an empty header is a common quadrant's eight-lane append
+    ///        (one header and one word per quadrant), cheaper than a split quadrant's eight
+    ///        completed words and eight header rewrites here.
+    ///      The cursor word (ticketCursor, ticketRound) is charged from empty: a finished drain
+    ///      clears its cursor fields, so before the game's first round it can be empty again.
+    function _declareDrain(bool tails) private {
+        PessimalRaise.declare(address(h), h.queueRoot(LVL), PessimalRaise.B);
+        uint256 wallets = h.walletCount();
+        for (uint256 id = 1; id < wallets; ++id) {
+            PessimalRaise.declare(address(h), PessimalRaise.mapSlot(id, GameSlots.TICKET_PENDING), PessimalRaise.B);
+        }
+        if (tails) {
+            uint256 base = GameSlots.LVL_TRAIT_ENTRY + (uint256(LVL) & 1) * 256;
+            for (uint256 t; t < 256; ++t) PessimalRaise.declare(address(h), bytes32(base + t), PessimalRaise.B);
+        }
+    }
+
     /// @dev Call only after every cold measurement in the test. Recording warms access
     /// state even across snapshot restores, so this pass only collects storage changes.
     function _repricedAt(uint24 anchor, uint256 allowance, Step step, uint256 measured)
-        private returns (uint256 total)
+        private returns (uint256 total, uint256 raisePacked)
     {
         uint256 snap = vm.snapshotState();
         vm.startStateDiffRecording();
@@ -414,6 +460,7 @@ contract RoundDrainChunkGas is TicketChunkProbe {
         assertTrue(hit, "repriced fixture must admit its step");
         GlamsterdamReprice.Result memory r = repricer.quote(measured, accesses, address(h));
         total = r.glamsterdamExec + r.stateGas;
+        raisePacked = PessimalRaise.pack(PessimalRaise.raise(measured, accesses, address(h)));
         assertTrue(vm.revertToStateAndDelete(snap));
     }
 
@@ -662,11 +709,13 @@ contract RoundDrainChunkGas is TicketChunkProbe {
         assertTrue(vm.revertToState(snap));
         h.seed(LVL, 1, 1, uint160(0x51000), false);
         h.seedHeaderTails(LVL);
-        uint256 oneGlam = _repricedAt(LVL + 1, EIP7825_TX_GAS_CAP, Step.Solo, one);
+        _declareDrain(true);
+        (uint256 oneGlam, uint256 oneRaise) = _repricedAt(LVL + 1, EIP7825_TX_GAS_CAP, Step.Solo, one);
         assertTrue(vm.revertToState(snap));
         h.seed(LVL, 1, DISTINCT_SOLO_ENTRIES, uint160(0x51000), false);
         h.seedHeaderTails(LVL);
-        uint256 sixteenGlam = _repricedAt(LVL + 1, EIP7825_TX_GAS_CAP, Step.Solo, sixteen);
+        _declareDrain(true);
+        (uint256 sixteenGlam, uint256 sixteenRaise) = _repricedAt(LVL + 1, EIP7825_TX_GAS_CAP, Step.Solo, sixteen);
         assertTrue(vm.revertToStateAndDelete(snap));
         uint256 perEntry = (sixteen - one) / (DISTINCT_SOLO_ENTRIES - 1);
         emit log_named_uint("solo_per_entry_cold_worst", perEntry);
@@ -674,6 +723,9 @@ contract RoundDrainChunkGas is TicketChunkProbe {
         assertLe(perEntry, GasBounds.TICKET_ENTRY_MAX, "per-entry cold worst exceeds ENTRY_MAX");
         uint256 perEntryGlam = (sixteenGlam - oneGlam) / (DISTINCT_SOLO_ENTRIES - 1);
         emit log_named_uint("solo_per_entry_glamsterdam_with_state", perEntryGlam);
+        PessimalRaise.check("solo_per_entry", "TICKET_ENTRY_MAX", GasBounds.TICKET_ENTRY_MAX, perEntry, perEntryGlam,
+            PessimalRaise.per(PessimalRaise.minus(PessimalRaise.unpack(sixteenRaise), PessimalRaise.unpack(oneRaise)),
+            DISTINCT_SOLO_ENTRIES - 1));
         assertLe(perEntryGlam, GasBounds.TICKET_ENTRY_MAX, "state-inclusive entry exceeds ENTRY_MAX");
         uint256 worstEntry = perEntryGlam > perEntry ? perEntryGlam : perEntry;
         assertLe(GasBounds.TICKET_ENTRY_MAX, 2 * worstEntry, "ENTRY_MAX is padded beyond 2x across both schedules");
@@ -735,17 +787,29 @@ contract RoundDrainChunkGas is TicketChunkProbe {
         h.seed(LVL, 8, 20000, uint160(0xC0000), false);
         h.seedHeaderTails(LVL);
         h.setRound(ALL_RARE_ROUND);
-        uint256 glamWorst = _repricedAt(LVL + 1, whaleFloor + ADMISSION_PROBE_TOLERANCE_GAS, Step.Round, whaleCall);
+        _declareDrain(true);
+        (uint256 glamWorst, uint256 worstRaise) =
+            _repricedAt(LVL + 1, whaleFloor + ADMISSION_PROBE_TOLERANCE_GAS, Step.Round, whaleCall);
+        PessimalRaise.check("round_all_rare_whales_call", "TICKET_ROUND_MAX", GasBounds.TICKET_ROUND_MAX, whaleCall,
+            glamWorst, PessimalRaise.unpack(worstRaise));
         assertTrue(vm.revertToState(snap));
         h.seed(LVL, 8, 4, uint160(0xC0000), false);
         h.seedHeaderTails(LVL);
         h.setRound(ALL_RARE_ROUND);
-        uint256 glamExits = _repricedAt(LVL + 1, exitFloor + ADMISSION_PROBE_TOLERANCE_GAS, Step.Round, exitCall);
+        _declareDrain(true);
+        (uint256 glamExits, uint256 exitRaise) =
+            _repricedAt(LVL + 1, exitFloor + ADMISSION_PROBE_TOLERANCE_GAS, Step.Round, exitCall);
+        PessimalRaise.check("round_all_rare_exits_call", "TICKET_ROUND_MAX", GasBounds.TICKET_ROUND_MAX, exitCall,
+            glamExits, PessimalRaise.unpack(exitRaise));
         if (glamExits > glamWorst) glamWorst = glamExits;
         assertTrue(vm.revertToState(snap));
         h.seed(LVL, 8, 4, uint160(0xC0000), false);
         h.setRound(ALL_RARE_ROUND);
-        uint256 glamFresh = _repricedAt(LVL + 1, freshFloor + ADMISSION_PROBE_TOLERANCE_GAS, Step.Round, freshCall);
+        _declareDrain(false);
+        (uint256 glamFresh, uint256 freshRaise) =
+            _repricedAt(LVL + 1, freshFloor + ADMISSION_PROBE_TOLERANCE_GAS, Step.Round, freshCall);
+        PessimalRaise.check("round_all_rare_fresh_headers_call", "TICKET_ROUND_MAX", GasBounds.TICKET_ROUND_MAX,
+            freshCall, glamFresh, PessimalRaise.unpack(freshRaise));
         if (glamFresh > glamWorst) glamWorst = glamFresh;
         assertTrue(vm.revertToStateAndDelete(snap));
         emit log_named_uint("round_all_rare_header_tails_whales_step_gas", whales);

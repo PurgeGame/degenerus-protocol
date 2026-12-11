@@ -14,6 +14,7 @@ import {EntropyLib} from "../../contracts/libraries/EntropyLib.sol";
 import {RngTags} from "../../contracts/libraries/RngTags.sol";
 import {WalletSeed} from "../helpers/WalletSeed.sol";
 import {GlamsterdamReprice} from "../helpers/GlamsterdamReprice.sol";
+import {PessimalRaise} from "../helpers/PessimalRaise.sol";
 import {NewSlotCensus} from "../helpers/NewSlotCensus.sol";
 
 /// @dev The seeded transition day is the daily phase of a delivered, published request: the
@@ -172,6 +173,8 @@ abstract contract SdgnrsRecycleGasFixture is BoundaryGasFixture {
         uint256 osaka;
         GlamsterdamReprice.Result r;
         NewSlotCensus.Census census;
+        // Declared pessimal raise of the same records (survey logging only).
+        PessimalRaise.Raise w;
     }
 
     /// @dev The century-close branch under Glamsterdam (EIP-8037 / EIP-8038, no reservoir): the
@@ -212,6 +215,8 @@ abstract contract SdgnrsRecycleGasFixture is BoundaryGasFixture {
         emit log_named_uint("value calls", full.r.valueCalls);
         emit log_named_uint("TRANSITION_CLOSE", GasBounds.TRANSITION_CLOSE);
         emit log_named_int("margin", int256(GasBounds.TRANSITION_CLOSE) - int256(total));
+        PessimalRaise.check(drained ? "century_close_branch_drained" : "century_close_branch_fresh_lanes",
+            "TRANSITION_CLOSE", GasBounds.TRANSITION_CLOSE, osaka, total, PessimalRaise.minus(full.w, declined.w));
         _logCensus(full.census);
         uint256 gameSlots = NewSlotCensus.countOf(full.census, address(game));
         if (drained) assertLe(gameSlots, 4, "with drained lanes the close creates only ticket-queue words");
@@ -250,6 +255,7 @@ abstract contract SdgnrsRecycleGasFixture is BoundaryGasFixture {
         assembly ("memory-safe") { mstore(acc, count) }
         m.r = GlamsterdamReprice.reprice(m.osaka, acc, address(game));
         m.census = NewSlotCensus.created(acc);
+        m.w = PessimalRaise.raise(m.osaka, acc, address(game));
     }
 
     function _logCensus(NewSlotCensus.Census memory c) private {
