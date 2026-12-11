@@ -235,6 +235,88 @@ deployability. Production size gates still apply. Both the source manifest and H
 authenticate test vectors, tables and module helpers; the runner rejects their creation, removal or
 modification during a run.
 
+### Gas bounds and storage start values
+
+What an `SSTORE` costs depends on the value the slot holds when the transaction starts, so a gas
+figure measured from one fixture state can miss a costlier state. The gas suites therefore hold each
+unit to its bound in `contracts/libraries/MineFlipGasBounds.sol` on figures that do not depend on
+those values. `test/helpers/GlamsterdamReprice.sol` builds them from Foundry's record of the call's
+storage and account accesses:
+
+- the measured Osaka figure and its repricing under the Glamsterdam schedule (EIP-8037 and
+  EIP-8038: execution gas plus the peak state gas held during the call);
+- `osakaPessimal`: every written slot is charged the most its recorded writes cost over every
+  start value (empty, or any nonzero value), and a value sent to an existing account without code
+  is charged as a new account;
+- `glamsterdamPessimal`: the same at Glamsterdam prices, where a slot set from empty also holds
+  97,920 state gas and a new account 183,600. A slot the run found empty and left set already holds
+  its state gas in the measured figure; when the call also releases state gas, the part of that
+  holding the release could cover is added back (`releasedCredit`), so a peak reached before the
+  slot is set stays in the figure.
+
+The suites built on the shared probes (`test/helpers/BoundedGasProbe.sol`, `MinerloopGasProbe.sol`,
+`GlamsterdamFrameProbe.sol`) assert through `test/helpers/GasDeclarations.sol::_assertPessimal`;
+the suites that reprice their own recordings assert through `test/helpers/PessimalRaise.sol`
+(`check`). Both fail with "pessimal Osaka figure exceeds the bound", "steady pessimal Glamsterdam
+figure exceeds the bound" or "first-write pessimal Glamsterdam figure exceeds the bound".
+
+A slot the protocol never leaves empty is not charged from empty. Each such claim is a declaration,
+in `test/helpers/GasDeclarations.sol` or beside the unit's test, with the code path that supports
+it:
+
+- Class A: nonzero once deployment and wiring are complete, and no code path stores a zero word.
+  `test/gas/GasDeclarationsGenesis.t.sol` checks the deployment half for every class A slot.
+- Class B: possibly empty in general, but the unit cannot reach its write while the slot is empty.
+  Declared only by the unit families whose guard holds.
+- Class F: empty only until its first write of the game. Two figures are asserted: the steady
+  figure treats the slot as never empty and the first-write figure charges it from empty. Both are
+  held to the unit's bound, with one exception: purchase-day jackpot setup that resolves a golden
+  grand in the same call as the game's first write of the daily ticket budget word and of a foil
+  draw word holds its first-write figure to `JACKPOT_SETUP_GAS + JACKPOT_TAIL_GAS`
+  (`test/gas/JackpotEthNativeUnits.t.sol::test_GlamsterdamPurchaseSetupGrandResolve`).
+- A registered wallet (`PessimalRaise.declareWallet`): its balance word keeps the 1-wei sentinel
+  written at registration and its wallets element keeps its address.
+
+A declared slot that the recorded run finds empty is charged as found: the strict form
+(`_neverEmpty`) fails the test ("reprice: a never-empty slot was empty") and a class declaration is
+skipped and counted in the log. Declared slot numbers are the constants of
+`test/helpers/GameSlots.sol` and `test/helpers/PeripheralSlots.sol`, pinned to the compiler's layout
+by `test/fuzz/StorageSlotPins.t.sol` and `scripts/layout/check_peripheral_layouts.py`.
+
+A VRF funding call forwards all gas above the tail its caller keeps back, so what the coordinator
+spends comes out of gas the unit does not need. The tail assertions of the daily refill
+(`test/gas/GnrusFlipTicketsGas.t.sol`) and of the level-entry top-up
+(`test/gas/PoolConsolidationGas.t.sol`) use the funded figures, in which the coordinator's own
+slots written inside that call are charged as found. Every other slot, and any slot the coordinator
+writes in a later call, keeps its pessimal charge.
+
+`test/gas/PurchaseSealTailGas.t.sol` measures the day seal in three segments at production code,
+from the finished leg's return to the stETH balance read, the read, and the work after it, for the
+purchase seal on an x5 and an x0 level, the jackpot-day unlock and end of phase, and the Degenesis
+day close as a unit. It asserts the admission form the code enforces (what must remain above the
+meter floor when the read is admitted, and `DAILY_UNLOCK_AFTER_READ` for the work after it) and the
+spend against `DAILY_PHASE_TAIL` and `DEGENESIS_DAY_CLOSE`, with the read at its admitted minimum,
+a seat draw crediting a spilled stake and the pending pools folded into an empty pool word.
+`test/gas/TicketCallOverheadGas.t.sol` bounds `TICKET_CALL_OVERHEAD` from above through the base
+module's delegatecall path; both deployed profiles run the foil work as an internal call.
+
+`test/gas/GlamsterdamRepriceModel.t.sol` pins each repricing rule on calls with known accesses,
+where possible against the measured gas of a run from the costlier start.
+
+Limits:
+
+- The pessimal figures bound the recorded execution path over storage contents. A different path
+  (another branch, a longer loop) is a different unit and needs its own fixture.
+- Suites without a protocol bound keep their own assertions: `test/gas/BoundedMappingGas.t.sol` and
+  `test/gas/TraitLayoutComparison.t.sol` (comparisons), `test/gas/StorageReuseCreditGas.t.sol`
+  (slot and write counts), `test/gas/LootboxEvLifecycleGas.t.sol` (a recorded baseline) and
+  `test/fork/ForkGlamsterdamBudgets.t.sol` (dependency budgets on a fork). The bounded units of
+  `test/gas/DecimatorPricing.t.sol` assert their fixture-measured figures only.
+- No Glamsterdam EVM exists to measure against, so the Glamsterdam figures follow the schedule the
+  library states, and checks that need the call to run inside its real gas reserve are Osaka only.
+- Dependency storage is the mock's, except in the fork suites; the stETH balance read enters the
+  seal measurement at its admitted minimum, not at Lido's measured cost.
+
 ## Mainnet forks and deep invariants
 
 Set `MAINNET_RPC_URL` to an archive endpoint with state at the block in `test/fork/ForkPins.sol`.

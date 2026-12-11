@@ -41,6 +41,13 @@ liveness. Some payouts still read live pool balances and prices at settlement.
   - `test/fuzz/invariant/RngWindowFreeze.inv.t.sol::invariant_inWindowSloadsFrozen` ("RNG-FREEZE: a
     player action inside the VRF window mutated an enumerated consumed slot"; the enumerated set is
     the RNG header, word, nudge and foil-draw slots, not queue membership)
+  - WWXRP daily draw on the real request path:
+    `test/fuzz/WWXRPDrawCommitmentFreeze.t.sol::test_EntryAfterTheRequestBelongsToTheNextDay`
+    ("in-window entries left day d untouched", "entries after delivery recorded under day d + 1"),
+    `::testFuzz_InWindowActionsLeaveTheDrawUnchanged` ("in-window actions moved the draw": the
+    same word with and without late entries, repeat entries, transfers and ticket purchases inside
+    the window gives the same buckets, winner and credited prize),
+    `::test_EveryPerturbationKindLandsInTheWindow` (each of the four action kinds lands)
   - Degenesis: `test/fuzz/DegenesisWordBinding.t.sol`
 
 ### Callback authority
@@ -211,6 +218,19 @@ same. Mining rewards depend on gas spent per call.
     `test/gas/JackpotBattleConstructionMaximumGas.t.sol::test_MaxSearchDistinctPrefixesAndQueueWidths`
     (helper `_observe`: "cold construction exceeds configured bound"),
     `::test_MaxResumedAndFinal50EntryChunks`
+  - Bounds hold from every storage start value: the gas suites assert each unit's pessimal Osaka
+    and Glamsterdam figures ("pessimal Osaka figure exceeds the bound", "steady pessimal
+    Glamsterdam figure exceeds the bound", "first-write pessimal Glamsterdam figure exceeds the
+    bound"; `test/helpers/GasDeclarations.sol::_assertPessimal`,
+    `test/helpers/PessimalRaise.sol::check`). Method, declarations and limits:
+    [Testing](TESTING.md#gas-bounds-and-storage-start-values)
+  - The day seal against `DAILY_PHASE_TAIL`, `DAILY_UNLOCK_AFTER_READ` and `DEGENESIS_DAY_CLOSE`:
+    `test/gas/PurchaseSealTailGas.t.sol::test_PurchaseSealX5`, `::test_PurchaseSealX0`,
+    `::test_JackpotDaySealUnlock`, `::test_JackpotDaySealEndPhaseCentury`,
+    `::test_DegenesisDayCloseUnit`, `::test_DegenesisDayCloseInsideItsAdmission` ("segments add up
+    to the tail", "a leg spending its whole budget leaves the read admitted");
+    `TICKET_CALL_OVERHEAD`:
+    `test/gas/TicketCallOverheadGas.t.sol::test_FoilChildCallOverheadFitsCallOverhead`
   - Gas-admission evidence and its limits: [Testing](TESTING.md#test-selection)
 
 ### Mining admission and worker failures
