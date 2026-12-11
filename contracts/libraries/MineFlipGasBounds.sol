@@ -71,12 +71,12 @@ library MineFlipGasBounds {
     // Day seal after a finished leg: the seal and unlock up to the stETH balance read, the read's
     // admission (50,000 minimum + EIP-150 share + 10,000 call overhead = 60,794; a read that
     // spends more draws only on gas above this tail) and DAILY_UNLOCK_AFTER_READ. Before the read
-    // at most 136.2k Glamsterdam (jackpot-day unlock folding into an empty pool word; 55.4k on the
-    // purchase latch): 457.8k in all. Osaka spends 185.5k.
+    // at most 137.1k Glamsterdam (jackpot-day unlock folding into an empty pool word; 65.4k on the
+    // purchase latch): 457.9k in all. Osaka spends at most 195.2k.
     uint256 internal constant DAILY_PHASE_TAIL = 500_000;
     // Unlock after its stETH balance read: daily snapshot, seat draw crediting a spilled stake
     // (one new slot), session completion, checkpoint and return. At most 229.5k Glamsterdam
-    // including the read's return handling, 108.2k Osaka.
+    // including the read's return handling, 110.7k Osaka.
     uint256 internal constant DAILY_UNLOCK_AFTER_READ = 260_000;
     // Conservative full-walk envelope (up to 90 resolved days) for the 45-day Vault
     // checkpoint and x0 seal, including the Game stamp.
@@ -180,8 +180,10 @@ library MineFlipGasBounds {
     uint256 internal constant DEGENESIS_FLUSH_PER_CREDIT = 160_000;
     // Flush frame, seventh close with AFKing excess/events and burn, decode/return: <=118.1k.
     uint256 internal constant DEGENESIS_TAIL_GAS = 142_000;
-    // Degenesis day-close branch with a fresh seat-draw credit: <=177.2k including state gas.
-    uint256 internal constant DEGENESIS_DAY_CLOSE = 215_000;
+    // Degenesis day close, the whole unlock as one unit: pending pools folded into an empty pool
+    // word, the stETH balance read at its admitted minimum and a seat draw crediting a spilled
+    // stake. At most 400.2k Glamsterdam with two new slots, 179.3k Osaka.
+    uint256 internal constant DEGENESIS_DAY_CLOSE = 475_000;
     // Fixture with six cold four-way splits (a request splits at most one), one empty close and
     // pricing: 484.9k Glamsterdam with three new slots; 148.0k Osaka. A request closes every
     // sealed empty cohort ahead of the next one it prices; the seventh close also burns the
