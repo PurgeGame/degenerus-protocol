@@ -1008,7 +1008,7 @@ abstract contract DegenerusGameAdvanceModule is GameDailyInternals, DegenerusGam
                 futureP,
                 _getCurrentPrizePool(),
                 claimablePool,
-                address(this).balance + _boundedStethBalance(meter, 150_000),
+                address(this).balance + _boundedStethBalance(meter, GasBounds.DAILY_UNLOCK_AFTER_READ),
                 yieldAccumulator,
                 day
             );

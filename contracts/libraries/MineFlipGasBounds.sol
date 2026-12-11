@@ -68,8 +68,16 @@ library MineFlipGasBounds {
     // Level entry after its VRF top-up: the yield split, the rest of the consolidation and the
     // phase tail. At most 723.7k Glamsterdam (x00 win), with margin.
     uint256 internal constant VRF_LEVEL_FUND_TAIL = 1_000_000;
-    // 150k phase tail + bounded balance 60,794 and allocation/frame margin.
-    uint256 internal constant DAILY_PHASE_TAIL = 250_000;
+    // Day seal after a finished leg: the seal and unlock up to the stETH balance read, the read's
+    // admission (50,000 minimum + EIP-150 share + 10,000 call overhead = 60,794; a read that
+    // spends more draws only on gas above this tail) and DAILY_UNLOCK_AFTER_READ. Before the read
+    // at most 136.2k Glamsterdam (jackpot-day unlock folding into an empty pool word; 55.4k on the
+    // purchase latch): 457.8k in all. Osaka spends 185.5k.
+    uint256 internal constant DAILY_PHASE_TAIL = 500_000;
+    // Unlock after its stETH balance read: daily snapshot, seat draw crediting a spilled stake
+    // (one new slot), session completion, checkpoint and return. At most 229.5k Glamsterdam
+    // including the read's return handling, 108.2k Osaka.
+    uint256 internal constant DAILY_UNLOCK_AFTER_READ = 260_000;
     // Conservative full-walk envelope (up to 90 resolved days) for the 45-day Vault
     // checkpoint and x0 seal, including the Game stamp.
     uint256 internal constant BAF_VAULT_SETTLE = 3_500_000;
