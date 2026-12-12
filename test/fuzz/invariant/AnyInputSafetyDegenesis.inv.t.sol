@@ -22,7 +22,7 @@ contract AnyInputSafetyDegenesis is AnyInputSafety, DegenesisWeekOpening {
     }
 
     /// @dev Own counter keys, so the coverage and non-vacuity floors count this suite's runs, not the parent's.
-    function _counterKey(string memory k) internal pure override returns (string memory) {
+    function _counterKey(string memory k) internal pure virtual override returns (string memory) {
         return string.concat("DGT_", k);
     }
 
@@ -143,7 +143,7 @@ contract AnyInputSafetyDegenesis is AnyInputSafety, DegenesisWeekOpening {
         }
         require(bystanderSeat != 0, "fixture: bystander has no seat");
 
-        handler = new AnyInputHandler(game, mockVRF, mockStETH, actors, BYSTANDER, bystanderSeat, dgve, dgvf);
+        handler = _makeHandler();
         baseline = handler.holdings();
         _buildTracked();
         startTotal = _trackedTotal();
@@ -159,7 +159,7 @@ contract AnyInputSafetyDegenesis is AnyInputSafety, DegenesisWeekOpening {
     /// @dev Inline config is not inherited, so the base suite's deep budget is restated here.
     /// forge-config: deep.invariant.runs = 256
     /// forge-config: deep.invariant.depth = 128
-    function invariant_anyInputSafety() public override {
+    function invariant_anyInputSafety() public virtual override {
         super.invariant_anyInputSafety();
     }
 

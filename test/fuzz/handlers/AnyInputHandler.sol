@@ -191,10 +191,25 @@ contract AnyInputHandler is Test {
     // =====================================================================================
 
     modifier act(uint256 actorSeed) {
+        if (_enter()) {
+            _checkBystander(_lastId);
+            _exit();
+            return;
+        }
         currentActor = actors[actorSeed % actors.length];
         _;
         _checkBystander(_lastId);
+        _exit();
     }
+
+    /// @dev Runs first in every actor-carrying action; an extension hooks its own bookkeeping here.
+    ///      Returning true takes the call: the action's own body does not run.
+    function _enter() internal virtual returns (bool) {
+        return false;
+    }
+
+    /// @dev Runs last in every actor-carrying action.
+    function _exit() internal virtual {}
 
     // ------------------------------------------------------------------ ending oracle
     // Every mining call goes through _mine, which re-derives from raw storage (EndingWitness)
@@ -208,11 +223,16 @@ contract AnyInputHandler is Test {
     uint256 public unjudgedAction;
     bool public latchJudged;
 
-    function _mine(address who) internal returns (bool ok) {
+    function _mine(address who) internal virtual returns (bool ok) {
+        (ok,) = _mineWith(who, type(uint256).max);
+    }
+
+    /// @dev One mining call by `who` carrying at most `gasCap` gas, judged by the ending oracle.
+    function _mineWith(address who, uint256 gasCap) internal returns (bool ok, bytes memory ret) {
         bool wasLatched = EndingWitness.latched(address(game));
         bool endingDue = wasLatched || EndingWitness.due(address(game));
         vm.prank(who);
-        (ok,) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
+        (ok, ret) = address(game).call{gas: gasCap}(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
         if (!wasLatched && EndingWitness.latched(address(game))) {
             latchJudged = true;
             if (endingDue) {
@@ -279,6 +299,7 @@ contract AnyInputHandler is Test {
     /// @dev The single dispatch: prank the actor, low-level call (reverts are caught), count.
     function _call(uint256 id, address target, uint256 value, bytes memory data)
         internal
+        virtual
         returns (bool ok, bytes memory ret)
     {
         _lastId = id;
@@ -400,7 +421,7 @@ contract AnyInputHandler is Test {
         surplusSeen = signedSurplus();
     }
 
-    function _checkBystander(uint256 id) internal {
+    function _checkBystander(uint256 id) internal virtual {
         _checkLatch(id);
         _checkSurplus(id);
         _checkActorEth(id);
@@ -1383,9 +1404,11 @@ contract AnyInputHandler is Test {
 
     /// @notice An actor that holds all eight colors of a symbol at the live or next level claims
     ///         its bingo. The 1,000 FLIP leg must land on its next stake and the level must close.
+    ///         Bingo claims close when an ending starts (GameBingo._claimBingo reverts GameOver on
+    ///         the terminal latch, which precedes gameOver), so a latched game holds no valid claim.
     function gd_claimBingo(uint256 a) external act(a) {
         uint256 id = 112;
-        if (game.gameOver()) { _skip(id); return; }
+        if (EndingWitness.latched(address(game))) { _skip(id); return; }
         uint32[] memory ids = new uint32[](actors.length);
         for (uint256 i; i < actors.length; ++i) ids[i] = _wid(actors[i]);
         uint24 cur = game.currentLvl();
@@ -1521,7 +1544,7 @@ contract AnyInputHandler is Test {
         _skip(id);
     }
 
-    function _fulfill(uint256 word) internal returns (bool) {
+    function _fulfill(uint256 word) internal virtual returns (bool) {
         uint256 reqId = vrf.lastRequestId();
         if (reqId == 0) return false;
         (,, bool fulfilled) = vrf.pendingRequests(reqId);

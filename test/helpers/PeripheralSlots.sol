@@ -24,6 +24,8 @@ library PeripheralSlots {
     uint256 internal constant SD_ESCROWED_SUPPLY = 6;
     uint256 internal constant SD_CENTURY_CHECKPOINT = 7;
     uint256 internal constant CF_RECORD_DAY_FLIP = 4;
+    uint256 internal constant CF_FLIPS_CLAIMABLE_DAY = 4;
+    uint256 internal constant CF_FLIPS_CLAIMABLE_DAY_OFFSET = 0;
     uint256 internal constant PM_GROWTH_SETTLEMENT = 4;
     uint256 internal constant GNR_BALANCE_OF = 1;
     uint256 internal constant GNR_CURRENT_LEVEL = 2;

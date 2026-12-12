@@ -85,12 +85,15 @@ INVARIANT_COST_MINUTES = {
     "test/fuzz/invariant/FlipCarryDegenesis.inv.t.sol": 8,
     "test/fuzz/invariant/FlipCarryWidths.inv.t.sol": 7,
     "test/fuzz/invariant/FlipCarryAccounting.inv.t.sol": 6,
+    "test/fuzz/invariant/RngTwinWorld.inv.t.sol": 6,
+    "test/fuzz/invariant/RngTwinWorldLevels.inv.t.sol": 6,
     "test/fuzz/invariant/AnyInputSafety.inv.t.sol": 5,
     "test/fuzz/invariant/AnyInputSurplus.inv.t.sol": 5,
     "test/fuzz/invariant/WalletIdTruth.inv.t.sol": 5,
     "test/fuzz/invariant/Composition.inv.t.sol": 4,
     "test/fuzz/invariant/SeatCapDegenesis.inv.t.sol": 4,
     "test/fuzz/invariant/WalletIdTruthDegenesis.inv.t.sol": 4,
+    "test/fuzz/invariant/RngTwinWorldDegenesis.inv.t.sol": 3,
 }
 # Sources that only build against one profile's packaging. The Craps outcome-injection mock
 # overrides the external dice engine hook, which glamsterdam compiles inline; it and the

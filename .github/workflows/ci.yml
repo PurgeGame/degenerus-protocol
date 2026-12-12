@@ -194,8 +194,9 @@ jobs:
           ) > >(tee -a .audit-test-logs/foundry/runner-resources.log) 2>&1 &
           resource_monitor_pid=$!
           trap 'kill "$resource_monitor_pid" 2>/dev/null || true; wait "$resource_monitor_pid" 2>/dev/null || true' EXIT
-          # Push, PR and manual runs replay the pinned seed, so a red result reproduces exactly. The
-          # weekly scheduled run explores a fresh one; the runner records it with the evidence.
+          # Push, PR and manual runs use the pinned seed; the weekly scheduled run explores a fresh
+          # one, which the runner records with the evidence. An invariant campaign does not replay
+          # exactly from its seed, so a failing run's log is its record.
           if [ "$GITHUB_EVENT_NAME" = schedule ]; then
             export FOUNDRY_FUZZ_SEED="$GITHUB_RUN_ID"
             echo "fuzz seed: $FOUNDRY_FUZZ_SEED"
@@ -635,7 +636,7 @@ jobs:
           INVARIANT_SEED_PARTITION: ${{ matrix.seed_partition }}
           FOUNDRY_ISOLATE: 'false'
         run: |
-          # The runner records the exact profile and seed for local reproduction.
+          # The runner records the exact profile and seed with the evidence.
           FOUNDRY_FUZZ_SEED="$(python3 scripts/deep-invariant-matrix.py --seed "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$INVARIANT_SEED_PARTITION")"
           export FOUNDRY_FUZZ_SEED
           echo "deep invariant seed: $FOUNDRY_FUZZ_SEED"

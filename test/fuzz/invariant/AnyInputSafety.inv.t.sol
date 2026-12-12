@@ -227,7 +227,8 @@ contract AnyInputSafety is DeployProtocol {
         }
         require(bystanderSeat != 0, "fixture: bystander has no seat");
 
-        handler = new AnyInputHandler(game, mockVRF, mockStETH, actors, BYSTANDER, bystanderSeat, dgve, dgvf);
+        _beforeHandler();
+        handler = _makeHandler();
         baseline = handler.holdings();
         _buildTracked();
         startTotal = _trackedTotal();
@@ -472,7 +473,7 @@ contract AnyInputSafety is DeployProtocol {
     // Coverage report: accumulated across runs through the process environment
     // =====================================================================================
 
-    function afterInvariant() public {
+    function afterInvariant() public virtual {
         _checkLiveness();
         uint256 runs = vm.envOr(_counterKey("ANY_RUNS"), uint256(0)) + 1;
         vm.setEnv(_counterKey("ANY_RUNS"), vm.toString(runs));
@@ -555,7 +556,7 @@ contract AnyInputSafety is DeployProtocol {
     function _assertSurplusSinks() internal view virtual {}
 
     /// @dev Doors that must succeed at least once by run 48 (handler action ids).
-    function _requiredDoors(uint256 n) internal pure returns (bool[] memory req) {
+    function _requiredDoors(uint256 n) internal pure virtual returns (bool[] memory req) {
         req = new bool[](n);
         uint8[42] memory ids = [
             1, 3, 7, 15, 17, 18, 19, 23, 34, 36, 38, 40, 46, 47, 53, 74, // cf/g/f/d/v/af/st doors
@@ -706,7 +707,16 @@ contract AnyInputSafety is DeployProtocol {
         for (uint256 i; i < custodyCount; ++i) total += tracked[i].balance + mockStETH.balanceOf(tracked[i]);
     }
 
-    function _selectors() internal pure returns (bytes4[] memory s) {
+    /// @dev A variant suite moves the fixture to its start state here, before the handler, the
+    ///      bystander baseline and the conservation set are taken.
+    function _beforeHandler() internal virtual {}
+
+    /// @dev The campaign's handler; a variant suite substitutes an extension of it.
+    function _makeHandler() internal virtual returns (AnyInputHandler) {
+        return new AnyInputHandler(game, mockVRF, mockStETH, actors, BYSTANDER, bystanderSeat, dgve, dgvf);
+    }
+
+    function _selectors() internal pure virtual returns (bytes4[] memory s) {
         s = new bytes4[](137);
         uint256 i;
         s[i++] = AnyInputHandler.cf_deposit.selector;
@@ -833,7 +843,7 @@ contract AnyInputSafety is DeployProtocol {
     // =====================================================================================
 
     /// @notice Minimized campaign regression: a seized root remains valid in its ticket queues.
-    function test_queueOracleAcceptsSeizedRoot() public {
+    function test_queueOracleAcceptsSeizedRoot() public virtual {
         uint32 id = game.walletIdOf_g3120(actors[1]);
         uint24 due = game.currentLvl() + 1;
         handler.gd_borrow(1, 0, 0);
@@ -910,7 +920,7 @@ contract AnyInputSafety is DeployProtocol {
 
     /// @notice Falsifiable: a mineRun that latches gameOver with no ending due is flagged, both in a
     ///         handler mining call and in the invariant's liveness drive.
-    function test_OracleFlagsPrematureEnding() public {
+    function test_OracleFlagsPrematureEnding() public virtual {
         handler.prog_mineFlip(0);
         assertEq(handler.ghost_prematureEndings(), 0, "healthy crank first");
         assertFalse(EndingWitness.due(address(game)), "no ending is due in the fixture");
@@ -953,7 +963,7 @@ contract AnyInputSafety is DeployProtocol {
 
     /// @notice The post-game-over guided claims settle real claims after a deadman ending: the
     ///         pre-ending gambling burn unwinds, terminal holdings pay, the Vault claims its afking.
-    function test_guidedPostGameOverClaims() public {
+    function test_guidedPostGameOverClaims() public virtual {
         handler.prog_buy(0, 4_000, 0);
         handler.prog_driveDay(0, 7);
         handler.prog_deadman(0, 256);
@@ -978,7 +988,7 @@ contract AnyInputSafety is DeployProtocol {
 
     /// @notice The live-game guided doors run their probes and, where the fixture state holds a
     ///         valid action, succeed with their effect over a few driven days.
-    function test_guidedLiveDoors() public {
+    function test_guidedLiveDoors() public virtual {
         for (uint256 d; d < 3; ++d) {
             for (uint256 a; a < 6; ++a) {
                 handler.gd_buyFoilPack(a);
@@ -1016,7 +1026,7 @@ contract AnyInputSafety is DeployProtocol {
 
     /// @notice The foil probe reads real packs: bought packs materialize ready with stored lines and
     ///         an open gold window, and every probe-located 4+ match is accepted and marked.
-    function test_guidedFoilProbeReadsPacks() public {
+    function test_guidedFoilProbeReadsPacks() public virtual {
         for (uint256 a; a < 6; ++a) handler.gd_buyFoilPack(a);
         assertEq(handler.oks(113), 6, "six packs bought");
         uint24 cur = game.currentLvl(); // packs key on the active cycle: cur + 1, or cur in a jackpot phase
