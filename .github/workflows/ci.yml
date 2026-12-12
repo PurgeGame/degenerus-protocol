@@ -412,6 +412,14 @@ jobs:
         run: |
           mkdir -p .audit-test-logs/slither
           python3 scripts/check-slither.py forge-out-slither > .audit-test-logs/slither/integrity.json
+      - name: Randomness completeness gates (entries, identity inputs)
+        run: |
+          python3 -m pip install safe-pysha3==1.0.5
+          python3 scripts/check-rng-entries.py --self-test
+          python3 scripts/check-rng-inputs.py --self-test
+          python3 scripts/check-rng-entries.py forge-out-slither
+          python3 scripts/check-rng-inputs.py forge-out-slither
+          cp forge-out-slither/rng-flow-facts.json .audit-test-logs/slither/
       - name: Detector report (findings require review)
         continue-on-error: true
         timeout-minutes: 200

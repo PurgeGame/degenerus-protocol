@@ -91,6 +91,12 @@ when to claim.
   - Record claim share, computed inside the claiming call rather than by a mining call:
     `test/fuzz/RecordShareLiveReads.t.sol::test_ClaimShareIgnoresBalancesAWalletCanMove` ("the claim
     share read a balance a wallet can move")
+  - Whole-source gates over the SlithIR of the deployed profile: `scripts/check-rng-entries.py` (every
+    state-changing entry with its derived caller class; each player entry that writes an identity
+    input names its twin-world doors or a test) and `scripts/check-rng-inputs.py` (every decision
+    the word reaches, its storage inputs and their player writers, each row classified; lock rows
+    are checked for guard dominance). `--mutants` seeds eight selection bugs and requires each to
+    fail a gate. UNSURE rows are listed by the gate, not proven.
 
 ### Callback authority
 

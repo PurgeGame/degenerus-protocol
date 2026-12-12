@@ -164,6 +164,7 @@ make check-audit-snapshot
 make check-delegatecall check-raw-selectors check-rng-window check-pool-writes \
   check-array-delete check-advance-calls check-rng-taint check-rng-shape \
   check-unchecked check-write-owners check-gasleft check-recipient-calls check-compiler-bugs
+make check-rng-entries check-rng-inputs CHECK_ARTIFACTS="$AUDIT_SCRATCH/slither-out"
 make test-assurance-tools
 python3 scripts/check-eth-loan-bootstrap.py --json-output "$AUDIT_SCRATCH/loan-bootstrap.json"
 ```
@@ -477,3 +478,39 @@ slither . --compile-force-framework foundry --ignore-compile \
 The integrity check rejects stale compiler inputs, missing scoped ASTs and partial IR construction.
 Detector output requires review; a clean parser exit is not a clean security report. CI also runs
 Aderyn as a non-blocking report.
+
+### Randomness completeness gates
+
+```sh
+make check-rng-entries check-rng-inputs CHECK_ARTIFACTS="$AUDIT_SCRATCH/slither-out"
+python3 scripts/check-rng-inputs.py --mutants "$AUDIT_SCRATCH/rng-mutants"
+```
+
+Both gates read the same Slither build. `scripts/lib/rng_flow.py` loads it once (about six minutes
+and 10 GB) and caches its facts in the build directory by source digest. It finds the coordinator
+callback from its sender check, follows the word through internal, library, cross-contract and
+delegate calls, inline assembly (raw slots resolved through the layout goldens) and branch
+conditions, and lists each decision the word reaches: a branch, an index or key, a call target or
+an argument to an outside contract. A decision's identity inputs are the storage variables in its
+data slice; the writers of each variable are the entries whose call closure writes it.
+
+`check-rng-entries` requires every externally callable state-changing function of the deployed
+profile in `scripts/rng-entry-manifest.tsv`, with the caller class derived from the sender checks
+that dominate its effects. A player entry that writes an identity input names the twin-world
+handler doors that send it, or a test that calls it. `check-rng-inputs` requires every decision in
+`scripts/rng-input-manifest.tsv` with its current input set, and every (decision, input, player
+writer) row covered by a class: a lock guard (checked for dominance over every write the writer
+reaches), a key or buffer separation, a seal at the request, an amount, an owner ruling, or
+UNSURE. A FINDING row, an unclassified row, a stale row or a failed witness check fails the gate.
+Each gate has `--self-test`. `--mutants` builds the contracts with one seeded bug at a time in a
+scratch tree (never the working tree) and requires every mutant to turn a gate red; it takes about
+twenty minutes per mutant.
+
+The analysis over-approximates. Locals are flow-insensitive, parameters take the union of their
+callers, storage is variable-level and a raw slot access covers every variable in its slot. Word
+taint crosses storage only through variables that keep 64 or more bits of a word; a narrower stored
+selection is a decision input one hop on, and an amount (an accumulation, or a product or quotient
+of live quantities) is recorded where it is stored. A comparison of a word against 0, 1 or 2 is a
+presence test, not a decision. An unresolved raw slot or call target fails both gates. A lock row
+proves that a guard reading the lock dominates every write; it does not prove the lock spans the
+consuming window, which the twin-world suites test.

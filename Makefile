@@ -16,7 +16,17 @@ test-assurance-tools:
 	@python3 scripts/test-deep-invariant-matrix.py
 	@python3 scripts/test-gas-meter.py
 	@python3 scripts/test-rng-window-extract.py
+	@python3 scripts/check-rng-entries.py --self-test
+	@python3 scripts/check-rng-inputs.py --self-test
 	@python3 scripts/audit/mutate-storage-reuse.py --check-anchors
+
+# Randomness completeness gates: SlithIR analysis of a fresh --build-info build (cached in it).
+.PHONY: check-rng-entries check-rng-inputs
+check-rng-entries:
+	@python3 scripts/check-rng-entries.py $(if $(CHECK_ARTIFACTS),$(CHECK_ARTIFACTS),forge-out-slither)
+
+check-rng-inputs:
+	@python3 scripts/check-rng-inputs.py $(if $(CHECK_ARTIFACTS),$(CHECK_ARTIFACTS),forge-out-slither)
 
 # Source-pinned finite bound for immediate loans against new whale-pass tickets.
 .PHONY: check-eth-loan-bootstrap
