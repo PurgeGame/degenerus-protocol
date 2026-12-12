@@ -156,10 +156,14 @@ def id_key(atom):
 
 
 def rel(path: str) -> str:
-    try:
-        return str(Path(path).resolve().relative_to(ROOT))
-    except ValueError:
-        return path
+    """Path relative to the analysed tree, without following symlinks (a scratch tree links
+    lib/ and node_modules/ to the working tree's)."""
+    for p in (Path(path), Path(path).resolve()):
+        try:
+            return str(p.relative_to(ROOT))
+        except ValueError:
+            continue
+    return path
 
 
 class Site:
@@ -172,7 +176,9 @@ class Site:
         self.fkey = fi.key
         self.file = rel(sm.filename.absolute)
         self.line = sm.lines[0] if sm.lines else 0
-        self.text = " ".join(str(node.expression or node.type).split())[:160]
+        text = " ".join(str(node.expression or node.type).split())
+        # Yul switch temporaries carry source offsets; drop them so ids survive unrelated edits.
+        self.text = re.sub(r"switch_expr_\d+_\d+_\d+", "switch_expr", text)[:160]
         self.decl = fi.decl
 
     def as_dict(self):

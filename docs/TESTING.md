@@ -513,4 +513,6 @@ selection is a decision input one hop on, and an amount (an accumulation, or a p
 of live quantities) is recorded where it is stored. A comparison of a word against 0, 1 or 2 is a
 presence test, not a decision. An unresolved raw slot or call target fails both gates. A lock row
 proves that a guard reading the lock dominates every write; it does not prove the lock spans the
-consuming window, which the twin-world suites test.
+consuming window, which the twin-world suites test. Keys and buffer sides of one variable are one
+input, so a read that moves from the sealed side to the live side of the same variable changes no
+row; a KEY-SEPARATED row carries that claim and names its witness test.

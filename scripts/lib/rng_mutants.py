@@ -60,19 +60,19 @@ MUTANTS = [
        "interface IMutantPeek { function mutantPeek(uint256 n) external returns (uint256); }\n"
        "abstract contract CoinflipCore {"),
       ("contracts/DegenerusQuests.sol",
-       "    function awardQuestStreakShield(uint32 id, uint16 amount) external questsContext onlyGame {",
-       QUESTS_HOOK + "    function awardQuestStreakShield(uint32 id, uint16 amount) external questsContext onlyGame {")]),
+       "        assembly (\"memory-safe\") { s.slot := root }\n    }\n",
+       "        assembly (\"memory-safe\") { s.slot := root }\n    }\n" + QUESTS_HOOK)]),
     ("M7", "word stored under a neutral name and consumed in a later call",
      [("contracts/modules/CoinflipCore.sol",
        "bool win = (rngWord & 1) == 1;",
        "bool win = (rngWord & 1) == 1; mutantMemo = rngWord;"),
       ("contracts/modules/CoinflipCore.sol",
-       "    function processCoinflipPayouts(",
+       "        requestedDailyIdx = day;\n    }\n",
+       "        requestedDailyIdx = day;\n    }\n"
        "    uint256 internal mutantMemo;\n"
        "    function mutantLater(uint32 id) external {\n"
        "        if ((mutantMemo ^ coinflipStakeRing[id][0]) % 3 == 0) recordPool += 1;\n"
-       "    }\n"
-       "    function processCoinflipPayouts(")]),
+       "    }\n")]),
     ("M8", "lock guard removed from a FROZEN-LOCK writer (purchaseDeityPass)",
      [("contracts/modules/DegenerusGameWhaleModule.sol",
        "        if (address(this) != ContractAddresses.GAME) revert OnlyDelegatecall();\n"
