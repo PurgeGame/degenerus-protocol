@@ -22,12 +22,26 @@ contract DeclaredRepricer is GasDeclarations {
             PessimalRaise.Decl memory d = decls[i];
             if (d.kind == PessimalRaise.EXISTS) _alwaysExists(d.account);
             else if (d.kind == PessimalRaise.WALLETS) _declareWallets(acc, d.account, uint256(d.slot) >> 128, uint128(uint256(d.slot)));
+            else if (d.kind == PessimalRaise.RANGE) _declareRange(acc, d.account, uint256(d.slot) >> 128, uint128(uint256(d.slot)));
             else _declare(d.account, d.slot, d.kind);
         }
         r = _repriceDeclared(measured, acc, to);
         _logRaised(r);
         _clearDeclarations();
         _clearExisting();
+    }
+
+    /// @dev Declares B the slots first..first + count - 1 of `host` that the records write
+    ///      (PessimalRaise.declareRange).
+    function _declareRange(VmSafe.AccountAccess[] memory acc, address host, uint256 first, uint256 count) private {
+        for (uint256 i; i < acc.length; ++i) {
+            VmSafe.StorageAccess[] memory sa = acc[i].storageAccesses;
+            for (uint256 j; j < sa.length; ++j) {
+                if (!sa[j].isWrite || sa[j].account != host) continue;
+                uint256 slot = uint256(sa[j].slot);
+                if (slot >= first && slot - first < count) _declare(host, sa[j].slot, PessimalRaise.B);
+            }
+        }
     }
 
     /// @dev Declares B the balance words and wallet elements of ids lo..hi that the records write
@@ -74,6 +88,8 @@ library PessimalRaise {
     uint8 internal constant EXISTS = 4;
     /// @dev A range of registered wallet ids (declareWallets).
     uint8 internal constant WALLETS = 5;
+    /// @dev A range of contiguous slots (declareRange).
+    uint8 internal constant RANGE = 6;
 
     struct Decl {
         address account;
@@ -125,6 +141,13 @@ library PessimalRaise {
     ///      quoted records write (the drawn winners of a leg, read from the records).
     function declareWallets(address host, uint32 lo, uint32 hi) internal {
         _list().push(Decl(host, bytes32((uint256(lo) << 128) | hi), WALLETS));
+    }
+
+    /// @dev B for the slots first..first + count - 1 of `account` (the elements of a fixed-size
+    ///      array), as one declaration: the quote declares each slot of the range the records write.
+    function declareRange(address account, uint256 first, uint256 count) internal {
+        require(first >> 128 == 0 && count >> 128 == 0, "range out of encoding");
+        _list().push(Decl(account, bytes32((first << 128) | count), RANGE));
     }
 
     function clear() internal {

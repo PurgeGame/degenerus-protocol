@@ -12,6 +12,9 @@ import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {MineFlipGasBounds as GasBounds} from "../../contracts/libraries/MineFlipGasBounds.sol";
 import {GlamsterdamMeterReplay} from "../helpers/GlamsterdamMeterReplay.sol";
+import {console2} from "forge-std/console2.sol";
+import {PessimalRaise} from "../helpers/PessimalRaise.sol";
+import {GameSlots} from "../helpers/GameSlots.sol";
 
 /// @dev A cold external frame around one engine run, as the module's run calls it.
 contract DecimatorEngineMeter {
@@ -189,6 +192,18 @@ contract DecimatorPricingTest is GlamsterdamMeterReplay {
     Priced private glamPay;
     Priced private glamFinal;
 
+    /// @dev A kind's largest declared pessimal figures over its calls, each figure on its own.
+    struct Worst {
+        uint256 osaka;
+        uint256 steady;
+        uint256 first;
+    }
+
+    Worst private worstRun;
+    Worst private worstRank;
+    Worst private worstPay;
+    Worst private worstFinal;
+
     function _keep(Priced storage best, Priced memory p) private {
         if (_glam(p) > best.exec + best.state) {
             best.osaka = p.osaka;
@@ -197,9 +212,73 @@ contract DecimatorPricingTest is GlamsterdamMeterReplay {
         }
     }
 
+    function _keepWorst(Worst storage worst, Priced memory p) private {
+        uint256 total = _glam(p);
+        if (p.osaka + p.w.osaka > worst.osaka) worst.osaka = p.osaka + p.w.osaka;
+        if (total + p.w.steady > worst.steady) worst.steady = total + p.w.steady;
+        if (total + p.w.first > worst.first) worst.first = total + p.w.first;
+    }
+
+    /// @dev Class B declarations for the next worker call on round `lvl`, from the round before the
+    ///      call. Each holds whenever the worker reaches the write:
+    ///      - the round's first word holds its entry count, at least one: runDecimatorJackpot queues
+    ///        only a round with entries, and round records are never deleted;
+    ///      - the round's second word holds the cursor once a stratum has run, so it is set for
+    ///        every later run and for the ranking, which needs the cursor at the sampled count;
+    ///      - every heap position below the round's winner count holds one of the round's entries,
+    ///        whose low 64 bits are its id (at least one); _insert writes only those positions and,
+    ///        when filling, the next one, the one heap write that can find an empty slot;
+    ///      - a ranking's claimable pool word: _releaseToFuture subtracts the released amount from
+    ///        claimablePool, so from an empty word it reverts on a nonzero amount and leaves the word
+    ///        empty otherwise;
+    ///      - a payment's recipient is the entry's wallet, a registered wallet
+    ///        (PessimalRaise.declareWallet).
+    function _declareRound(uint24 lvl, DegenerusGameStorage.DecBattleRound memory r) private {
+        PessimalRaise.clear();
+        bytes32 first = PessimalRaise.mapSlot(lvl, GameSlots.DEC_BATTLE_ROUNDS);
+        PessimalRaise.declare(address(h), first, PessimalRaise.B);
+        if (r.cursor != 0) PessimalRaise.declare(address(h), bytes32(uint256(first) + 1), PessimalRaise.B);
+        if (r.winners != 0) PessimalRaise.declareRange(address(h), GameSlots.DEC_BATTLE_HEAP, r.winners);
+        if (r.phase == 1 && r.cursor == Sample.count(r.count)) {
+            PessimalRaise.declare(address(h), bytes32(GameSlots.CLAIMABLE_POOL), PessimalRaise.B);
+        }
+        uint256 id = r.phase == 2 && r.paid < r.winners
+            ? uint64(uint256(vm.load(address(h), bytes32(GameSlots.DEC_BATTLE_HEAP + r.paid)))) : 0;
+        if (id != 0 && id <= r.count) {
+            uint256 lane = id - 1;
+            bytes32 entries = PessimalRaise.mapSlot(lane >> 1, GameSlots.DEC_BATTLE_ENTRIES);
+            uint256 word = uint256(vm.load(address(h), entries));
+            PessimalRaise.declareWallet(address(h), uint32(word >> ((lane & 1) * 128)));
+        }
+    }
+
+    /// @dev The figure a call's pessimal bound must exceed to raise any of the kind's figures.
+    function _least(Worst storage worst) private view returns (uint256 least) {
+        least = worst.osaka;
+        if (worst.steady < least) least = worst.steady;
+        if (worst.first < least) least = worst.first;
+    }
+
+    /// @dev The kind's pessimal figures fit the bound it is admitted against.
+    function _checkWorst(string memory label, string memory boundName, uint256 bound, Worst memory worst)
+        private
+        pure
+    {
+        console2.log("pessimal_unit:", label);
+        console2.log("  pessimal_bound:", boundName, bound);
+        console2.log("  pessimal_osaka_pessimal:", worst.osaka);
+        console2.log("  pessimal_steady:", worst.steady);
+        console2.log("  pessimal_first_write:", worst.first);
+        assertLe(worst.osaka, bound, "pessimal Osaka figure exceeds the bound");
+        assertLe(worst.steady, bound, "steady pessimal Glamsterdam figure exceeds the bound");
+        assertLe(worst.first, bound, "first-write pessimal Glamsterdam figure exceeds the bound");
+    }
+
     /// @dev Settle one unit per call, recorded and repriced. A first-progress budget with no
     ///      allowance admits exactly the next run, ranking, payment or finalization whatever the
-    ///      gas, so recording cannot change the unit and the rebuilt cold figure is exact.
+    ///      gas, so recording cannot change the unit and the rebuilt cold figure is exact. A call
+    ///      is repriced unless its records show it can raise neither its kind's measured maximum
+    ///      nor any of its kind's pessimal figures.
     function _settleGlamsterdam(Pass memory pass) private {
         uint256 oneUnit = MineFlipGas.budget(0, MineFlipGas.DEFAULT_MULTIPLIER, true);
         for (uint256 guard; uint24(h.queue()) != 0 && guard < 20_000; ++guard) {
@@ -207,15 +286,18 @@ contract DecimatorPricingTest is GlamsterdamMeterReplay {
             bool finalization = r.phase == 2 && r.paid == r.winners;
             Priced storage best = finalization ? glamFinal
                 : r.phase == 2 ? glamPay : r.cursor == Sample.count(r.count) ? glamRank : glamRun;
+            Worst storage worst = finalization ? worstFinal
+                : r.phase == 2 ? worstPay : r.cursor == Sample.count(r.count) ? worstRank : worstRun;
+            _declareRound(uint24(h.queue()), r);
             vm.cool(address(h));
             vm.cool(ContractAddresses.CRAPS_ENGINE);
-            // Only a call whose records allow it to beat its kind's maximum is repriced.
             (Priced memory p, bytes memory ret) = _recorded(address(meter),
-                abi.encodeCall(meter.settle, (h, oneUnit)), pass, best.exec + best.state);
+                abi.encodeCall(meter.settle, (h, oneUnit)), pass, best.exec + best.state, _least(worst));
             (, MineFlipGas.Result memory result) = abi.decode(ret, (uint256, MineFlipGas.Result));
             assertTrue(result.progressed, "the forced unit progresses");
             assertEq(result.rewardBasis, finalization ? 0 : 1, "exactly one unit per call");
             _keep(best, p);
+            _keepWorst(worst, p);
             if (finalization) {
                 if (p.osaka > maxFinal) maxFinal = p.osaka;
             } else if (r.phase == 2) {
@@ -226,6 +308,7 @@ contract DecimatorPricingTest is GlamsterdamMeterReplay {
                 maxOneRun = p.osaka;
             }
         }
+        PessimalRaise.clear();
         assertEq(uint24(h.queue()), 0, "settled");
         assertGt(maxFinal, 0, "a finalization was priced alone");
     }
@@ -295,7 +378,9 @@ contract DecimatorPricingTest is GlamsterdamMeterReplay {
 
     /// @dev The same fixtures one unit per call, each recorded and repriced under Glamsterdam:
     ///      the ranking alone and the finalization alone, which the Osaka settlement folds into a
-    ///      payment call. Each kind's maximum is taken by no-reservoir total.
+    ///      payment call. Each kind's maximum is taken by no-reservoir total, and each kind's
+    ///      pessimal figures (every written slot priced at its costliest start) are held to the
+    ///      same bound; a run is its flat run plus the engine's ceiling run.
     function test_SingleItemGlamsterdamMaximaAgainstDeclaredBounds() public {
         (, Priced memory engine) = _singleItemFixtures(Pass(true, false));
         uint256 tail = GasBounds.DECIMATOR_WORK_TAIL_GAS;
@@ -319,6 +404,17 @@ contract DecimatorPricingTest is GlamsterdamMeterReplay {
             "Glamsterdam payment fits DECIMATOR_PAYMENT_GAS_MAX + DECIMATOR_WORK_TAIL_GAS");
         assertLe(_glam(glamFinal), GasBounds.DECIMATOR_FINAL_GAS_MAX + tail,
             "Glamsterdam finalization fits DECIMATOR_FINAL_GAS_MAX + DECIMATOR_WORK_TAIL_GAS");
+        uint256 engineTotal = _glam(engine);
+        Worst memory run = Worst(worstRun.osaka + engine.osaka + engine.w.osaka,
+            worstRun.steady + engineTotal + engine.w.steady, worstRun.first + engineTotal + engine.w.first);
+        _checkWorst("DEC run: flat run plus engine ceiling", "DECIMATOR_RUN_GAS_MAX + DECIMATOR_WORK_TAIL_GAS",
+            GasBounds.DECIMATOR_RUN_GAS_MAX + tail, run);
+        _checkWorst("DEC rank alone", "DECIMATOR_RANK_GAS_MAX + DECIMATOR_WORK_TAIL_GAS",
+            GasBounds.DECIMATOR_RANK_GAS_MAX + tail, worstRank);
+        _checkWorst("DEC one payment", "DECIMATOR_PAYMENT_GAS_MAX + DECIMATOR_WORK_TAIL_GAS",
+            GasBounds.DECIMATOR_PAYMENT_GAS_MAX + tail, worstPay);
+        _checkWorst("DEC finalization alone", "DECIMATOR_FINAL_GAS_MAX + DECIMATOR_WORK_TAIL_GAS",
+            GasBounds.DECIMATOR_FINAL_GAS_MAX + tail, worstFinal);
     }
 
     function _report(string memory label) private {

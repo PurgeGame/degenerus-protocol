@@ -641,7 +641,7 @@ contract DecimatorJackpotGasTest is GlamsterdamMeterReplay {
             return (p, result);
         }
         bytes memory ret;
-        (p, ret) = _recorded(address(workMeter), abi.encodeCall(workMeter.run, (h, terms, allowance)), pass, 0);
+        (p, ret) = _recorded(address(workMeter), abi.encodeCall(workMeter.run, (h, terms, allowance)), pass, 0, 0);
         (, result) = abi.decode(ret, (uint256, MineFlipGas.Result));
     }
 

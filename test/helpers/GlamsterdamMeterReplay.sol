@@ -20,8 +20,8 @@ abstract contract GlamsterdamMeterReplay is Test {
         uint256 osaka;
         uint256 exec;
         uint256 state;
-        // Declared pessimal raise of the same records (survey logging only; zero when the
-        // repricing is skipped below its floor).
+        // Declared pessimal raise of the same records (zero when the repricing is skipped below
+        // its floors).
         PessimalRaise.Raise w;
     }
 
@@ -38,17 +38,18 @@ abstract contract GlamsterdamMeterReplay is Test {
         internal returns (Priced memory p, bytes memory ret)
     {
         assertTrue(vm.revertToStateAndDelete(snapshot));
-        (p, ret) = this.meterRecorded(meter, data, 0);
+        (p, ret) = this.meterRecorded(meter, data, 0, 0);
         assertEq(p.osaka, osaka, "recorded call plus its cold-access surcharges is the cold call");
     }
 
     /// @dev A Glamsterdam pass's measurement: recorded and repriced unless the records bound its
-    ///      total at or below `floor` (then exec and state are zero). The pass's first call is also
-    ///      measured unrecorded and cold from the same pre-state, which validates the rebuilt figure.
-    function _recorded(address meter, bytes memory data, Pass memory pass, uint256 floor)
+    ///      total at or below `floor` and its declared pessimal figures at or below `pessimalFloor`
+    ///      (then exec, state and the raise are zero). The pass's first call is also measured
+    ///      unrecorded and cold from the same pre-state, which validates the rebuilt figure.
+    function _recorded(address meter, bytes memory data, Pass memory pass, uint256 floor, uint256 pessimalFloor)
         internal returns (Priced memory p, bytes memory ret)
     {
-        if (pass.recording) return this.meterRecorded(meter, data, floor);
+        if (pass.recording) return this.meterRecorded(meter, data, floor, pessimalFloor);
         pass.recording = true;
         uint256 snapshot = vm.snapshotState();
         (bool ok, bytes memory cold) = meter.call(data);
@@ -58,8 +59,8 @@ abstract contract GlamsterdamMeterReplay is Test {
 
     /// @dev One recorded call, as its own isolated transaction. Repricing in this frame releases
     ///      its tables before the next call; it is skipped when the records bound the total at or
-    ///      below `floor`.
-    function meterRecorded(address meter, bytes calldata data, uint256 floor)
+    ///      below `floor` and every declared pessimal figure at or below `pessimalFloor`.
+    function meterRecorded(address meter, bytes calldata data, uint256 floor, uint256 pessimalFloor)
         external returns (Priced memory p, bytes memory ret)
     {
         require(msg.sender == address(this), "recorded self-call");
@@ -77,9 +78,9 @@ abstract contract GlamsterdamMeterReplay is Test {
             acc[count++] = acc[i];
         }
         assembly ("memory-safe") { mstore(acc, count) }
-        (uint256 surcharge, uint256 bound) = _scan(acc);
+        (uint256 surcharge, uint256 bound, uint256 pessimalBound) = _scan(acc);
         p.osaka = abi.decode(ret, (uint256)) + surcharge;
-        if (p.osaka + bound <= floor) return (p, ret);
+        if (p.osaka + bound <= floor && p.osaka + pessimalBound <= pessimalFloor) return (p, ret);
         GlamsterdamReprice.Result memory r = GlamsterdamReprice.reprice(p.osaka, acc, meter);
         (p.exec, p.state) = (r.glamsterdamExec, r.stateGas);
         p.w = PessimalRaise.raise(p.osaka, acc, meter);
@@ -88,15 +89,32 @@ abstract contract GlamsterdamMeterReplay is Test {
     /// @dev The cold-access surcharges, and an upper bound of the repricing's increase: every write
     ///      a first change (+7,200), every slot zero at its first access and written a new slot,
     ///      every record a cold account and every value call one to a new account.
-    function _scan(VmSafe.AccountAccess[] memory acc) private pure returns (uint256 surcharge, uint256 bound) {
+    ///      `pessimalBound` bounds every declared pessimal figure over the cold figure, whatever
+    ///      the declarations. Osaka: a write costs at most 20,000 and at least 100, and a value
+    ///      call to a dead account 25,000 more. Glamsterdam: `bound`, plus 10,000 a write (a first
+    ///      change from any start), 97,920 for each slot found nonzero that stores a nonzero value
+    ///      (an empty start; a slot found zero is already a new slot in `bound`), and 183,600 a
+    ///      value call (a dead account).
+    function _scan(VmSafe.AccountAccess[] memory acc)
+        private
+        pure
+        returns (uint256 surcharge, uint256 bound, uint256 pessimalBound)
+    {
         address[] memory accounts = new address[](1024);
         bytes32[] memory slots = new bytes32[](1024);
-        uint256[] memory state = new uint256[](1024); // 1: zero at first access; 2: counted new
+        // 1: zero at first access; 2: counted new; 3: nonzero at first access; 4: counted refilled
+        uint256[] memory state = new uint256[](1024);
         uint256 n;
+        uint256 writes;
+        uint256 valueCalls;
+        uint256 refilled;
         for (uint256 i; i < acc.length; ++i) {
             VmSafe.AccountAccessKind kind = acc[i].kind;
             bound += 400;
-            if (kind == VmSafe.AccountAccessKind.Call && acc[i].value != 0) bound += 2_300 + 183_600;
+            if (kind == VmSafe.AccountAccessKind.Call && acc[i].value != 0) {
+                bound += 2_300 + 183_600;
+                ++valueCalls;
+            }
             if (kind == VmSafe.AccountAccessKind.Extcodesize || kind == VmSafe.AccountAccessKind.Extcodecopy) {
                 bound += 100;
             }
@@ -107,18 +125,26 @@ abstract contract GlamsterdamMeterReplay is Test {
                 if (k == n) {
                     require(n < 1024, "scan capacity");
                     (accounts[n], slots[n]) = (a.account, a.slot);
-                    if (a.previousValue == bytes32(0)) state[n] = 1;
+                    state[n] = a.previousValue == bytes32(0) ? 1 : 3;
                     ++n;
                     surcharge += a.isWrite ? 2_100 : 2_000;
                 }
                 if (!a.isWrite) continue;
                 bound += 7_200;
+                ++writes;
                 if (state[k] == 1 && a.newValue != bytes32(0)) {
                     state[k] = 2;
                     bound += GlamsterdamReprice.NEW_SLOT_STATE_GAS;
+                } else if (state[k] == 3 && a.newValue != bytes32(0)) {
+                    state[k] = 4;
+                    ++refilled;
                 }
             }
         }
+        uint256 osakaBound = 19_900 * writes + GlamsterdamReprice.OSAKA_NEW_ACCOUNT_GAS * valueCalls;
+        pessimalBound = bound + 10_000 * writes + GlamsterdamReprice.NEW_SLOT_STATE_GAS * refilled
+            + GlamsterdamReprice.NEW_ACCOUNT_STATE_GAS * valueCalls;
+        if (osakaBound > pessimalBound) pessimalBound = osakaBound;
     }
 
     /// @dev The no-reservoir admission figure.
