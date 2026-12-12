@@ -50,6 +50,48 @@ liveness. Some payouts still read live pool balances and prices at settlement.
     `::test_EveryPerturbationKindLandsInTheWindow` (each of the four action kinds lands)
   - Degenesis: `test/fuzz/DegenesisWordBinding.t.sol`
 
+### Actions after a request leave the word's selections unchanged
+
+Nothing a player does after a VRF request changes what that request's word selects: a winner or
+recipient, a trait, a bucket, an entry, a roll, a tier or a win flag. This holds whether the action
+lands before the fulfilment, between the fulfilment and the first mining call, or between the
+mining calls that consume the word. Some amounts still follow live reads at settlement (pool
+balances and prices, among them the cap on a Degenerette spin's ETH share), and a claimant chooses
+when to claim.
+
+- **Implementation.** The request's seals (above); consumer stages read the sealed cohorts, the
+  frozen pools and the recorded word.
+- **Tests.**
+  - `test/fuzz/invariant/RngTwinWorld.inv.t.sol::invariant_anyInputSafety` property (t) ("(t) TWIN
+    IDENTITY: a selection (winner, trait, bucket, entry, roll, tier, win flag) differs with player
+    doors after the request"): from one snapshot, a world without player actions and a world with
+    them, each under the delivered word and a second word, on one seeded clock and gas schedule.
+    The word's effect must be the same with and without the actions. Also run from a Degenesis
+    week (`RngTwinWorldDegenesis.inv.t.sol`) and from the ending, a BAF level and a Decimator level
+    (`RngTwinWorldLevels.inv.t.sol`). Three record kinds are left out of the comparison, each with
+    its reason in `RngTwinHandler._idExcluded`: a WWXRP draw claim of a day the window's word does
+    not settle, quest rolls when the actions moved the next request's state (quests roll at the
+    request), and pack claims when a world never reached a point with the daily lock released.
+  - Golden ticket, `test/fuzz/GoldenTicketCommitmentFreeze.t.sol`:
+    `::test_ArmDayDoorsLeaveTheArmedTicketUnchanged` ("doors after the request moved the arm draw"),
+    `::test_ResolveDayDoorsLeaveTheGoldenRungUnchanged` ("doors after the request moved the resolve
+    draw"), `::test_HeroWagersBetweenTheDrawsCannotMoveTheGrand` ("a hero wager on the armed
+    quadrant moved the grand")
+  - Foil claims, same file, `GoldenTicketFoilClaimFreezeTest`:
+    `::test_InWindowActionsLeaveFoilGoldClaimsUnchanged` ("in-window actions moved a pack or its gold
+    claim"), `::test_PostRequestActionsLeaveFoilMatchClaimsUnchanged` ("a FLIP balance move changed
+    a match claim's tier, currency or spin")
+  - Century refill, `test/fuzz/CenturyRefillCommitmentFreeze.t.sol`:
+    `::test_InWindowActionsLeaveTheCenturyRefillUnchanged` ("in-window actions moved the refill
+    roll")
+  - Century incinerator, `test/fuzz/WWXRPIncineratorCommitmentFreeze.t.sol`:
+    `::test_EntryAfterTheRequestCannotJoinTheBracket` ("in-window entries left the bracket
+    untouched"), `::test_InWindowActionsLeaveTheIncineratorDrawUnchanged` ("in-window actions moved
+    the incinerator winner")
+  - Record claim share, computed inside the claiming call rather than by a mining call:
+    `test/fuzz/RecordShareLiveReads.t.sol::test_ClaimShareIgnoresBalancesAWalletCanMove` ("the claim
+    share read a balance a wallet can move")
+
 ### Callback authority
 
 `rawFulfillRandomWords` accepts a word only from the stored coordinator and only for the retained

@@ -343,8 +343,11 @@ invariant runs at depth 256; explicit per-test overrides apply. CI partitions ex
 `scripts/deep-invariant-matrix.py`, including twenty independently seeded AdvanceLiveness partitions
 of 50 runs each.
 Coverage guards and actual run/call counts matter as well as pass counts.
-Push, pull-request and manual runs replay the pinned seed `0xdeadbeef` in the standard groups; the
+Push, pull-request and manual runs use the pinned seed `0xdeadbeef` in the standard groups; the
 weekly scheduled run fuzzes from a fresh seed, and the deep matrix derives its seeds from the run.
+A seed does not replay an invariant campaign exactly: two AnyInputSafety runs from one seed and
+tree called each handler the same number of times with different arguments (23 of 118 handlers
+succeeded a different number of times). A failing campaign's output is its record.
 A coverage guard that depends on the random calls is judged over the campaign, never on one run: a
 per-run progress floor goes through `test/fuzz/helpers/RunFloors.sol` (met in at least half of the
 runs once 16 have completed), and rarer events accumulate across runs behind a minimum run count. A
@@ -392,6 +395,23 @@ acceptance and check each accepted claim's effect. The FlipCarry suites hold an 
 each tracked player's wallet, bank, carry, cursor and auto-rebuy settings; after every action raw
 storage must equal the model and the tracked ledger must balance.
 
+The RngTwinWorld suites (`RngTwinWorld.inv.t.sol`, `RngTwinWorldDegenesis.inv.t.sol` and
+`RngTwinWorldLevels.inv.t.sol` with ending, BAF-level and Decimator-level starts) run the
+AnyInputSafety campaign and twin its VRF requests. From one snapshot, a world without player actions
+and a world with them each run under the delivered word and a second word, on one seeded clock and
+gas schedule; actions land before the fulfilment, between the fulfilment and the first mining call,
+and between the gas-bounded mining calls that consume the word. The word's effect must be the same
+in both worlds. The identity tier (a winner, trait, bucket, entry, roll, tier or win flag lost or
+gained), the integrity checks (a window rolled back, a window at the 400-call mining cap, an
+unfulfilled request) and the non-vacuity floors fail. The amount tier, which compares the remaining
+events after projecting the fields that follow live reads, is counted and listed; it fails only
+under `RNGTWIN_STRICT=true`. Payouts that read live balances at settlement, and requests whose
+timing moves with the crank's work, are part of the game, and a campaign can meet such an amount
+that no projection names yet. A failure prints, for each world, the clock, the miner's action before
+every mining call, the call that sent the next request and the state at the closing check. A large
+campaign runs the three files with `FOUNDRY_INVARIANT_SHRINK_RUN_LIMIT=0` under
+`FOUNDRY_PROFILE=deep`.
+
 AdvanceLiveness allows 500 mining calls per cycle; a cycle restarts when the logical day advances.
 Past that budget, with an active ticket queue of 1–4,096 holders, it requires a ranking function
 instead of a count: for 100 calls the queue's owed total must fall on every ticket call and rise on
@@ -414,7 +434,7 @@ that draining ready work does not manufacture a deadline by advancing the clock.
 call boundaries do not reproduce every invariant-executor warmth property. Fixed-time draining models
 cooperating callers, not transaction throughput.
 
-Results apply to their captured inputs and configured limits. The complete 116-partition deep
+Results apply to their captured inputs and configured limits. The complete 120-partition deep
 invariant matrix and hosted CI must be assessed on the final handoff inputs; a focused pass or a
 collection of per-file passes on different revisions is not a full-matrix result. Local toolchain
 versions that differ from CI also require separate validation. Parser/IR integrity checks do not
