@@ -100,13 +100,13 @@ commit. `VERIFY_ALLOW_DIRTY=1` skips the git and manifest checks and is for loca
 check 3 still compares with the git HEAD copy and is skipped when there is none.
 
 ```sh
-git checkout audit-2026-12-08
+git checkout audit-2026-12-12
 npm ci
 RECORD=<the record directory scripts/deploy.js wrote>
 cp "$RECORD/ContractAddresses.sol" contracts/ContractAddresses.sol
 PROFILE=eip170 npx hardhat compile --force
 VERIFY_RECORD="$RECORD" VERIFY_CHAIN_ID=1 VERIFY_DEPLOYER=0x... \
-  VERIFY_VAULT_OWNER=0x... VERIFY_EXPECTED_REF=audit-2026-12-08 \
+  VERIFY_VAULT_OWNER=0x... VERIFY_EXPECTED_REF=audit-2026-12-12 \
   PROFILE=eip170 npx hardhat run scripts/verify-deployment.js --network mainnet
 git checkout contracts/ContractAddresses.sol
 ```
