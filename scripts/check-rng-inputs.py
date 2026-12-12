@@ -140,13 +140,20 @@ def classify(facts, dlines, rlines):
     return out
 
 
+_SEALS: dict = {}
+
+
 def _seal_ok(root, name):
-    pat = re.compile(rf"\bfunction\s+{re.escape(name)}\s*\(")
-    return any(pat.search(p.read_text()) for p in (root / "contracts").rglob("*.sol"))
+    key = (str(root), name)
+    if key not in _SEALS:
+        pat = re.compile(rf"\bfunction\s+{re.escape(name)}\s*\(")
+        _SEALS[key] = any(pat.search(p.read_text()) for p in (root / "contracts").rglob("*.sol"))
+    return _SEALS[key]
 
 
 def check(facts, manifest: Path, root=ROOT, quiet=False):
-    fails, warns = [], []
+    _WIT.clear()
+    fails = []
     dlines, rlines = parse(manifest)
     live_d = {d["id"]: d for d in facts["decisions"]}
     entries = {e["entry"]: e for e in facts["entries"]}
@@ -215,7 +222,18 @@ def _class_ok(c):
     return c.startswith("RULED-") and c[len("RULED-"):] in RULINGS
 
 
+_WIT: dict = {}
+
+
 def _witness(facts, r, row, entries, root):
+    """Witness check of one row; cached per (pattern, input, writer), the only parts it reads."""
+    key = (r["line"], row[1], row[2])
+    if key not in _WIT:
+        _WIT[key] = _witness_check(facts, r, row, entries, root)
+    return _WIT[key]
+
+
+def _witness_check(facts, r, row, entries, root):
     d, v, w = row
     c = r["class"]
     wit = r["witness"]
