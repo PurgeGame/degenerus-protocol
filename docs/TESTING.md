@@ -259,6 +259,12 @@ The suites built on the shared probes (`test/helpers/BoundedGasProbe.sol`, `Mine
 the suites that reprice their own recordings assert through `test/helpers/PessimalRaise.sol`
 (`check`). Both fail with "pessimal Osaka figure exceeds the bound", "steady pessimal Glamsterdam
 figure exceeds the bound" or "first-write pessimal Glamsterdam figure exceeds the bound".
+`test/gas/DecimatorPricing.t.sol` holds each kind of unit (run, ranking, payment, finalization) to
+its bound with the largest figures over every call of its fixtures, under the same messages. It
+skips repricing a call only when the call's records bound every pessimal figure at or below the
+kind's current maximum (`test/helpers/GlamsterdamMeterReplay.sol`). Its class B declarations are
+the round record, the heap positions below the round's winner count
+(`PessimalRaise.declareRange`), a ranking's claimable pool word and a payment's recipient wallet.
 
 A slot the protocol never leaves empty is not charged from empty. Each such claim is a declaration,
 in `test/helpers/GasDeclarations.sol` or beside the unit's test, with the code path that supports
@@ -310,8 +316,7 @@ Limits:
 - Suites without a protocol bound keep their own assertions: `test/gas/BoundedMappingGas.t.sol` and
   `test/gas/TraitLayoutComparison.t.sol` (comparisons), `test/gas/StorageReuseCreditGas.t.sol`
   (slot and write counts), `test/gas/LootboxEvLifecycleGas.t.sol` (a recorded baseline) and
-  `test/fork/ForkGlamsterdamBudgets.t.sol` (dependency budgets on a fork). The bounded units of
-  `test/gas/DecimatorPricing.t.sol` assert their fixture-measured figures only.
+  `test/fork/ForkGlamsterdamBudgets.t.sol` (dependency budgets on a fork).
 - No Glamsterdam EVM exists to measure against, so the Glamsterdam figures follow the schedule the
   library states, and checks that need the call to run inside its real gas reserve are Osaka only.
 - Dependency storage is the mock's, except in the fork suites; the stETH balance read enters the

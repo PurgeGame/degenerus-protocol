@@ -264,7 +264,9 @@ same. Mining rewards depend on gas spent per call.
     and Glamsterdam figures ("pessimal Osaka figure exceeds the bound", "steady pessimal
     Glamsterdam figure exceeds the bound", "first-write pessimal Glamsterdam figure exceeds the
     bound"; `test/helpers/GasDeclarations.sol::_assertPessimal`,
-    `test/helpers/PessimalRaise.sol::check`). Method, declarations and limits:
+    `test/helpers/PessimalRaise.sol::check`,
+    `test/gas/DecimatorPricing.t.sol::test_SingleItemGlamsterdamMaximaAgainstDeclaredBounds`).
+    Method, declarations and limits:
     [Testing](TESTING.md#gas-bounds-and-storage-start-values)
   - The day seal against `DAILY_PHASE_TAIL`, `DAILY_UNLOCK_AFTER_READ` and `DEGENESIS_DAY_CLOSE`:
     `test/gas/PurchaseSealTailGas.t.sol::test_PurchaseSealX5`, `::test_PurchaseSealX0`,
