@@ -556,13 +556,13 @@ def write(facts, manifest: Path):
         od = old["D"].get(d["id"])
         cls = od["class"] if od else "-"
         reason = od["reason"] if od else ""
-        rev = reviewed_set(od) & set(d["inputs"])
-        if od and od["reviewed"].strip() == "=" and _names(od["inputs"]) == set(d["inputs"]):
-            revs = "="
-        else:
-            revs = " ".join(sorted(rev)) if rev else "-"
-            if rev and rev == set(d["inputs"]):
-                revs = "="
+        # a review covers an input only as it was reviewed: a changed side or level drops it
+        old_tok = {t.split("{")[0]: t for t in od["inputs"].split(" ")} if od else {}
+        new_tok = {t.split("{")[0]: t for t in ins.split(" ")}
+        rev = {v for v in reviewed_set(od) & set(d["inputs"]) if old_tok.get(v) == new_tok.get(v)}
+        if od and od["level"] != d["level"]:
+            rev = set()
+        revs = "=" if rev and rev == set(d["inputs"]) else (" ".join(sorted(rev)) if rev else "-")
         lines.append("\t".join(["D", d["id"], d["level"], ins, cls, reason, revs]))
     lines += keep
     lists = fact_lists(facts)
