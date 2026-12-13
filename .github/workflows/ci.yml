@@ -418,8 +418,11 @@ jobs:
           python3 scripts/check-rng-entries.py --self-test
           python3 scripts/check-rng-inputs.py --self-test
           python3 scripts/check-rng-entries.py forge-out-slither
-          python3 scripts/check-rng-inputs.py forge-out-slither
           cp forge-out-slither/rng-flow-facts.json .audit-test-logs/slither/
+          python3 scripts/check-rng-inputs.py forge-out-slither --unsure-out .audit-test-logs/slither/rng-unsure-pairs.tsv
+      - name: Randomness witness tests (exactly the tests the identity-input manifest names)
+        if: always()
+        run: make check-rng-witness-tests
       - name: Detector report (findings require review)
         continue-on-error: true
         timeout-minutes: 200

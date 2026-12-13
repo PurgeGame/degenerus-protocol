@@ -21,12 +21,16 @@ test-assurance-tools:
 	@python3 scripts/audit/mutate-storage-reuse.py --check-anchors
 
 # Randomness completeness gates: SlithIR analysis of a fresh --build-info build (cached in it).
-.PHONY: check-rng-entries check-rng-inputs
+.PHONY: check-rng-entries check-rng-inputs check-rng-witness-tests
 check-rng-entries:
 	@python3 scripts/check-rng-entries.py $(if $(CHECK_ARTIFACTS),$(CHECK_ARTIFACTS),forge-out-slither)
 
 check-rng-inputs:
 	@python3 scripts/check-rng-inputs.py $(if $(CHECK_ARTIFACTS),$(CHECK_ARTIFACTS),forge-out-slither)
+
+# Runs exactly the test witnesses scripts/rng-input-manifest.tsv names (compiles only their sources).
+check-rng-witness-tests:
+	@python3 scripts/run-rng-witness-tests.py
 
 # Source-pinned finite bound for immediate loans against new whale-pass tickets.
 .PHONY: check-eth-loan-bootstrap

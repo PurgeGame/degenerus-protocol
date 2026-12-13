@@ -1,42 +1,76 @@
 #!/usr/bin/env python3
 """Identity-input gate for the randomness property.
 
-scripts/lib/rng_flow.py lists every decision a VRF word reaches (a branch, an index or key, a call
-target or an argument to an outside contract), the storage variables in the decision's data slice
-(its identity inputs) and the entries that can write each variable. Each (decision, input, player
-writer) triple is a row; scripts/rng-input-manifest.tsv must classify every row.
+scripts/lib/rng_flow.py lists every decision a VRF word reaches (a branch, an index, a raw slot,
+a call target, an argument to an outside contract, a stored word-derived value, and a branch
+without a word that decides whether a word-derived step happens), the values in the decision's
+backward slice (its identity inputs: storage, block and caller values, and the calldata of
+player entries) and the entries that can write each input. Each (decision, input, player writer)
+triple is a row. Every row must be settled; an UNSURE row fails the gate.
 
-Manifest lines:
-  D  <decision>  <level>  <inputs>  <class or ->  <reason>
-     one per live decision; <inputs> is the decision's storage inputs (comma separated), so a
-     changed slice is drift. A class here covers every row of the decision.
+Manifest lines (scripts/rng-input-manifest.tsv):
+  D  <decision>  <level>  <inputs>  <class or ->  <reason>  <reviewed>
+     one per live decision. <inputs> (space separated) pins the slice, with the side labels of
+     each buffered input's reads in braces, and <level> the taint level.
+     <reviewed> lists the inputs whose rows a review has settled (`=` all of <inputs>, `-` none);
+     a class here covers the decision's rows of reviewed inputs.
   R  <CLASS>  <decision or *>  <input or *>  <writer or *>  <witness>  <reason>
-     a pattern; the most specific matching pattern classifies a row
+     a reviewed pattern; the most specific matching pattern classifies a row
      (decision+input+writer > decision+input > decision > input+writer > input > writer).
+     A pattern with `*` as decision or input matches only rows of reviewed inputs; a pattern
+     with `*` as writer must pin its writers (`writers:<a>|<b>` in the witness) and matches only
+     those.
+  B  <variable>  <write sides>  <read sides>  <seals>  <fresh requests>  <exempt writers>  <reason>
+     a double-buffered variable: the side labels its writes and its reads must carry, and the
+     seal functions that must dominate the coordinator request in each named request function
+     (`<function>@tx`: a reviewed exception, the seal runs later in the request transaction).
+     Every player writer other than the crank must write only the write side, unless pinned as
+     exempt (its rows are then never buffer-proved).
+  Q  <request function>  fresh|reissue  <reason>
+     every function that reaches the coordinator request; a new one is drift. A re-issue must
+     be guarded to run only while a request session is open (SESSION_ON at the request).
+  S / O / E / L   the analysis's entropy sources, other entropy-like values, word-holding storage
+     and stored-selection storage; each list must match the live facts exactly.
 
-Classes and their machine checks:
-  FROZEN-LOCK      the writer exits early while the window is open. Witness: guard variables
-                   (GAME.rngLockedFlag|...) of which one must dominate every write of the input
-                   reachable from the writer, or test:<path::fn> calling the writer.
-  KEY-SEPARATED    during the window the writer writes another key or buffer side than the
-                   decision reads. Witness: seal:<function> (exists in contracts/) and
-                   test:<path::fn> (exists).
-  SEALED-BEFORE    the input is copied or sealed at the request, or the decision runs inside the
-                   request transaction. Witness: seal:<function> or test:<path::fn>.
-  AMOUNT-RULED     the input only sizes an amount (owner ruling: post-request amount differences
-                   from live reads are part of the game).
-  RULED-<name>     an owner ruling; <name> is one of RULINGS below. RULED-OPEN-CRANK rows may name
-                   only the permissionless crank entries as writers.
-  UNSURE           not settled; reported, does not fail.
-  FINDING          a player-writable input can change a selection after the request; fails.
+Classes proved by the gate from the facts (no line needed; a line naming one is re-checked):
+  RULED-OPEN-CRANK  the writer is the permissionless crank (owner ruling); a storage input only:
+                    the crank's own calldata and gas are inputs that must not select.
+  CRANK-ONLY-WRITE  the writer reaches every write of the input only through the crank.
+  FROZEN-LOCK       every window of the decision has the daily lock set (LOCK_ON) and every write
+                    of the input by the writer is dominated by a guard that exits whenever the
+                    lock is set (LOCK_OFF).
+  POST-LATCH        the game-over latch is set-only, every window of the decision has it clear
+                    (GO_OFF) and every write of the input by the writer is guarded to run only with
+                    it set (GO_ON).
+  BUFFER-SEPARATED  the input has a B line whose seals dominate the coordinator request in every
+                    named fresh request function, every read in the decision's slice carries a
+                    read side, and every write by the writer carries a write side.
+Reviewed classes (lines only; a line whose reason starts with `auto:` never settles a row):
+  AMOUNT-RULED      the input only sizes an amount (owner ruling: amounts follow live reads).
+  KEY-SEPARATED     the writer writes another key than the decision reads during the window.
+                    Witness: seal:<function> and test:<path::fn>; the test is run by
+                    `make check-rng-witness-tests`.
+  SEALED-BEFORE     the input is copied at the request. Witness: test:<path::fn> (run as above).
+  RULED-<name>      an owner ruling from RULINGS (RULED-EXTERNAL-DEPENDENCY: an outside contract's
+                    state; checked: the writer is ANY.outside-contract-state and no decision of the
+                    row is an index or a raw slot. RULED-VRF-COORDINATOR-SWAP: checked: the writer is
+                    ADMIN.propose or ADMIN.vote and the input is Admin governance state, or VRF
+                    configuration with an early exit reading GAME.lastVrfProcessedTimestamp on every
+                    path to each write).
+  UNSURE            not settled; fails (I-10) with its reason.
+  FINDING           fails (I-04).
 
-The gate fails on an unclassified row (I-01), a pattern or decision line that matches nothing live
-(I-02), an unknown class or ruling (I-03), a FINDING (I-04), a failed witness check (I-05), a live
-decision without a D line (I-06) and a D line whose inputs differ from the live slice (I-07).
+Failures: I-01 an unsettled row (no class), I-02 a stale line, I-03 an unknown class or ruling,
+I-04 a FINDING, I-05 a failed witness or proof re-check, I-06 a live decision without a D line,
+I-07 a D line whose inputs differ from the live slice, I-08 a D line whose level differs, I-09 an
+automatic line offered as a settlement, I-10 an UNSURE row, I-11 a source, entropy or storage
+list that differs from the facts, I-12 a buffer whose seal does not dominate a request or a
+request function without a Q line.
 
 Usage:
-  scripts/check-rng-inputs.py <forge-out> | --facts f.json
-  scripts/check-rng-inputs.py --facts f.json --write    regenerate (keeps reviewed classes)
+  scripts/check-rng-inputs.py <forge-out> | --facts f.json   [--json-out f] [--unsure-out f]
+  scripts/check-rng-inputs.py --facts f.json --write    regenerate D, S, O, E, L lines (keeps reviews)
+  scripts/check-rng-inputs.py --list-witness-tests      the test witnesses the manifest names
   scripts/check-rng-inputs.py --self-test
   scripts/check-rng-inputs.py --mutants <workdir>       seeded-bug campaign (heavy: builds trees)
 """
@@ -52,12 +86,13 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
-from rng_gates import GREEN, NC, RED, ROOT, load_facts, test_calls, test_exists  # noqa: E402
+from rng_gates import GREEN, NC, RED, ROOT, load_facts, test_exists  # noqa: E402
 
 MANIFEST = ROOT / "scripts" / "rng-input-manifest.tsv"
-CRANK = {"GAME.mineRun(uint32)", "GAME.minerAction()"}
-LOCKS = ("GAME.rngLockedFlag",)
-CLASSES = {"FROZEN-LOCK", "KEY-SEPARATED", "SEALED-BEFORE", "AMOUNT-RULED", "UNSURE", "FINDING"}
+CRANK = {"GAME.mineRun(uint32)", "GAME.minerAction()", "SDGNRS.gameAdvance(uint32)"}
+PROOFS = {"FROZEN-LOCK", "POST-LATCH", "BUFFER-SEPARATED", "CRANK-ONLY-WRITE"}
+REVIEWED = {"AMOUNT-RULED", "KEY-SEPARATED", "SEALED-BEFORE", "UNSURE", "FINDING"}
+CLASSES = PROOFS | REVIEWED
 RULINGS = {
     "OPEN-CRANK": "permissionless in-order crank: its only inputs are gas settings; who calls first is no lever",
     "CHUNK-SPLIT": "results that differ only by where mining calls split work are not issues",
@@ -71,12 +106,20 @@ RULINGS = {
     "VRF-STALL-14D": "findings that need a 14-day VRF stall are out of scope",
     "COINFLIP-RAW-WORD": "the coin win bit is the raw word plus nudges",
     "REWARDS-UNCAPPED": "rewards are never capped to a budget",
+    "EXTERNAL-DEPENDENCY": "VRF, stETH and LINK are non-hostile dependencies; other outside state is bounded",
+    "VRF-COORDINATOR-SWAP": "the governance coordinator swap may redraw an undelivered request after a stall "
+                            "(vrf-coordinator-swap-scenarios-ruling-2026-12-12.md)",
 }
+SWAP_WRITERS = {"ADMIN.propose(address,bytes32,uint32)", "ADMIN.vote(uint256,bool)"}
+VRF_CONFIG = {"GAME.vrfCoordinator", "GAME.vrfKeyHash", "GAME.vrfSubscriptionId", "GAME.vrfCallbackGasLimit"}
+STALL_GUARD = "GAME.lastVrfProcessedTimestamp"
 HEADER = """# Identity-input manifest for the randomness completeness gate (scripts/check-rng-inputs.py).
-# Generated rows come from scripts/lib/rng_flow.py; classes are the reviewed judgement.
-# D lines: one per decision (inputs = its storage slice). R lines: classification patterns.
-# Columns: D  decision  level  inputs  class  reason
+# D lines come from scripts/lib/rng_flow.py; classes, R lines and the reviewed columns are review.
+# Columns: D  decision  level  inputs  class  reason  reviewed
 #          R  CLASS  decision|*  input|*  writer|*  witness  reason
+#          B  variable  write-sides  read-sides  seals  fresh-requests  reason
+#          Q  request-function  fresh|reissue  reason
+#          S  entry  parameter | O  source  sink  file  function  mixed | E  variable | L  variable
 """
 
 
@@ -92,52 +135,385 @@ def live_rows(facts):
 
 
 def parse(path: Path):
-    dlines, rlines = {}, []
+    m = {"D": {}, "R": [], "B": {}, "Q": {}, "S": set(), "O": set(), "E": set(), "L": set(), "lines": {}}
     for n, line in enumerate(path.read_text().splitlines(), 1):
         if not line.strip() or line.startswith("#"):
             continue
         c = line.split("\t")
-        if c[0] == "D":
-            c += [""] * (6 - len(c))
-            dlines[c[1]] = {"level": c[2], "inputs": c[3], "class": c[4], "reason": c[5], "line": n}
-        elif c[0] == "R":
+        k = c[0]
+        if k == "D":
             c += [""] * (7 - len(c))
-            rlines.append({"class": c[1], "d": c[2], "v": c[3], "w": c[4], "witness": c[5],
+            m["D"][c[1]] = {"level": c[2], "inputs": c[3], "class": c[4], "reason": c[5],
+                            "reviewed": c[6], "line": n}
+        elif k == "R":
+            c += [""] * (7 - len(c))
+            m["R"].append({"class": c[1], "d": c[2], "v": c[3], "w": c[4], "witness": c[5],
                            "reason": c[6], "line": n})
-    return dlines, rlines
+        elif k == "B":
+            c += [""] * (8 - len(c))
+            m["B"][c[1]] = {"write": set(c[2].split("|")) - {""}, "read": set(c[3].split("|")) - {""},
+                            "seals": set(c[4].split("|")) - {""}, "requests": set(c[5].split("|")) - {""},
+                            "exempt": set(c[6].split("|")) - {"", "-"}, "reason": c[7], "line": n}
+        elif k == "Q":
+            c += [""] * (4 - len(c))
+            m["Q"][c[1]] = {"kind": c[2], "reason": c[3], "line": n}
+        elif k == "S":
+            m["S"].add("\t".join(c[1:3]))
+        elif k == "O":
+            m["O"].add("\t".join(c[1:6]))
+        elif k in ("E", "L"):
+            m[k].add(c[1])
+    return m
+
+
+def rendered_inputs(d):
+    """A decision's inputs as the D line pins them: a buffered input carries the side labels of
+    its reads (`GAME.ticketQueue{_tqReadKey}`), so a read moving to another key is drift."""
+    sides = d.get("sides", {})
+    out = []
+    for v in sorted(d["inputs"]):
+        out.append(f"{v}{{{'|'.join(sides[v])}}}" if v in sides else v)
+    return " ".join(out)
+
+
+def _names(text):
+    return {t.split("{")[0] for t in text.split(" ")} - {""}
+
+
+def reviewed_set(dl):
+    """Inputs of a D line whose rows a review settled."""
+    if dl is None:
+        return set()
+    r = dl["reviewed"].strip()
+    if r == "=":
+        return _names(dl["inputs"])
+    if r in ("", "-"):
+        return set()
+    return set(r.split(" ")) - {""}
+
+
+def _parts(wit):
+    return dict(p.split(":", 1) for p in wit.split(";") if ":" in p)
+
+
+def _pinned(r):
+    return set(_parts(r["witness"]).get("writers", "").split("|")) - {""}
 
 
 SPEC = [("d", "v", "w"), ("d", "v"), ("d",), ("v", "w"), ("v",), ("w",)]
 
 
 def _key(r):
-    have = tuple(k for k in ("d", "v", "w") if r[k] != "*")
-    return have
+    return tuple(k for k in ("d", "v", "w") if r[k] != "*")
 
 
-def classify(facts, dlines, rlines):
-    """{row: pattern} and the patterns that matched."""
-    index = defaultdict(list)
-    for r in rlines:
-        index[_key(r)].append(r)
-    lookup = {}
-    for spec, rs in index.items():
-        for r in rs:
-            lookup.setdefault((spec, tuple(r[k] for k in spec)), r)
-    out = {}
-    for row in live_rows(facts):
-        d, v, w = row
-        dl = dlines.get(d)
-        if dl and dl["class"] not in ("", "-"):
-            out[row] = ("D", d)
+def fact_lists(facts):
+    s = {f"{x['entry']}\t{x['param']}" for x in facts["sources"]}
+    o = {"\t".join([x["source"], x["sink"], x["file"], x["function"], str(bool(x["mixed_with_word"]))])
+         for x in facts["other_entropy"]}
+    return {"S": s, "O": o, "E": set(facts["entropy_storage"]), "L": set(facts["selection_storage"])}
+
+
+class Gate:
+    def __init__(self, facts, m, root=ROOT):
+        self.f = facts
+        self.m = m
+        self.root = root
+        self.dec = {d["id"]: d for d in facts["decisions"]}
+        self.entries = {e["entry"]: e for e in facts["entries"]}
+        self.seal_problems = self._seal_check()
+
+    # -- proofs -----------------------------------------------------------------------------
+    def _seal_check(self):
+        """{variable: [problem]} for B lines; plus request functions without a Q line."""
+        out = defaultdict(list)
+        reqs = self.f.get("requests", {})
+        for var, b in self.m["B"].items():
+            if not b["requests"]:
+                out[var].append("names no fresh request function")
+            for spec in sorted(b["requests"]):
+                rq, _, mode = spec.partition("@")
+                info = reqs.get(rq)
+                if info is None:
+                    out[var].append(f"request function {rq} is not live")
+                    continue
+                if mode != "tx" and "DRAINED_ON" not in info.get("facts", []):
+                    out[var].append(f"{rq} does not require the previous read cohort's completion certificate")
+                for seal in sorted(b["seals"]):
+                    if mode == "tx":
+                        if seal not in info.get("sealed_in_tx", []):
+                            out[var].append(f"{seal} is not called in the request transaction of {rq}")
+                    elif seal not in info["sealed_by"]:
+                        out[var].append(f"{seal} does not dominate the coordinator request in {rq}")
+        # every player writer other than the crank writes only the write side (exempt writers are
+        # pinned on the B line; their rows are never buffer-proved)
+        for var, b in self.m["B"].items():
+            for w, sides in sorted(self.f.get("write_sides", {}).items()):
+                labs = set(sides.get(var, []))
+                if not labs or w in CRANK:
+                    continue
+                if not labs <= b["write"] and w not in b["exempt"]:
+                    out[var].append(f"{w} writes {var} on {sorted(labs - b['write'])}, not only the write side")
+            for w in sorted(b["exempt"]):
+                if var not in self.f.get("write_sides", {}).get(w, {}):
+                    out[var].append(f"exempt writer {w} no longer writes {var} (stale exemption)")
+        for rq, q in self.m["Q"].items():
+            info = reqs.get(rq)
+            fx = set(info.get("facts", [])) if info is not None else set()
+            if info is not None and q["kind"] == "reissue" and not fx & {"SESSION_ON", "IDLE_OFF"}:
+                out["#requests"].append(f"{rq} is listed as a re-issue but is not guarded to run only "
+                                        f"with a request open (facts {sorted(fx)})")
+            if q["kind"] not in ("fresh", "reissue"):
+                out["#requests"].append(f"{rq}: unknown request kind {q['kind']}")
+        return out
+
+    def proof(self, d, v, w):
+        """Name of a class the facts prove for row (d, v, w), or None."""
+        if w.startswith("ANY.") or v.startswith(("SV:", "CALLDATA:")):
+            return None          # the crank's gas and calldata may only move chunk boundaries
+        if w in CRANK:
+            return "RULED-OPEN-CRANK"
+        f = self.f
+        if not f.get("writer_complete", {}).get(w, False):
+            return None
+        dd = self.dec[d]
+        if v not in f.get("nocrank_writes", {}).get(w, []):
+            return "CRANK-ONLY-WRITE"
+        wf = set(f.get("writer_facts", {}).get(w, {}).get(v, []))
+        wins = [set(x.split(",")) - {""} for x in dd["windows"]] or [set()]
+        if "LOCK_OFF" in wf and all("LOCK_ON" in x for x in wins):
+            return "FROZEN-LOCK"
+        if f.get("latches", {}).get("GAME.gameOver") and "GO_ON" in wf and all("GO_OFF" in x for x in wins):
+            return "POST-LATCH"
+        b = self.m["B"].get(v)
+        if b is not None and not self.seal_problems.get(v):
+            rs = set(dd.get("sides", {}).get(v, ["?"]))
+            ws = set(f.get("write_sides", {}).get(w, {}).get(v, ["?"]))
+            if rs and ws and rs <= b["read"] and ws <= b["write"] and not (b["read"] & b["write"]):
+                return "BUFFER-SEPARATED"
+        return None
+
+    def proof_detail(self, cls, d, v, w):
+        """Why a named proof class fails for a row (for I-05)."""
+        f = self.f
+        dd = self.dec[d]
+        wf = sorted(f.get("writer_facts", {}).get(w, {}).get(v, []))
+        if not f.get("writer_complete", {}).get(w, False):
+            return f"writer closure of {w} not complete"
+        if cls == "CRANK-ONLY-WRITE":
+            return f"{w} writes {v} outside the crank"
+        if cls == "FROZEN-LOCK":
+            return f"writer facts {wf}, decision windows {dd['windows']}"
+        if cls == "POST-LATCH":
+            return f"writer facts {wf}, decision windows {dd['windows']}, latch {f.get('latches')}"
+        if cls == "BUFFER-SEPARATED":
+            b = self.m["B"].get(v)
+            if b is None:
+                return f"no B line for {v}"
+            return (f"read sides {dd.get('sides', {}).get(v, ['?'])}, write sides "
+                    f"{f.get('write_sides', {}).get(w, {}).get(v, ['?'])}, seal problems {self.seal_problems.get(v, [])}")
+        return "unknown proof"
+
+    # -- reviewed lines -----------------------------------------------------------------------
+    def classify(self):
+        """{row: (source, class, line or None)} for every live row."""
+        index = defaultdict(list)
+        for r in self.m["R"]:
+            index[_key(r)].append(r)
+        lookup = defaultdict(list)
+        for spec, rs in index.items():
+            for r in rs:
+                lookup[(spec, tuple(r[k] for k in spec))].append(r)
+        out = {}
+        self.matched = defaultdict(int)
+        for row in live_rows(self.f):
+            d, v, w = row
+            pr = self.proof(d, v, w)
+            dl = self.m["D"].get(d)
+            rev = reviewed_set(dl)
+            vals = {"d": d, "v": v, "w": w}
+            line = None
+            for spec in SPEC:
+                for r in lookup.get((spec, tuple(vals[k] for k in spec)), ()):
+                    if ("d" not in spec or "v" not in spec) and v not in rev:
+                        continue
+                    if "w" not in spec and w not in _pinned(r):
+                        continue
+                    line = r
+                    break
+                if line is not None:
+                    break
+            if line is not None:
+                self.matched[line["line"]] += 1
+            if pr is not None and (line is None or line["class"] != "FINDING"):
+                out[row] = ("proof", pr, line)        # a proof settles the row; only a FINDING outranks it
+                continue
+            if dl and dl["class"] not in ("", "-") and v in rev and line is None:
+                out[row] = ("D", dl["class"], dl)
+                continue
+            if line is not None:
+                out[row] = ("R", line["class"], line)
+                continue
+            out[row] = (None, None, None)
+        return out
+
+
+def _class_ok(c):
+    if c in CLASSES:
+        return True
+    return c.startswith("RULED-") and c[len("RULED-"):] in RULINGS
+
+
+def check(facts, manifest: Path, root=ROOT, quiet=False):
+    """(failures, summary) where failures are dicts {code, d, v, w, text}."""
+    m = parse(manifest)
+    g = Gate(facts, m, root)
+    fails = []
+
+    def fail(code, text, d="", v="", w=""):
+        fails.append({"code": code, "d": d, "v": v, "w": w, "text": text})
+
+    live_d = g.dec
+    for did, d in live_d.items():
+        dl = m["D"].get(did)
+        if dl is None:
+            fail("I-06", f"decision without a D line: {did}", d=did)
             continue
-        vals = {"d": d, "v": v, "w": w}
-        for spec in SPEC:
-            r = lookup.get((spec, tuple(vals[k] for k in spec)))
-            if r is not None:
-                out[row] = r
-                break
-    return out
+        ins = rendered_inputs(d)
+        if dl["inputs"] != ins:
+            fail("I-07", f"inputs of {did} changed: manifest [{dl['inputs']}] live [{ins}]", d=did,
+                 v=" ".join(sorted(set(ins.split(" ")) ^ set(dl["inputs"].split(" ")))))
+        if dl["level"] != d["level"]:
+            fail("I-08", f"level of {did} changed: manifest {dl['level']} live {d['level']}", d=did)
+        if dl["class"] not in ("", "-"):
+            if not _class_ok(dl["class"]):
+                fail("I-03", f"unknown class {dl['class']} on D line {did}", d=did)
+            if dl["reason"].startswith("auto:"):
+                fail("I-09", f"automatic class {dl['class']} on D line {did}", d=did)
+            if dl["class"] == "AMOUNT-RULED" and d["level"] != "Q":
+                fail("I-05", f"AMOUNT-RULED D line on a {d['level']}-level decision {did}", d=did)
+            if dl["class"] == "FINDING":
+                fail("I-04", f"FINDING (decision): {did}: {dl['reason']}", d=did)
+        stray = reviewed_set(dl) - set(d["inputs"])
+        if stray:
+            fail("I-07", f"reviewed inputs of {did} not in the slice: {sorted(stray)}", d=did)
+    for did in sorted(set(m["D"]) - set(live_d)):
+        fail("I-02", f"stale D line: {did}", d=did)
+    for r in m["R"]:
+        if not _class_ok(r["class"]):
+            fail("I-03", f"unknown class {r['class']} (line {r['line']})")
+        if r["w"] == "*" and not _pinned(r):
+            fail("I-05", f"line {r['line']}: a pattern with `*` writer pins no writers (writers:...)")
+    # buffers and request functions
+    for var, probs in sorted(g.seal_problems.items()):
+        for p in probs:
+            fail("I-12", f"buffer {var}: {p}", v=var)
+    for rq in sorted(set(facts.get("requests", {})) - set(m["Q"])):
+        fail("I-12", f"request function without a Q line: {rq}", d=rq)
+    for rq in sorted(set(m["Q"]) - set(facts.get("requests", {}))):
+        fail("I-02", f"stale Q line: {rq}", d=rq)
+    for var in sorted(set(m["B"]) - set(facts.get("side_tracked", []))):
+        fail("I-12", f"B line for {var}, which the analysis does not see double-buffered", v=var)
+    # sources and storage lists
+    live_lists = fact_lists(facts)
+    names = {"S": "entropy source", "O": "other entropy-like value", "E": "word-holding storage",
+             "L": "stored-selection storage"}
+    for k, live in live_lists.items():
+        for x in sorted(live - m[k]):
+            fail("I-11", f"{names[k]} not in the manifest: {x}", v=x.split("\t")[0])
+        for x in sorted(m[k] - live):
+            fail("I-11", f"{names[k]} in the manifest is not live: {x}", v=x.split("\t")[0])
+    # rows
+    got = g.classify()
+    cls = Counter()
+    unsure = defaultdict(list)
+    wit = {}
+    for row, (src, c, line) in got.items():
+        d, v, w = row
+        if src is None:
+            cls["UNSURE (no class)"] += 1
+            unsure[(v, w)].append((d, "no class"))
+            continue
+        cls[c] += 1
+        if src == "proof":
+            if line is not None and line["class"] not in PROOFS and line["class"] != "UNSURE":
+                key = (line["line"], v, w)
+                if key not in wit:
+                    wit[key] = _witness(facts, line, row, g)
+                    if wit[key]:
+                        fail("I-05", f"line {line['line']} {line['class']} {v} by {w}: {wit[key]}", d=d, v=v, w=w)
+            continue
+        if src == "D":
+            if c == "UNSURE":
+                unsure[(v, w)].append((d, line["reason"]))
+            continue
+        if line["reason"].startswith("auto:"):
+            k = ("auto", line["line"])
+            if k not in wit:
+                wit[k] = True
+                fail("I-09", f"line {line['line']} {c} is automatic (auto:) and settles nothing", v=v, w=w)
+            unsure[(v, w)].append((d, "automatic line"))
+            continue
+        if c in PROOFS:
+            fail("I-05", f"line {line['line']} {c} {v} by {w} on {d}: {g.proof_detail(c, d, v, w)}", d=d, v=v, w=w)
+            continue
+        key = (line["line"], v, w)
+        if key not in wit:
+            wit[key] = _witness(facts, line, row, g)
+        if wit[key]:
+            fail("I-05", f"line {line['line']} {c} {v} by {w}: {wit[key]}", d=d, v=v, w=w)
+        if c == "FINDING":
+            fail("I-04", f"FINDING: decision {d} | input {v} | writer {w}: {line['reason']}", d=d, v=v, w=w)
+        if c == "UNSURE":
+            unsure[(v, w)].append((d, line["reason"]))
+    for r in m["R"]:
+        if not g.matched.get(r["line"]):
+            fail("I-02", f"stale pattern (matches no live row), line {r['line']}: {r['class']} {r['d']} | {r['v']} | {r['w']}")
+    for (v, w), ds in sorted(unsure.items()):
+        reasons = sorted({x[1] for x in ds})
+        fail("I-10", f"UNSURE {v} by {w}: {len(ds)} rows over {len({x[0] for x in ds})} decisions "
+                     f"({'; '.join(reasons)[:200]})", v=v, w=w)
+    summary = {"classes": dict(cls), "unsure": {f"{v}\t{w}": sorted({x[0] for x in ds}) for (v, w), ds in unsure.items()}}
+    if not quiet:
+        lv = Counter(d["level"] for d in facts["decisions"])
+        kinds = Counter(d["kind"] for d in facts["decisions"])
+        print(f"decisions: {len(live_d)} (word {lv.get('W', 0)}, stored selection {lv.get('S', 0)}, "
+              f"amount {lv.get('Q', 0)}; {dict(sorted(kinds.items()))}); inputs: {len(facts['inputs'])}; rows: {len(got)}")
+        print("rows by class: " + ", ".join(f"{k}={v}" for k, v in sorted(cls.items())))
+        print(f"UNSURE (input, writer) pairs: {len(unsure)}")
+    return fails, summary
+
+
+def _witness(facts, r, row, g):
+    d, v, w = row
+    c = r["class"]
+    parts = _parts(r["witness"])
+    if c == "KEY-SEPARATED":
+        if "seal" not in parts or not _seal_ok(g.root, parts["seal"]):
+            return f"seal function missing ({parts.get('seal')})"
+        if "test" not in parts or not test_exists(g.root, parts["test"]):
+            return f"witness test missing ({parts.get('test')})"
+        return None
+    if c == "SEALED-BEFORE":
+        if "test" not in parts or not test_exists(g.root, parts["test"]):
+            return f"witness test missing ({parts.get('test')})"
+        return None
+    if c == "RULED-OPEN-CRANK" and w not in CRANK:
+        return f"{w} is not the permissionless crank"
+    if c == "RULED-VRF-COORDINATOR-SWAP":
+        if w not in SWAP_WRITERS:
+            return f"{w} is not on the Admin coordinator-swap path"
+        if not (v in VRF_CONFIG or v.startswith("ADMIN.")):
+            return f"{v} is neither VRF configuration nor Admin proposal state"
+        if v in VRF_CONFIG and STALL_GUARD not in facts.get("writer_guard_reads", {}).get(w, {}).get(v, []):
+            return f"an early exit reading {STALL_GUARD} is not on every path to a write of {v} by {w}"
+        return None
+    if c == "RULED-EXTERNAL-DEPENDENCY":
+        if w != "ANY.outside-contract-state":
+            return f"{w} is not outside-contract state"
+        if g.dec[d]["kind"] in ("index", "slot"):
+            return f"decision {d} is an index"
+    return None
 
 
 _SEALS: dict = {}
@@ -151,227 +527,153 @@ def _seal_ok(root, name):
     return _SEALS[key]
 
 
-def check(facts, manifest: Path, root=ROOT, quiet=False):
-    _WIT.clear()
-    fails = []
-    dlines, rlines = parse(manifest)
-    live_d = {d["id"]: d for d in facts["decisions"]}
-    entries = {e["entry"]: e for e in facts["entries"]}
-    for did, d in live_d.items():
-        dl = dlines.get(did)
-        if dl is None:
-            fails.append(f"I-06 decision without a D line: {did}")
-            continue
-        ins = ",".join(sorted(v for v in d["inputs"] if v in facts["inputs"]))
-        if dl["inputs"] != ins:
-            fails.append(f"I-07 inputs of {did} changed: manifest [{dl['inputs']}] live [{ins}]")
-        if dl["class"] not in ("", "-") and not _class_ok(dl["class"]):
-            fails.append(f"I-03 unknown class {dl['class']} on D line {did}")
-        if dl["class"] == "FINDING":
-            fails.append(f"I-04 FINDING (decision): {did}: {dl['reason']}")
-    for did in sorted(set(dlines) - set(live_d)):
-        fails.append(f"I-02 stale D line: {did}")
-    for r in rlines:
-        if not _class_ok(r["class"]):
-            fails.append(f"I-03 unknown class {r['class']} (line {r['line']})")
-    got = classify(facts, dlines, rlines)
-    used = set()
-    unclassified = 0
-    for row in live_rows(facts):
-        r = got.get(row)
-        if r is None:
-            unclassified += 1
-            if unclassified <= 200:
-                fails.append(f"I-01 unclassified row: decision {row[0]} | input {row[1]} | writer {row[2]}")
-            continue
-        if isinstance(r, tuple):
-            continue
-        used.add(r["line"])
-        problem = _witness(facts, r, row, entries, root)
-        if problem:
-            fails.append(f"I-05 line {r['line']} {r['class']} {row[1]} by {row[2]}: {problem}")
-        if r["class"] == "FINDING":
-            fails.append(f"I-04 FINDING: decision {row[0]} | input {row[1]} | writer {row[2]}: {r['reason']}")
-    if unclassified > 200:
-        fails.append(f"I-01 ... {unclassified - 200} more unclassified rows")
-    for r in rlines:
-        if r["line"] not in used:
-            fails.append(f"I-02 stale pattern (matches no live row), line {r['line']}: "
-                         f"{r['class']} {r['d']} | {r['v']} | {r['w']}")
-    if not quiet:
-        rows = live_rows(facts)
-        cls = Counter()
-        for row in rows:
-            r = got.get(row)
-            if r is None:
-                cls["unclassified"] += 1
-            elif isinstance(r, tuple):
-                cls[dlines[r[1]]["class"]] += 1
-            else:
-                cls[r["class"]] += 1
-        lv = Counter(d["level"] for d in facts["decisions"])
-        print(f"decisions: {len(live_d)} (word {lv.get('W', 0)}, stored selection {lv.get('S', 0)}, "
-              f"amount {lv.get('Q', 0)}); inputs: {len(facts['inputs'])}; rows: {len(rows)}")
-        print("rows by class: " + ", ".join(f"{k}={v}" for k, v in sorted(cls.items())))
-    return fails
-
-
-def _class_ok(c):
-    if c in CLASSES:
-        return True
-    return c.startswith("RULED-") and c[len("RULED-"):] in RULINGS
-
-
-_WIT: dict = {}
-
-
-def _witness(facts, r, row, entries, root):
-    """Witness check of one row; cached per (pattern, input, writer), the only parts it reads."""
-    key = (r["line"], row[1], row[2])
-    if key not in _WIT:
-        _WIT[key] = _witness_check(facts, r, row, entries, root)
-    return _WIT[key]
-
-
-def _witness_check(facts, r, row, entries, root):
-    d, v, w = row
-    c = r["class"]
-    wit = r["witness"]
-    parts = dict(p.split(":", 1) for p in wit.split(";") if ":" in p)
-    if c == "FROZEN-LOCK":
-        if "test" in parts:
-            e = entries.get(w)
-            if e is None or not test_calls(root, parts["test"], e["signature"], e["contract"]):
-                return f"test {parts['test']} does not call {w}"
-            return None
-        if w.startswith("ANY."):
-            return "a pseudo writer (outside state, forced ETH) cannot be lock-guarded"
-        names = set(wit.split("|"))
-        have = set(facts["inputs"].get(v, {}).get("guards", {}).get(w, []))
-        if not names & have:
-            return f"no named guard ({wit}) dominates every write (guards: {sorted(have)[:6]})"
-        return None
-    if c == "KEY-SEPARATED":
-        if "seal" not in parts or not _seal_ok(root, parts["seal"]):
-            return f"seal function missing ({parts.get('seal')})"
-        if "test" not in parts or not test_exists(root, parts["test"]):
-            return f"witness test missing ({parts.get('test')})"
-        return None
-    if c == "SEALED-BEFORE":
-        if "seal" in parts:
-            return None if _seal_ok(root, parts["seal"]) else f"seal function missing ({parts['seal']})"
-        if "test" in parts:
-            return None if test_exists(root, parts["test"]) else f"witness test missing ({parts['test']})"
-        return "names no seal or test"
-    if c == "RULED-OPEN-CRANK" and w not in CRANK:
-        return f"{w} is not the permissionless crank"
-    return None
+def witness_tests(manifest: Path):
+    """Sorted `path::test` witnesses named by the manifest's lines."""
+    m = parse(manifest)
+    out = set()
+    for r in m["R"]:
+        t = _parts(r["witness"]).get("test")
+        if t:
+            out.add(t)
+    for b in m["B"].values():
+        for t in re.findall(r"test:(\S+)", b["reason"]):
+            out.add(t)
+    return sorted(out)
 
 
 def write(facts, manifest: Path):
-    """Regenerate: D lines for every live decision (reviewed classes kept), reviewed R lines
-    kept when they still match, and automatic proposals for the rest."""
-    old_d, old_r = parse(manifest) if manifest.is_file() else ({}, [])
+    """Regenerate D lines (reviewed class, reason and reviewed inputs kept, the reviewed inputs
+    cut to the live slice) and the S, O, E, L lists; R, B and Q lines are review and kept."""
+    old = parse(manifest) if manifest.is_file() else parse_empty()
+    keep = []
+    if manifest.is_file():
+        for line in manifest.read_text().splitlines():
+            if line.startswith(("R\t", "B\t", "Q\t")):
+                keep.append(line)
     lines = [HEADER.rstrip("\n")]
     for d in sorted(facts["decisions"], key=lambda d: d["id"]):
-        ins = ",".join(sorted(v for v in d["inputs"] if v in facts["inputs"]))
-        od = old_d.get(d["id"])
-        cls = od["class"] if od else ("AMOUNT-RULED" if d["level"] == "Q" else "-")
-        reason = od["reason"] if od else ("a quantity: the word reaches it only through a product or quotient"
-                                          " of live amounts" if d["level"] == "Q" else "")
-        lines.append("\t".join(["D", d["id"], d["level"], ins, cls, reason]))
-    kept = [r for r in old_r if not r["reason"].startswith("auto:")]
-    for r in kept:
-        lines.append("\t".join(["R", r["class"], r["d"], r["v"], r["w"], r["witness"], r["reason"]]))
-    have = {(r["d"], r["v"], r["w"]) for r in kept}
-    for w in sorted(CRANK):
-        if ("*", "*", w) not in have:
-            lines.append("\t".join(["R", "RULED-OPEN-CRANK", "*", "*", w, "",
-                                    "auto: the permissionless crank; its only inputs are gas settings"]))
-    for v, info in sorted(facts["inputs"].items()):
-        ws = [w for w in info["player"] if w not in CRANK]
-        if not ws or ("*", v, "*") in have:
-            continue
-        guarded = [w for w in ws if set(info["guards"].get(w, [])) & set(LOCKS)]
-        if len(guarded) == len(ws):
-            lines.append("\t".join(["R", "FROZEN-LOCK", "*", v, "*", "|".join(LOCKS),
-                                    "auto: every player writer exits early under the daily lock"]))
-            continue
-        for w in ws:
-            if ("*", v, w) in have:
-                continue
-            if w in guarded:
-                lines.append("\t".join(["R", "FROZEN-LOCK", "*", v, w, "|".join(LOCKS),
-                                        "auto: exits early under the daily lock"]))
-            else:
-                lines.append("\t".join(["R", "UNSURE", "*", v, w, "", "auto: not yet reviewed"]))
+        ins = rendered_inputs(d)
+        od = old["D"].get(d["id"])
+        cls = od["class"] if od else "-"
+        reason = od["reason"] if od else ""
+        rev = reviewed_set(od) & set(d["inputs"])
+        if od and od["reviewed"].strip() == "=" and _names(od["inputs"]) == set(d["inputs"]):
+            revs = "="
+        else:
+            revs = " ".join(sorted(rev)) if rev else "-"
+            if rev and rev == set(d["inputs"]):
+                revs = "="
+        lines.append("\t".join(["D", d["id"], d["level"], ins, cls, reason, revs]))
+    lines += keep
+    lists = fact_lists(facts)
+    for k in ("S", "O", "E", "L"):
+        for x in sorted(lists[k]):
+            lines.append(f"{k}\t{x}")
     manifest.write_text("\n".join(lines) + "\n")
-    # drop automatic proposals that classify nothing
-    dl, rl = parse(manifest)
-    used = {r["line"] for r in classify(facts, dl, rl).values() if not isinstance(r, tuple)}
-    keep = []
-    for n, line in enumerate(manifest.read_text().splitlines(), 1):
-        c = line.split("\t")
-        if c[0] == "R" and n not in used and len(c) > 6 and c[6].startswith("auto:"):
-            continue
-        keep.append(line)
-    manifest.write_text("\n".join(keep) + "\n")
+
+
+def parse_empty():
+    return {"D": {}, "R": [], "B": {}, "Q": {}, "S": set(), "O": set(), "E": set(), "L": set(), "lines": {}}
+
+
+def unsure_summary(facts, summary, path: Path):
+    """The UNSURE set by (input, writer) pair, with the decisions each pair touches."""
+    dec = {d["id"]: d for d in facts["decisions"]}
+    rows = []
+    for k, ds in sorted(summary["unsure"].items(), key=lambda kv: (-len(kv[1]), kv[0])):
+        v, w = k.split("\t")
+        wins = Counter(x for d in ds for x in dec[d]["windows"])
+        kinds = Counter(dec[d]["kind"] for d in ds)
+        fns = sorted({dec[d]["function"] for d in ds})
+        rows.append("\t".join([v, w, str(len(ds)), ",".join(f"{a}={b}" for a, b in sorted(kinds.items())),
+                               ";".join(f"{a or 'OPEN'}={b}" for a, b in wins.most_common(6)),
+                               "|".join(fns[:40]) + ("|..." if len(fns) > 40 else ""), "|".join(ds)]))
+    path.write_text("# input\twriter\tdecisions\tkinds\twindows\tfunctions\tdecision ids\n" + "\n".join(rows) + "\n")
 
 
 def self_test():
     ok = True
     facts = {
         "decisions": [
-            {"id": "a.sol::F.pick()::index::q[i]", "level": "W", "inputs": ["G.queue", "G.cursor"]},
-            {"id": "a.sol::F.pay()::branch::win", "level": "W", "inputs": ["G.stake"]},
-            {"id": "a.sol::F.amt()::branch::x > cap", "level": "Q", "inputs": ["G.cap"]},
+            {"id": "a.sol::F.pick()::index::q[i]", "level": "W", "kind": "index", "function": "F.pick()",
+             "inputs": ["G.queue", "G.cursor"], "sides": {"G.queue": ["_readKey"]}, "windows": [""]},
+            {"id": "a.sol::F.pay()::branch::win", "level": "W", "kind": "branch", "function": "F.pay()",
+             "inputs": ["G.stake"], "sides": {}, "windows": ["LOCK_ON"]},
+            {"id": "a.sol::F.amt()::branch::x > cap", "level": "Q", "kind": "branch", "function": "F.amt()",
+             "inputs": ["G.cap"], "sides": {}, "windows": [""]},
         ],
         "inputs": {
-            "G.queue": {"player": ["GAME.buy(uint32)", "GAME.mineRun(uint32)"],
-                        "guards": {"GAME.buy(uint32)": ["GAME.rngLockedFlag"]}},
-            "G.cursor": {"player": ["GAME.mineRun(uint32)"], "guards": {}},
-            "G.stake": {"player": ["COINFLIP.deposit(uint256)"], "guards": {"COINFLIP.deposit(uint256)": []}},
-            "G.cap": {"player": ["GAME.setCap(uint256)"], "guards": {}},
+            "G.queue": {"player": ["GAME.buy(uint32)", "GAME.mineRun(uint32)"]},
+            "G.cursor": {"player": ["GAME.mineRun(uint32)"]},
+            "G.stake": {"player": ["COINFLIP.deposit(uint256)"]},
+            "G.cap": {"player": ["GAME.setCap(uint256)"]},
         },
-        "entries": [{"entry": "GAME.buy(uint32)", "signature": "buy(uint32)", "contract": "GAME"},
-                    {"entry": "COINFLIP.deposit(uint256)", "signature": "deposit(uint256)", "contract": "COINFLIP"}],
+        "writer_facts": {"GAME.buy(uint32)": {"G.queue": []}, "COINFLIP.deposit(uint256)": {"G.stake": ["LOCK_OFF"]},
+                         "GAME.setCap(uint256)": {"G.cap": []}},
+        "nocrank_writes": {"GAME.buy(uint32)": ["G.queue"], "COINFLIP.deposit(uint256)": ["G.stake"],
+                           "GAME.setCap(uint256)": ["G.cap"]},
+        "write_sides": {"GAME.buy(uint32)": {"G.queue": ["_writeKey"]}},
+        "writer_complete": {"GAME.buy(uint32)": True, "COINFLIP.deposit(uint256)": True, "GAME.setCap(uint256)": True},
+        "requests": {"R.request()": {"sealed_by": ["_swap"], "sealed_in_tx": ["_swap"], "facts": ["DRAINED_ON"]}},
+        "side_tracked": ["G.queue"], "latches": {"GAME.gameOver": True},
+        "sources": [{"entry": "GAME.cb(uint256)", "param": "w"}], "other_entropy": [],
+        "entropy_storage": ["GAME.word"], "selection_storage": [],
+        "entries": [{"entry": "GAME.buy(uint32)", "signature": "buy(uint32)", "contract": "GAME"}],
     }
     with tempfile.TemporaryDirectory() as d:
         root = Path(d)
         (root / "contracts").mkdir()
-        (root / "contracts/C.sol").write_text("contract C { function _swapTicketSlot() internal {} }\n")
+        (root / "contracts/C.sol").write_text("contract C { function _swap() internal {} }\n")
         (root / "test").mkdir()
         (root / "test/t.t.sol").write_text("contract T { function test_sep() public { } }\n")
         base = HEADER + "\n".join([
-            "D\ta.sol::F.pick()::index::q[i]\tW\tG.cursor,G.queue\t-\t",
-            "D\ta.sol::F.pay()::branch::win\tW\tG.stake\t-\t",
-            "D\ta.sol::F.amt()::branch::x > cap\tQ\tG.cap\tAMOUNT-RULED\tquantity",
-            "R\tRULED-OPEN-CRANK\t*\t*\tGAME.mineRun(uint32)\t\tcrank",
-            "R\tFROZEN-LOCK\t*\tG.queue\tGAME.buy(uint32)\tGAME.rngLockedFlag\tlock",
-            "R\tKEY-SEPARATED\t*\tG.stake\t*\tseal:_swapTicketSlot;test:test/t.t.sol::test_sep\tnext day"]) + "\n"
+            "D\ta.sol::F.pick()::index::q[i]\tW\tG.cursor G.queue{_readKey}\t-\t\t-",
+            "D\ta.sol::F.pay()::branch::win\tW\tG.stake\t-\t\t-",
+            "D\ta.sol::F.amt()::branch::x > cap\tQ\tG.cap\tAMOUNT-RULED\tquantity\t=",
+            "B\tG.queue\t_writeKey\t_readKey\t_swap\tR.request()\t-\tbuffered",
+            "Q\tR.request()\tfresh\tthe request",
+            "S\tGAME.cb(uint256)\tw", "E\tGAME.word"]) + "\n"
         cases = [
             ("matching manifest passes", lambda t: t, None),
-            ("new decision caught", lambda t: t.replace("D\ta.sol::F.pay()::branch::win\tW\tG.stake\t-\t\n", ""), "I-06"),
-            ("changed decision slice caught", lambda t: t.replace("G.cursor,G.queue", "G.queue"), "I-07"),
-            ("stale decision caught", lambda t: t + "D\tgone\tW\t\t-\t\n", "I-02"),
-            ("unclassified row caught", lambda t: t.replace("R\tKEY-SEPARATED\t*\tG.stake\t*\tseal:_swapTicketSlot;test:test/t.t.sol::test_sep\tnext day\n", ""), "I-01"),
-            ("stale pattern caught", lambda t: t + "R\tUNSURE\t*\tG.gone\t*\t\tx\n", "I-02"),
-            ("unknown class caught", lambda t: t.replace("R\tKEY-SEPARATED", "R\tBOGUS"), "I-03"),
-            ("unknown ruling caught", lambda t: t.replace("RULED-OPEN-CRANK", "RULED-MADE-UP"), "I-03"),
-            ("finding fails", lambda t: t.replace("R\tKEY-SEPARATED", "R\tFINDING"), "I-04"),
-            ("lock guard that does not dominate caught", lambda t: t.replace("G.queue\tGAME.buy(uint32)\tGAME.rngLockedFlag", "G.queue\tGAME.buy(uint32)\tGAME.prizePoolFrozen"), "I-05"),
-            ("missing seal function caught", lambda t: t.replace("seal:_swapTicketSlot", "seal:_noSuchSeal"), "I-05"),
-            ("missing witness test caught", lambda t: t.replace("test_sep\tnext", "test_gone\tnext"), "I-05"),
-            ("crank ruling on another writer caught", lambda t: t.replace("R\tFROZEN-LOCK\t*\tG.queue\tGAME.buy(uint32)\tGAME.rngLockedFlag", "R\tRULED-OPEN-CRANK\t*\tG.queue\tGAME.buy(uint32)\t"), "I-05"),
+            ("new decision caught", lambda t: t.replace("D\ta.sol::F.pay()::branch::win\tW\tG.stake\t-\t\t-\n", ""), "I-06"),
+            ("changed decision slice caught", lambda t: t.replace("G.cursor G.queue", "G.queue"), "I-07"),
+            ("changed read side caught", lambda t: t.replace("G.queue{_readKey}", "G.queue{_writeKey}"), "I-07"),
+            ("changed level caught", lambda t: t.replace("D\ta.sol::F.pay()::branch::win\tW", "D\ta.sol::F.pay()::branch::win\tS"), "I-08"),
+            ("stale decision caught", lambda t: t + "D\tgone\tW\t\t-\t\t-\n", "I-02"),
+            ("AMOUNT-RULED on a word-level decision caught",
+             lambda t: t.replace("G.stake\t-\t\t-", "G.stake\tAMOUNT-RULED\tx\t="), "I-05"),
+            ("automatic D class caught", lambda t: t.replace("AMOUNT-RULED\tquantity", "AMOUNT-RULED\tauto: q"), "I-09"),
+            ("unknown class caught", lambda t: t + "R\tBOGUS\t*\tG.cap\tGAME.setCap(uint256)\t\tx\n", "I-03"),
+            ("finding fails", lambda t: t.replace("G.cap\tAMOUNT-RULED", "G.cap\tFINDING"), "I-04"),
+            ("UNSURE fails", lambda t: t.replace("G.cap\tAMOUNT-RULED", "G.cap\tUNSURE"), "I-10"),
+            ("unpinned wildcard writer caught", lambda t: t + "R\tAMOUNT-RULED\t*\tG.cap\t*\t\tx\n", "I-05"),
+            ("pinned wildcard skips other writers",
+             lambda t: t.replace("G.cap\tAMOUNT-RULED\tquantity\t=", "G.cap\t-\t\t=") +
+             "R\tAMOUNT-RULED\t*\tG.cap\t*\twriters:GAME.other()\tx\n", "I-10"),
+            ("wildcard decision skips unreviewed inputs",
+             lambda t: t.replace("G.cap\tAMOUNT-RULED\tquantity\t=", "G.cap\t-\t\t-") +
+             "R\tAMOUNT-RULED\t*\tG.cap\tGAME.setCap(uint256)\t\tx\n", "I-10"),
+            ("lock proof without a locked window fails",
+             lambda t: t + "R\tFROZEN-LOCK\ta.sol::F.amt()::branch::x > cap\tG.cap\tGAME.setCap(uint256)\t\tx\n", "I-05"),
+            ("writer on the read side caught",
+             lambda t: t.replace("\t_writeKey\t_readKey\t", "\t_otherKey\t_readKey\t"), "I-12"),
+            ("buffer proof needs read-side reads",
+             lambda t: t.replace("\t_writeKey\t_readKey\t", "\t_writeKey\t_otherKey\t"), "I-10"),
+            ("seal that does not dominate caught", lambda t: t.replace("\t_swap\tR.request()", "\t_other\tR.request()"), "I-12"),
+            ("request function without a Q line caught", lambda t: t.replace("Q\tR.request()\tfresh\tthe request\n", ""), "I-12"),
+            ("entropy source drift caught", lambda t: t.replace("S\tGAME.cb(uint256)\tw\n", ""), "I-11"),
+            ("missing witness test caught",
+             lambda t: t + "R\tKEY-SEPARATED\ta.sol::F.pay()::branch::win\tG.stake\tCOINFLIP.deposit(uint256)\t"
+                           "seal:_swap;test:test/t.t.sol::test_gone\tx\n", "I-05"),
         ]
         for label, mutate, code in cases:
-            m = root / "m.tsv"
-            m.write_text(mutate(base))
-            fails = check(facts, m, root, quiet=True)
-            hit = (not fails) if code is None else any(f.startswith(code) for f in fails)
+            mf = root / "m.tsv"
+            mf.write_text(mutate(base))
+            fails, _ = check(facts, mf, root, quiet=True)
+            hit = (not fails) if code is None else any(f["code"] == code for f in fails)
             print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: {label}")
             if not hit:
-                print("   ", fails[:3])
+                print("   ", [f["code"] + " " + f["text"][:120] for f in fails[:4]])
             ok = ok and hit
     return ok
 
@@ -384,45 +686,52 @@ def main():
     ap.add_argument("--write", action="store_true")
     ap.add_argument("--self-test", action="store_true")
     ap.add_argument("--mutants", metavar="WORKDIR")
-    ap.add_argument("--report", action="store_true", help="list UNSURE and FINDING rows by input")
+    ap.add_argument("--only", help="mutant ids, comma separated")
+    ap.add_argument("--json-out", help="write the failures as JSON here")
+    ap.add_argument("--unsure-out", help="write the UNSURE set by (input, writer) pair here")
+    ap.add_argument("--list-witness-tests", action="store_true")
     args = ap.parse_args()
     if args.self_test:
         sys.exit(0 if self_test() else 1)
+    if args.list_witness_tests:
+        print("\n".join(witness_tests(Path(args.manifest))))
+        return
     if args.mutants:
         import rng_mutants  # noqa: E402
-        sys.exit(rng_mutants.run(Path(args.mutants)))
+        only = set(args.only.split(",")) if args.only else None
+        sys.exit(rng_mutants.run(Path(args.mutants).resolve(), only))
     facts = load_facts(args)
     if facts.get("errors") or facts.get("unresolved"):
         for e in facts.get("errors", []):
             print(f"{RED}FAIL{NC} analysis error: {e}")
         for u in facts.get("unresolved", []):
             print(f"{RED}FAIL{NC} UNRESOLVED {u['kind']} {u['file']} {u['function']}: {u['why']}")
+        if args.json_out:
+            Path(args.json_out).write_text(json.dumps({"failures": [
+                {"code": "UNRESOLVED", "d": u.get("function", ""), "v": "", "w": "", "text": json.dumps(u)}
+                for u in facts.get("unresolved", [])] + [{"code": "ERROR", "d": "", "v": "", "w": "", "text": e}
+                                                         for e in facts.get("errors", [])]}))
         sys.exit(1)
     if args.write:
         write(facts, Path(args.manifest))
-    fails = check(facts, Path(args.manifest))
-    if args.report:
-        report(facts, Path(args.manifest))
+    fails, summary = check(facts, Path(args.manifest))
+    if args.json_out:
+        Path(args.json_out).write_text(json.dumps({"failures": fails, "summary": summary}))
+    if args.unsure_out:
+        unsure_summary(facts, summary, Path(args.unsure_out))
+    shown = Counter()
     for f in fails:
-        print(f"{RED}FAIL{NC} {f}")
+        shown[f["code"]] += 1
+        if shown[f["code"]] <= 300:
+            print(f"{RED}FAIL{NC} {f['code']} {f['text']}")
+    for code, n in sorted(shown.items()):
+        if n > 300:
+            print(f"{RED}FAIL{NC} {code} ... {n - 300} more")
     if fails:
-        print(f"{RED}FAIL{NC} identity-input manifest drift ({len(fails)})")
+        print(f"{RED}FAIL{NC} identity-input gate ({len(fails)} failures: "
+              + ", ".join(f"{k}={v}" for k, v in sorted(shown.items())) + ")")
         sys.exit(1)
-    print(f"{GREEN}PASS{NC} every (decision, input, player writer) row is classified")
-
-
-def report(facts, manifest):
-    dlines, rlines = parse(manifest)
-    got = classify(facts, dlines, rlines)
-    by = defaultdict(lambda: [0, set(), set()])
-    for row, r in got.items():
-        c = dlines[r[1]]["class"] if isinstance(r, tuple) else r["class"]
-        if c in ("UNSURE", "FINDING"):
-            b = by[(c, row[1], row[2])]
-            b[0] += 1
-            b[1].add(row[0])
-    for (c, v, w), (n, ds, _) in sorted(by.items()):
-        print(f"{c}\t{v}\t{w}\trows={n}\tdecisions={len(ds)}")
+    print(f"{GREEN}PASS{NC} every (decision, input, player writer) row is settled")
 
 
 if __name__ == "__main__":
