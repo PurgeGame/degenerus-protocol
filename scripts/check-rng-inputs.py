@@ -47,14 +47,18 @@ Classes proved by the gate from the facts (no line needed; a line naming one is 
   BUFFER-SEPARATED  the input has a B line whose seals dominate the coordinator request in every
                     named fresh request function, every read in the decision's slice carries a
                     read side, and every write by the writer carries a write side.
+  VIEW-ONLY         no state-changing entry's call closure runs the decision (it is reached only
+                    from view or pure functions), so it cannot change any outcome.
   FIELD-SEPARATED   every write of the input by the writer changes only bits that no read of the
                     input in the decision's slice can deliver (bit 256 stands for an array's
                     length: an append, a delete, a whole non-value write or a raw write to a
                     variable's own slot changes it); an unknown read or write mask proves nothing.
 Reviewed classes (lines only; a line whose reason starts with `auto:` never settles a row):
   AMOUNT-RULED      the input only sizes an amount (owner ruling: amounts follow live reads);
-                    checked: the input is not in the slice of the decision's index key, raw slot,
-                    call target or store key.
+                    checked: the input does not choose the decision's index key, raw slot, call
+                    target or store key (their data slice and the conditions that pick between two
+                    or more definitions on the way; a guard on whether the access runs is the
+                    guard's own decision, not key selection).
   KEY-SEPARATED     the writer writes another key than the decision reads during the window.
                     Witness: seal:<function> and test:<path::fn>; the test is run by
                     `make check-rng-witness-tests`.
@@ -66,6 +70,9 @@ Reviewed classes (lines only; a line whose reason starts with `auto:` never sett
   CALLER-IDENTITY   the caller reaches the decision as an access check or its own account key;
                     checked: no hash or modulo takes msg.sender or tx.origin, and an index, slot,
                     store, target or outside-call decision has the caller only in its key slice.
+  ACCOUNT-KEY       an entry's account parameter: checked: its first statement in the named function
+                    authorizes it against msg.sender, and an index, slot, store, target or
+                    outside-call decision has it only in its key slice.
   TIME-GATE         a block time value decides only when something may happen; checked: no block
                     value enters a hash or modulo outside the ruled affiliate roll, and the
                     decision is not an index, slot or target.
@@ -73,7 +80,9 @@ Reviewed classes (lines only; a line whose reason starts with `auto:` never sett
                     column, never `*`) a row the analysis's over-approximation creates. Witness
                     kind:<k>;fn:<Contract.function> plus param:, call: or struct:, checked per row
                     against the source (artifact_problem): param-union, storage-pointer-union,
-                    literal-arg, context, selector-binding, struct-whole.
+                    literal-arg, context (the calldata does not reach the decision inside its own
+                    entry's call closure), selector-binding, struct-whole, dead-branch (the
+                    decision lies in a block the literal every call site passes makes dead).
   NO-INPUT          (D lines only) a word decision whose slice reads nothing a player can write.
   RULED-<name>      an owner ruling from RULINGS (RULED-EXTERNAL-DEPENDENCY: an outside contract's
                     state; checked: the writer is ANY.outside-contract-state and no decision of the
@@ -83,8 +92,11 @@ Reviewed classes (lines only; a line whose reason starts with `auto:` never sett
                     path to each write; also the vote's re-issue state and retry bit, and sDGNRS
                     stake read by the swap governance functions. RULED-NON-VRF-HASH: checked: block
                     time through the ruled affiliate roll, the only hash of an ambient value.
-                    RULED-CHUNK-SPLIT on gas rows: checked: every gas read is pinned by
-                    scripts/lib/check_gas_meter.py).
+                    RULED-DEITY-MENU: checked: a deity menu decision, the writer giveBoon, its
+                    calldata or storage. RULED-CHUNK-SPLIT: only SV:gasleft, the crank's
+                    gasMultiplierBps and directAction's forwarded data on a crank decision, every gas
+                    read pinned by scripts/lib/check_gas_meter.py. A ruling with no machine check
+                    must name its input and pin its writers, and is never a D-line class).
   UNSURE            not settled; fails (I-10) with its reason.
   FINDING           fails (I-04).
 
@@ -119,11 +131,12 @@ from rng_gates import GREEN, NC, RED, ROOT, load_facts, test_exists  # noqa: E40
 
 MANIFEST = ROOT / "scripts" / "rng-input-manifest.tsv"
 CRANK = {"GAME.mineRun(uint32)", "GAME.minerAction()", "SDGNRS.gameAdvance(uint32)"}
-PROOFS = {"FROZEN-LOCK", "POST-LATCH", "BUFFER-SEPARATED", "CRANK-ONLY-WRITE", "FIELD-SEPARATED"}
+PROOFS = {"FROZEN-LOCK", "POST-LATCH", "BUFFER-SEPARATED", "CRANK-ONLY-WRITE", "FIELD-SEPARATED", "VIEW-ONLY"}
 REVIEWED = {"AMOUNT-RULED", "KEY-SEPARATED", "SEALED-BEFORE", "REGISTRY-PERMANENT", "CALLER-IDENTITY",
-            "TIME-GATE", "ANALYSIS-ARTIFACT", "NO-INPUT", "UNSURE", "FINDING"}
+            "ACCOUNT-KEY", "TIME-GATE", "ANALYSIS-ARTIFACT", "NO-INPUT", "UNSURE", "FINDING"}
 ARTIFACT_KINDS = {"param-union", "storage-pointer-union", "selector-binding", "literal-arg", "context",
-                  "struct-whole"}
+                  "struct-whole", "dead-branch"}
+FORWARDER = "OWNER_GOVERNANCE.directAction(bytes,address[])"
 CLASSES = PROOFS | REVIEWED
 RULINGS = {
     "OPEN-CRANK": "permissionless in-order crank: its only inputs are gas settings; who calls first is no lever",
@@ -142,7 +155,11 @@ RULINGS = {
     "VRF-COORDINATOR-SWAP": "the governance coordinator swap may redraw an undelivered request after a stall "
                             "(vrf-coordinator-swap-scenarios-ruling-2026-12-12.md)",
     "NON-VRF-HASH": "the affiliate payout roll hashes public inputs and takes no VRF word (USER 2026-08-13)",
+    "DEITY-MENU": "deity menus are address-grindable and issuing from the public daily menu after the word is a "
+                  "non-issue (boon-council-findings-dispositions-2026-08-02.md item 2)",
 }
+DEITY_MENU_FNS = {"GameBoonActions._deityBoonForSlot", "GameBoonActions._issueDeityBoon"}
+DEITY_MENU_WRITER = "GAME.giveBoon(uint32,uint32,uint8)"
 SWAP_WRITERS = {"ADMIN.propose(address,bytes32,uint32)", "ADMIN.vote(uint256,bool)"}
 VRF_CONFIG = {"GAME.vrfCoordinator", "GAME.vrfKeyHash", "GAME.vrfSubscriptionId", "GAME.vrfCallbackGasLimit"}
 STALL_GUARD = "GAME.lastVrfProcessedTimestamp"
@@ -151,9 +168,16 @@ SWAP_REISSUE = {"GAME.vrfReissuedAt", "GAME.vrfRequestId"}
 SWAP_FLAGS = ("GAME.rngFlagsAndNudges", 1 << 10)
 # swap governance (vote weight, threshold, proposer stake) reads sDGNRS holdings of any holder
 SWAP_GOVERNANCE_FNS = {"DegenerusAdmin.propose", "DegenerusAdmin.vote", "DegenerusAdmin._resolveThreshold",
-                       "DegenerusAdmin._votingDenominator", "DegenerusAdmin._setVoterRecord"}
+                       "DegenerusAdmin._votingDenominator", "DegenerusAdmin._setVoterRecord",
+                       "DegenerusAdmin._executeSwap"}
 SWAP_STAKE = {"SDGNRS.balanceOf", "SDGNRS._totalSupply"}
 NON_VRF_HASH_FNS = {"DegenerusAffiliate._purchaseWinner"}
+# rulings with no machine check: a line must pin its input (never `*`) and its writers (exact or
+# writers:), and they are never D-line classes, so a new writer or input cannot ride them
+UNCHECKED_RULINGS = {f"RULED-{k}" for k in ("CLAIMANT-TIMING", "FOIL-CLAIM-TIMING", "FOIL-SHARED-SEED",
+                                            "POSTWORD-BOON", "QUEST-AT-REQUEST", "LOAN-WORD-TIMING",
+                                            "SMURF-ACCOUNTS", "VRF-STALL-14D", "COINFLIP-RAW-WORD",
+                                            "REWARDS-UNCAPPED")}
 TIME_SV = {"SV:block.timestamp", "SV:block.number", "SV:block.basefee"}
 LENB = 1 << 256
 HEADER = """# Identity-input manifest for the randomness completeness gate (scripts/check-rng-inputs.py).
@@ -320,6 +344,8 @@ class Gate:
 
     def proof(self, d, v, w):
         """Name of a class the facts prove for row (d, v, w), or None."""
+        if self.dec[d].get("view_only"):
+            return "VIEW-ONLY"        # no state-changing transaction runs the decision
         if w.startswith("ANY.") or v.startswith(("SV:", "CALLDATA:")):
             return None          # the crank's gas and calldata may only move chunk boundaries
         if w in CRANK:
@@ -398,6 +424,8 @@ class Gate:
             return f"writer facts {wf}, decision windows {dd['windows']}, latch {f.get('latches')}"
         if cls == "FIELD-SEPARATED":
             return self.field_problem(d, v, w) or "proved by another class first"
+        if cls == "VIEW-ONLY":
+            return f"{d} runs in a state-changing entry's call closure"
         if cls == "BUFFER-SEPARATED":
             b = self.m["B"].get(v)
             if b is None:
@@ -484,6 +512,9 @@ def check(facts, manifest: Path, root=ROOT, quiet=False):
                 fail("I-09", f"automatic class {dl['class']} on D line {did}", d=did)
             if dl["class"] == "AMOUNT-RULED" and d["level"] != "Q":
                 fail("I-05", f"AMOUNT-RULED D line on a {d['level']}-level decision {did}", d=did)
+            if dl["class"] in UNCHECKED_RULINGS:
+                fail("I-05", f"{dl['class']} has no machine check: it needs R lines that pin input and writers, "
+                             f"not a D line ({did})", d=did)
             if dl["class"] == "ANALYSIS-ARTIFACT":
                 fail("I-05", f"ANALYSIS-ARTIFACT needs an R line with a typed witness, not a D line: {did}", d=did)
             if dl["class"] == "NO-INPUT" and d["inputs"]:
@@ -506,6 +537,8 @@ def check(facts, manifest: Path, root=ROOT, quiet=False):
             fail("I-05", f"line {r['line']}: a pattern with `*` writer pins no writers (writers:...)")
         if r["d"].startswith("fn:") and r["class"] != "ANALYSIS-ARTIFACT":
             fail("I-05", f"line {r['line']}: a decision-function pattern is only for ANALYSIS-ARTIFACT")
+        if r["class"] in UNCHECKED_RULINGS and r["v"] == "*":
+            fail("I-05", f"line {r['line']}: {r['class']} has no machine check; it must name its input")
         if r["class"] == "ANALYSIS-ARTIFACT" and r["d"] == "*":
             fail("I-05", f"line {r['line']}: ANALYSIS-ARTIFACT needs an exact decision or a fn: decision pattern")
     # buffers and request functions
@@ -674,7 +707,23 @@ def _witness(facts, r, row, g):
         if g.dec[d]["kind"] in ("index", "slot", "target"):
             return f"{v} selects a key, slot or target in {d}"
         return None
-    if c == "RULED-CHUNK-SPLIT" and (v == "SV:gasleft" or v.endswith("#gasMultiplierBps")):
+    if c == "RULED-DEITY-MENU":
+        if g.dec[d]["function"].split("(")[0] not in DEITY_MENU_FNS:
+            return f"{d} is not a deity menu decision"
+        if w != DEITY_MENU_WRITER:
+            return f"{w} is not the deity's boon issue ({DEITY_MENU_WRITER})"
+        if not (v.startswith(f"CALLDATA:{DEITY_MENU_WRITER}#") or not v.startswith(("CALLDATA:", "SV:"))):
+            return f"{v} is neither the issue's calldata nor storage it writes"
+        return None
+    if c == "ACCOUNT-KEY":
+        return account_key_problem(g, r, d, v, w)
+    if c == "RULED-CHUNK-SPLIT":
+        if v == f"CALLDATA:{FORWARDER}#data" and w == FORWARDER:
+            if not g.dec[d].get("crank_reach"):
+                return f"{d} is not in the crank's call closure (the forwarded call is not mineRun)"
+            return None if gas_pins_ok(g.root) else "a gas read is not pinned by scripts/lib/check_gas_meter.py"
+        if not (v == "SV:gasleft" or (v.endswith("#gasMultiplierBps") and w in CRANK)):
+            return f"{v} by {w} is not gas: the chunk-split ruling covers gasleft and the crank's multiplier only"
         if not gas_pins_ok(g.root):
             return "a gas read is not pinned by scripts/lib/check_gas_meter.py"
         return None
@@ -691,12 +740,20 @@ def artifact_problem(g, r, d, v, w):
     """None when the line's witness holds for row (d, v, w). Witness: kind:<k>;fn:<Contract.function>
     plus param:<name> (param-union, storage-pointer-union, literal-arg, context), call:<member>
     (selector-binding) or struct:<name> (struct-whole).
-      param-union            fn is the decision's function, is not external or public, has the
-                             parameter, and is called from at least two sites.
+      param-union            fn is the decision's function, has the parameter, is called from at
+                             least two sites, and is internal or private, or external or public
+                             behind a revert unless msg.sender is a protocol contract. The claim
+                             that the input does not reach the parameter at the call sites whose
+                             context carries a word rests on the line's reason and its review.
       storage-pointer-union  as param-union, and the parameter is a storage pointer.
       literal-arg            fn is the decision's function, and every call of fn passes a literal
-                             (a number, true, false or an ALL_CAPS constant) for the parameter.
-      context                the input is that parameter's calldata of the entry fn.
+                             (a number, true, false, an ALL_CAPS or qualified constant, an enum
+                             member, or a cast of one) for the parameter.
+      context                the input is that parameter's calldata of the entry fn, and the facts
+                             show it does not reach the decision inside the entry's call closure.
+      dead-branch            fn is the decision's function, every call of fn passes `literal:` for
+                             the parameter, and the decision's line lies in a block that
+                             `if (p)`, `if (!p)` or `if (p ==|!= X)` makes dead at that literal.
       selector-binding       fn calls .<member>( on a receiver that is one of its own parameters
                              (an unknown receiver bound by selector).
       struct-whole           fn is the decision's function and declares the memory struct
@@ -724,8 +781,8 @@ def artifact_problem(g, r, d, v, w):
         if decl is None:
             return f"{fn} has no parameter {pname}"
     if kind in ("param-union", "storage-pointer-union"):
-        if vis in ("external", "public"):
-            return f"{fn} is {vis}: its parameters are calldata, not a union of callers"
+        if vis in ("external", "public") and not SYSTEM_GUARD.search(body):
+            return f"{fn} is {vis} and has no revert guard limiting msg.sender to protocol contracts"
         if len(call_sites(g.root, fn.split(".")[1])) < 2:
             return f"{fn} has fewer than two call sites"
         if kind == "storage-pointer-union" and " storage " not in f" {decl} ":
@@ -742,6 +799,25 @@ def artifact_problem(g, r, d, v, w):
         if not v.startswith("CALLDATA:") or not v.endswith(f"#{pname}") or \
                 v[len("CALLDATA:"):].split("(")[0].split(".")[-1] != fn.split(".")[1]:
             return f"{v} is not the calldata parameter {pname} of {fn}"
+        if v in g.dec[d].get("calldata_reach", [v]):
+            return f"{v} reaches {d} inside its own entry's call closure"
+    if kind == "dead-branch":
+        lit = parts.get("literal", "")
+        decl = next((p_ for p_ in params if p_.split()[-1] == pname), None) if pname else None
+        if decl is None or not lit:
+            return f"{fn} has no parameter {pname}, or no literal: is named"
+        if dfn != fn:
+            return f"{d} is not in {fn}"
+        i = [p_.split()[-1] for p_ in params].index(pname)
+        sites = call_sites(g.root, fn.split(".")[1])
+        if not sites:
+            return f"{fn} has no call site"
+        for loc, args in sites:
+            if i >= len(args) or args[i].strip() != lit:
+                return f"call of {fn} at {loc} passes `{args[i].strip() if i < len(args) else ''}`, not {lit}"
+        why = dead_block_problem(g.root, fn, body, pname, lit, g.dec[d]["line"])
+        if why:
+            return why
     if kind == "selector-binding":
         member = parts.get("call", "")
         names = {p_.split()[-1] for p_ in params}
@@ -756,7 +832,91 @@ def artifact_problem(g, r, d, v, w):
     return None
 
 
-LITERAL = re.compile(r"true|false|\d[\d_]*|0x[0-9a-fA-F_]+|[A-Z][A-Z0-9_]*(?:\.[A-Z][A-Z0-9_]*)?")
+_LIT = r"true|false|\d[\d_]*(?:\s*(?:ether|gwei|wei|days|hours|minutes))?|0x[0-9a-fA-F_]+"
+_CONST = r"(?:[A-Z]\w*\.)*[A-Z][A-Z0-9_]*|[A-Z]\w*(?:\.[A-Z]\w*)+"
+def dead_block_problem(root, fn, body, pname, lit, line):
+    """None when source line `line` lies in a block of fn that `if (<pname>)`, `if (!<pname>)` or
+    `if (<pname> ==|!= <literal>)` makes dead when the parameter is `lit`."""
+    text = None
+    cname = fn.split(".")[0]
+    for rel, t in _sources(root).items():
+        if re.search(rf"\b(?:contract|library|abstract\s+contract)\s+{re.escape(cname)}\b", t) and body in t:
+            text = t
+            break
+    if text is None:
+        return f"source of {fn} not found"
+    base = text.index(body)
+    for m_ in re.finditer(r"\bif\s*\(", body):
+        at = m_.end() - 1
+        end = _balanced(body, at)
+        cond = body[at + 1:end - 1].strip()
+        val = _eval_cond(cond, pname, lit)
+        if val is None:
+            continue
+        ob = body.find("{", end)
+        if ob < 0 or body[end:ob].strip():
+            continue
+        cb = _balanced(body, ob, "{", "}")
+        blocks = [(ob, cb, val is False)]
+        rest = body[cb:].lstrip()
+        if rest.startswith("else"):
+            eb = body.find("{", cb)
+            if eb >= 0 and not body[cb:eb].strip()[4:].strip():
+                blocks.append((eb, _balanced(body, eb, "{", "}"), val is True))
+        for b0, b1, dead in blocks:
+            l0 = text.count("\n", 0, base + b0) + 1
+            l1 = text.count("\n", 0, base + b1) + 1
+            if dead and l0 <= int(line) <= l1:
+                return None
+    return f"line {line} is not in a block that {pname} = {lit} makes dead in {fn}"
+
+
+def _eval_cond(cond, pname, lit):
+    """True/False when `cond` is decided by the parameter alone at `lit`, else None."""
+    cond = cond.replace(" ", "")
+    if cond == pname:
+        return {"true": True, "false": False}.get(lit)
+    if cond == "!" + pname:
+        b = {"true": True, "false": False}.get(lit)
+        return None if b is None else not b
+    m_ = re.fullmatch(rf"{re.escape(pname)}(==|!=)(\w+(?:\.\w+)*)", cond)
+    if m_:
+        eq = m_.group(2) == lit.replace(" ", "")
+        return eq if m_.group(1) == "==" else not eq
+    return None
+
+
+def account_key_problem(g, r, d, v, w):
+    """ACCOUNT-KEY: v is an entry's account parameter (`fn:<Contract.function>;param:<name>` names
+    the function that receives it) whose first statement in that function authorizes it against
+    msg.sender (`_resolveAccountId`, `_resolveAccountPayee`, `_account`, `_requireWalletId`), and
+    in an index, slot, store, target or outside-call decision it is only in the key slice. That a
+    hash or modulo never takes it rests on review (the analysis lists only ambient values there)."""
+    parts = _parts(r["witness"])
+    fn, pname = parts.get("fn", ""), parts.get("param", "")
+    if not v.startswith("CALLDATA:") or not v.endswith(f"#{pname}") or "." not in fn or \
+            v[len("CALLDATA:"):].split("(")[0].split(".")[-1] != fn.split(".")[1]:
+        return f"{v} is not the parameter {pname} of {fn}"
+    src = source_function(g.root, fn)
+    if src is None:
+        return f"function {fn} not found in contracts/"
+    params, body, vis = src
+    first = re.search(rf"\b{re.escape(pname)}\b", body)
+    stmt = body[first.start():body.find(";", first.start()) + 1] if first else ""
+    auth = re.compile(rf"\b(?:_resolveAccountId|_resolveAccountPayee|_account|_requireWalletId)\s*\(\s*"
+                      rf"{re.escape(pname)}\b")
+    if first is None or not auth.search(stmt):
+        return f"the first statement of {fn} that uses {pname} is not an authorization against msg.sender"
+    dd = g.dec[d]
+    if dd["kind"] in ("store", "index", "slot", "target", "outside-call-arg") and v not in dd.get("selector_inputs", []):
+        return f"{v} reaches {dd['kind']} decision {d} outside its key"
+    return None
+
+
+LITERAL = re.compile(rf"{_LIT}|{_CONST}|\w+\(\s*(?:{_LIT}|{_CONST})\s*\)")
+# an external function whose callers are protocol contracts: a revert unless msg.sender is one
+SYSTEM_GUARD = re.compile(r"msg\.sender\s*!=\s*(?:ContractAddresses\.[A-Z_]+|address\(this\))[^;{]*\)\s*revert"
+                          r"|if\s*\(\s*msg\.sender\s*!=\s*(?:ContractAddresses\.[A-Z_]+|address\(this\))")
 _SRC: dict = {}
 
 
@@ -991,7 +1151,22 @@ def self_test():
             "    function _helper(uint256 a, bool isTerminal) internal { if (isTerminal) a = 1; }\n"
             "    function f1() external { _helper(1, true); }\n"
             "    function f2(uint256 x) external { this.g(); _helper(x, true); }\n"
-            "    function g() external {}\n}\n")
+            "    function g() external {}\n"
+            "    function credit(uint256 amt, uint8 pool) external {\n"
+            "        if (msg.sender != ContractAddresses.GAME) revert E();\n    }\n"
+            "    function open(uint256 amt) external {}\n"
+            "    function u1(uint256 y) external { this.credit(y, IsDGNRS.Pool.Reward); this.open(y); }\n"
+            "    function u2() external { this.credit(2, IsDGNRS.Pool.Lootbox); this.open(3); }\n"
+            "    function _deep(uint256 a, bool terminal) internal {\n"
+            "        if (!terminal) {\n"
+            "            a = 2;\n"
+            "        }\n"
+            "        a = 3;\n"
+            "    }\n"
+            "    function d1() external { _deep(1, true); }\n"
+            "    function d2() external { _deep(5, true); }\n"
+            "    function act(uint32 id, uint256 amt) external { id = _resolveAccountId(id); amt = amt + id; }\n"
+            "    function bad(uint32 id) external { uint256 x = id; x = _resolveAccountId(id); }\n}\n")
         (root / "test").mkdir()
         (root / "test/t.t.sol").write_text("contract T { function test_sep() public { } }\n")
         base = HEADER + "\n".join([
@@ -1077,7 +1252,68 @@ def self_test():
         def art(witness, dcol="fn:C._helper", cls="ANALYSIS-ARTIFACT"):
             return lambda t: t + hline + f"R\t{cls}\t{dcol}\tG.stake\tCOINFLIP.deposit(uint256)\t{witness}\tartifact\n"
         add_helper = lambda f: f["decisions"].append(dict(helper))
+        def ext(fn):
+            return lambda f: f["decisions"].append(dict(helper, id=f"a.sol::C.{fn}::branch::x", function=f"C.{fn}"))
+
+        def extline(fn, witness):
+            return lambda t: (t + f"D\ta.sol::C.{fn}::branch::x\tW\tG.stake\t-\t\t-\n"
+                              f"R\tANALYSIS-ARTIFACT\tfn:C.{fn.split('(')[0]}\tG.stake\tCOINFLIP.deposit(uint256)\t"
+                              f"{witness}\tartifact\n")
         cases += [
+            ("artifact: param union of a guarded external function passes",
+             extline("credit(uint256,uint8)", "kind:param-union;fn:C.credit;param:amt"), None, ext("credit(uint256,uint8)")),
+            ("artifact: param union of an unguarded external function fails",
+             extline("open(uint256)", "kind:param-union;fn:C.open;param:amt"), "I-05", ext("open(uint256)")),
+            ("artifact: an enum member at every call is a literal",
+             extline("credit(uint256,uint8)", "kind:literal-arg;fn:C.credit;param:pool"), None, ext("credit(uint256,uint8)")),
+            ("chunk-split ruling on a non-gas input fails",
+             lambda t: t.replace("\tW\tG.stake\t-\t\t-", "\tW\tG.stake\t-\t\tG.stake") +
+             "R\tRULED-CHUNK-SPLIT\t*\tG.stake\tCOINFLIP.deposit(uint256)\t\tchunks\n", "I-05"),
+            ("an unchecked ruling with a `*` input fails",
+             lambda t: t + "R\tRULED-CLAIMANT-TIMING\ta.sol::F.pay()::branch::win\t*\tCOINFLIP.deposit(uint256)\t\tx\n",
+             "I-05"),
+            ("an unchecked ruling as a D-line class fails",
+             lambda t: t.replace("\tW\tG.stake\t-\t\t-", "\tW\tG.stake\tRULED-CLAIMANT-TIMING\tclaim\t="), "I-05"),
+            ("artifact: dead branch below a literal passes", extline("_deep(uint256,bool)",
+             "kind:dead-branch;fn:C._deep;param:terminal;literal:true"), None,
+             lambda f: f["decisions"].append(dict(helper, id="a.sol::C._deep(uint256,bool)::branch::x",
+                                                  function="C._deep(uint256,bool)", line=15))),
+            ("artifact: a live line mislabeled as a dead branch fails", extline("_deep(uint256,bool)",
+             "kind:dead-branch;fn:C._deep;param:terminal;literal:true"), "I-05",
+             lambda f: f["decisions"].append(dict(helper, id="a.sol::C._deep(uint256,bool)::branch::x",
+                                                  function="C._deep(uint256,bool)", line=17))),
+            ("artifact: calldata that does not reach the decision in its entry passes",
+             lambda t: t + hline.replace("\tG.stake\t", "\tCALLDATA:GAME.act(uint32,uint256)#amt\t") +
+             "R\tANALYSIS-ARTIFACT\tfn:C._helper\tCALLDATA:GAME.act(uint32,uint256)#amt\tGAME.act(uint32,uint256)\t"
+             "kind:context;fn:C.act;param:amt\tx\n", None,
+             lambda f: (f["decisions"].append(dict(helper, inputs=["CALLDATA:GAME.act(uint32,uint256)#amt"],
+                                                   calldata_reach=[])),
+                        f["inputs"].update({"CALLDATA:GAME.act(uint32,uint256)#amt": {"player": ["GAME.act(uint32,uint256)"]}}))),
+            ("artifact: calldata that reaches the decision mislabeled as context fails",
+             lambda t: t + hline.replace("\tG.stake\t", "\tCALLDATA:GAME.act(uint32,uint256)#amt\t") +
+             "R\tANALYSIS-ARTIFACT\tfn:C._helper\tCALLDATA:GAME.act(uint32,uint256)#amt\tGAME.act(uint32,uint256)\t"
+             "kind:context;fn:C.act;param:amt\tx\n", "I-05",
+             lambda f: (f["decisions"].append(dict(helper, inputs=["CALLDATA:GAME.act(uint32,uint256)#amt"],
+                                                   calldata_reach=["CALLDATA:GAME.act(uint32,uint256)#amt"])),
+                        f["inputs"].update({"CALLDATA:GAME.act(uint32,uint256)#amt": {"player": ["GAME.act(uint32,uint256)"]}}))),
+            ("account key authorized first passes",
+             lambda t: t + hline.replace("\tG.stake\t", "\tCALLDATA:GAME.act(uint32,uint256)#id\t") +
+             "R\tACCOUNT-KEY\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tCALLDATA:GAME.act(uint32,uint256)#id\t"
+             "GAME.act(uint32,uint256)\tfn:C.act;param:id\tx\n", None,
+             lambda f: (f["decisions"].append(dict(helper, inputs=["CALLDATA:GAME.act(uint32,uint256)#id"])),
+                        f["inputs"].update({"CALLDATA:GAME.act(uint32,uint256)#id": {"player": ["GAME.act(uint32,uint256)"]}}))),
+            ("account key used before its authorization fails",
+             lambda t: t + hline.replace("\tG.stake\t", "\tCALLDATA:GAME.bad(uint32)#id\t") +
+             "R\tACCOUNT-KEY\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tCALLDATA:GAME.bad(uint32)#id\t"
+             "GAME.bad(uint32)\tfn:C.bad;param:id\tx\n", "I-05",
+             lambda f: (f["decisions"].append(dict(helper, inputs=["CALLDATA:GAME.bad(uint32)#id"])),
+                        f["inputs"].update({"CALLDATA:GAME.bad(uint32)#id": {"player": ["GAME.bad(uint32)"]}}))),
+            ("deity menu ruling outside the menu decisions fails",
+             lambda t: t + "R\tRULED-DEITY-MENU\ta.sol::F.pay()::branch::win\tG.stake\tCOINFLIP.deposit(uint256)\t\tx\n",
+             "I-05"),
+            ("a decision no state-changing entry runs is proved VIEW-ONLY", lambda t: t, None,
+             lambda f: (f["write_kinds"]["GAME.setFlag(uint8)"]["G.flags"].update(mask="1ff"),
+                        f["decisions"][3].update(view_only=True))),
             ("artifact: literal argument at every call passes", art("kind:literal-arg;fn:C._helper;param:isTerminal"),
              None, add_helper),
             ("artifact: a live input mislabeled as a literal argument fails",
