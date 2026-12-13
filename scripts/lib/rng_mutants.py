@@ -224,6 +224,8 @@ MUTANTS = [
      [("contracts/sDGNRS.sol", "        if (!game.gameOver()) revert NotGameOver();\n        if (yearSweptAt != 0) revert Swept();",
        "        if (yearSweptAt != 0) revert Swept();")],
      ["SDGNRS.claimRedemption"]),
+    ("Q3", "a draw's range reads the wallet table's length",
+     [(JD, WALK, "walk.position = (entropy >> 128) % (len + wallets.length);")], ["GAME.wallets"]),
 ]
 
 COPY = ["contracts", "deployments", "foundry.toml", "remappings.txt", "scope.txt", "scripts/layout/golden"]

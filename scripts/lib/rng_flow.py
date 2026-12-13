@@ -383,6 +383,8 @@ class Flow:
         self._reach_memo_data = {}
         self.bwd_data = {}
         self._field_index = None
+        self._sv_types = None
+        self._callers = None
         self._reach_memo_key = {}
         self.bwd_key = {}
         self._nfacts_memo = {}
@@ -3131,13 +3133,15 @@ class Flow:
         internal callee: [(function, value id)]; None when op is neither, or a continuation is
         unknown (the chain then ends at op)."""
         if isinstance(op, Return):
-            if fi.f.visibility not in ("internal", "private"):
-                return None
+            # a value returned to an outside caller reaches no decision of the analysed code; it
+            # continues at every analysed call site of the function (internal and cross-contract)
             vals = list(op.values)
             pos = [i for i, v in enumerate(vals) if v is operand]
-            sites = self.int_sites.get(fi.fid, [])
-            if not pos or not sites or len(sites) > 30:
+            sites = self._callers_of().get(fi.fid, [])
+            if not pos or len(sites) > 200:
                 return None
+            if not sites:
+                return [] if fi.f.visibility in ("external", "public") else None
             out = []
             for cs in sites:
                 for i in pos:
@@ -3163,6 +3167,17 @@ class Flow:
             return out
         return None
 
+    def _callers_of(self):
+        """fid -> call sites (any kind) that bind it as a callee."""
+        if self._callers is None:
+            self._callers = defaultdict(list)
+            for fi in self.flist:
+                for cs in fi.calls:
+                    for g in cs.callees:
+                        g = g[0] if isinstance(g, tuple) else g
+                        self._callers[g.fid].append(cs)
+        return self._callers
+
     def _call_of_op(self, fi, op):
         m = self._callop_memo.get(fi.fid)
         if m is None:
@@ -3171,9 +3186,16 @@ class Flow:
         return m.get(id(op))
 
     def _read_chains_at(self, fi, x, op, V):
-        """Mask chains of the read of V that defines x."""
+        """Mask chains of the read of V that defines x. A length read is `len@<reading function>`;
+        a raw read of a variable's own (unhashed) slot may read an array's length too."""
+        lenc = f"len@{fi.decl}"
         if isinstance(op, Length) or any(isinstance(d, Length) for d in fi.defs.get(self.Vk[x][2] if self.Vk[x][0] == "L" else "", [])):
-            return {"len"}
+            return {lenc}
+        if isinstance(op, SolidityCall) and op.function.name.startswith("sload") and self._raw_base_slot(fi, op):
+            if self._is_dyn_array(V):
+                return {lenc}          # a dynamic array's own slot holds its length
+            return {lenc} | {",".join("?" if e == "?" else f"{e[0]}={e[1]}" for e in c)
+                             for c in self._read_chain(fi, x)}
         prefix = ()
         if op is None:
             # V read directly as an operand of the op that defines x
@@ -3182,7 +3204,7 @@ class Flow:
                 return {""}
             d = dops[0]
             if isinstance(d, Length):
-                return {"len"}
+                return {lenc}
             operand = next((r for r in getattr(d, "read", []) or [] if isinstance(r, StateVariable)
                             and self.val(fi, r) == V), None)
             t = self._transform(fi, d, operand) if operand is not None else None
@@ -3194,6 +3216,15 @@ class Flow:
             ch = prefix + c
             out.add(",".join("?" if e == "?" else f"{e[0]}={e[1]}" for e in ch))
         return out
+
+    def _is_dyn_array(self, V):
+        if self._sv_types is None:
+            self._sv_types = {}
+            for c in self.sl.contracts:
+                for v in c.state_variables:
+                    self._sv_types.setdefault(v.name, set()).add(str(v.type))
+        ts = self._sv_types.get(self.Vk[V][2], set())
+        return bool(ts) and all(t.endswith("[]") for t in ts)
 
     def _subst_chain(self, label, fid, args):
         """A mask chain with the parameters of callee fid replaced by the call's arguments."""
@@ -3210,7 +3241,7 @@ class Flow:
     def chain_mask(cls, label):
         """Mask of the variable's bits a `rm:` chain can deliver to its use; None when unknown."""
         ch = label[3:] if label.startswith("rm:") else label
-        if ch == "len":
+        if ch == "len" or ch.startswith("len@"):
             return cls.LENB
         if "?" in ch or "P" in ch:
             return None
@@ -3779,6 +3810,15 @@ class Flow:
                 elif z not in seen:
                     seen.add(z)
                     stack.append(z)
+        return self._decode(bits)
+
+    def data_inputs(self, d):
+        """Leaves in the key-selection graph's slice of all the decision's operands: what reaches
+        the decision as data (or by choosing between definitions), not only through a condition
+        on whether it runs."""
+        bits = 0
+        for x in d["operands"]:
+            bits |= self._slice_bits(x, key=True)
         return self._decode(bits)
 
     def key_inputs(self, d):
@@ -5439,9 +5479,10 @@ class Flow:
             base = f"{d['file']}::{d['function']}::{d['kind']}::{d['text']}"
             ids[base] += 1
             did = base if ids[base] == 1 else f"{base}#{ids[base]}"
-            names, sides, rmask = set(), defaultdict(set), {}
+            names, sides, rmask, lreaders = set(), defaultdict(set), {}, defaultdict(set)
             key_in = {self._leaf_name(v) for v in self.key_inputs(d)} - {None}
             mix_in = {self._leaf_name(v) for v in self.mixed_inputs(d)} - {None}
+            data_in = {self._leaf_name(v) for v in self.data_inputs(d)} - {None}
             leaves = self.identity_inputs(d)
             cont = {self.var_name(v) for v in d.get("containers", ())}
             for v in leaves:
@@ -5451,7 +5492,12 @@ class Flow:
                     nm = self.var_name(sv)
                     if k[0] == "RS" and sv in self.side_tracked:
                         sides[nm] |= self.expand_labels({l for l in k[2] if not l.startswith("rm:")})
-                    ms = [self.chain_mask(l) for l in k[2] if l.startswith("rm:")] if k[0] == "RS" else [None]
+                    # a plain storage leaf (a getter's whole value) delivers every bit
+                    ms = [self.chain_mask(l) for l in k[2] if l.startswith("rm:")] if k[0] == "RS" else [self.ALLB]
+                    if k[0] == "RS":
+                        for l in k[2]:
+                            if l.startswith("rm:len@"):
+                                lreaders[nm].add(l[len("rm:len@"):])
                     m = None if not ms or None in ms else sum_or(ms)
                     rmask[nm] = None if m is None or rmask.get(nm, 0) is None else rmask.get(nm, 0) | m
                     if nm not in input_writers:
@@ -5479,8 +5525,10 @@ class Flow:
                               "sides": {k: sorted(v) for k, v in sorted(sides.items())}, "windows": wins,
                               "selector_inputs": sorted(key_in & names),
                               "mixed_inputs": sorted(mix_in & names),
+                              "data_inputs": sorted(data_in & names),
                               "reads_word": bool(leaves & self._src_vids),
                               "view_only": not (set(d["fids"]) & stateful),
+                              "length_readers": {v: sorted(r) for v, r in sorted(lreaders.items()) if v in names},
                               "crank_reach": bool(set(d["fids"]) & crank_fns),
                               "calldata_reach": sorted(nm for nm in names if nm.startswith("CALLDATA:")
                                                        and any(x in cd_reach.get(nm, ()) for x in d["operands"])),
