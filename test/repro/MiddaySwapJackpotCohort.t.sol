@@ -11,6 +11,7 @@ import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
 import {Vm} from "forge-std/Vm.sol";
+import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {DegenerusVaultShare} from "../../contracts/DegenerusVault.sol";
 
@@ -50,6 +51,13 @@ import {DegenerusVaultShare} from "../../contracts/DegenerusVault.sol";
 ///                            against that request's word) and still materializes.
 ///           I  guard       — the penultimate-day request is served without a swap: no
 ///                            latch, read slot stays drained.
+/// @dev The production Game with a read of the foil queue counters.
+contract FoilCountProbe is DegenerusGame {
+    function foilCounts() external view returns (uint32 write, uint32 read) {
+        return (foilWriteCount, foilReadCount);
+    }
+}
+
 contract MiddaySwapJackpotCohort is DeployProtocol {
     address private buyer = address(0xB4A1);
     address private crank = address(0xC4A9);
@@ -613,13 +621,9 @@ contract MiddaySwapJackpotCohort is DeployProtocol {
         );
     }
 
-    /// The terminal entry latches the ending before it swaps and sends its request. From that
-    /// request until game over, every ticket writer is refused, so the cohort the terminal word
-    /// resolves is the one the latch found: the terminal drain and draw match a run with no
-    /// attempts.
-    function testTerminalWritersClosedFromTheLatch() public {
+    function _toTerminalRequest() internal returns (uint24 L) {
         vm.pauseGasMetering();
-        (uint24 L, , ) = _runJackpotPhase(MIDDAY_NEVER, MODE_DRAIN_SAME_DAY, true);
+        (L, , ) = _runJackpotPhase(MIDDAY_NEVER, MODE_DRAIN_SAME_DAY, true);
         _buyTickets();
         assertGt(_queueLen(_writeKeyOf(L + 1)), 0, "harness: a live write cohort exists");
         {
@@ -644,6 +648,87 @@ contract MiddaySwapJackpotCohort is DeployProtocol {
         }
         assertGt(mockVRF.lastRequestId(), priorRequest, "the terminal request is in flight");
         assertFalse(game.gameOver(), "the ending has not finished");
+    }
+
+    /// The deterministic ending latches only when no terminal word exists. A prepaid AFKing balance
+    /// of sDGNRS counts toward distributable funds; with a word present it changes nothing, and
+    /// with no word the ending takes the dead path whether or not it is funded.
+    function testR3ATerminalDrainNoWord() public {
+        uint24 L = _toTerminalRequest();
+        L;
+        uint256 snap = vm.snapshotState();
+
+        // Word present: the terminal request is answered.
+        (bytes32 plain, uint256 plainLogs,) = _finishTerminal();
+        assertGt(plainLogs, 0, "the terminal draw logged its work");
+        bytes32[] memory plainTrail = _trail;
+        bytes32[] memory plainHeads = _heads;
+        bytes32[] memory plainTopics = _topicsDigest;
+        assertTrue(vm.revertToState(snap));
+        _fundSdgnrsAfking();
+        (bytes32 funded, uint256 fundedLogs,) = _finishTerminal();
+        // Name the first log that differs (diagnostic only; the strict comparison follows).
+        for (uint256 i; i < plainTrail.length && i < _trail.length; ++i) {
+            if (plainTrail[i] != _trail[i]) {
+                emit log_named_uint("first differing log", i);
+                emit log_named_bytes32("plain topic", plainHeads[i]);
+                emit log_named_bytes32("funded topic", _heads[i]);
+                break;
+            }
+        }
+        assertEq(fundedLogs, plainLogs, "word present: the funded run logs the same events");
+        // The donated funding moves amounts (the first differing log is the Degenesis funds
+        // release), never the draw: every log has the same emitter, event and indexed fields
+        // (winners, ids, levels), in the same order.
+        bytes32 plainIds;
+        bytes32 fundedIds;
+        for (uint256 i; i < plainTrail.length; ++i) plainIds = keccak256(abi.encode(plainIds, plainHeads[i], plainTopics[i]));
+        for (uint256 i; i < _trail.length; ++i) fundedIds = keccak256(abi.encode(fundedIds, _heads[i], _topicsDigest[i]));
+        assertEq(fundedIds, plainIds, "word present: the same winners, ids and levels draw and are paid");
+
+        // No word: the request is never answered; past the dead timeout both runs end the same way.
+        assertTrue(vm.revertToState(snap));
+        (bytes32 deadPlain, uint256 deadPlainLogs) = _finishDead();
+        assertTrue(vm.revertToState(snap));
+        _fundSdgnrsAfking();
+        (bytes32 deadFunded, uint256 deadFundedLogs) = _finishDead();
+        assertGt(deadPlainLogs, 0, "the dead ending logged its work");
+        assertEq(deadFundedLogs, deadPlainLogs, "no word: the same events");
+        assertEq(deadFunded, deadPlain, "no word: the dead ending is the same with sDGNRS funded");
+    }
+
+    function _fundSdgnrsAfking() internal {
+        vm.deal(address(this), 10 ether);
+        game.depositAfkingFunding{value: 5 ether}(2);
+    }
+
+    /// @dev No word is delivered: wait past the dead timeout and crank to game over.
+    function _finishDead() internal returns (bytes32 digest, uint256 count) {
+        vm.recordLogs();
+        for (uint256 i; i < 10 && !game.gameOver(); ++i) {
+            simTime += 90 days;
+            vm.warp(simTime);
+            for (uint256 j; j < 40; ++j) {
+                (bool ok,) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
+                if (!ok) break;
+            }
+        }
+        assertTrue(game.gameOver(), "the dead ending ran to game over");
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].emitter != address(game)) continue;
+            // Event, winners, ids and levels (indexed fields); the donated funding moves amounts only.
+            digest = keccak256(abi.encode(digest, logs[i].topics));
+            ++count;
+        }
+    }
+
+    /// The terminal entry latches the ending before it swaps and sends its request. From that
+    /// request until game over, every ticket writer is refused, so the cohort the terminal word
+    /// resolves is the one the latch found: the terminal drain and draw match a run with no
+    /// attempts.
+    function testTerminalWritersClosedFromTheLatch() public {
+        uint24 L = _toTerminalRequest();
         uint256 snap = vm.snapshotState();
 
         // Twin A: no attempts.
@@ -654,14 +739,14 @@ contract MiddaySwapJackpotCohort is DeployProtocol {
         assertTrue(vm.revertToState(snap));
         uint256 lenBefore = _queueLen(_writeKeyOf(L + 1)) + _queueLen(_readKeyOf(L + 1));
         uint256 refused = _tryEveryWriter();
-        assertEq(refused, 10, "every writer is refused before the word");
+        assertEq(refused, 11, "every writer is refused before the word");
         assertEq(
             _queueLen(_writeKeyOf(L + 1)) + _queueLen(_readKeyOf(L + 1)),
             lenBefore,
             "the attempts leave the queues alone"
         );
         _fulfillPending();
-        assertEq(_tryEveryWriter(), 10, "every writer is refused after the word");
+        assertEq(_tryEveryWriter(), 11, "every writer is refused after the word");
         (bytes32 attempted, uint256 attemptedLogs, uint256 attemptedLeft) = _finishTerminal();
         assertEq(attemptedLogs, baselineLogs, "the terminal draw logs the same events");
         assertEq(attempted, baseline, "the terminal drain and draw match the no-attempt run");
@@ -679,13 +764,24 @@ contract MiddaySwapJackpotCohort is DeployProtocol {
         }
         assertTrue(game.gameOver(), "the ending ran to game over");
         Vm.Log[] memory logs = vm.getRecordedLogs();
+        delete _trail;
+        delete _heads;
+        delete _topicsDigest;
         for (uint256 i; i < logs.length; ++i) {
             if (logs[i].emitter != address(game)) continue;
             digest = keccak256(abi.encode(digest, logs[i].topics, logs[i].data));
+            _trail.push(keccak256(abi.encode(logs[i].topics, logs[i].data)));
+            _heads.push(logs[i].topics.length == 0 ? bytes32(0) : logs[i].topics[0]);
+            _topicsDigest.push(keccak256(abi.encode(logs[i].topics)));
             ++count;
         }
         left = _queueLen(_level() + 1) + _queueLen((_level() + 1) | TICKET_SLOT_BIT);
     }
+
+    /// @dev Per-log digests and first topics of the last `_finishTerminal` (diagnostics).
+    bytes32[] internal _trail;
+    bytes32[] internal _heads;
+    bytes32[] internal _topicsDigest;
 
     /// @dev One attempt of each ticket writer; counts the refusals (the logs it leaves are dropped).
     function _tryEveryWriter() internal returns (uint256 refused) {
@@ -715,12 +811,26 @@ contract MiddaySwapJackpotCohort is DeployProtocol {
         // The Vault owner's direct route to the same purchase.
         if (_vaultDirectRefused()) ++refused;
         vm.getRecordedLogs();
-        // The foil pack purchase path (a foil order through purchaseOrderFor).
-        vm.prank(buyer);
-        (bool okFoil, bytes memory errFoil) = address(game).call{value: 10 ether}(abi.encodeWithSignature(
-            "purchaseOrderFor(uint32,uint256,uint256,bytes32,uint8,bool)",
-            uint32(0), uint256(0), uint256(0), bytes32(0), uint8(0), true));
-        if (!okFoil && _isClosed(errFoil)) ++refused;
+        // The foil leg of an order: a foil pack alone, and tickets with a foil pack. Neither moves
+        // the foil write counter.
+        (uint32 writeBefore, uint32 readBefore) = _foilCounts();
+        for (uint256 k; k < 2; ++k) {
+            vm.prank(buyer);
+            (bool okFoil, bytes memory errFoil) = address(game).call{value: 10 ether}(abi.encodeWithSignature(
+                "purchaseOrderFor(uint32,uint256,uint256,bytes32,uint8,bool)",
+                uint32(0), k == 0 ? uint256(0) : uint256(4000), uint256(0), bytes32(0), uint8(0), true));
+            if (!okFoil && _isClosed(errFoil)) ++refused;
+        }
+        (uint32 writeAfter, uint32 readAfter) = _foilCounts();
+        assertEq(writeAfter, writeBefore, "the foil write counter is unchanged");
+        assertEq(readAfter, readBefore, "the foil read counter is unchanged");
+    }
+
+    function _foilCounts() internal returns (uint32 write, uint32 read) {
+        bytes memory code = address(game).code;
+        vm.etch(address(game), type(FoilCountProbe).runtimeCode);
+        (write, read) = FoilCountProbe(payable(address(game))).foilCounts();
+        vm.etch(address(game), code);
     }
 
     function _isClosed(bytes memory err) internal pure returns (bool) {
