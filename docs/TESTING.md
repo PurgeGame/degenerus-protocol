@@ -515,36 +515,40 @@ dominate its effects. A player entry that writes an identity input names the twi
 doors that send it, or a test that calls it.
 
 `check-rng-inputs` requires every decision in `scripts/rng-input-manifest.tsv` with its current
-inputs and level, the entropy sources, other entropy-like values, word-holding and
-stored-selection storage as listed, every function that reaches the coordinator request, and every
-(decision, input, player writer) row settled. The gate proves six classes from the facts: the
-crank (the writer is `mineRun`, `minerAction` or `gameAdvance`), a write reachable only through
-the crank, a lock (every window of the decision has the daily lock set, and a guard that exits
-whenever the lock is set dominates every write; the guard's condition is evaluated three-valued
-with the lock assumed, through view helpers and packed fields, so a conjunction, an inverted exit
-or an unrelated condition proves nothing), the game-over latch (set-only; the decision runs only
-before it, the write only after), and a buffer (a B line names the side helpers; every read in
-the slice carries the read side, every write the write side, and the seals dominate the
-coordinator request in each fresh request function), and separated bit fields (every write of the
-input by the writer changes only bits that no read of it in the slice delivers; a read mask
-follows shifts, masks and casts to the first other use, a write mask comes from a three-valued bit
-domain over the old value, an append or a raw base slot counts as changing an array's length, and
-an unknown mask proves nothing). Reviewed lines settle the other rows: an amount (never for an
-input in the slice of an index key, raw slot, call target or store key), a key separation or a
-seal at the request (each naming a test witness), a registry write (an append, a write to an
-element whose lane a dominating exit requires to be zero, or bits the decision does not read; the
-gate checks the writes, review that decisions read only registered elements), the caller's own
-identity (never in a hash or modulo, never stored outside a key), a block-time gate (no block
-value in a hash or modulo outside the ruled affiliate roll, never a key, slot or target), or an
-owner ruling, several with checks (the coordinator swap: Admin governance state, the swap's
-re-issue state and retry bit, VRF configuration behind the stall guard, and sDGNRS stake in the
-governance functions; chunk splits on gas rows: every gas read pinned by `check-gasleft`). A word
-or stored-selection decision with an empty slice that does not read the fresh word fails unless
-a NO-INPUT D line reviews it. A wildcard decision or input matches only inputs the D line marks reviewed, and a wildcard
-writer only the writers the line pins, so a new decision, input or writer is unsettled until
-reviewed. A line whose reason starts with `auto:` settles nothing. An UNSURE row, a FINDING, an
-unsettled row, a stale line, a failed proof or witness, or any list drift fails the gate;
-`--unsure-out` writes the UNSURE set by (input, writer) pair.
+inputs and level, the entropy sources, other entropy-like values, word-holding and stored-selection
+storage as listed, every function that reaches the coordinator request, and every (decision, input,
+player writer) row settled. The gate proves six classes from the facts: the crank (the writer is
+`mineRun`, `minerAction` or `gameAdvance`), a write reachable only through the crank, a lock (every
+window of the decision has the daily lock set, and a guard that exits whenever the lock is set
+dominates every write; the guard's condition is evaluated three-valued with the lock assumed,
+through view helpers and packed fields, so a conjunction, an inverted exit or an unrelated
+condition proves nothing), the game-over latch (set-only; the decision runs only before it, the
+write only after), and a buffer (a B line names the side helpers; every read in the slice carries
+the read side, every write the write side, and the seals dominate the coordinator request in each
+fresh request function), and separated bit fields (every write of the input by the writer changes
+only bits that no read of it in the slice delivers; a read mask follows shifts, masks and casts to
+the first other use, a write mask comes from a three-valued bit domain over the old value, an
+append or a raw base slot counts as changing an array's length, and an unknown mask proves
+nothing). Reviewed lines settle the other rows: an amount (never for an input in the slice of an
+index key, raw slot, call target or store key), a key separation or a seal at the request (each
+naming a test witness), a registry write (an append, a write to an element whose lane a dominating
+exit requires to be zero, or bits the decision does not read; the gate checks the writes, review
+that decisions read only registered elements), the caller's own identity (never in a hash or
+modulo, never stored outside a key), a block-time gate (no block value in a hash or modulo outside
+the ruled affiliate roll, never a key, slot or target), or an analysis artifact (a typed witness
+naming the helper and parameter, pointer, call or memory struct the over-approximation rests on,
+checked against the source per row: a literal argument at every call site, a parameter union of an
+internal helper with two or more callers, a storage pointer parameter, an unknown receiver among
+the function's parameters, a memory struct, or the entry's own calldata parameter), or an owner
+ruling, several with checks (the coordinator swap: Admin governance state, the swap's re-issue
+state and retry bit, VRF configuration behind the stall guard, and sDGNRS stake in the governance
+functions; chunk splits on gas rows: every gas read pinned by `check-gasleft`). A word or
+stored-selection decision with an empty slice that does not read the fresh word fails unless a
+NO-INPUT D line reviews it. A wildcard decision or input matches only inputs the D line marks
+reviewed, and a wildcard writer only the writers the line pins, so a new decision, input or writer
+is unsettled until reviewed. A line whose reason starts with `auto:` settles nothing. An UNSURE
+row, a FINDING, an unsettled row, a stale line, a failed proof or witness, or any list drift fails
+the gate; `--unsure-out` writes the UNSURE set by (input, writer) pair.
 
 `make check-rng-witness-tests` compiles only the witness sources the manifest names and requires
 each named test to pass. Each gate has `--self-test`. `--mutants` builds the contracts with one

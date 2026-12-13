@@ -17,6 +17,8 @@ Manifest lines (scripts/rng-input-manifest.tsv):
   R  <CLASS>  <decision or *>  <input or *>  <writer or *>  <witness>  <reason>
      a reviewed pattern; the most specific matching pattern classifies a row
      (decision+input+writer > decision+input > decision > input+writer > input > writer).
+     `fn:<Contract.function>` as decision (ANALYSIS-ARTIFACT only) matches the decisions of that
+     function, after exact decisions and before `*`.
      A pattern with `*` as decision or input matches only rows of reviewed inputs; a pattern
      with `*` as writer must pin its writers (`writers:<a>|<b>` in the witness) and matches only
      those.
@@ -67,6 +69,11 @@ Reviewed classes (lines only; a line whose reason starts with `auto:` never sett
   TIME-GATE         a block time value decides only when something may happen; checked: no block
                     value enters a hash or modulo outside the ruled affiliate roll, and the
                     decision is not an index, slot or target.
+  ANALYSIS-ARTIFACT (R lines only, an exact decision or `fn:<Contract.function>` in the decision
+                    column, never `*`) a row the analysis's over-approximation creates. Witness
+                    kind:<k>;fn:<Contract.function> plus param:, call: or struct:, checked per row
+                    against the source (artifact_problem): param-union, storage-pointer-union,
+                    literal-arg, context, selector-binding, struct-whole.
   NO-INPUT          (D lines only) a word decision whose slice reads nothing a player can write.
   RULED-<name>      an owner ruling from RULINGS (RULED-EXTERNAL-DEPENDENCY: an outside contract's
                     state; checked: the writer is ANY.outside-contract-state and no decision of the
@@ -114,7 +121,9 @@ MANIFEST = ROOT / "scripts" / "rng-input-manifest.tsv"
 CRANK = {"GAME.mineRun(uint32)", "GAME.minerAction()", "SDGNRS.gameAdvance(uint32)"}
 PROOFS = {"FROZEN-LOCK", "POST-LATCH", "BUFFER-SEPARATED", "CRANK-ONLY-WRITE", "FIELD-SEPARATED"}
 REVIEWED = {"AMOUNT-RULED", "KEY-SEPARATED", "SEALED-BEFORE", "REGISTRY-PERMANENT", "CALLER-IDENTITY",
-            "TIME-GATE", "NO-INPUT", "UNSURE", "FINDING"}
+            "TIME-GATE", "ANALYSIS-ARTIFACT", "NO-INPUT", "UNSURE", "FINDING"}
+ARTIFACT_KINDS = {"param-union", "storage-pointer-union", "selector-binding", "literal-arg", "context",
+                  "struct-whole"}
 CLASSES = PROOFS | REVIEWED
 RULINGS = {
     "OPEN-CRANK": "permissionless in-order crank: its only inputs are gas settings; who calls first is no lever",
@@ -234,11 +243,19 @@ def _pinned(r):
     return set(_parts(r["witness"]).get("writers", "").split("|")) - {""}
 
 
-SPEC = [("d", "v", "w"), ("d", "v"), ("d",), ("v", "w"), ("v",), ("w",)]
+# "f": a decision-function pattern (`fn:<Contract.function>` in the decision column), between an
+# exact decision and a wildcard
+SPEC = [("d", "v", "w"), ("d", "v"), ("d",), ("f", "v", "w"), ("f", "v"), ("f", "w"), ("f",),
+        ("v", "w"), ("v",), ("w",)]
 
 
 def _key(r):
-    return tuple(k for k in ("d", "v", "w") if r[k] != "*")
+    return tuple(("f" if k == "d" and r["d"].startswith("fn:") else k) for k in ("d", "v", "w") if r[k] != "*")
+
+
+def _fn_of(d):
+    """`fn:<Contract.function>` of a decision's function signature."""
+    return "fn:" + d["function"].split("(")[0]
 
 
 def fact_lists(facts):
@@ -398,7 +415,7 @@ class Gate:
         lookup = defaultdict(list)
         for spec, rs in index.items():
             for r in rs:
-                lookup[(spec, tuple(r[k] for k in spec))].append(r)
+                lookup[(spec, tuple(r["d" if k == "f" else k] for k in spec))].append(r)
         out = {}
         self.matched = defaultdict(int)
         for row in live_rows(self.f):
@@ -406,11 +423,11 @@ class Gate:
             pr = self.proof(d, v, w)
             dl = self.m["D"].get(d)
             rev = reviewed_set(dl)
-            vals = {"d": d, "v": v, "w": w}
+            vals = {"d": d, "v": v, "w": w, "f": _fn_of(self.dec[d])}
             line = None
             for spec in SPEC:
                 for r in lookup.get((spec, tuple(vals[k] for k in spec)), ()):
-                    if ("d" not in spec or "v" not in spec) and v not in rev:
+                    if (("d" not in spec and "f" not in spec) or "v" not in spec) and v not in rev:
                         continue
                     if "w" not in spec and w not in _pinned(r):
                         continue
@@ -467,6 +484,8 @@ def check(facts, manifest: Path, root=ROOT, quiet=False):
                 fail("I-09", f"automatic class {dl['class']} on D line {did}", d=did)
             if dl["class"] == "AMOUNT-RULED" and d["level"] != "Q":
                 fail("I-05", f"AMOUNT-RULED D line on a {d['level']}-level decision {did}", d=did)
+            if dl["class"] == "ANALYSIS-ARTIFACT":
+                fail("I-05", f"ANALYSIS-ARTIFACT needs an R line with a typed witness, not a D line: {did}", d=did)
             if dl["class"] == "NO-INPUT" and d["inputs"]:
                 fail("I-05", f"NO-INPUT D line on a decision with inputs {did}", d=did)
             if dl["class"] == "FINDING":
@@ -485,6 +504,10 @@ def check(facts, manifest: Path, root=ROOT, quiet=False):
             fail("I-03", f"unknown class {r['class']} (line {r['line']})")
         if r["w"] == "*" and not _pinned(r):
             fail("I-05", f"line {r['line']}: a pattern with `*` writer pins no writers (writers:...)")
+        if r["d"].startswith("fn:") and r["class"] != "ANALYSIS-ARTIFACT":
+            fail("I-05", f"line {r['line']}: a decision-function pattern is only for ANALYSIS-ARTIFACT")
+        if r["class"] == "ANALYSIS-ARTIFACT" and r["d"] == "*":
+            fail("I-05", f"line {r['line']}: ANALYSIS-ARTIFACT needs an exact decision or a fn: decision pattern")
     # buffers and request functions
     for var, probs in sorted(g.seal_problems.items()):
         for p in probs:
@@ -627,6 +650,8 @@ def _witness(facts, r, row, g):
         return None
     if c == "REGISTRY-PERMANENT":
         return g.registry_problem(d, v, w)
+    if c == "ANALYSIS-ARTIFACT":
+        return artifact_problem(g, r, d, v, w)
     if c == "CALLER-IDENTITY":
         if v != "SV:msg.sender":
             return f"{v} is not the caller"
@@ -659,6 +684,164 @@ def _witness(facts, r, row, g):
         if g.dec[d]["kind"] in ("index", "slot"):
             return f"decision {d} is an index"
     return None
+
+
+# -- ANALYSIS-ARTIFACT: typed witnesses checked against the facts and the source ---------------
+def artifact_problem(g, r, d, v, w):
+    """None when the line's witness holds for row (d, v, w). Witness: kind:<k>;fn:<Contract.function>
+    plus param:<name> (param-union, storage-pointer-union, literal-arg, context), call:<member>
+    (selector-binding) or struct:<name> (struct-whole).
+      param-union            fn is the decision's function, is not external or public, has the
+                             parameter, and is called from at least two sites.
+      storage-pointer-union  as param-union, and the parameter is a storage pointer.
+      literal-arg            fn is the decision's function, and every call of fn passes a literal
+                             (a number, true, false or an ALL_CAPS constant) for the parameter.
+      context                the input is that parameter's calldata of the entry fn.
+      selector-binding       fn calls .<member>( on a receiver that is one of its own parameters
+                             (an unknown receiver bound by selector).
+      struct-whole           fn is the decision's function and declares the memory struct
+                             variable or parameter.
+    Only the named function and parameter are checked where the flow itself cannot be; the rest
+    is review."""
+    parts = _parts(r["witness"])
+    kind, fn = parts.get("kind"), parts.get("fn", "")
+    if r["d"] == "*":
+        return "ANALYSIS-ARTIFACT needs an exact decision or a fn: decision pattern"
+    if kind not in ARTIFACT_KINDS:
+        return f"unknown artifact kind {kind} (one of {sorted(ARTIFACT_KINDS)})"
+    if "." not in fn:
+        return "the witness names no fn:<Contract.function>"
+    src = source_function(g.root, fn)
+    if src is None:
+        return f"function {fn} not found in contracts/"
+    params, body, vis = src
+    dfn = g.dec[d]["function"].split("(")[0]
+    pname = parts.get("param")
+    if kind in ("param-union", "storage-pointer-union", "literal-arg", "struct-whole") and dfn != fn:
+        return f"{d} is not in {fn}"
+    if kind in ("param-union", "storage-pointer-union", "literal-arg", "context"):
+        decl = next((p_ for p_ in params if p_.split()[-1] == pname), None) if pname else None
+        if decl is None:
+            return f"{fn} has no parameter {pname}"
+    if kind in ("param-union", "storage-pointer-union"):
+        if vis in ("external", "public"):
+            return f"{fn} is {vis}: its parameters are calldata, not a union of callers"
+        if len(call_sites(g.root, fn.split(".")[1])) < 2:
+            return f"{fn} has fewer than two call sites"
+        if kind == "storage-pointer-union" and " storage " not in f" {decl} ":
+            return f"parameter {pname} of {fn} is not a storage pointer"
+    if kind == "literal-arg":
+        i = [p_.split()[-1] for p_ in params].index(pname)
+        sites = call_sites(g.root, fn.split(".")[1])
+        if not sites:
+            return f"{fn} has no call site"
+        for loc, args in sites:
+            if i >= len(args) or not LITERAL.fullmatch(args[i].strip()):
+                return f"call of {fn} at {loc} passes `{args[i].strip() if i < len(args) else ''}` for {pname}"
+    if kind == "context":
+        if not v.startswith("CALLDATA:") or not v.endswith(f"#{pname}") or \
+                v[len("CALLDATA:"):].split("(")[0].split(".")[-1] != fn.split(".")[1]:
+            return f"{v} is not the calldata parameter {pname} of {fn}"
+    if kind == "selector-binding":
+        member = parts.get("call", "")
+        names = {p_.split()[-1] for p_ in params}
+        hits = [m_.group(1) for m_ in re.finditer(rf"\b(\w+)\s*\)?\s*\.\s*{re.escape(member)}\s*\(", body)] if member else []
+        if not any(h in names for h in hits):
+            return f"{fn} has no call .{member}( on a receiver that is one of its parameters"
+    if kind == "struct-whole":
+        sname = parts.get("struct", "")
+        decls = list(params) + re.findall(r"\b\w+\s+memory\s+\w+", body)
+        if not sname or not any(x.split()[-1] == sname and " memory " in f" {x} " for x in decls):
+            return f"{fn} declares no memory struct {sname}"
+    return None
+
+
+LITERAL = re.compile(r"true|false|\d[\d_]*|0x[0-9a-fA-F_]+|[A-Z][A-Z0-9_]*(?:\.[A-Z][A-Z0-9_]*)?")
+_SRC: dict = {}
+
+
+def _sources(root):
+    key = str(root)
+    if key not in _SRC:
+        out = {}
+        for p_ in sorted((root / "contracts").rglob("*.sol")):
+            rel = p_.relative_to(root / "contracts")
+            if set(rel.parts) & {"interfaces", "mocks", "test"} or "Lens" in p_.name:
+                continue
+            out[str(rel)] = _strip_comments(p_.read_text())
+        _SRC[key] = out
+    return _SRC[key]
+
+
+def _strip_comments(text):
+    text = re.sub(r"/\*.*?\*/", lambda m_: " " * len(m_.group(0)), text, flags=re.S)
+    return re.sub(r"//[^\n]*", "", text)
+
+
+def _balanced(text, i, open_="(", close=")"):
+    """Index just past the bracket that closes the one at text[i]."""
+    depth = 0
+    for j in range(i, len(text)):
+        if text[j] == open_:
+            depth += 1
+        elif text[j] == close:
+            depth -= 1
+            if depth == 0:
+                return j + 1
+    return len(text)
+
+
+def _split_args(text):
+    out, depth, cur = [], 0, ""
+    for ch in text:
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        if ch == "," and depth == 0:
+            out.append(cur)
+            cur = ""
+        else:
+            cur += ch
+    if cur.strip():
+        out.append(cur)
+    return out
+
+
+def source_function(root, fn):
+    """(parameter declarations, body, visibility) of `Contract.function` in contracts/, or None."""
+    cname, fname = fn.split(".", 1)
+    for rel, text in _sources(root).items():
+        m_ = re.search(rf"\b(?:contract|library|abstract\s+contract)\s+{re.escape(cname)}\b", text)
+        if not m_:
+            continue
+        for f_ in re.finditer(rf"\bfunction\s+{re.escape(fname)}\s*\(", text[m_.start():]):
+            at = m_.start() + f_.end() - 1
+            end = _balanced(text, at)
+            params = [x.strip() for x in _split_args(text[at + 1:end - 1])]
+            head_end = text.find("{", end)
+            semi = text.find(";", end)
+            if head_end < 0 or (0 <= semi < head_end):
+                continue
+            head = text[end:head_end]
+            vis = next((x for x in ("external", "public", "internal", "private") if re.search(rf"\b{x}\b", head)),
+                       "internal")
+            return params, text[head_end:_balanced(text, head_end, "{", "}")], vis
+    return None
+
+
+def call_sites(root, fname):
+    """[(file:line, [argument text])] for every call of `fname` in contracts/ (not its definitions)."""
+    out = []
+    for rel, text in _sources(root).items():
+        for m_ in re.finditer(rf"(?<!\w){re.escape(fname)}\s*\(", text):
+            before = text[max(0, m_.start() - 12):m_.start()]
+            if re.search(r"\bfunction\s*$", before):
+                continue
+            at = m_.end() - 1
+            end = _balanced(text, at)
+            out.append((f"{rel}:{text.count(chr(10), 0, m_.start()) + 1}", _split_args(text[at + 1:end - 1])))
+    return out
 
 
 _GAS: dict = {}
@@ -803,7 +986,12 @@ def self_test():
     with tempfile.TemporaryDirectory() as d:
         root = Path(d)
         (root / "contracts").mkdir()
-        (root / "contracts/C.sol").write_text("contract C { function _swap() internal {} }\n")
+        (root / "contracts/C.sol").write_text(
+            "contract C {\n    function _swap() internal {}\n"
+            "    function _helper(uint256 a, bool isTerminal) internal { if (isTerminal) a = 1; }\n"
+            "    function f1() external { _helper(1, true); }\n"
+            "    function f2(uint256 x) external { this.g(); _helper(x, true); }\n"
+            "    function g() external {}\n}\n")
         (root / "test").mkdir()
         (root / "test/t.t.sol").write_text("contract T { function test_sep() public { } }\n")
         base = HEADER + "\n".join([
@@ -881,6 +1069,27 @@ def self_test():
              lambda f: (f["decisions"][3].update(inputs=["G.flags", "SV:msg.sender"]),
                         f["decisions"][4].update(inputs=["G.wallets", "SV:msg.sender"], selector_inputs=["SV:msg.sender"]),
                         f["inputs"].update({"SV:msg.sender": {"player": ["ANY.caller"]}}))),
+        ]
+        helper = {"id": "a.sol::C._helper(uint256,bool)::branch::isTerminal", "level": "W", "kind": "branch",
+                  "function": "C._helper(uint256,bool)", "inputs": ["G.stake"], "sides": {}, "windows": [""]}
+        hline = "D\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tW\tG.stake\t-\t\t-\n"
+
+        def art(witness, dcol="fn:C._helper", cls="ANALYSIS-ARTIFACT"):
+            return lambda t: t + hline + f"R\t{cls}\t{dcol}\tG.stake\tCOINFLIP.deposit(uint256)\t{witness}\tartifact\n"
+        add_helper = lambda f: f["decisions"].append(dict(helper))
+        cases += [
+            ("artifact: literal argument at every call passes", art("kind:literal-arg;fn:C._helper;param:isTerminal"),
+             None, add_helper),
+            ("artifact: a live input mislabeled as a literal argument fails",
+             art("kind:literal-arg;fn:C._helper;param:a"), "I-05", add_helper),
+            ("artifact: parameter union of an internal helper passes",
+             art("kind:param-union;fn:C._helper;param:a"), None, add_helper),
+            ("artifact: unknown kind fails", art("kind:guess;fn:C._helper;param:a"), "I-05", add_helper),
+            ("artifact: a missing parameter fails", art("kind:param-union;fn:C._helper;param:zz"), "I-05", add_helper),
+            ("artifact: a `*` decision is refused", art("kind:param-union;fn:C._helper;param:a", dcol="*"),
+             "I-05", add_helper),
+            ("artifact: a function pattern on another class is refused",
+             art("kind:param-union;fn:C._helper;param:a", cls="AMOUNT-RULED"), "I-05", add_helper),
         ]
         for mask, code in (("400", None), ("c00", "I-05")):
             cases.append((f"swap vote writing flag bits {mask}",
