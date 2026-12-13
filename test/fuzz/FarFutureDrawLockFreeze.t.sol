@@ -424,6 +424,9 @@ contract BafAwardIgnoresMidStageClaims is BafBracketFixture {
     uint32 private actorId;
     uint32 private victimId;
     uint32 private bystanderId;
+    address private drawer = address(0xD4A7);
+    uint32 private drawerId;
+    bool private throughEntries;
 
     struct Run {
         bytes32 awardDigest;
@@ -453,6 +456,7 @@ contract BafAwardIgnoresMidStageClaims is BafBracketFixture {
         actorId = host.seedWallet(actor);
         victimId = host.seedWallet(victim);
         bystanderId = host.seedWallet(bystander);
+        drawerId = host.seedWallet(drawer);
 
         // The challenger holds a closing-bracket score and sits in every trait bucket of the stage's
         // bands, so every sampled slate can name it; both challengers hold unclaimed winning days.
@@ -465,7 +469,9 @@ contract BafAwardIgnoresMidStageClaims is BafBracketFixture {
         vm.etch(address(coinflip), type(WinningDaysSeeder).runtimeCode);
         WinningDaysSeeder(address(coinflip)).seed(actorId, latest, 5);
         WinningDaysSeeder(address(coinflip)).seed(victimId, latest, 5);
+        WinningDaysSeeder(address(coinflip)).seed(drawerId, latest, 5);
         vm.etch(address(coinflip), code);
+        vm.deal(drawer, 10 ether);
 
         // The bystander's only score is in bracket 0, which shares its word with bracket 20 and is
         // skipped: its consolation claim is open all through the stage.
@@ -488,6 +494,13 @@ contract BafAwardIgnoresMidStageClaims is BafBracketFixture {
         return uint168(w);
     }
 
+    /// The same stage with the winning days settled through entries only: a FLIP bet and a FLIP
+    /// ticket redemption by an account with no FLIP pull their shortfall from its winning days.
+    function testBafCreditThroughEntriesAfterX0Request() public {
+        throughEntries = true;
+        testBafAwardIgnoresMidStageClaims();
+    }
+
     function testBafAwardIgnoresMidStageClaims() public {
         host.seedSession(LVL, word, false);
         host.daily(9_500_000);
@@ -508,7 +521,7 @@ contract BafAwardIgnoresMidStageClaims is BafBracketFixture {
         assertGt(hit.claimLanded, 0, "the claims landed during the award stage");
         assertGt(hit.nextBracket, 0, "credits recorded by the claims landed in the next bracket");
         assertEq(hit.closingBracket, 0, "no credit was recorded in the closing bracket");
-        assertEq(hit.consolations, 1, "the skipped bracket's consolation was claimed mid-stage");
+        if (!throughEntries) assertEq(hit.consolations, 1, "the skipped bracket's consolation was claimed mid-stage");
         assertEq(_score(bystanderId, LVL), 0, "the bystander still reads zero in the closing bracket");
         assertEq(hit.rounds, base.rounds, "same rounds");
         assertEq(hit.awardDigest, base.awardDigest, "candidates, winners and awards equal the claim-free run");
@@ -543,7 +556,27 @@ contract BafAwardIgnoresMidStageClaims is BafBracketFixture {
         }
     }
 
+    function _entries(Run memory r, uint256 round) private {
+        bool ok;
+        vm.recordLogs();
+        vm.prank(drawer);
+        (ok,) = address(game).call(abi.encodeWithSignature(
+            "betDegenerette(uint32,uint8,uint128,uint8,uint8)", uint32(0), uint8(1), uint128(100 + round), uint8(1), uint8(5)));
+        if (ok) ++r.claimLanded;
+        vm.prank(drawer);
+        (ok,) = address(game).call(abi.encodeWithSignature("redeemFlip(uint32,uint256)", uint32(0), uint256(400)));
+        if (ok) ++r.claimLanded;
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        for (uint256 j; j < logs.length; ++j) {
+            if (logs[j].emitter != address(jackpots) || logs[j].topics.length == 0 || logs[j].topics[0] != RECORDED) continue;
+            uint256 lvl = uint256(logs[j].topics[2]);
+            if (lvl == LVL) ++r.closingBracket;
+            else if (lvl == LVL + 10) ++r.nextBracket;
+        }
+    }
+
     function _claims(Run memory r, uint256 round) private {
+        if (throughEntries) return _entries(r, round);
         bool ok;
         if (round == 0) {
             emit log_named_uint("last BAF resolved day", jackpots.getLastBafResolvedDay());
