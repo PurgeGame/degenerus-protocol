@@ -103,6 +103,9 @@ Reviewed classes (lines only; a line whose reason starts with `auto:` never sett
                     RULED-PUBLIC-TERMS: checked: a window-terms decision, and the window pick of a
                     join, upgrade or comp path (enterBattle#slot, amendSlip#betId, throwCraps#period,
                     upgradeDayWindows#day|id|periodMask, crapsComp#codes) by that entry.
+                    RULED-COSMETIC-SEAT: checked: a seat-token decision in approve, transferFrom,
+                    setSeatTraits, ownerOf, vaultMintSeats, mintSeatFor or a _mintSeat store or
+                    index (never consumeSeat), on seat serial, owner, approval or trait storage.
                     RULED-DEITY-MENU: checked: a deity menu decision, the writer giveBoon, its
                     calldata or storage. RULED-CHUNK-SPLIT: only SV:gasleft, the crank's
                     gasMultiplierBps and directAction's forwarded data on a crank decision, every gas
@@ -175,6 +178,8 @@ RULINGS = {
     "PUBLIC-TERMS": "choosing which published Craps window to enter, upgrade or comp after its word-derived "
                     "terms are public is fine; each window settles on a later word "
                     "(craps-public-window-terms-ruling-2026-12-13.md, USER 2026-12-13)",
+    "COSMETIC-SEAT": "the seat token is required to start an AFKing subscription; everything else about it is "
+                     "cosmetic (afking-seat-token-cosmetic-ruling-2026-12-13.md, USER 2026-12-13)",
     "DEITY-MENU": "deity menus are address-grindable and issuing from the public daily menu after the word is a "
                   "non-issue (boon-council-findings-dispositions-2026-08-02.md item 2)",
 }
@@ -189,6 +194,14 @@ PUBLIC_TERMS_PICKS = {"CRAPS.amendSlip(uint32,uint256,uint32)": {"betId"},
                       "CRAPS.throwCraps(uint32,uint256,uint32,uint16)": {"period"},
                       "CRAPS.upgradeDayWindows(uint32,uint24,uint8)": {"day", "id", "periodMask"},
                       "VAULT.crapsComp(uint256[])": {"codes"}}
+# the seat token's cosmetic surface: serials, art and traits at mint, approvals, transfers and owner
+# lookups; never the subscribe path (consumeSeat)
+COSMETIC_SEAT_FNS = {"AFKingSubscriptionToken.approve", "AFKingSubscriptionToken.transferFrom",
+                     "AFKingSubscriptionToken.setSeatTraits", "AFKingSubscriptionToken.ownerOf",
+                     "AFKingSubscriptionToken.vaultMintSeats", "AFKingSubscriptionToken.mintSeatFor"}
+COSMETIC_SEAT_MINT = "AFKingSubscriptionToken._mintSeat"
+COSMETIC_SEAT_INPUTS = {"AFKING_SUB_TOKEN.nextSerial", "AFKING_SUB_TOKEN._owners", "AFKING_SUB_TOKEN._operatorApprovals",
+                        "AFKING_SUB_TOKEN._tokenApprovals", "AFKING_SUB_TOKEN._traitWords"}
 DEITY_MENU_FNS = {"GameBoonActions._deityBoonForSlot", "GameBoonActions._issueDeityBoon"}
 DEITY_MENU_WRITER = "GAME.giveBoon(uint32,uint32,uint8)"
 SWAP_WRITERS = {"ADMIN.propose(address,bytes32,uint32)", "ADMIN.vote(uint256,bool)"}
@@ -828,6 +841,14 @@ def _witness(facts, r, row, g):
         if len(call_sites(g.root, "CrapsBattleCore._joinableSlot") or []) < 2 or \
                 resolve_fn(g.root, "CrapsBattleCore._openWindow") is None:
             return "the join paths no longer pass _joinableSlot, or _openWindow is gone"
+        return None
+    if c == "RULED-COSMETIC-SEAT":
+        dd = g.dec[d]
+        fn = dd["function"].split("(")[0]
+        if not (fn in COSMETIC_SEAT_FNS or fn == COSMETIC_SEAT_MINT and dd["kind"] in ("store", "index")):
+            return f"{d} is not a cosmetic seat-token decision (never consumeSeat or the subscribe path)"
+        if v not in COSMETIC_SEAT_INPUTS:
+            return f"{v} is not seat-token serial, owner, approval or trait storage"
         return None
     if c == "RULED-DEITY-MENU":
         if g.dec[d]["function"].split("(")[0] not in DEITY_MENU_FNS:
@@ -2017,6 +2038,26 @@ def self_test():
                                             "CALLDATA:GAME.other(uint32)#x": {"player": ["GAME.other(uint32)"]},
                                             "CALLDATA:OWNER_GOVERNANCE.directAction(bytes,address[])#data":
                                                 {"player": ["OWNER_GOVERNANCE.directAction(bytes,address[])"]}}))),
+            ("cosmetic-seat ruling on the subscribe path fails",
+             lambda t: t + "D\ta.sol::AFKingSubscriptionToken.consumeSeat(address,uint256)::branch::x\tW\t"
+             "AFKING_SUB_TOKEN._owners\t-\t\t=\n"
+             "R\tRULED-COSMETIC-SEAT\ta.sol::AFKingSubscriptionToken.consumeSeat(address,uint256)::branch::x\t"
+             "AFKING_SUB_TOKEN._owners\tGAME.subscribe(uint32)\t\tx\n", "I-05",
+             lambda f: (f["decisions"].append({"id": "a.sol::AFKingSubscriptionToken.consumeSeat(address,uint256)::branch::x",
+                                               "level": "W", "kind": "branch",
+                                               "function": "AFKingSubscriptionToken.consumeSeat(address,uint256)",
+                                               "inputs": ["AFKING_SUB_TOKEN._owners"], "sides": {}, "windows": [""]}),
+                        f["inputs"].update({"AFKING_SUB_TOKEN._owners": {"player": ["GAME.subscribe(uint32)"]}}))),
+            ("cosmetic-seat ruling on a transfer's owner lookup passes",
+             lambda t: t + "D\ta.sol::AFKingSubscriptionToken.transferFrom(address,address,uint256)::branch::x\tW\t"
+             "AFKING_SUB_TOKEN._owners\t-\t\t=\n"
+             "R\tRULED-COSMETIC-SEAT\ta.sol::AFKingSubscriptionToken.transferFrom(address,address,uint256)::branch::x\t"
+             "AFKING_SUB_TOKEN._owners\tGAME.subscribe(uint32)\t\tx\n", None,
+             lambda f: (f["decisions"].append({"id": "a.sol::AFKingSubscriptionToken.transferFrom(address,address,uint256)::branch::x",
+                                               "level": "W", "kind": "branch",
+                                               "function": "AFKingSubscriptionToken.transferFrom(address,address,uint256)",
+                                               "inputs": ["AFKING_SUB_TOKEN._owners"], "sides": {}, "windows": [""]}),
+                        f["inputs"].update({"AFKING_SUB_TOKEN._owners": {"player": ["GAME.subscribe(uint32)"]}}))),
             ("deity menu ruling outside the menu decisions fails",
              lambda t: t + "R\tRULED-DEITY-MENU\ta.sol::F.pay()::branch::win\tG.stake\tCOINFLIP.deposit(uint256)\t\tx\n",
              "I-05"),
