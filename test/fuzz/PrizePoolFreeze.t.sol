@@ -6,7 +6,8 @@ import {Vm} from "forge-std/Vm.sol";
 import {DegenerusGameAdvanceModule} from "../../contracts/modules/DegenerusGameAdvanceModule.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {WalletSeed} from "../helpers/WalletSeed.sol";
-import {GameSlots} from "../helpers/GameSlots.sol";
+import {GameSlots, GameSlotKeys} from "../helpers/GameSlots.sol";
+import {DeployProtocol} from "./helpers/DeployProtocol.sol";
 
 /// @title FreezeHarness -- Exposes freeze-related internal helpers for testing.
 contract FreezeHarness is DegenerusGameAdvanceModule, WalletSeed {
@@ -440,5 +441,95 @@ contract FreezeLifecycleTest is Test {
         assertEq(pFuture, 0);
         assertEq(harness.rawPendingPools(), SENTINEL);
         assertFalse(harness.getFrozen());
+    }
+}
+
+/// @title FrozenPassPurchases -- pass purchases under the daily freeze on the real protocol.
+/// @notice A lazy or whale pass bought between a daily request and its unlock books its prize-pool
+///         shares in the pending buffer. The live pools do not move until the unlock folds the
+///         buffer in.
+contract FrozenPassPurchasesTest is DeployProtocol {
+    uint256 private constant LOW128 = (uint256(1) << 128) - 1;
+    uint256 private constant SENTINEL = uint256(1) << 255;
+
+    address private whale = address(0xA11CE);
+    address private lazy = address(0xB0B);
+
+    function setUp() public {
+        _deployProtocol();
+        vm.warp(block.timestamp + 1 days);
+        vm.deal(whale, 1_000 ether);
+        vm.deal(lazy, 1_000 ether);
+        mockVRF.fundSubscription(1, 1_000 ether);
+    }
+
+    function _live() private view returns (uint256 next, uint256 future, uint256 raw) {
+        raw = uint256(vm.load(address(game), bytes32(GameSlots.PRIZE_POOLS_PACKED)));
+        next = raw & LOW128;
+        future = (raw >> 128) & LOW128;
+    }
+
+    function _pending() private view returns (uint256 next, uint256 future, uint256 raw) {
+        raw = uint256(vm.load(address(game), bytes32(GameSlots.PRIZE_POOL_PENDING_PACKED)));
+        next = raw & LOW128;
+        future = (raw >> 128) & (LOW128 >> 1);
+    }
+
+    function _requestInFlight() private {
+        for (uint256 i; i < 200 && !game.rngLocked(); ++i) {
+            (bool ok,) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
+            if (!ok) vm.warp(block.timestamp + 1 days + 1);
+        }
+        require(game.rngLocked(), "fixture: a daily request must be in flight");
+    }
+
+    function testFrozenPassPurchasesRoutePending() public {
+        // Each buyer holds a pass before the request, so its far-future lanes exist and a second pass
+        // under the lock only tops them up (a new far lane reverts under the lock). The lazy buyer's
+        // freeze marker is cleared so the renewal is admitted.
+        vm.prank(whale);
+        game.purchaseWhalePass{value: 100 ether}(0, 1, bytes32(0));
+        vm.prank(lazy);
+        game.purchaseLazyPass{value: 10 ether}(0, bytes32(0));
+        bytes32 lazyPacked = GameSlotKeys.mintPacked(game.walletIdOf_g3120(lazy));
+        vm.store(address(game), lazyPacked,
+            bytes32(uint256(vm.load(address(game), lazyPacked)) & ~(uint256(0xffffff) << 120)));
+
+        _requestInFlight();
+        assertTrue(game.rngLocked(), "the daily lock is held");
+
+        (uint256 liveNext, uint256 liveFuture, uint256 liveRaw) = _live();
+        (uint256 pendNext0, uint256 pendFuture0,) = _pending();
+
+        // Lazy pass renewal under the freeze.
+        vm.prank(lazy);
+        game.purchaseLazyPass{value: 10 ether}(0, bytes32(0));
+        (, , uint256 liveRaw1) = _live();
+        (uint256 pendNext1, uint256 pendFuture1,) = _pending();
+        assertEq(liveRaw1, liveRaw, "lazy pass: the live pools do not move under the freeze");
+        assertGt(pendNext1 + pendFuture1, pendNext0 + pendFuture0, "lazy pass: its shares land in the pending buffer");
+
+        // Second whale pass for the whale.
+        vm.prank(whale);
+        game.purchaseWhalePass{value: 100 ether}(0, 1, bytes32(0));
+        (, , uint256 liveRaw2) = _live();
+        (uint256 pendNext2, uint256 pendFuture2,) = _pending();
+        assertEq(liveRaw2, liveRaw, "whale pass: the live pools do not move under the freeze");
+        assertGt(pendNext2 + pendFuture2, pendNext1 + pendFuture1, "whale pass: its shares land in the pending buffer");
+        assertGt(pendFuture2, pendFuture1, "whale pass: the future share is booked pending");
+
+        // The unlock folds the buffer into the live pools and leaves only the sentinel.
+        for (uint256 i; i < 300 && game.rngLocked(); ++i) {
+            uint256 reqId = mockVRF.lastRequestId();
+            (,, bool fulfilled) = mockVRF.pendingRequests(reqId);
+            if (!fulfilled) mockVRF.fulfillRandomWords(reqId, uint256(keccak256(abi.encode(reqId))));
+            (bool ok,) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
+            if (!ok) break;
+        }
+        assertFalse(game.rngLocked(), "the day unlocked");
+        (uint256 foldNext, uint256 foldFuture,) = _live();
+        (,, uint256 pendRaw) = _pending();
+        assertEq(pendRaw, SENTINEL, "the unlock emptied the pending buffer");
+        assertGe(foldNext + foldFuture + 1, liveNext + liveFuture, "folded pools hold the frozen shares");
     }
 }
