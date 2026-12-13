@@ -2278,7 +2278,7 @@ class Flow:
             if n.type == NodeType.IF:
                 if len(n.sons) != 2:
                     continue
-                t, f = n.son_true, n.son_false
+                t, f = self._if_sons(n)
                 if t is not None and self._branch_aborts(t):
                     s = self._implied(fi, e, False)
                     if s is not None and f is not None:
@@ -3516,7 +3516,7 @@ class Flow:
                 continue
             if n.type == NodeType.IF:
                 c = self.ev(gi, n, n.expression, assume, env, depth + 1)
-                t, fl = n.son_true, n.son_false
+                t, fl = self._if_sons(n)
                 if c is not False and t is not None:
                     stack.append((t, dict(env)))
                 if c is not True and fl is not None:
@@ -3581,7 +3581,7 @@ class Flow:
                 cond = node.expression
                 # a branch's facts hold in the region its son dominates when the son is entered
                 # only from this condition (an aborting branch never rejoins)
-                branches = [(son, t) for son, t in ((node.son_true, True), (node.son_false, False))
+                branches = [(son, t) for son, t in zip(self._if_sons(node), (True, False))
                             if son is not None and [f for f in son.fathers if not self._aborts(f)] == [node]]
             else:
                 e = node.expression
@@ -4340,6 +4340,36 @@ class Flow:
         return {"?"}
 
     # -- lock guards --------------------------------------------------------------------------
+    _SRC = {}
+
+    def _if_sons(self, node):
+        """(true son, false son) of an `if` node. Slither links an empty then-block's condition to
+        the else branch first, so its `son_true` is then the else branch: the source after the
+        condition decides."""
+        sons = list(node.sons)
+        t = sons[0] if sons else None
+        f = sons[1] if len(sons) > 1 else None
+        if f is None:
+            return t, f
+        sm = node.source_mapping
+        path = sm.filename.absolute
+        text = self._SRC.get(path)
+        if text is None:
+            try:
+                text = self._SRC[path] = Path(path).read_bytes()     # source offsets are bytes
+            except OSError:
+                text = self._SRC[path] = b""
+        i = sm.start + sm.length
+        while i < len(text) and text[i:i + 1] in (b" ", b"\t", b"\r", b"\n", b")"):
+            i += 1
+        if text[i:i + 1] == b"{":
+            j = i + 1
+            while j < len(text) and text[j:j + 1] in (b" ", b"\t", b"\r", b"\n"):
+                j += 1
+            if text[j:j + 1] == b"}":
+                return f, t          # empty then-block: the first son is the else branch
+        return t, f
+
     def _branch_exits(self, start):
         """Every path from start reverts or returns without a write or call (an early exit)."""
         seen, stack = set(), [start]
@@ -4376,7 +4406,7 @@ class Flow:
             if v is None:
                 continue
             if kind == "branch":
-                t, f = node.son_true, node.son_false
+                t, f = self._if_sons(node)
                 if not ((t is not None and self._branch_exits(t)) or (f is not None and self._branch_exits(f))):
                     continue
             svs = {y for y in self._local_closure(fi, {v}, 2000) if self.Vk[y][0] == "S"}
@@ -4643,7 +4673,7 @@ class Flow:
             if not svs:
                 continue
             if kind == "branch":
-                t, f = node.son_true, node.son_false
+                t, f = self._if_sons(node)
                 te = t is not None and self._branch_exits(t)
                 fe = f is not None and self._branch_exits(f)
                 if te and not fe and f is not None:
