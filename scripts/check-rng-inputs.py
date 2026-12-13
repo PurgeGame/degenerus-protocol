@@ -518,11 +518,11 @@ def check(facts, manifest: Path, root=ROOT, quiet=False):
         cls[c] += 1
         if src == "proof":
             if line is not None and line["class"] not in PROOFS and line["class"] != "UNSURE":
-                key = (line["line"], v, w)
+                key = _wkey(line, row)
                 if key not in wit:
                     wit[key] = _witness(facts, line, row, g)
                     if wit[key]:
-                        fail("I-05", f"line {line['line']} {line['class']} {v} by {w}: {wit[key]}", d=d, v=v, w=w)
+                        fail("I-05", f"line {line['line']} {line['class']} {v} by {w} on {d}: {wit[key]}", d=d, v=v, w=w)
             continue
         if c == "AMOUNT-RULED" and v in g.dec[d].get("selector_inputs", []):
             fail("I-05", f"AMOUNT-RULED on {v}, which selects the key, slot or target of {d} (by {w})", d=d, v=v, w=w)
@@ -540,11 +540,11 @@ def check(facts, manifest: Path, root=ROOT, quiet=False):
         if c in PROOFS:
             fail("I-05", f"line {line['line']} {c} {v} by {w} on {d}: {g.proof_detail(c, d, v, w)}", d=d, v=v, w=w)
             continue
-        key = (line["line"], v, w)
+        key = _wkey(line, row)
         if key not in wit:
             wit[key] = _witness(facts, line, row, g)
         if wit[key]:
-            fail("I-05", f"line {line['line']} {c} {v} by {w}: {wit[key]}", d=d, v=v, w=w)
+            fail("I-05", f"line {line['line']} {c} {v} by {w} on {d}: {wit[key]}", d=d, v=v, w=w)
         if c == "FINDING":
             fail("I-04", f"FINDING: decision {d} | input {v} | writer {w}: {line['reason']}", d=d, v=v, w=w)
         if c == "UNSURE":
@@ -565,6 +565,17 @@ def check(facts, manifest: Path, root=ROOT, quiet=False):
         print("rows by class: " + ", ".join(f"{k}={v}" for k, v in sorted(cls.items())))
         print(f"UNSURE (input, writer) pairs: {len(unsure)}")
     return fails, summary
+
+
+# classes whose check reads only the line (its seal and test), never the row
+ROW_FREE = {"KEY-SEPARATED", "SEALED-BEFORE"}
+
+
+def _wkey(line, row):
+    """Cache key of a line's check: per (line, input, writer) for a check that reads only the line,
+    else per row (every other check reads the decision)."""
+    d, v, w = row
+    return (line["line"], v, w) if line["class"] in ROW_FREE else (line["line"], d, v, w)
 
 
 def _witness(facts, r, row, g):
@@ -855,6 +866,20 @@ def self_test():
              lambda t: t.replace("\tS\tG.wallets\t-\t\t=", "\tS\tG.wallets SV:msg.sender\t-\t\t=") +
              "R\tCALLER-IDENTITY\t*\tSV:msg.sender\tANY.caller\t\tcaller\n", "I-05",
              lambda f: (f["decisions"][4].update(inputs=["G.wallets", "SV:msg.sender"]),
+                        f["inputs"].update({"SV:msg.sender": {"player": ["ANY.caller"]}}))),
+            ("each row of a line is checked (first passes, second fails)",
+             lambda t: t.replace("\tW\tG.flags\t-\t\t-", "\tW\tG.flags SV:msg.sender\t-\t\tSV:msg.sender")
+             .replace("\tS\tG.wallets\t-\t\t=", "\tS\tG.wallets SV:msg.sender\t-\t\t=") +
+             "R\tCALLER-IDENTITY\t*\tSV:msg.sender\tANY.caller\t\tcaller\n", "I-05",
+             lambda f: (f["decisions"][3].update(inputs=["G.flags", "SV:msg.sender"]),
+                        f["decisions"][4].update(inputs=["G.wallets", "SV:msg.sender"]),
+                        f["inputs"].update({"SV:msg.sender": {"player": ["ANY.caller"]}}))),
+            ("a line whose every row passes is accepted",
+             lambda t: t.replace("\tW\tG.flags\t-\t\t-", "\tW\tG.flags SV:msg.sender\t-\t\tSV:msg.sender")
+             .replace("\tS\tG.wallets\t-\t\t=", "\tS\tG.wallets SV:msg.sender\t-\t\t=") +
+             "R\tCALLER-IDENTITY\t*\tSV:msg.sender\tANY.caller\t\tcaller\n", None,
+             lambda f: (f["decisions"][3].update(inputs=["G.flags", "SV:msg.sender"]),
+                        f["decisions"][4].update(inputs=["G.wallets", "SV:msg.sender"], selector_inputs=["SV:msg.sender"]),
                         f["inputs"].update({"SV:msg.sender": {"player": ["ANY.caller"]}}))),
         ]
         for mask, code in (("400", None), ("c00", "I-05")):
