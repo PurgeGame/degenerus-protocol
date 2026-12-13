@@ -1080,6 +1080,7 @@ _CONST = r"(?:[A-Z]\w*\.)*[A-Z][A-Z0-9_]*|[A-Z]\w*(?:\.[A-Z]\w*)+"
 _TMODEL: dict = {}
 _TCLOS: dict = {}
 _TCALL: dict = {}
+_TENV: dict = {}
 _WRITERS: dict = {}
 
 
@@ -1157,6 +1158,8 @@ def _test_closure(root, ref):
                     ts = types.get(cm.group(1), set())
                     if len(ts) == 1 and next(iter(ts)) in mdl:
                         todo.append((next(iter(ts)), cm.group(2), None))
+        # declarations (state variables and parameters) of every contract walked, for argument types
+        _TENV[key] = "\n".join(mdl[c][3] for c in {x[0] for x in seen} if c in mdl)
         _TCLOS[key] = "\n".join(parts)
     return _TCLOS[key]
 
@@ -1192,7 +1195,8 @@ def _calls_writer(root, ref, writer, overloaded):
     name, types = m_.group(1), [t_.strip() for t_ in _split_args(m_.group(2))] if m_.group(2).strip() else []
     text = _test_closure(root, ref)
     env = {}
-    for dm in re.finditer(r"\b([\w.]+(?:\[\d*\])*)\s+(?:memory\s+|storage\s+|calldata\s+)?(\w+)\s*(?=[=;,)])", text):
+    for dm in re.finditer(r"\b([\w.]+(?:\[\d*\])*)\s+(?:(?:memory|storage|calldata|internal|public|private|immutable|constant)\s+)*(\w+)\s*(?=[=;,)])",
+                          text + "\n" + _TENV.get((str(root), ref), "")):
         env.setdefault(dm.group(2), dm.group(1))
     def fits(args):
         args = [a_ for a_ in args if a_.strip()]
