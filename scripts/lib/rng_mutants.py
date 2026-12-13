@@ -215,6 +215,15 @@ MUTANTS = [
        "        if (id == 0) revert E();\n        id = uint32(uint256(id) ^ (balancesPacked[0] & 1));\n"
        "        balancesPacked[id] += weiAmount;\n    }\n\n"
        "    /// @dev Credit claimable at a site that has no event")], ["balancesPacked"]),
+    ("Q1", "a live input reaches the BAF winners store only through the ranking callee's return",
+     [(JK, "            uint256 score = _bafScore(cand, lvl, currentEpoch);\n            if (score > bestScore) {",
+       "            uint256 score = _bafScore(cand, lvl, currentEpoch);\n"
+       "            if (score + (block.number & 1) > bestScore) {")],
+     ["winners[2 * j_scope_0]"]),
+    ("Q2", "the redemption claim no longer waits for game over (its writes lose the latch proof)",
+     [("contracts/sDGNRS.sol", "        if (!game.gameOver()) revert NotGameOver();\n        if (yearSweptAt != 0) revert Swept();",
+       "        if (yearSweptAt != 0) revert Swept();")],
+     ["SDGNRS.claimRedemption"]),
 ]
 
 COPY = ["contracts", "deployments", "foundry.toml", "remappings.txt", "scope.txt", "scripts/layout/golden"]
