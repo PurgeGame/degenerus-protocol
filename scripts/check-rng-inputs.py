@@ -773,10 +773,13 @@ def _witness(facts, r, row, g):
             return f"seal function missing ({parts.get('seal')})"
         if "test" not in parts or not test_exists(g.root, parts["test"]):
             return f"witness test missing ({parts.get('test')})"
-        return None
+        return _binding_problem(facts, g, parts["test"], d, v, w)
     if c == "SEALED-BEFORE":
         if "test" not in parts or not test_exists(g.root, parts["test"]):
             return f"witness test missing ({parts.get('test')})"
+        why = _binding_problem(facts, g, parts["test"], d, v, w)
+        if why:
+            return why
         return None
     if c == "RULED-OPEN-CRANK" and w not in CRANK:
         return f"{w} is not the permissionless crank"
@@ -1074,6 +1077,148 @@ def artifact_problem(g, r, d, v, w):
 
 _LIT = r"true|false|\d[\d_]*(?:\s*(?:ether|gwei|wei|days|hours|minutes))?|0x[0-9a-fA-F_]+"
 _CONST = r"(?:[A-Z]\w*\.)*[A-Z][A-Z0-9_]*|[A-Z]\w*(?:\.[A-Z]\w*)+"
+_TMODEL: dict = {}
+_TCLOS: dict = {}
+_TCALL: dict = {}
+_WRITERS: dict = {}
+
+
+def _test_model(root):
+    """Contracts of test/ (comments blanked, strings kept): name -> (bases, {fn: [bodies]})."""
+    key = str(root)
+    if key not in _TMODEL:
+        out = {}
+        for pf in sorted((Path(root) / "test").rglob("*.sol")):
+            text = re.sub(r"//[^\n]*|/\*[\s\S]*?\*/", lambda m_: " " * len(m_.group(0)), pf.read_text(errors="replace"))
+            for m_ in re.finditer(r"\b(?:abstract\s+)?contract\s+(\w+)\s*(is\s+[^{]*)?\{", text):
+                ob = m_.end() - 1
+                cb = _balanced(text, ob, "{", "}")
+                seg = text[ob:cb]
+                bases = [b_.strip().split("(")[0].strip() for b_ in (m_.group(2) or "")[2:].split(",") if b_.strip()]
+                fns = defaultdict(list)
+                for fm in re.finditer(r"\bfunction\s+(\w+)\s*\(", seg):
+                    hb, semi = seg.find("{", fm.end()), seg.find(";", fm.end())
+                    if hb >= 0 and not (0 <= semi < hb):
+                        fns[fm.group(1)].append(seg[hb:_balanced(seg, hb, "{", "}")])
+                out.setdefault(m_.group(1), (bases, fns, str(pf.relative_to(root))))
+        _TMODEL[key] = out
+    return _TMODEL[key]
+
+
+def _test_closure(root, ref):
+    """Text of the test function and every helper it reaches by name among the functions of its
+    contract and that contract's in-repo base contracts (test/)."""
+    key = (str(root), ref)
+    if key not in _TCLOS:
+        rel, fn = ref.split("::", 1)
+        mdl = _test_model(root)
+        home = [c for c, (_b, fns, r) in mdl.items() if r == rel and fn in fns]
+        chain, stack = [], list(home[:1])
+        while stack:
+            c = stack.pop(0)
+            if c in chain or c not in mdl:
+                continue
+            chain.append(c)
+            stack.extend(mdl[c][0])
+        fns = defaultdict(list)
+        for c in chain:
+            for n, bs in mdl[c][1].items():
+                fns[n].extend(bs)
+        seen, todo, parts = {fn}, [fn], []
+        while todo:
+            n = todo.pop()
+            for body in fns.get(n, []):
+                parts.append(body)
+                for cm in re.finditer(r"(?<![\w.])(\w+)\s*\(", body):
+                    if cm.group(1) in fns and cm.group(1) not in seen:
+                        seen.add(cm.group(1))
+                        todo.append(cm.group(1))
+        _TCLOS[key] = "\n".join(parts)
+    return _TCLOS[key]
+
+
+def _type_ok(arg, t, env):
+    a = arg.strip()
+    t = t.replace(" ", "")
+    if re.fullmatch(r"\d[\d_]*|0x[0-9a-fA-F_]+", a):
+        return re.match(r"u?int\d*$", t) is not None
+    if a in ("true", "false"):
+        return t == "bool"
+    m_ = re.fullmatch(r"new\s+([\w.]+\[\d*\])\s*\(.*\)", a, flags=re.S)
+    k = m_.group(1) if m_ else None
+    if k is None:
+        m_ = re.fullmatch(r"([\w.]+(?:\[\d*\])*)\s*\(.*\)", a, flags=re.S)
+        k = m_.group(1) if m_ and re.match(r"(?:u?int\d*|bytes\d*|address|bool)\b", m_.group(1)) else env.get(a)
+    return k is not None and k.split(".")[-1].replace(" ", "") == t.split(".")[-1]
+
+
+def _calls_writer(root, ref, writer, overloaded):
+    """The test's closure calls the writer: a typed call `.name(`, abi.encodeWithSelector with
+    `.name.selector`, abi.encodeCall(I.name, (..)), or abi.encodeWithSignature("name(types)").
+    The receiver's contract type is not resolved: a call matches by name and argument count
+    (encodeWithSignature by exact signature); when the writer's name is overloaded, every
+    argument's type must be known (a literal, a cast, `new T[]`, or a declared local) and match."""
+    key = (str(root), ref, writer, overloaded)
+    if key in _TCALL:
+        return _TCALL[key]
+    m_ = re.fullmatch(r"[\w.]+?\.(\w+)\((.*)\)", writer)
+    if not m_:
+        _TCALL[key] = False
+        return False
+    name, types = m_.group(1), [t_.strip() for t_ in _split_args(m_.group(2))] if m_.group(2).strip() else []
+    text = _test_closure(root, ref)
+    env = {}
+    for dm in re.finditer(r"\b([\w.]+(?:\[\d*\])*)\s+(?:memory\s+|storage\s+|calldata\s+)?(\w+)\s*(?=[=;,)])", text):
+        env.setdefault(dm.group(2), dm.group(1))
+    def fits(args):
+        args = [a_ for a_ in args if a_.strip()]
+        return len(args) == len(types) and (not overloaded or all(_type_ok(a_, t_, env) for a_, t_ in zip(args, types)))
+    ok = False
+    for sm in re.finditer(r'abi\.encodeWithSignature\(\s*"(\w+)\(([^"]*)\)"', text):
+        if sm.group(1) == name and [x.strip() for x in sm.group(2).split(",") if x.strip()] == types:
+            ok = True
+    for cm in re.finditer(rf"\.\s*{re.escape(name)}\s*(?:\{{[^}}]*\}}\s*)?\(", text):
+        if not ok and fits(_split_args(text[cm.end():_balanced(text, cm.end() - 1) - 1])):
+            ok = True
+    for em in re.finditer(r"abi\.encode(WithSelector|Call)\s*\(", text):
+        at = em.end() - 1
+        args = _split_args(text[at + 1:_balanced(text, at) - 1])
+        if not args:
+            continue
+        if em.group(1) == "WithSelector" and re.search(rf"\.\s*{re.escape(name)}\s*\.\s*selector\s*$", args[0].strip()):
+            ok = ok or fits(args[1:])
+        elif em.group(1) == "Call" and re.search(rf"\.\s*{re.escape(name)}\s*$", args[0].strip()) and len(args) > 1:
+            tup = args[1].strip()
+            inner = _split_args(tup[1:-1]) if tup.startswith("(") and tup.endswith(")") else [tup]
+            ok = ok or fits(inner)
+    _TCALL[key] = ok
+    return ok
+
+
+def _binding_problem(facts, g, ref, d, v, w):
+    """The witness test calls the row's writer. An ambient writer (ANY.*) needs a call to some
+    non-ambient player writer of the row's input, or, when the input has none, of any input of
+    the decision."""
+    fk = id(facts)
+    if fk not in _WRITERS:
+        _WRITERS[fk] = {x for i in facts.get("inputs", {}).values() for x in i.get("player", [])}
+    allw = _WRITERS[fk]
+    def over(x):
+        base = x.split("(")[0]
+        return any(y != x and y.split("(")[0] == base for y in allw)
+    if w.startswith("ANY."):
+        cands = [x for x in facts["inputs"].get(v, {}).get("player", []) if not x.startswith("ANY.")]
+        if not cands:
+            cands = sorted({x for v2 in g.dec[d]["inputs"] for x in facts["inputs"].get(v2, {}).get("player", [])
+                            if not x.startswith("ANY.")})
+        if any(_calls_writer(g.root, ref, x, over(x)) for x in cands):
+            return None
+        return f"witness test {ref} calls no writer of {v} (row writer {w})"
+    if _calls_writer(g.root, ref, w, over(w)):
+        return None
+    return f"witness test {ref} never calls the row's writer {w}"
+
+
 def _row_passes(facts, g, row):
     """None when a row passes on its own: a proof, or a line whose class check passes."""
     d, v, w = row
@@ -2385,7 +2530,13 @@ def self_test():
         (root / "scripts/lib").mkdir(parents=True)
         (root / "scripts/lib/deploymentProfiles.js").write_text('export const PROFILES = { "t": { "x": [ {\n      "key": "GAME_X_MODULE",\n      "contract": "ModX",\n      "aliases": [\n        "GAME_X_MODULE"\n      ]\n    } ] } };\n')
         (root / "test").mkdir()
-        (root / "test/t.t.sol").write_text("contract T { function test_sep() public { } }\n")
+        (root / "test/t.t.sol").write_text(
+            "contract Base {\n    function _dep() internal { coinflip.deposit(1); }\n}\n"
+            "contract T is Base {\n    function test_sep() public { _dep(); }\n"
+            "    function test_other() public { game.borrow(1, 2, 3, 4); }\n"
+            "    function test_ov() public {\n        uint32[] memory ids = new uint32[](1);\n"
+            "        game.claimAffiliateDgnrs(ids);\n    }\n"
+            "    function test_ov1() public { game.claimAffiliateDgnrs(uint32(7)); }\n}\n")
         base = HEADER + "\n".join([
             "D\ta.sol::F.pick()::index::q[i]\tW\tG.cursor G.queue{_readKey}\t-\t\t-",
             "D\ta.sol::F.pay()::branch::win\tW\tG.stake\t-\t\t-",
@@ -2729,6 +2880,32 @@ def self_test():
               "R\tANALYSIS-ARTIFACT\ta.sol::D._al6(uint256,uint256)::branch::x\tG.stake\tCOINFLIP.deposit(uint256)\t"
               "kind:dead-branch;fn:D._al6;param:payerId;literal:0\tx\n"), "I-05",
              lambda f: f["decisions"].append(dict(helper, id="a.sol::D._al6(uint256,uint256)::branch::x", function="D._al6(uint256,uint256)", line=46))),
+            ("witness test calling the writer through a base helper passes",
+             lambda t: t + "R\tKEY-SEPARATED\ta.sol::F.pay()::branch::win\tG.stake\tCOINFLIP.deposit(uint256)\t"
+             "seal:_swap;test:test/t.t.sol::test_sep\tx\n", None,
+             lambda f: f["inputs"]["G.stake"].update(player=['COINFLIP.deposit(uint256)'])),
+            ("witness test that never calls the writer fails",
+             lambda t: t + "R\tKEY-SEPARATED\ta.sol::F.pay()::branch::win\tG.stake\tGAME.setCap(uint256)\t"
+             "seal:_swap;test:test/t.t.sol::test_sep\tx\n", "I-05",
+             lambda f: f["inputs"]["G.stake"].update(player=['GAME.setCap(uint256)'])),
+            ("witness call only in an unrelated test of the same file fails",
+             lambda t: t + "R\tKEY-SEPARATED\ta.sol::F.pay()::branch::win\tG.stake\tGAME.borrow(uint32,uint24,uint256,uint256)\t"
+             "seal:_swap;test:test/t.t.sol::test_sep\tx\n", "I-05",
+             lambda f: f["inputs"]["G.stake"].update(player=['GAME.borrow(uint32,uint24,uint256,uint256)'])),
+            ("witness test calling the writer directly passes",
+             lambda t: t + "R\tKEY-SEPARATED\ta.sol::F.pay()::branch::win\tG.stake\tGAME.borrow(uint32,uint24,uint256,uint256)\t"
+             "seal:_swap;test:test/t.t.sol::test_other\tx\n", None,
+             lambda f: f["inputs"]["G.stake"].update(player=['GAME.borrow(uint32,uint24,uint256,uint256)'])),
+            ("witness call to the other overload fails",
+             lambda t: t + "R\tKEY-SEPARATED\ta.sol::F.pay()::branch::win\tG.stake\tGAME.claimAffiliateDgnrs(uint32)\t"
+             "seal:_swap;test:test/t.t.sol::test_ov\tx\n", "I-05",
+             lambda f: f["inputs"]["G.stake"].update(player=['GAME.claimAffiliateDgnrs(uint32)', 'GAME.claimAffiliateDgnrs(uint32[])'])),
+            ("witness calls to each overload by argument type pass",
+             lambda t: t + "R\tKEY-SEPARATED\ta.sol::F.pay()::branch::win\tG.stake\tGAME.claimAffiliateDgnrs(uint32[])\t"
+             "seal:_swap;test:test/t.t.sol::test_ov\tx\n"
+             "R\tKEY-SEPARATED\ta.sol::F.pay()::branch::win\tG.stake\tGAME.claimAffiliateDgnrs(uint32)\t"
+             "seal:_swap;test:test/t.t.sol::test_ov1\tx\n", None,
+             lambda f: f["inputs"]["G.stake"].update(player=['GAME.claimAffiliateDgnrs(uint32[])', 'GAME.claimAffiliateDgnrs(uint32)'])),
             ("dead branch through a literal alias of the parameter passes",
              (lambda t: t + "D\ta.sol::D._al(uint256,uint256)::branch::x\tW\tG.stake\t-\t\t-\n"
               "R\tANALYSIS-ARTIFACT\ta.sol::D._al(uint256,uint256)::branch::x\tG.stake\tCOINFLIP.deposit(uint256)\t"
