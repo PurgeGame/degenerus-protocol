@@ -1100,39 +1100,63 @@ def _test_model(root):
                     hb, semi = seg.find("{", fm.end()), seg.find(";", fm.end())
                     if hb >= 0 and not (0 <= semi < hb):
                         fns[fm.group(1)].append(seg[hb:_balanced(seg, hb, "{", "}")])
-                out.setdefault(m_.group(1), (bases, fns, str(pf.relative_to(root))))
+                out.setdefault(m_.group(1), (bases, fns, str(pf.relative_to(root)), seg))
         _TMODEL[key] = out
     return _TMODEL[key]
 
 
 def _test_closure(root, ref):
     """Text of the test function and every helper it reaches by name among the functions of its
-    contract and that contract's in-repo base contracts (test/)."""
+    contract and that contract's in-repo base contracts (test/), and, through a receiver whose
+    declared type (state variable, local, parameter or `x = new T(..)`) is one contract defined
+    under test/, that contract's same-named functions, helpers and bases. Untyped, cast-only or
+    ambiguous receivers and interfaces are not walked."""
     key = (str(root), ref)
     if key not in _TCLOS:
         rel, fn = ref.split("::", 1)
         mdl = _test_model(root)
-        home = [c for c, (_b, fns, r) in mdl.items() if r == rel and fn in fns]
-        chain, stack = [], list(home[:1])
-        while stack:
-            c = stack.pop(0)
-            if c in chain or c not in mdl:
-                continue
-            chain.append(c)
-            stack.extend(mdl[c][0])
-        fns = defaultdict(list)
-        for c in chain:
-            for n, bs in mdl[c][1].items():
-                fns[n].extend(bs)
-        seen, todo, parts = {fn}, [fn], []
+        home = [c for c, v_ in mdl.items() if v_[2] == rel and fn in v_[1]]
+
+        def chain_of(c0):
+            chain, stack = [], [c0]
+            while stack:
+                c = stack.pop(0)
+                if c in chain or c not in mdl:
+                    continue
+                chain.append(c)
+                stack.extend(mdl[c][0])
+            fns = defaultdict(list)
+            for c in chain:
+                for n, bs in mdl[c][1].items():
+                    fns[n].extend(bs)
+            # receivers typed by declaration: state variables, locals, parameters, `x = new T(`
+            types = defaultdict(set)
+            text = "\n".join(mdl[c][3] for c in chain)
+            for dm in re.finditer(r"\b([A-Z]\w*)\s+(?:(?:public|internal|private|immutable|memory|storage)\s+)*(\w+)\s*(?=[;=,)])", text):
+                types[dm.group(2)].add(dm.group(1))
+            for dm in re.finditer(r"(?<![\w.])(\w+)\s*=\s*new\s+([A-Z]\w*)\s*\(", text):
+                types[dm.group(1)].add(dm.group(2))
+            return fns, types
+
+        seen, parts = set(), []
+        todo = [(home[0], fn, None)] if home else []
         while todo:
-            n = todo.pop()
+            c0, n, arity = todo.pop()
+            if (c0, n, arity) in seen:
+                continue
+            seen.add((c0, n, arity))
+            fns, types = chain_of(c0)
             for body in fns.get(n, []):
+                if arity is not None:
+                    pass
                 parts.append(body)
                 for cm in re.finditer(r"(?<![\w.])(\w+)\s*\(", body):
-                    if cm.group(1) in fns and cm.group(1) not in seen:
-                        seen.add(cm.group(1))
-                        todo.append(cm.group(1))
+                    if cm.group(1) in fns:
+                        todo.append((c0, cm.group(1), None))
+                for cm in re.finditer(r"(?<![\w.])(\w+)\s*\.\s*(\w+)\s*(?:\{[^}]*\}\s*)?\(", body):
+                    ts = types.get(cm.group(1), set())
+                    if len(ts) == 1 and next(iter(ts)) in mdl:
+                        todo.append((next(iter(ts)), cm.group(2), None))
         _TCLOS[key] = "\n".join(parts)
     return _TCLOS[key]
 
@@ -2536,7 +2560,13 @@ def self_test():
             "    function test_other() public { game.borrow(1, 2, 3, 4); }\n"
             "    function test_ov() public {\n        uint32[] memory ids = new uint32[](1);\n"
             "        game.claimAffiliateDgnrs(ids);\n    }\n"
-            "    function test_ov1() public { game.claimAffiliateDgnrs(uint32(7)); }\n}\n")
+            "    function test_ov1() public { game.claimAffiliateDgnrs(uint32(7)); }\n"
+            "    Handler h;\n"
+            "    function test_h() public { h = new Handler(); h.doCap(); }\n"
+            "    function test_hnoop() public { h.act(); }\n"
+            "    function test_untyped() public { hx.doCap(); }\n}\n"
+            "contract Handler {\n    function doCap() external { game.setCap(1); }\n    function act() external { }\n}\n"
+            "contract Other {\n    function act() external { game.setCap(2); }\n}\n")
         base = HEADER + "\n".join([
             "D\ta.sol::F.pick()::index::q[i]\tW\tG.cursor G.queue{_readKey}\t-\t\t-",
             "D\ta.sol::F.pay()::branch::win\tW\tG.stake\t-\t\t-",
@@ -2906,6 +2936,18 @@ def self_test():
              "R\tKEY-SEPARATED\ta.sol::F.pay()::branch::win\tG.stake\tGAME.claimAffiliateDgnrs(uint32)\t"
              "seal:_swap;test:test/t.t.sol::test_ov1\tx\n", None,
              lambda f: f["inputs"]["G.stake"].update(player=['GAME.claimAffiliateDgnrs(uint32[])', 'GAME.claimAffiliateDgnrs(uint32)'])),
+            ("witness through a typed handler that calls the writer passes",
+             lambda t: t + "R\tKEY-SEPARATED\ta.sol::F.pay()::branch::win\tG.stake\tGAME.setCap(uint256)\t"
+             "seal:_swap;test:test/t.t.sol::test_h\tx\n", None,
+             lambda f: f["inputs"]["G.stake"].update(player=["GAME.setCap(uint256)"])),
+            ("witness through a handler function that does not call the writer fails (a same-named function elsewhere does)",
+             lambda t: t + "R\tKEY-SEPARATED\ta.sol::F.pay()::branch::win\tG.stake\tGAME.setCap(uint256)\t"
+             "seal:_swap;test:test/t.t.sol::test_hnoop\tx\n", "I-05",
+             lambda f: f["inputs"]["G.stake"].update(player=["GAME.setCap(uint256)"])),
+            ("witness through an untyped receiver fails",
+             lambda t: t + "R\tKEY-SEPARATED\ta.sol::F.pay()::branch::win\tG.stake\tGAME.setCap(uint256)\t"
+             "seal:_swap;test:test/t.t.sol::test_untyped\tx\n", "I-05",
+             lambda f: f["inputs"]["G.stake"].update(player=["GAME.setCap(uint256)"])),
             ("dead branch through a literal alias of the parameter passes",
              (lambda t: t + "D\ta.sol::D._al(uint256,uint256)::branch::x\tW\tG.stake\t-\t\t-\n"
               "R\tANALYSIS-ARTIFACT\ta.sol::D._al(uint256,uint256)::branch::x\tG.stake\tCOINFLIP.deposit(uint256)\t"
