@@ -62,7 +62,7 @@ contract MiddaySwapJackpotCohort is DeployProtocol {
     address private buyer = address(0xB4A1);
     address private crank = address(0xC4A9);
 
-    uint256 private simTime;
+    uint256 internal simTime;
 
     uint24 private constant TICKET_SLOT_BIT = uint24(1) << 23;
     uint24 private constant TICKET_FAR_FUTURE_BIT = uint24(1) << 22;
@@ -621,7 +621,15 @@ contract MiddaySwapJackpotCohort is DeployProtocol {
         );
     }
 
+    /// @dev Hook for suites that add state after the last live day settles and before the ending starts.
+    function _beforeLivenessCrossing() internal virtual {}
+
     function _toTerminalRequest() internal returns (uint24 L) {
+        L = _toLivenessCrossing();
+        _sendTerminalRequest();
+    }
+
+    function _toLivenessCrossing() internal returns (uint24 L) {
         vm.pauseGasMetering();
         (L, , ) = _runJackpotPhase(MIDDAY_NEVER, MODE_DRAIN_SAME_DAY, true);
         _buyTickets();
@@ -636,10 +644,13 @@ contract MiddaySwapJackpotCohort is DeployProtocol {
         _setRequestedFixtureDay(game.currentDayView_g542950() + 31);
         // Settle the day in flight, then cross one boundary without delivering any word.
         _settleIdle();
+        _beforeLivenessCrossing();
         simTime += 1 days + 1;
         vm.warp(simTime);
         assertTrue(game.livenessTriggered(), "the purchase deadline decided the ending");
+    }
 
+    function _sendTerminalRequest() internal {
         // The first terminal crank latches, swaps and sends the terminal request.
         uint256 priorRequest = mockVRF.lastRequestId();
         for (uint256 i; i < 300 && mockVRF.lastRequestId() == priorRequest; ++i) {
