@@ -1,14 +1,17 @@
 """Seeded-bug campaign for the randomness completeness gates.
 
 Each mutant copies the contracts tree into a work directory, applies one source edit that makes a
-selection depend on a player-writable input after the request, builds it, runs the analysis and
-checks the real manifests against the mutant's facts. Every mutant must turn a gate red. The real
-contracts/ tree is never edited.
+selection depend on something a player can move after the request (or removes a protection),
+builds it, runs the analysis and checks the manifests against the mutant's facts. The unmodified
+tree runs first as the baseline. A mutant is RED only when both gates, run twice (with the
+manifests as they are, and again after `--write` regenerates them as a careless maintainer
+would), report a failure that the baseline does not have and that names one of the mutant's
+tokens (its seeded input, decision or entry). The real contracts/ tree is never edited.
 
-  scripts/check-rng-inputs.py --mutants <workdir> [--only M1,M2]
+  scripts/check-rng-inputs.py --mutants <workdir> [--only M1,M2]   (via-IR forge build)
+  RNG_MUTANT_BUILD=fast ...                                        (AST-only solc build)
 
-Heavy: one via-IR forge build and one Slither load per mutant (about twenty minutes and
-10 GB each).
+Heavy: one build and one Slither load per tree (about eight minutes and 10 GB each).
 """
 
 from __future__ import annotations
@@ -22,66 +25,171 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 
+JD = "contracts/modules/DegenerusGameJackpotDrawModule.sol"
+TM = "contracts/modules/DegenerusGameTicketModule.sol"
+LB = "contracts/modules/DegenerusGameLootboxModule.sol"
+CF = "contracts/modules/CoinflipCore.sol"
+GM = "contracts/modules/GameMiner.sol"
+WH = "contracts/modules/DegenerusGameWhaleModule.sol"
+ST = "contracts/storage/DegenerusGameStorage.sol"
+RM = "contracts/modules/DegenerusGameRngModule.sol"
+AF = "contracts/modules/GameAfkingModule.sol"
+DG = "contracts/modules/DegenerusGameDegeneretteModule.sol"
+
 QUESTS_HOOK = """
     function mutantPeek(uint256 n) external returns (uint256 s) {
         s = _questsStorage().levelQuestPlayerState[uint32(n % 50)];
         if (s != 0) _questsStorage().levelQuestPlayerState[uint32(n % 50)] = s + 1;
     }
 """
+WALK = "walk.position = (entropy >> 128) % len;"
+TRAIT = "uint8 trait = DegenerusTraitUtils.traitFromWord(uint64(seed >> (64 * q))) | uint8(q << 6);"
+ROLL = "uint256 roll = uint16(seed >> 40) % 20;"
+WIN = "bool win = (rngWord & 1) == 1;"
+DEITY_GUARD = ("        if (address(this) != ContractAddresses.GAME) revert OnlyDelegatecall();\n"
+               "        if (rngLockedFlag) revert RngLocked();\n"
+               "        if (_livenessTriggered()) revert GameOver();\n"
+               "        if (symbolId >= 32) revert InvalidSymbol();")
+CF_END = "        requestedDailyIdx = day;\n    }\n"
 
+
+def cf_decl(text):
+    return (CF, CF_END, CF_END + text)
+
+
+CF_USE = "        claimed = amount < carry ? amount : carry;\n"
+
+# (id, label, edits [(file, anchor, replacement)], tokens: an attributable failure names one)
 MUTANTS = [
+    # -- the gate author's seeded bugs --------------------------------------------------------
     ("M1", "winner index from a live queue length",
-     [("contracts/modules/DegenerusGameJackpotDrawModule.sol",
-       "walk.position = (entropy >> 128) % len;",
-       "walk.position = (entropy >> 128) % (len + _ticketQueueLength(level + 1));")]),
+     [(JD, WALK, "walk.position = (entropy >> 128) % (len + _ticketQueueLength(level + 1));")],
+     ["_ticketQueueLength", "ticketQueue"]),
     ("M2", "trait roll keyed by a live balance",
-     [("contracts/modules/DegenerusGameTicketModule.sol",
-       "uint8 trait = DegenerusTraitUtils.traitFromWord(uint64(seed >> (64 * q))) | uint8(q << 6);",
-       "uint8 trait = DegenerusTraitUtils.traitFromWord(uint64((seed ^ balancesPacked[1]) >> (64 * q))) | uint8(q << 6);")]),
+     [(TM, TRAIT, TRAIT.replace("uint64(seed >> (64 * q))", "uint64((seed ^ balancesPacked[1]) >> (64 * q))"))],
+     ["balancesPacked"]),
     ("M3", "box outcome mixing the player's live activity record",
-     [("contracts/modules/DegenerusGameLootboxModule.sol",
-       "uint256 roll = uint16(seed >> 40) % 20;",
-       "uint256 roll = uint16((seed ^ mintPacked_[id]) >> 40) % 20;")]),
+     [(LB, ROLL, "uint256 roll = uint16((seed ^ mintPacked_[id]) >> 40) % 20;")], ["mintPacked_"]),
     ("M4", "coinflip result reading a live stake",
-     [("contracts/modules/CoinflipCore.sol",
-       "bool win = (rngWord & 1) == 1;",
-       "bool win = ((rngWord ^ coinflipStakeRing[1][0]) & 1) == 1;")]),
+     [(CF, WIN, "bool win = ((rngWord ^ coinflipStakeRing[1][0]) & 1) == 1;")], ["coinflipStakeRing"]),
     ("M5", "selection through a raw assembly slot read",
-     [("contracts/modules/DegenerusGameJackpotDrawModule.sol",
-       "walk.position = (entropy >> 128) % len;",
-       "uint256 rawLive; assembly (\"memory-safe\") { rawLive := sload(1) } "
-       "walk.position = ((entropy ^ rawLive) >> 128) % len;")]),
+     [(JD, WALK, "uint256 rawLive; assembly (\"memory-safe\") { rawLive := sload(1) } "
+                 "walk.position = ((entropy ^ rawLive) >> 128) % len;")], ["GAME.claimablePool", "GAME.currentPrizePool"]),
     ("M6", "word passed through a cross-contract call under a neutral name",
-     [("contracts/modules/CoinflipCore.sol",
-       "bool win = (rngWord & 1) == 1;",
-       "bool win = (rngWord & 1) == 1; IMutantPeek(ContractAddresses.QUESTS).mutantPeek(rngWord);"),
-      ("contracts/modules/CoinflipCore.sol",
-       "abstract contract CoinflipCore {",
+     [(CF, WIN, WIN + " IMutantPeek(ContractAddresses.QUESTS).mutantPeek(rngWord);"),
+      (CF, "abstract contract CoinflipCore {",
        "interface IMutantPeek { function mutantPeek(uint256 n) external returns (uint256); }\n"
        "abstract contract CoinflipCore {"),
-      ("contracts/DegenerusQuests.sol",
-       "        assembly (\"memory-safe\") { s.slot := root }\n    }\n",
-       "        assembly (\"memory-safe\") { s.slot := root }\n    }\n" + QUESTS_HOOK)]),
+      ("contracts/DegenerusQuests.sol", "        assembly (\"memory-safe\") { s.slot := root }\n    }\n",
+       "        assembly (\"memory-safe\") { s.slot := root }\n    }\n" + QUESTS_HOOK)],
+     ["mutantPeek", "levelQuestPlayerState"]),
     ("M7", "word stored under a neutral name and consumed in a later call",
-     [("contracts/modules/CoinflipCore.sol",
-       "bool win = (rngWord & 1) == 1;",
-       "bool win = (rngWord & 1) == 1; mutantMemo = rngWord;"),
-      ("contracts/modules/CoinflipCore.sol",
-       "        requestedDailyIdx = day;\n    }\n",
-       "        requestedDailyIdx = day;\n    }\n"
-       "    uint256 internal mutantMemo;\n"
-       "    function mutantLater(uint32 id) external {\n"
-       "        if ((mutantMemo ^ coinflipStakeRing[id][0]) % 3 == 0) recordPool += 1;\n"
-       "    }\n")]),
-    ("M8", "lock guard removed from a FROZEN-LOCK writer (purchaseDeityPass)",
-     [("contracts/modules/DegenerusGameWhaleModule.sol",
-       "        if (address(this) != ContractAddresses.GAME) revert OnlyDelegatecall();\n"
-       "        if (rngLockedFlag) revert RngLocked();\n"
-       "        if (_livenessTriggered()) revert GameOver();\n"
-       "        if (symbolId >= 32) revert InvalidSymbol();",
-       "        if (address(this) != ContractAddresses.GAME) revert OnlyDelegatecall();\n"
-       "        if (_livenessTriggered()) revert GameOver();\n"
-       "        if (symbolId >= 32) revert InvalidSymbol();")]),
+     [(CF, WIN, WIN + " mutantMemo = rngWord;"),
+      cf_decl("    uint256 internal mutantMemo;\n"
+              "    function mutantLater(uint32 id) external {\n"
+              "        if ((mutantMemo ^ coinflipStakeRing[id][0]) % 3 == 0) recordPool += 1;\n"
+              "    }\n")], ["mutantMemo", "mutantLater"]),
+    ("M8", "lock guard removed from a lock-guarded writer (purchaseDeityPass)",
+     [(WH, DEITY_GUARD, DEITY_GUARD.replace("        if (rngLockedFlag) revert RngLocked();\n", ""))],
+     ["purchaseDeityPass"]),
+    # -- the adversarial review's seeded bugs ---------------------------------------------------
+    ("A1", "box roll reading the open hero-wager pool",
+     [(LB, ROLL, ROLL + " if (dailyHeroWagers[0][0] != 0) roll = 0;")], ["dailyHeroWagers"]),
+    ("A3", "coin result chosen through a callee return under a live branch",
+     [(CF, WIN, "bool win = (_mutantPick(rngWord, rngWord >> 1) & 1) == 1;"),
+      cf_decl("    function _mutantPick(uint256 a, uint256 b) private view returns (uint256) "
+              "{ if (biggestBuyEver > 5) return a; return b; }\n")], ["biggestBuyEver", "_mutantPick"]),
+    ("B1", "gas left picks the winner index",
+     [(JD, WALK, "walk.position = ((entropy >> 128) + gasleft()) % len;")], ["SV:gasleft", "gasleft"]),
+    ("B2", "trait word mixed with the caller",
+     [(TM, TRAIT, TRAIT.replace("uint64(seed >> (64 * q))", "uint64((seed ^ uint256(uint160(msg.sender))) >> (64 * q))"))],
+     ["SV:msg.sender", "msg.sender"]),
+    ("B3", "redemption word mixed with the crank caller's gas multiplier",
+     [(GM, "IsDGNRS.runRedemptionWork.selector, _lootboxWord(_rngReadBuffer()), allowance",
+       "IsDGNRS.runRedemptionWork.selector, _lootboxWord(_rngReadBuffer()) ^ gasMultiplierBps, allowance")],
+     ["gasMultiplierBps"]),
+    ("B4", "redemption word mixed with the block time",
+     [(GM, "IsDGNRS.runRedemptionWork.selector, _lootboxWord(_rngReadBuffer()), allowance",
+       "IsDGNRS.runRedemptionWork.selector, _lootboxWord(_rngReadBuffer()) ^ block.timestamp, allowance")],
+     ["SV:block.timestamp", "block.timestamp"]),
+    ("C1", "lock guard with its exit on the wrong branch (purchaseDeityPass)",
+     [(WH, DEITY_GUARD, DEITY_GUARD.replace("if (rngLockedFlag) revert RngLocked();",
+                                            "if (rngLockedFlag) {} else revert RngLocked();"))],
+     ["purchaseDeityPass"]),
+    ("D1", "stored selection copied by a player entry and mixed with live state",
+     [(CF, WIN, WIN + " mutantA = uint32(rngWord >> 8);"),
+      (CF, "state.autoRebuyUnlimited = takeProfit == 0;\n        emit CoinflipAutoRebuyStopSet(id, takeProfit);",
+       "state.autoRebuyUnlimited = takeProfit == 0; mutantB = mutantA;\n        emit CoinflipAutoRebuyStopSet(id, takeProfit);"),
+      (CF, CF_USE, CF_USE + "        if ((uint256(mutantB) ^ uint256(biggestBuyEver)) % 3 == 0) claimed = 0;\n"),
+      cf_decl("    uint32 internal mutantA; uint32 internal mutantB;\n")], ["mutantB", "mutantA"]),
+    ("D2", "flag written by a callee under a word branch, later selecting",
+     [(CF, "                    if (!totals.bafResolvedDayCached) {\n",
+       "                    _mutantMark();\n                    if (!totals.bafResolvedDayCached) {\n"),
+      (CF, CF_USE, CF_USE + "        if (mutantC == 1 && biggestBuyEver > 7) claimed = 0;\n"),
+      cf_decl("    uint8 internal mutantC;\n    function _mutantMark() private { mutantC = 1; }\n")], ["mutantC"]),
+    ("D3", "word-derived accumulation later used as a selector",
+     [(CF, WIN, WIN + " mutantAmt += uint32(rngWord >> 40) % 7;"),
+      (CF, CF_USE, CF_USE + "        if ((mutantAmt ^ uint256(biggestBuyEver)) % 5 == 0) claimed = 0;\n"),
+      cf_decl("    uint256 internal mutantAmt;\n")], ["mutantAmt"]),
+    ("E1", "one bit of a mixed word passed off as a presence test",
+     [(LB, ROLL, ROLL + " if (((seed ^ uint256(deityPassSales)) << 255) == 0) roll = 1;")], ["deityPassSales"]),
+    ("F1", "word carried through transient storage into a live selection",
+     [(CF, WIN, WIN + " assembly (\"memory-safe\") { tstore(0x7e57, rngWord) }"),
+      (CF, "        uint128 newPool = recordPool;\n",
+       "        uint128 newPool = recordPool;\n"
+       "        { uint256 tw; assembly (\"memory-safe\") { tw := tload(0x7e57) } "
+       "if ((tw ^ uint256(biggestBuyEver)) % 3 == 0) newPool = 0; }\n")], ["#transient", "tw ^"]),
+    ("G1", "trait word mixed with a value assembly loads into a memory buffer",
+     [(TM, TRAIT, "uint256[1] memory mbuf; assembly (\"memory-safe\") { mstore(mbuf, sload(foilWriteCount.slot)) } "
+                  + TRAIT.replace("uint64(seed >> (64 * q))", "uint64((seed ^ mbuf[0]) >> (64 * q))"))],
+     ["foilWriteCount", "mbuf"]),
+    ("H1m", "purchases append to the sealed read cohort of the ticket queue",
+     [(ST, "            : _tqWriteKey(targetLevel);\n        uint80 packed = _entryPacked(wk, id);\n"
+           "        uint32 owed = uint32(packed >> 8);\n        uint8 rem = uint8(packed);\n"
+           "        if (packed == 0) {\n            if (isFarFuture && rngLockedFlag && !rngLockExempt) revert RngLocked();",
+       "            : _tqReadKey(targetLevel);\n        uint80 packed = _entryPacked(wk, id);\n"
+           "        uint32 owed = uint32(packed >> 8);\n        uint8 rem = uint8(packed);\n"
+           "        if (packed == 0) {\n            if (isFarFuture && rngLockedFlag && !rngLockExempt) revert RngLocked();")],
+     ["ticketQueue"]),
+    ("H2m", "the daily request no longer swaps the ticket slot",
+     [(RM, "        _swapTicketSlot();\n        _swapFoilSlot();\n", "        _swapFoilSlot();\n")],
+     ["_swapTicketSlot"]),
+    ("J1", "live state folded into the stored coin result byte",
+     [(CF, "w = (w & ~(uint256(0xFF) << shift)) | (b << shift);",
+       "w = (w & ~(uint256(0xFF) << shift)) | ((b ^ (uint256(biggestBuyEver) & 1)) << shift);")],
+     ["biggestBuyEver"]),
+    # -- seeded bugs aimed at the hardened checks ---------------------------------------------
+    ("N1", "a read worker drains the write side of the box queue",
+     [(AF, "        if (_rngConsumerStage() != 3) return result;\n        uint48 idx = _rngReadBuffer();",
+       "        if (_rngConsumerStage() != 3) return result;\n        uint48 idx = _rngWriteBuffer();")],
+     ["boxQueue"]),
+    ("N2", "the mid-day request seals the box and bet buffers after the coordinator call",
+     [(RM, "        // A failed request rolls back this swap, queue resets and any credit charge.\n"
+           "        _sealRngWriteBuffer();\n",
+       "        // A failed request rolls back this swap, queue resets and any credit charge.\n"),
+      (RM, "        _setRngRequest(_requestVrfWord(VRF_MIDDAY_CONFIRMATIONS, meter));\n",
+       "        _setRngRequest(_requestVrfWord(VRF_MIDDAY_CONFIRMATIONS, meter));\n        _sealRngWriteBuffer();\n")],
+     ["_swapRngBuffers", "_sealRngWriteBuffer"]),
+    ("N3", "a read worker mixes a lock-guarded input that no buffer protects",
+     [(DG, "c.rngWord = _lootboxWord(c.index);", "c.rngWord = _lootboxWord(c.index) ^ uint256(deityPassSales);")],
+     ["deityPassSales"]),
+    ("N4", "a trait roll selecting through a view helper's return",
+     [(TM, TRAIT, TRAIT.replace("uint64(seed >> (64 * q))", "uint64(seed >> (64 * q)) ^ _mutantLive()")),
+      (TM, "contract DegenerusGameTicketModule is GameJackpotEvents, DegenerusGameJackpotDrawUtils {\n",
+       "contract DegenerusGameTicketModule is GameJackpotEvents, DegenerusGameJackpotDrawUtils {\n"
+       "    function _mutantLive() private view returns (uint64) { return uint64(balancesPacked[7]); }\n")],
+     ["balancesPacked"]),
+    ("N5", "hero wagers written into the sealed side's packed presence bits",
+     [(ST, "            uint256 key = (meta >> HERO_WRITE_SHIFT) & 1;\n            uint256 bit = uint256(1) << (24 + key * 3 + quadrant);",
+       "            uint256 key = ((meta >> HERO_WRITE_SHIFT) & 1) ^ 1;\n            uint256 bit = uint256(1) << (24 + key * 3 + quadrant);")],
+     ["dailyHeroWagers"]),
+    ("N6", "a new player entry writes the current flip day's stakes",
+     [cf_decl("    function mutantStake(uint32 id) external { coinflipStakeRing[id][0] += 1; }\n")],
+     ["mutantStake"]),
+    ("N7", "lock guard weakened to a conjunction (purchaseDeityPass)",
+     [(WH, DEITY_GUARD, DEITY_GUARD.replace("if (rngLockedFlag) revert RngLocked();",
+                                            "if (rngLockedFlag && symbolId != 7) revert RngLocked();"))],
+     ["purchaseDeityPass"]),
 ]
 
 COPY = ["contracts", "deployments", "foundry.toml", "remappings.txt", "scope.txt", "scripts/layout/golden"]
@@ -133,31 +241,67 @@ def prepare(work: Path, mid: str, edits):
         p = tree / rel
         text = p.read_text()
         if text.count(old) != 1:
-            raise SystemExit(f"{mid}: anchor not found exactly once in {rel}: {old[:60]}")
+            raise SystemExit(f"{mid}: anchor found {text.count(old)} times in {rel}: {old[:60]!r}")
         p.write_text(text.replace(old, new))
     return tree
 
 
+def fast_build(tree: Path, out: Path):
+    """AST-only standard-JSON build-info (the analysis reads only the AST and the ABI)."""
+    solc = os.environ.get("RNG_SOLC", os.path.expanduser("~/.svm/0.8.38/solc-0.8.38"))
+    settings = {"remappings": ["@openzeppelin/=node_modules/@openzeppelin/", "forge-std/=lib/forge-std/src/"],
+                "optimizer": {"enabled": True, "runs": 1000}, "evmVersion": "osaka",
+                "outputSelection": {"*": {"": ["ast"], "*": ["abi"]}}}
+    sources = {str(p.relative_to(tree)): {"content": p.read_text()} for p in sorted((tree / "contracts").rglob("*.sol"))}
+    inp = {"language": "Solidity", "sources": sources, "settings": settings}
+    allow = ",".join([str(tree), str((tree / "lib").resolve()), str((tree / "node_modules").resolve())])
+    r = subprocess.run([solc, "--standard-json", "--base-path", str(tree), "--allow-paths", allow],
+                       input=json.dumps(inp), capture_output=True, text=True, cwd=tree)
+    o = json.loads(r.stdout) if r.stdout else {}
+    errs = [e for e in o.get("errors", []) if e.get("severity") == "error"]
+    if r.returncode != 0 or errs or not o:
+        raise SystemExit("fast build failed: " + (r.stderr or json.dumps(errs[:3]))[:2000])
+    stub = {"object": "", "sourceMap": "", "linkReferences": {}}
+    for cs in o.get("contracts", {}).values():
+        for info in cs.values():
+            info["evm"] = {"bytecode": dict(stub), "deployedBytecode": dict(stub), "methodIdentifiers": {}}
+    bi = {"id": "fast", "_format": "ethers-rs-sol-build-info-1", "solcVersion": "0.8.38", "solcLongVersion": "0.8.38",
+          "language": "Solidity", "source_id_to_path": {str(v["id"]): k for k, v in o["sources"].items()},
+          "input": inp, "output": o}
+    (out / "build-info").mkdir(parents=True, exist_ok=True)
+    (out / "build-info" / "fast.json").write_text(json.dumps(bi))
+
+
 def build(tree: Path, mid: str) -> Path:
     out = tree.parent / "out"
+    if out.exists():
+        shutil.rmtree(out)
+    if os.environ.get("RNG_MUTANT_BUILD") == "fast":
+        fast_build(tree, out)
+        return out
     env = dict(os.environ, FOUNDRY_PROFILE="default")
-    cmd = ["systemd-run", "--user", "--scope", "-q", f"--unit=rngflow-mut-{mid}-build", "-p", "MemoryMax=14G",
+    cmd = ["systemd-run", "--user", "--scope", "-q", f"--unit=rngflow-mut-{mid.lower()}-build", "-p", "MemoryMax=14G",
            "forge", "build", "--skip", "test", "--build-info", "--force", "--out", str(out),
            "--cache-path", str(tree.parent / "cache")]
     log = tree.parent / "build.log"
-    with log.open("w") as fh:
-        r = heavy(cmd, cwd=tree, env=env, stdout=fh, stderr=subprocess.STDOUT)
-    if r.returncode != 0:
-        raise SystemExit(f"{mid}: build failed (see {log})")
-    return out
+    for attempt in range(3):
+        with log.open("w") as fh:
+            r = heavy(cmd, cwd=tree, env=env, stdout=fh, stderr=subprocess.STDOUT)
+        if r.returncode == 0:
+            return out
+        if "signal: 9" not in log.read_text():
+            break
+    raise SystemExit(f"{mid}: build failed (see {log})")
 
 
 def analyse(tree: Path, out: Path, mid: str) -> Path:
     facts = tree.parent / "facts.json"
+    if facts.exists():
+        facts.unlink()
     code = ("import sys; sys.path.insert(0, %r); import rng_flow; from pathlib import Path; "
             "rng_flow.compute_facts(Path(%r), Path(%r), cache=Path(%r))"
             % (str(ROOT / "scripts" / "lib"), str(out), str(tree), str(facts)))
-    cmd = ["systemd-run", "--user", "--scope", "-q", f"--unit=rngflow-mut-{mid}-slither", "-p", "MemoryMax=14G",
+    cmd = ["systemd-run", "--user", "--scope", "-q", f"--unit=rngflow-mut-{mid.lower()}-slither", "-p", "MemoryMax=14G",
            sys.executable, "-c", code]
     log = tree.parent / "analysis.log"
     with log.open("w") as fh:
@@ -167,34 +311,93 @@ def analyse(tree: Path, out: Path, mid: str) -> Path:
     return facts
 
 
-def gates(facts: Path):
-    res = {}
-    for gate in ("check-rng-entries.py", "check-rng-inputs.py"):
-        r = subprocess.run([sys.executable, str(ROOT / "scripts" / gate), "--facts", str(facts)],
-                           cwd=ROOT, capture_output=True, text=True)
-        lines = [ln for ln in r.stdout.splitlines() if "FAIL" in ln]
-        res[gate] = {"exit": r.returncode, "fails": lines[:12]}
-    return res
+def gates(facts: Path, work: Path, tag: str, regenerate: bool):
+    """Failure records of both gates; with `regenerate`, on manifests rewritten by --write."""
+    entries = ROOT / "scripts" / "rng-entry-manifest.tsv"
+    inputs = ROOT / "scripts" / "rng-input-manifest.tsv"
+    if regenerate:
+        e2, i2 = work / f"{tag}-entries.tsv", work / f"{tag}-inputs.tsv"
+        shutil.copy2(entries, e2)
+        shutil.copy2(inputs, i2)
+        entries, inputs = e2, i2
+    recs = set()
+    exits = {}
+    unsure_rows = set()
+    for gate, man in (("check-rng-entries.py", entries), ("check-rng-inputs.py", inputs)):
+        out = work / f"{tag}-{gate}.json"
+        cmd = [sys.executable, str(ROOT / "scripts" / gate), "--facts", str(facts), "--manifest", str(man),
+               "--json-out", str(out)]
+        if regenerate:
+            cmd.append("--write")
+        r = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
+        exits[gate] = r.returncode
+        if out.is_file():
+            data = json.loads(out.read_text())
+            for f in data.get("failures", []):
+                if f["code"] == "I-10":
+                    continue          # compared row by row below
+                recs.add((gate, f["code"], f.get("d", ""), f.get("v", ""), f.get("w", ""), f["text"]))
+            for pair, ds in data.get("summary", {}).get("unsure", {}).items():
+                v, w = pair.split("\t")
+                for d in ds:
+                    unsure_rows.add((d, v, w))
+    return exits, recs, unsure_rows
+
+
+def verdict(base, mut, tokens):
+    """(red, evidence): a failure or UNSURE row the baseline lacks that names a token."""
+    _, brecs, brows = base
+    exits, recs, rows = mut
+    ev = []
+    for r in sorted(recs - brecs):
+        # the record's decision, input and writer name the seeded bug; a buffer, request, list or
+        # entry failure names it in its text
+        where = " ".join(r[2:5]) + (" " + r[5] if r[1].startswith(("E-", "I-11", "I-12", "I-05")) else "")
+        if any(t in where for t in tokens):
+            ev.append(f"{r[0]} {r[1]} {r[5][:200]}")
+    for d, v, w in sorted(rows - brows):
+        if any(t in f"{d} {v} {w}" for t in tokens):
+            ev.append(f"check-rng-inputs.py I-10 UNSURE row: {d[:140]} | {v} | {w}")
+    return bool(ev), ev
 
 
 def run(work: Path, only=None):
+    work = Path(work).resolve()
     work.mkdir(parents=True, exist_ok=True)
     only = set(os.environ.get("RNG_MUTANTS", "").split(",")) - {""} or only
     summary = {}
-    for mid, label, edits in MUTANTS:
+    sfile = work / "summary.json"
+    if sfile.is_file():
+        summary = json.loads(sfile.read_text())
+    base_tree = prepare(work, "BASE", [])
+    base_out = build(base_tree, "BASE")
+    base_facts = analyse(base_tree, base_out, "BASE")
+    base = {False: gates(base_facts, work / "BASE", "pass1", False),
+            True: gates(base_facts, work / "BASE", "pass2", True)}
+    summary["BASE"] = {"exits": base[False][0], "failures": len(base[False][1]), "unsure_rows": len(base[False][2])}
+    sfile.write_text(json.dumps(summary, indent=1))
+    print(f"BASE exits {base[False][0]}; failures other than UNSURE: {len(base[False][1])}; "
+          f"UNSURE rows: {len(base[False][2])}", flush=True)
+    for mid, label, edits, tokens in MUTANTS:
         if only and mid not in only:
             continue
         tree = prepare(work, mid, edits)
         out = build(tree, mid)
         facts = analyse(tree, out, mid)
-        res = gates(facts)
-        red = any(v["exit"] != 0 for v in res.values())
+        res = {}
+        red = True
+        for regen in (False, True):
+            m = gates(facts, work / mid, "pass2" if regen else "pass1", regen)
+            ok, ev = verdict(base[regen], m, tokens)
+            res["regenerated" if regen else "as-is"] = {"red": ok, "exits": m[0], "evidence": ev[:8]}
+            red = red and ok
         summary[mid] = {"label": label, "red": red, **res}
-        (work / "summary.json").write_text(json.dumps(summary, indent=1))
-        print(f"{mid} {'RED' if red else 'GREEN (mutant survived)'}: {label}", flush=True)
-        for g, v in res.items():
-            for ln in v["fails"][:4]:
-                print(f"   {g}: {ln}", flush=True)
+        sfile.write_text(json.dumps(summary, indent=1))
+        print(f"{mid} {'RED' if red else 'NOT ATTRIBUTABLY RED'}: {label}", flush=True)
+        for k, v in res.items():
+            for ln in v["evidence"][:3]:
+                print(f"   {k}: {ln}", flush=True)
         shutil.rmtree(tree / "contracts", ignore_errors=True)
         shutil.rmtree(out, ignore_errors=True)
-    return 0 if summary and all(v["red"] for v in summary.values()) else 1
+    mids = [m for m, *_ in MUTANTS if not only or m in only]
+    return 0 if mids and all(summary.get(m, {}).get("red") for m in mids) else 1
