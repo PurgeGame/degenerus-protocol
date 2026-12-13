@@ -6,7 +6,9 @@ builds it, runs the analysis and checks the manifests against the mutant's facts
 tree runs first as the baseline. A mutant is RED only when both gates, run twice (with the
 manifests as they are, and again after `--write` regenerates them as a careless maintainer
 would), report a failure that the baseline does not have and that names one of the mutant's
-tokens (its seeded input, decision or entry). The real contracts/ tree is never edited.
+tokens (its seeded input, decision or entry). After regeneration, a row the baseline already
+leaves UNSURE counts only on a decision whose D line the mutant changed. The real contracts/ tree
+is never edited.
 
   scripts/check-rng-inputs.py --mutants <workdir> [--only M1,M2]   (via-IR forge build)
   RNG_MUTANT_BUILD=fast ...                                        (AST-only solc build)
@@ -323,6 +325,7 @@ def gates(facts: Path, work: Path, tag: str, regenerate: bool):
     recs = set()
     exits = {}
     unsure_rows = set()
+    dlines = set()
     for gate, man in (("check-rng-entries.py", entries), ("check-rng-inputs.py", inputs)):
         out = work / f"{tag}-{gate}.json"
         cmd = [sys.executable, str(ROOT / "scripts" / gate), "--facts", str(facts), "--manifest", str(man),
@@ -341,13 +344,19 @@ def gates(facts: Path, work: Path, tag: str, regenerate: bool):
                 v, w = pair.split("\t")
                 for d in ds:
                     unsure_rows.add((d, v, w))
-    return exits, recs, unsure_rows
+    for line in Path(inputs).read_text().splitlines():
+        if line.startswith("D\t"):
+            dlines.add("\t".join(line.split("\t")[1:4]))
+    return exits, recs, unsure_rows, dlines
 
 
 def verdict(base, mut, tokens):
-    """(red, evidence): a failure or UNSURE row the baseline lacks that names a token."""
-    _, brecs, brows = base
-    exits, recs, rows = mut
+    """(red, evidence): a failure or UNSURE row the baseline lacks that names a token, or an
+    UNSURE row naming a token on a decision whose D line (inputs, sides, level) the mutant
+    changed: after regeneration a row the baseline already left unsettled still fails there."""
+    _, brecs, brows, bdl = base
+    exits, recs, rows, mdl = mut
+    changed = {x.split("\t")[0] for x in mdl - bdl}
     ev = []
     for r in sorted(recs - brecs):
         # the record's decision, input and writer name the seeded bug; a buffer, request, list or
@@ -358,6 +367,11 @@ def verdict(base, mut, tokens):
     for d, v, w in sorted(rows - brows):
         if any(t in f"{d} {v} {w}" for t in tokens):
             ev.append(f"check-rng-inputs.py I-10 UNSURE row: {d[:140]} | {v} | {w}")
+    if not ev and any(e != 0 for e in exits.values()):
+        for d, v, w in sorted(rows & brows):
+            if d in changed and any(t in f"{d} {v} {w}" for t in tokens):
+                ev.append(f"check-rng-inputs.py I-10 UNSURE row on a changed decision: {d[:140]} | {v} | {w}")
+                break
     return bool(ev), ev
 
 
