@@ -57,7 +57,7 @@ def main():
            "--max-sources-per-batch", "6"]
     for f in files:
         cmd += ["--file", f]
-    cmd += ["--match-test", "^(" + "|".join(re.escape(n) for n in names) + ")$"]
+    cmd += ["--match-test", "^(?:" + "|".join(re.escape(n) for n in names) + r")\b"]
     print("running:", " ".join(cmd), flush=True)
     rc = subprocess.run(cmd, cwd=ROOT).returncode
     text = "\n".join(p.read_text(errors="replace") for p in log_dir.rglob("*.log"))
