@@ -83,9 +83,14 @@ Reviewed classes (lines only; a line whose reason starts with `auto:` never sett
   ACCOUNT-KEY       an entry's account parameter: checked: its first statement in the named function
                     authorizes it against msg.sender (a resolver on the Game, an own-wallet branch,
                     `if (p != 0)`, if/else, a payee check, a nested resolver call; a forward,
-                    including a module delegatecall by selector, authorizes on every path), an index, slot or target decision has
-                    it only in its key slice, and a store or outside-call decision does not mix it
-                    with word data (the authorized id may be the stored value).
+                    including a module delegatecall by selector, authorizes on every path; a
+                    callee's `flag ? p : R(p)` where the call site passes flag as the literal
+                    false and the callee never writes it; never a call under &&, || or ?:
+                    otherwise), an index, slot or target decision has it only in its key slice or
+                    not in its data slice at all (a guard on whether the access runs), and a store
+                    or outside-call decision does not mix it with word data (the authorized id may
+                    be the stored value; a store keyed by it may mix it into the key when the
+                    stored value is a number or bool literal, checked at the source line).
   TIME-GATE         a block time value decides only when something may happen; checked: no block
                     value enters a hash or modulo outside the ruled affiliate roll, and the
                     decision is not an index, slot or target.
@@ -1408,10 +1413,10 @@ def dead_block_problem(root, f, pname, lit, line):
     decls = re.findall(rf"\bbool\s+(\w+)\s*=\s*{re.escape(pname)}\s*(==|!=)\s*([^;]+?)\s*;", body)
     if len(decls) == 1 and LITERAL.fullmatch(decls[0][2].strip()):
         v_, op_, x_ = decls[0]
-        assign = lambda nm: len(re.findall(rf"(?<![\w.]){re.escape(nm)}\s*(?:[-+*/|&^]?=)(?!=)|(?:\+\+|--|delete\s+){re.escape(nm)}\b|\b{re.escape(nm)}\s*(?:\+\+|--)", body))
         vv = _eval_cond(f"{pname}{op_}{x_.strip()}", pname, lit)
-        tup = lambda nm: re.search(rf"\(([^()]*\b{re.escape(nm)}\b[^()]*)\)\s*=(?!=)", body)
-        if assign(v_) == 1 and assign(pname) == 0 and vv is not None and not tup(v_) and not tup(pname) \
+        # the declaration is v's one write; p is never written (_writes_of: plain, compound,
+        # ++/--, delete, tuple)
+        if _writes_of(body, v_) == 1 and _writes_of(body, pname) == 0 and vv is not None \
                 and not re.search(r"\bassembly\b", body) and \
                 not re.search(rf"\bbool\s+{re.escape(v_)}\b[^;]*;[\s\S]*\bbool\s+{re.escape(v_)}\b", body):
             alias = (v_, "true" if vv else "false")
@@ -1585,22 +1590,66 @@ def _first_call(stmt):
     return None, None
 
 
-def authorizes(root, f, pidx, depth=0):
+def authorizes(root, f, pidx, depth=0, lits=frozenset()):
     """f reverts unless msg.sender may act for its parameter at pidx. After an optional own-wallet
     branch (`if (p == 0) ... msg.sender ... return`), the first statement that uses p either
     assigns `authorized` (third tuple position) from a resolver of p against msg.sender and the
     next statement is `if (!authorized) revert`, or calls a function of f's contract chain that
-    authorizes p at the position p is forwarded to."""
-    key = (id(f), pidx)
+    authorizes p at the position p is forwarded to. `lits` holds (parameter, literal) pairs the
+    call site being followed passes to f (`_literal_ternary`)."""
+    key = (id(f), pidx, lits)
     if key in _AUTH:
         return _AUTH[key]
     _AUTH[key] = False
     if pidx >= len(f.params) or depth > 4:
         return False
     p_ = f.params[pidx].split()[-1]
-    ok = _authorizes_stmts(root, f, [st for st, _o in _statements(f.body)], p_, depth)
+    ok = _authorizes_stmts(root, f, [st for st, _o in _statements(f.body)], p_, depth, lits)
     _AUTH[key] = ok
     return ok
+
+
+def _site_lits(h, args):
+    """(parameter, literal) pairs of a call of h whose argument is `true` or `false`."""
+    return frozenset((h.params[i].split()[-1], a_.strip()) for i, a_ in enumerate(args)
+                     if i < len(h.params) and a_.strip() in ("true", "false"))
+
+
+def _writes_of(body, nm):
+    """Writes of the name nm in a body: plain or compound assignment, ++/--, delete, or a tuple
+    assignment naming it."""
+    n = len(re.findall(rf"(?<![\w.]){re.escape(nm)}\s*(?:<<|>>|[-+*/%|&^])?=(?!=)|(?:\+\+|--|delete\s+){re.escape(nm)}\b"
+                       rf"|\b{re.escape(nm)}\s*(?:\+\+|--)", body))
+    return n + len(re.findall(rf"\(([^()]*\b{re.escape(nm)}\b[^()]*)\)\s*=(?!=)", body))
+
+
+def _literal_ternary(root, f, st, p_, depth, lits):
+    """`h(.., flag ? p : R(p), ..)` where p's only uses in the statement are the two in the ternary,
+    flag is a parameter of f that the followed call site passes as the literal `false`, f writes
+    flag nowhere and has no inline assembly, the ternary is a whole argument, and R is an internal
+    call of f's contract chain that authorizes its single argument p: R(p) then runs on this path."""
+    if len(re.findall(rf"(?<![\w.]){re.escape(p_)}\b", st)) != 2 or st.count("?") != 1 or re.search(r"&&|\|\|", st) \
+            or f.vis not in ("internal", "private"):
+        return False
+    for m_ in re.finditer(rf"(?<![\w.!])(\w+)\s*\?\s*{re.escape(p_)}\s*:\s*(\w+)\s*\(", st):
+        before = st[:m_.start()].rstrip()
+        if not before or before[-1] not in "(,":
+            continue
+        at = st.index("(", m_.start(2))
+        end = _balanced(st, at)
+        rargs = [a_.strip() for a_ in _split_args(st[at + 1:end - 1])]
+        after = st[end:].lstrip()
+        if rargs != [p_] or not after or after[0] not in "),":
+            continue
+        flag = m_.group(1)
+        if (flag, "false") not in lits or flag not in [x.split()[-1] for x in f.params if x.split()]:
+            continue
+        if _writes_of(f.body, flag) or re.search(r"\bassembly\b", f.body):
+            continue
+        r_ = resolve_fn(root, f"{f.contract}.{m_.group(2)}")
+        if r_ is not None and r_.vis in ("internal", "private") and authorizes(root, r_, 0, depth + 1):
+            return True
+    return False
 
 
 def _else_block(stmt):
@@ -1624,21 +1673,21 @@ def _else_block(stmt):
     return cond, stmt[ob:cb], stmt[eb:_balanced(stmt, eb, "{", "}")]
 
 
-def _authorizes_stmts(root, f, stmts, p_, depth):
+def _authorizes_stmts(root, f, stmts, p_, depth, lits=frozenset()):
     k = 0
     while k < len(stmts) and not re.search(rf"\b{re.escape(p_)}\b", stmts[k]):
         k += 1
     eb = _else_block(stmts[k]) if k < len(stmts) else None
     if eb and re.fullmatch(rf"{re.escape(p_)}\s*==\s*0", eb[0]) and "msg.sender" in eb[1]:
         # if (p == 0) { own wallet } else { authorize p }
-        return _authorizes_stmts(root, f, [st for st, _o in _statements(eb[2])], p_, depth + 1)
+        return _authorizes_stmts(root, f, [st for st, _o in _statements(eb[2])], p_, depth + 1, lits)
     if eb and re.fullmatch(rf"{re.escape(p_)}\s*==\s*[A-Z][A-Z0-9_]*", eb[0]) \
             and not re.search(rf"\b{re.escape(p_)}\s*(?:[-+*/|&^]?=)(?!=)", eb[1]):
         # if (p == PROTOCOL_ACCOUNT) { p stays that constant } else { authorize p }
-        return _authorizes_stmts(root, f, [st for st, _o in _statements(eb[2])], p_, depth + 1)
+        return _authorizes_stmts(root, f, [st for st, _o in _statements(eb[2])], p_, depth + 1, lits)
     if eb and not re.search(rf"\b{re.escape(p_)}\b", eb[0]):
         # if (c) {forward p} else {forward p}: every arm authorizes p
-        return all(_authorizes_stmts(root, f, [st for st, _o in _statements(arm)], p_, depth + 1) for arm in eb[1:])
+        return all(_authorizes_stmts(root, f, [st for st, _o in _statements(arm)], p_, depth + 1, lits) for arm in eb[1:])
     if k < len(stmts) and _own_wallet_branch(stmts[k], p_):
         k += 1
         while k < len(stmts) and not re.search(rf"\b{re.escape(p_)}\b", stmts[k]):
@@ -1648,10 +1697,14 @@ def _authorizes_stmts(root, f, stmts, p_, depth):
     m_ = re.fullmatch(rf"if\s*\(\s*{re.escape(p_)}\s*!=\s*0\s*\)\s*(\{{.*\}})", stmts[k], flags=re.S) if k < len(stmts) else None
     if m_ and not eb:
         # if (p != 0) { authorize p }: p = 0 names no account
-        return _authorizes_stmts(root, f, [st for st, _o in _statements(m_.group(1))], p_, depth + 1)
+        return _authorizes_stmts(root, f, [st for st, _o in _statements(m_.group(1))], p_, depth + 1, lits)
     if k < len(stmts) and not re.match(r"(?:if|for|while|do|unchecked|else)\b|\{", stmts[k]):
         # a plain statement; a block statement authorizes only through the forms above
         st = stmts[k]
+        if re.search(r"&&|\|\||\?", st):
+            # a short-circuit or conditional may skip the call that authorizes p: only the
+            # literal-flag ternary, whose resolver arm the followed call site selects, counts
+            return _literal_ternary(root, f, st, p_, depth, lits)
         name, args = _first_call(st)
         lhs = st.split("=", 1)[0] if "=" in st else ""
         third = None
@@ -1672,7 +1725,8 @@ def _authorizes_stmts(root, f, stmts, p_, depth):
         elif name and args is not None and p_ in [a_.strip() for a_ in args]:
             h = resolve_fn(root, f"{f.contract}.{name}")
             if h is not None:
-                ok = authorizes(root, h, [a_.strip() for a_ in args].index(p_), depth + 1)
+                ok = authorizes(root, h, [a_.strip() for a_ in args].index(p_), depth + 1,
+                                _site_lits(h, args) if h.vis in ("internal", "private") else frozenset())
         if not ok:
             nxt = stmts[k + 1] if k + 1 < len(stmts) else ""
             fw = _delegate_forward(root, f, st, p_, depth, nxt)
@@ -1862,10 +1916,40 @@ def account_key_problem(g, r, d, v, w):
     if not authorizes(g.root, f, names.index(pname)):
         return f"{fn} does not authorize {pname} against msg.sender before using it"
     dd = g.dec[d]
-    if dd["kind"] in ("index", "slot", "target") and v not in dd.get("selector_inputs", []):
+    # a guard only (not in the decision's data or key-choice slice) decides whether the access runs
+    if dd["kind"] in ("index", "slot", "target") and v in dd.get("data_inputs", [v]) \
+            and v not in dd.get("selector_inputs", []):
         return f"{v} reaches {dd['kind']} decision {d} outside its key"
     if dd["kind"] in ("store", "outside-call-arg") and v in dd.get("mixed_inputs", []):
-        return f"{v} is mixed with word data in {dd['kind']} decision {d}"
+        # a store keyed by the id whose stored value is a literal: the mixing is in the key alone
+        if not (dd["kind"] == "store" and v in dd.get("selector_inputs", []) and _literal_store(g.root, dd) is None):
+            return f"{v} is mixed with word data in {dd['kind']} decision {d}" + \
+                (f" ({_literal_store(g.root, dd)})" if dd["kind"] == "store" and v in dd.get("selector_inputs", []) else "")
+    return None
+
+
+_STORE_LHS = r"[\w.()]+(?:\[[^\[\]]*\])+"
+
+
+def _literal_store(root, dd):
+    """None when a store decision's statement writes a number, true/false or a hex literal into a
+    keyed element (`x[k] = 1`, `x[k] += 1`, `x[k]++`), checked at the decision's source line in
+    its function: the stored value then carries only the element's own old value and a constant,
+    so an input in the store's key slice reaches no stored value. The facts' data and mixing sets
+    join the key and the value, so nothing broader is provable from them."""
+    t = dd.get("text", "").strip()
+    m_ = re.fullmatch(rf"(?:\+\+|--)\s*({_STORE_LHS})|({_STORE_LHS})\s*(?:\+\+|--|(?:<<|>>|[-+*/%|&^])?=(?!=)\s*([^=;]+))", t)
+    if not m_ or (m_.group(3) is not None and not re.fullmatch(_LIT, m_.group(3).strip())):
+        return f"the stored value of `{t}` is not a literal"
+    f = resolve_fn(root, dd.get("function", ""))
+    if f is None:
+        return f"function {dd.get('function')} not found, or overloaded without a signature"
+    rel, l0, l1 = _line_range(root, f)
+    ln = int(dd.get("line", 0) or 0)
+    lines = _sources(root)[rel].split("\n")
+    norm = lambda x: re.sub(r"\s+", "", x)
+    if not (l0 <= ln <= l1) or not re.search(rf"(?:^|[;{{}}]){re.escape(norm(t))};", norm(lines[ln - 1])):
+        return f"`{t}` is not at line {ln} of {f.spec}"
     return None
 
 
@@ -2552,7 +2636,33 @@ def self_test():
             "    function ext2(uint32 id) external { id = id; }\n"
             "    function _mid4(uint32 id) internal { this.ext2(id); }\n"
             "    function c7() external { _mid4(1); }\n    function c8(uint32 x) external { _mid4(x); }\n"
+            "    function _quote(uint32 id, uint256 q, bool gift) private view returns (uint256 s) {\n"
+            "        if (q == 0) revert E();\n        s = _boonState(gift ? id : _resolveAccountId(id));\n    }\n"
+            "    function wh(uint32 id, uint256 q) external { uint256 s = _quote(id, q, false); id = id; }\n"
+            "    function whv(uint32 id, uint256 q, bool g) external { uint256 s = _quote(id, q, g); }\n"
+            "    function wht(uint32 id, uint256 q) external { uint256 s = _quote(id, q, true); }\n"
+            "    function _quote2(uint32 id, uint256 q, bool gift) private view returns (uint256 s) {\n"
+            "        gift = q > 5;\n        s = _boonState(gift ? id : _resolveAccountId(id));\n    }\n"
+            "    function whr(uint32 id, uint256 q) external { uint256 s = _quote2(id, q, false); }\n"
+            "    function _quote3(uint32 id, uint256 q, bool gift) private view returns (uint256 s) {\n"
+            "        s = q > 5 && _boonState(gift ? id : _resolveAccountId(id)) > 0 ? 1 : 0;\n    }\n"
+            "    function whs(uint32 id, uint256 q) external { uint256 s = _quote3(id, q, false); }\n"
+            "    function sc(uint32 id, bool c) external { bool x = c && _resolveAccountId(id) != 0; id = id; }\n"
+            "    function _st(uint32 id, uint256 w) internal {\n        bal[id] += 1;\n    }\n"
+            "    function _st2(uint32 id, uint256 w) internal {\n        bal[id] = id + w;\n    }\n"
+            "    function _st3(uint32 id, uint256 w) internal {\n        bal[id] = 1 + id;\n    }\n"
             "    IGame private constant game = IGame(ContractAddresses.GAME);\n}\n")
+        cl_ = (root / "contracts/C.sol").read_text().splitlines()
+        cline = lambda txt: next(i + 1 for i, x in enumerate(cl_) if txt in x)
+
+        def akrow(fn, v, w, kind="branch", **kw):
+            """An ACCOUNT-KEY line on one synthetic decision of the given kind."""
+            did = f"a.sol::C._helper(uint256,bool)::{kind}::isTerminal"
+            star = "*" if v in kw.get("mixed_inputs", []) else ""
+            return (lambda t: t + hline.replace("\tG.stake\t", f"\t{v}{star}\t").replace("::branch::", f"::{kind}::") +
+                    f"R\tACCOUNT-KEY\t{did}\t{v}\t{w}\t{fn}\tx\n",
+                    lambda f: (f["decisions"].append(dict(helper, id=did, kind=kind, inputs=[v], **kw)),
+                               f["inputs"].update({v: {"player": [w]}})))
         (root / "contracts/D.sol").write_text('contract D {\n    function _al(uint256 payerId, uint256 a) internal {\n        bool payInCoin = payerId == 0;\n        if (!payInCoin) {\n            a = 1;\n        }\n        a = 2;\n    }\n    function al1() external { _al(0, 5); }\n    function _al2(uint256 payerId, uint256 a) internal {\n        bool payInCoin = payerId == 0;\n        payInCoin = true;\n        if (!payInCoin) {\n            a = 1;\n        }\n    }\n    function al2() external { _al2(0, 5); }\n    function _al3(uint256 payerId, uint256 a, uint256 k) internal {\n        bool payInCoin = payerId == k;\n        if (!payInCoin) {\n            a = 1;\n        }\n    }\n    function al3() external { _al3(0, 5, 0); }\n    function _al4(uint256 payerId, uint256 a) internal {\n        bool payInCoin = payerId == 0;\n        payerId = 7;\n        if (!payInCoin) {\n            a = 1;\n        }\n    }\n    function al4() external { _al4(0, 5); }\n    function _al5(uint256 payerId, uint256 a) internal {\n        bool payInCoin = payerId == 0;\n        uint256 x;\n        (payInCoin, x) = _pair();\n        if (!payInCoin) {\n            a = 1;\n        }\n    }\n    function al5() external { _al5(0, 5); }\n    function _al6(uint256 payerId, uint256 a) internal {\n        bool payInCoin = payerId == 0;\n        assembly { a := 7 }\n        if (!payInCoin) {\n            a = 1;\n        }\n    }\n    function al6() external { _al6(0, 5); }\n}\n')
         (root / "contracts/E.sol").write_text('contract ModX {\n    function buy(uint32 id, uint256 q) external { _buyCore(id, q); }\n    function _buyCore(uint32 id, uint256 q) internal { id = _reg(_resolveAccountId(id), q); }\n    function _reg(uint32 id, uint256 q) internal returns (uint32) {\n        if (id != 0) return id;\n        (id, ) = _registerWallet(msg.sender, q);\n        return id;\n    }\n    function _resolveAccountId(uint32 id) internal view returns (uint32) {\n        if (id == 0) return _walletIdOf(msg.sender);\n        (, , bool authorized) = _account(id, msg.sender);\n        if (!authorized) revert NotApproved();\n        return id;\n    }\n    function free(uint32 id, uint256 q) external { q = id; }\n}\ncontract E {\n    function fwd(uint32 id, uint256 q, bool f) external {\n        if (f) {\n            (bool ok, bytes memory data) = ContractAddresses.GAME_X_MODULE.delegatecall(abi.encodeWithSelector(IX.buy.selector, id, q));\n            if (!ok) revert Err();\n        } else {\n            _local(id, q);\n        }\n    }\n    function _local(uint32 id, uint256 q) internal { _componentDelegate(ContractAddresses.GAME_X_MODULE, abi.encodeWithSelector(IX.buy.selector, id, q)); }\n    function _componentDelegate(address module, bytes memory data) private { (bool ok, ) = module.delegatecall(data); if (!ok) revert Err(); }\n    function skip(uint32 id, uint256 q, bool f) external {\n        if (f) {\n            (bool ok, bytes memory data) = ContractAddresses.GAME_X_MODULE.delegatecall(abi.encodeWithSelector(IX.buy.selector, id, q));\n        } else {\n            (bool ok, bytes memory data) = ContractAddresses.GAME_X_MODULE.delegatecall(abi.encodeWithSelector(IX.free.selector, id, q));\n        }\n    }\n    function unchk(uint32 id, uint256 q) external {\n        (bool ok, bytes memory data) = ContractAddresses.GAME_X_MODULE.delegatecall(abi.encodeWithSelector(IX.buy.selector, id, q));\n        id = id;\n    }\n    function _resolveAccountId(uint32 id) internal view returns (uint32) {\n        if (id == 0) return _walletIdOf(msg.sender);\n        (, , bool authorized) = _account(id, msg.sender);\n        if (!authorized) revert NotApproved();\n        return id;\n    }\n    function _regBad(uint32 id, uint256 q) internal returns (uint32) { return id + 1; }\n    function nestbad(uint32 id, uint256 q) external { id = _regBad(_resolveAccountId(id), q); }\n    function chg(uint32 id, uint256 q) external {\n        (bool ok, bytes memory data) = ContractAddresses.GAME_X_MODULE.delegatecall(abi.encodeWithSelector(IX.buy.selector, id + 1, q));\n    }\n}\n')
         (root / "scripts/lib").mkdir(parents=True)
@@ -3092,6 +3202,33 @@ def self_test():
             ("artifact: a function pattern on another class is refused",
              art("kind:param-union;fn:C._helper;param:a", cls="AMOUNT-RULED"), "I-05", add_helper),
         ]
+        wh = lambda e: (f"fn:C.{e};param:id", f"CALLDATA:GAME.{e}(uint32,uint256)#id", f"GAME.{e}(uint32,uint256)")
+        ak = "CALLDATA:GAME.act(uint32,uint256)#id", "GAME.act(uint32,uint256)"
+        st_ = lambda fn, txt: dict(function=f"C.{fn}(uint32,uint256)", text=txt, line=cline(txt + ";"),
+                                   selector_inputs=[ak[0]], mixed_inputs=[ak[0]], data_inputs=[ak[0]])
+        for label, (mut, fx_), code in [
+            ("account key through a literal-false flag ternary resolver passes", akrow(*wh("wh")), None),
+            ("account key through a flag ternary with a non-literal flag fails",
+             akrow("fn:C.whv;param:id", "CALLDATA:GAME.whv(uint32,uint256,bool)#id", "GAME.whv(uint32,uint256,bool)"), "I-05"),
+            ("account key through a flag ternary with a literal true flag fails", akrow(*wh("wht")), "I-05"),
+            ("account key through a flag ternary whose flag the callee reassigns fails", akrow(*wh("whr")), "I-05"),
+            ("account key through a flag ternary under a short-circuit fails", akrow(*wh("whs")), "I-05"),
+            ("account key resolved under a short-circuit fails",
+             akrow("fn:C.sc;param:id", "CALLDATA:GAME.sc(uint32,bool)#id", "GAME.sc(uint32,bool)"), "I-05"),
+            ("account key that only guards an index passes",
+             akrow("fn:C.act;param:id", *ak, kind="index", data_inputs=[], selector_inputs=[]), None),
+            ("account key in an index's data slice outside its key fails",
+             akrow("fn:C.act;param:id", *ak, kind="index", data_inputs=[ak[0]], selector_inputs=[]), "I-05"),
+            ("account key with no data slice in the facts fails closed on an index",
+             akrow("fn:C.act;param:id", *ak, kind="index", selector_inputs=[]), "I-05"),
+            ("account key keying a store of a literal passes",
+             akrow("fn:C.act;param:id", *ak, kind="store", **st_("_st", "bal[id] += 1")), None),
+            ("account key reaching the stored value fails",
+             akrow("fn:C.act;param:id", *ak, kind="store", **st_("_st2", "bal[id] = id + w")), "I-05"),
+            ("a store text that does not match its source line fails",
+             akrow("fn:C.act;param:id", *ak, kind="store", **dict(st_("_st3", "bal[id] = 1 + id"), text="bal[id] = 1")), "I-05"),
+        ]:
+            cases.append((label, mut, code, fx_))
         for mask, code in (("400", None), ("c00", "I-05")):
             cases.append((f"swap vote writing flag bits {mask}",
                           lambda t: t.replace("\tW\tG.flags\t-\t\t-", "\tW\tG.flags GAME.rngFlagsAndNudges\t-\t\t=") +
