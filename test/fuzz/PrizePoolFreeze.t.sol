@@ -8,6 +8,8 @@ import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {WalletSeed} from "../helpers/WalletSeed.sol";
 import {GameSlots, GameSlotKeys} from "../helpers/GameSlots.sol";
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
+import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
+import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
 
 /// @title FreezeHarness -- Exposes freeze-related internal helpers for testing.
 contract FreezeHarness is DegenerusGameAdvanceModule, WalletSeed {
@@ -531,5 +533,79 @@ contract FrozenPassPurchasesTest is DeployProtocol {
         (,, uint256 pendRaw) = _pending();
         assertEq(pendRaw, SENTINEL, "the unlock emptied the pending buffer");
         assertGe(foldNext + foldFuture + 1, liveNext + liveFuture, "folded pools hold the frozen shares");
+    }
+
+    bytes32 private constant OPENED = keccak256("LootBoxOpened(uint32,uint48,uint256,uint24,uint32,uint256,bool)");
+    bytes32 private constant BOX_BUY = keccak256("LootBoxBuy(uint32,uint48,uint32,uint256)");
+
+    /// A whale top-up and a lazy renewal through an affiliate code after a daily request book their
+    /// cover boxes in the write buffer; the boxes of the read buffer open exactly as in a run
+    /// without the purchases.
+    function test_PassPurchaseAfterRequestTwin() public {
+        bytes32 code = bytes32("PASSTWIN");
+        address codeOwner = address(0xC0DE);
+        _giveWalletId(codeOwner);
+        vm.prank(codeOwner);
+        affiliate.createAffiliateCode(code, 0);
+        address boxer = address(0xB0A1);
+        vm.deal(boxer, 10 ether);
+
+        vm.prank(whale);
+        game.purchaseWhalePass{value: 100 ether}(0, 1, code);
+        vm.prank(lazy);
+        game.purchaseLazyPass{value: 10 ether}(0, code);
+        bytes32 lazyPacked = GameSlotKeys.mintPacked(game.walletIdOf_g3120(lazy));
+        vm.store(address(game), lazyPacked,
+            bytes32(uint256(vm.load(address(game), lazyPacked)) & ~(uint256(0xffffff) << 120)));
+        // A pending box in the cohort the request will seal.
+        vm.prank(boxer);
+        game.purchaseOrderFor{value: 1.01 ether}(
+            0, 400, BoxOrderLib.boCustomFloor(1 ether), bytes32(0), MintPaymentKind.DirectEth, false);
+
+        _requestInFlight();
+        uint256 write = (uint256(vm.load(address(game), bytes32(GameSlots.RNG_FLAGS_AND_NUDGES))) >> 252) & 1;
+        uint256 snap = vm.snapshotState();
+
+        // Twin A: the word arrives with nothing in between.
+        (bytes32 quiet, uint256 quietOpened,) = _deliverAndDigest(0xB0C5);
+        assertGt(quietOpened, 0, "the read-buffer box opened");
+
+        // Twin B: the purchases happen before the word.
+        assertTrue(vm.revertToState(snap));
+        vm.recordLogs();
+        vm.prank(whale);
+        game.purchaseWhalePass{value: 100 ether}(0, 1, code);
+        vm.prank(lazy);
+        game.purchaseLazyPass{value: 10 ether}(0, code);
+        Vm.Log[] memory bought = vm.getRecordedLogs();
+        uint256 covers;
+        for (uint256 i; i < bought.length; ++i) {
+            if (bought[i].topics.length > 2 && bought[i].topics[0] == BOX_BUY) {
+                assertEq(uint256(bought[i].topics[2]), write, "the cover box sits in the write buffer");
+                ++covers;
+            }
+        }
+        assertGt(covers, 0, "the pass purchases booked cover boxes");
+        (bytes32 acted, uint256 actedOpened,) = _deliverAndDigest(0xB0C5);
+        assertEq(actedOpened, quietOpened, "the same boxes open");
+        assertEq(acted, quiet, "the read-buffer boxes open exactly as without the purchases");
+    }
+
+    function _deliverAndDigest(uint256 word) private returns (bytes32 digest, uint256 opened, uint256 total) {
+        mockVRF.fulfillRandomWords(mockVRF.lastRequestId(), word);
+        for (uint256 i; i < 300; ++i) {
+            if (game.rngComplete() && !game.advanceDue() && !game.rngLocked()) break;
+            vm.recordLogs();
+            (bool ok,) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
+            Vm.Log[] memory logs = vm.getRecordedLogs();
+            for (uint256 j; j < logs.length; ++j) {
+                if (logs[j].emitter != address(game) || logs[j].topics.length == 0) continue;
+                ++total;
+                if (logs[j].topics[0] != OPENED) continue;
+                ++opened;
+                digest = keccak256(abi.encode(digest, logs[j].topics, logs[j].data));
+            }
+            if (!ok) break;
+        }
     }
 }
