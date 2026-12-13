@@ -5,6 +5,7 @@ import {AnyInputSafety} from "./AnyInputSafety.inv.t.sol";
 import {AnyInputHandler} from "../handlers/AnyInputHandler.sol";
 import {RngTwinHandler, RngTwinReport} from "../handlers/RngTwinHandler.sol";
 import {Vm} from "forge-std/Vm.sol";
+import {sDGNRS} from "../../../contracts/sDGNRS.sol";
 import {GameSlots} from "../../helpers/GameSlots.sol";
 import {MintPaymentKind} from "../../../contracts/interfaces/IDegenerusGame.sol";
 
@@ -243,12 +244,16 @@ contract RngTwinWorld is AnyInputSafety {
             game.purchaseOrderFor{value: priceWei * 4}(0, 1600, 0, code, MintPaymentKind.DirectEth, false);
         }
         vm.deal(address(sdgnrs), address(sdgnrs).balance + 200 ether);
-        handler.prog_buy(1, 400, 1 ether);
-        handler.prog_buy(3, 400, 1 ether);
+        // Many boxes pending at the request, so the word's rolls reach the DGNRS outcome (roll in [7,11),
+        // 15% each) against a nonzero Lootbox pool.
+        assertGt(sdgnrs.poolBalance(sDGNRS.Pool.Lootbox), 0, "the Lootbox pool holds DGNRS");
+        for (uint256 b; b < 32; ++b) handler.prog_buy(b % 8, 400, 0.3 ether);
 
         uint256 sdBal = sdgnrs.balanceOf(actors[5]);
         uint256 dgBal = dgnrs.balanceOf(actors[4]);
-        bytes[] memory d1 = new bytes[](7);
+        bytes[] memory d1 = new bytes[](9);
+        d1[7] = abi.encodeCall(handler.prog_buy, (6, 400, 0.3 ether));
+        d1[8] = abi.encodeCall(handler.prog_buy, (7, 400, 0.3 ether));
         d1[0] = abi.encodeCall(handler.g_claimAffiliateDgnrs, (0, 0));
         d1[1] = abi.encodeCall(handler.s_burn, (5, sdBal / 2));
         d1[2] = abi.encodeCall(handler.s_burnWrapped, (4, dgBal / 2));
@@ -256,11 +261,15 @@ contract RngTwinWorld is AnyInputSafety {
         d1[4] = abi.encodeCall(handler.cf_claim, (1, 0, type(uint256).max));
         d1[5] = abi.encodeCall(handler.g_purchaseWhalePass, (3, 0, 1, bytes32(0), 5 ether));
         d1[6] = abi.encodeCall(handler.cf_deposit, (1, 0, 3_000));
-        bytes[] memory d2 = new bytes[](3);
+        bytes[] memory d2 = new bytes[](4);
+        d2[3] = abi.encodeCall(handler.prog_buy, (5, 400, 0.3 ether));
         d2[0] = abi.encodeCall(handler.gd_placeDegenerette, (3, 0, 0, 7, 3, 2));
         d2[1] = abi.encodeCall(handler.cf_claim, (1, 0, type(uint256).max));
         d2[2] = abi.encodeCall(handler.s_burn, (5, sdBal / 4));
         uint256[7] memory idsHit = [uint256(14), 42, 43, 86, 1, 29, 0];
+        uint256 ordersBefore = handler.oks(77);
+        uint256 lootboxBefore = sdgnrs.poolBalance(sDGNRS.Pool.Lootbox);
+        uint256 rewardBefore = sdgnrs.poolBalance(sDGNRS.Pool.Reward);
         uint256[7] memory before_;
         for (uint256 i; i < idsHit.length; ++i) before_[i] = handler.oks(idsHit[i]);
         t.scriptWindow(d1, d2);
@@ -286,11 +295,17 @@ contract RngTwinWorld is AnyInputSafety {
             if (logs[i].topics[0] == bafRecorded) ++nBaf;
         }
         emit log_named_uint("box DGNRS batches in the window's logs", nBox);
-        emit log_named_uint("BAF credits recorded in the window's logs", nBaf);
-        {
-            bytes4[] memory rs = handler.revertSelectors(14);
-            for (uint256 i; i < rs.length; ++i) emit log_named_bytes32("affiliate claim refusal", bytes32(rs[i]));
-        }
+        emit log_named_uint("purchaseOrderFor doors landed in the kept world", handler.oks(77) - ordersBefore);
+        assertGt(handler.oks(77) - ordersBefore, 0, "purchaseOrderFor landed inside the window");
+        // The window's own recording is consumed by the handler, so the award is read from the pools it draws:
+        // a box roll in [7,11) pays DGNRS out of the Lootbox pool, a 7-9 match out of the Reward pool.
+        uint256 lootboxAfter = sdgnrs.poolBalance(sDGNRS.Pool.Lootbox);
+        uint256 rewardAfter = sdgnrs.poolBalance(sDGNRS.Pool.Reward);
+        emit log_named_uint("Lootbox pool before the window", lootboxBefore);
+        emit log_named_uint("Lootbox pool after the window", lootboxAfter);
+        emit log_named_uint("Reward pool before the window", rewardBefore);
+        emit log_named_uint("Reward pool after the window", rewardAfter);
+        assertLt(lootboxAfter, lootboxBefore, "a box roll paid DGNRS from the Lootbox pool inside the window");
         for (uint256 i = 1; i < idsHit.length; ++i) {
             assertGt(handler.oks(idsHit[i]) - before_[i], 0, names[i]);
         }
