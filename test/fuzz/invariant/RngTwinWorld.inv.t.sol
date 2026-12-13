@@ -155,6 +155,49 @@ contract RngTwinWorld is AnyInputSafety {
         RngTwinReport.checkStrict(t);
     }
 
+    /// @notice One daily window whose doors move sDGNRS balances, pools and supply: affiliate and
+    ///         bingo claims, a whale pass, a wrapped and a plain sDGNRS burn, a coinflip deposit and a
+    ///         Degenerette wager before the fulfilment; an affiliate claim and a burn after it. The
+    ///         window is twinned and the identity tier holds: winners, ids, entries, BAF board keys
+    ///         and stake keys match the door-free world, pool and supply amounts aside.
+    function test_TwinWindowSdgnrsAmountDoorsKeepIdentity() public virtual {
+        RngTwinHandler t = RngTwinHandler(address(handler));
+        // Orders and wagers that the window's word settles.
+        handler.prog_buy(1, 400, 0.5 ether);
+        handler.prog_buy(2, 400, 0.5 ether);
+        bytes[] memory d1 = new bytes[](7);
+        d1[0] = abi.encodeCall(handler.g_claimAffiliateDgnrs, (1, 0));
+        d1[1] = abi.encodeCall(handler.g_purchaseWhalePass, (3, 0, 1, bytes32(0), 5 ether));
+        d1[2] = abi.encodeCall(handler.s_burnWrapped, (4, 1e12));
+        d1[3] = abi.encodeCall(handler.s_burn, (5, 1e12));
+        d1[4] = abi.encodeCall(handler.cf_deposit, (6, 0, 100));
+        d1[5] = abi.encodeCall(handler.gd_placeDegenerette, (2, 0, 0, 9, 4, 5));
+        d1[6] = abi.encodeCall(handler.g_claimBingo, (7, 0, 1, 0, [uint32(0), 0, 0, 0, 0, 0, 0, 0]));
+        bytes[] memory d2 = new bytes[](3);
+        d2[0] = abi.encodeCall(handler.g_claimAffiliateDgnrs, (1, 0));
+        d2[1] = abi.encodeCall(handler.g_purchaseWhalePass, (3, 0, 1, bytes32(0), 5 ether));
+        d2[2] = abi.encodeCall(handler.cf_deposit, (6, 0, 100));
+        t.scriptWindow(d1, d2);
+        handler.prog_warp(2 days);
+        handler.prog_mineFlip(0);
+        t.settle();
+        assertGe(t.compared(), 1, "the daily window was twinned and compared");
+        uint256 landed1;
+        uint256 landed2;
+        uint8[7] memory ids1 = [uint8(14), 29, 43, 42, 0, 24, 9];
+        for (uint256 i; i < ids1.length; ++i) landed1 += t.landedD1(ids1[i]);
+        landed2 += t.landedD2(29) + t.landedD2(0);
+        for (uint256 i; i < ids1.length; ++i) {
+            emit log_named_uint(string.concat("door ", vm.toString(ids1[i]), " landed before the word"), t.landedD1(ids1[i]));
+        }
+        emit log_named_uint("whale pass landed after the word", t.landedD2(29));
+        emit log_named_uint("coinflip deposit landed after the word", t.landedD2(0));
+        assertGe(landed1, 1, "a scripted door landed between request and fulfilment");
+        assertGe(landed2, 1, "a scripted door landed between fulfilment and the first mining call");
+        assertGt(t.wdEventsCompared(), 0, "word-dependent events were compared");
+        RngTwinReport.checkStrict(t);
+    }
+
     // =====================================================================================
     // Base self-tests that belong to the base suite only
     // =====================================================================================
