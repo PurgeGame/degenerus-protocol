@@ -2,54 +2,52 @@
 """Whole-source randomness-flow analysis over SlithIR.
 
 The analysis answers, for the deployed EIP-170 profile, which program points a VRF word (or a
-value derived from it) selects with, which storage variables feed those selections, and which
-externally callable entries can write those variables. It widens every flow it cannot follow precisely, except the
-three documented cuts below, and reports every raw storage access or call target it cannot
-resolve as UNRESOLVED instead of dropping it.
+value derived from it) selects with, which values feed those selections, which externally
+callable entries can write them, and under which guard facts each selection and each write runs.
+It widens every flow it cannot follow precisely and reports every raw storage access, transient
+slot or call target it cannot resolve as UNRESOLVED instead of dropping it.
 
 Stages (see docs/TESTING.md, "Randomness completeness gates"):
 
-1. entries: every externally callable state-changing function of every deployed contract, with
-   the caller class derived from the sender checks that dominate its effects;
+1. entries: every externally callable state-changing function of every deployed contract (and of
+   the contracts a deployed constructor creates into an immutable), with the caller class derived
+   from the sender checks that dominate its effects;
 2. sources: the coordinator callback's word parameter, found from the callback's coordinator check,
-   plus every other entropy-like value (block fields, gasleft, msg.sender/tx.origin mixed into a hash);
-3. taint: three levels (word, stored selection, quantity), context-insensitive parameter taint with
-   per-position return summaries, variable-level storage taint, cross-contract and delegatecall
-   binding, inline assembly with slot resolution, implicit flow through control dependence;
-4. decisions: branch conditions, index or key operands and recipients that a tainted value reaches,
-   with their identity inputs (the storage variables in the backward slice of the decision);
-   tainted values that end only in an amount are AMOUNT decisions;
-5. writers: per storage variable, the entries that can write it, through internal, delegate and
-   cross-contract closure;
-6. rows: (decision, identity input variable, writer entry) for player-reachable writers.
+   plus every other entropy-like value (block fields, gasleft, msg.sender/tx.origin in a hash);
+3. taint: three levels (word, stored selection, quantity), each crossing storage; parameter taint
+   with per-position return summaries; cross-contract and delegate binding; inline assembly with
+   slot resolution, transient slots and memory shared with Solidity objects; implicit flow through
+   control dependence, including the storage a callee writes under a word branch;
+4. decisions: branches, indexes, raw slots, call targets, outside-call arguments and stores that a
+   tainted value reaches, and untainted branches that control a word-derived definition, store,
+   return or call; each with its windows (the guard facts on every path to it) and its identity
+   inputs (the leaves of its backward slice: storage with the buffer side of each read, block and
+   caller values, gas, and the calldata of player entries);
+5. writers: per input, the entries that can write it, with the guard facts common to every write,
+   the writes reachable without the crank, and the buffer side of every write;
+6. requests: every function that reaches the coordinator request, with the seals that dominate it
+   and the guard facts at it.
 
-Precision limits. Each widens the result except the three marked (*), which are documented
-cuts with their reason:
+Guard facts come from a three-valued evaluation of each condition under one assumption about a
+latch (the daily lock, the game-over latch, the request-session and completion bits), with view
+helpers inlined: a branch region excludes every assumption under which its condition takes the
+other branch. The read-consumer stage is recognised from `_rngConsumerStage` comparisons.
 
-- locals are flow-insensitive per function (all definitions of a name merge); memory structs are
-  field-sensitive only for fields written in the same function;
-- callee parameter taint is the union over call sites; return values use per-position summaries
-  (which parameters and storage reach each returned value);
-- storage is variable-level: a write to any key or field marks the whole variable; a raw slot
-  access covers every variable in its slot (from the layout goldens); an unresolved raw slot or
-  call target is reported and fails the gates;
-- memory in inline assembly is one cell per function;
-- a call whose target is not a fixed protocol address binds to every deployed function with the
-  same selector; a call to a contract outside the protocol returns a value that depends on its
-  arguments and on that contract's state, which any account can move;
+Precision limits (each widens the result):
+
+- locals are flow-insensitive per function; memory structs are field-sensitive only for fields
+  written in the same function;
+- callee parameter taint is the union over call sites; return values use per-position summaries;
+  a backward slice through a parameter reaches every caller's argument;
+- storage is variable-level except for the buffer side of reads; a raw slot access covers every
+  variable in its slot (from the layout goldens); instances of one contract share a domain;
+- a call whose target is not a fixed protocol address binds to the deployed contracts of its
+  declared type, else to every deployed function with the same selector and to outside state;
 - forwarded calldata reaches only the callee with the entry's own selector; a dispatch helper
-  (target and payload passed in) keeps each calling site's own targets;
-- implicit flow: a value defined under a branch on the word depends on it, and a call made under
-  such a branch passes word-dependent arguments; the callee's storage writes are not marked by the
-  branch alone (*: otherwise the whole crank state is word-tainted and every branch is a decision);
-- storage carries word taint only through variables that hold 64 or more bits of a word
-  (the recorded words); a stored narrower selection is read back as a selection, one hop, and is
-  not propagated further through storage (*: it is a decision input wherever it is read);
-- an amount (an accumulation into the same variable, or a product or quotient of two live
-  quantities) is recorded as an amount sink where it is stored and does not taint the variable
-  (*: the owner rules amounts part of the game); a branch on such a quantity is an AMOUNT decision;
-- a comparison of a value carrying 64 or more bits of a word with 0, 1 or 2 is a presence test
-  (the outcome depends on the word with probability below 2^-62) and is not a decision.
+  (target and payload passed in) keeps each calling site's own targets.
+
+One comparison is not a decision: a value computed from recorded words, a seed or a hash alone
+(64 or more bits after shifts and masks) compared with 0, 1 or 2 only tests that a word exists.
 """
 
 from __future__ import annotations
@@ -86,7 +84,7 @@ except ImportError:  # pragma: no cover
             return _ek(data)
 
 
-FACTS_VERSION = 1
+FACTS_VERSION = 2
 
 # ----------------------------------------------------------------------------------------------
 # Slither loading
@@ -149,6 +147,104 @@ SENDER_SV = {"msg.sender", "tx.origin"}
 HASH_FUNCS = ("keccak256(", "sha256(", "ripemd160(")
 REQUIRE_FUNCS = ("require(", "assert(")
 YUL_CALLS = {"call", "delegatecall", "staticcall", "callcode"}
+
+
+class _Bits:
+    """A 256-bit value of which some bits are known: `mask` marks them, `val` holds their values."""
+
+    __slots__ = ("mask", "val")
+    ALL = (1 << 256) - 1
+
+    def __init__(self, mask, val):
+        self.mask = mask & _Bits.ALL
+        self.val = val & self.mask
+
+    @staticmethod
+    def of(x):
+        if isinstance(x, bool):
+            return _Bits(_Bits.ALL, int(x))
+        if isinstance(x, int):
+            return _Bits(_Bits.ALL, x)
+        if isinstance(x, _Bits):
+            return x
+        return _Bits(0, 0)
+
+    def norm(self):
+        return self.val if self.mask == _Bits.ALL else (None if self.mask == 0 else self)
+
+    @staticmethod
+    def binop(name, a, b):
+        A, B = _Bits.of(a), _Bits.of(b)
+        ALL = _Bits.ALL
+        if name in ("EQUAL", "NOT_EQUAL"):
+            if a is None or b is None:
+                if (a is None and A.mask == 0) or (b is None and B.mask == 0):
+                    return None
+            if isinstance(a, bool) or isinstance(b, bool):
+                if isinstance(a, bool) and isinstance(b, bool):
+                    return (a == b) if name == "EQUAL" else (a != b)
+                return None
+            known = A.mask & B.mask
+            if (A.val ^ B.val) & known:
+                eq = False
+            elif A.mask == ALL and B.mask == ALL:
+                eq = True
+            else:
+                return None
+            return eq if name == "EQUAL" else not eq
+        if name in ("LESS", "GREATER", "LESS_EQUAL", "GREATER_EQUAL"):
+            if A.mask != ALL or B.mask != ALL or isinstance(a, bool) or isinstance(b, bool):
+                return None
+            x, y = A.val, B.val
+            return {"LESS": x < y, "GREATER": x > y, "LESS_EQUAL": x <= y, "GREATER_EQUAL": x >= y}[name]
+        if isinstance(a, bool) or isinstance(b, bool):
+            return None
+        if name == "AND":
+            r = _Bits((A.mask & B.mask) | (A.mask & ~A.val) | (B.mask & ~B.val), A.val & B.val)
+        elif name == "OR":
+            r = _Bits((A.mask & B.mask) | (A.mask & A.val) | (B.mask & B.val), A.val | B.val)
+        elif name == "CARET":
+            r = _Bits(A.mask & B.mask, A.val ^ B.val)
+        elif name in ("LEFT_SHIFT", "RIGHT_SHIFT"):
+            if B.mask != ALL or B.val > 256:
+                return None
+            s = B.val
+            if name == "LEFT_SHIFT":
+                r = _Bits((A.mask << s) | ((1 << s) - 1), A.val << s)
+            else:
+                r = _Bits((A.mask >> s) | (ALL ^ (ALL >> s)), A.val >> s)
+        elif name in ("ADDITION", "SUBTRACTION", "MULTIPLICATION", "DIVISION", "MODULO"):
+            if A.mask != ALL or B.mask != ALL:
+                return None
+            x, y = A.val, B.val
+            if name in ("DIVISION", "MODULO") and y == 0:
+                return None
+            r = _Bits(ALL, {"ADDITION": x + y, "SUBTRACTION": x - y, "MULTIPLICATION": x * y,
+                            "DIVISION": x // y if y else 0, "MODULO": x % y if y else 0}[name])
+        else:
+            return None
+        return r.norm()
+
+    @staticmethod
+    def cast(t, x):
+        if x is None:
+            return None
+        m = re.fullmatch(r"uint(\d*)", t) or re.fullmatch(r"bytes(\d+)", t)
+        if t == "bool":
+            if isinstance(x, bool):
+                return x
+            X = _Bits.of(x)
+            return None if X.mask != _Bits.ALL else bool(X.val)
+        if m:
+            w = int(m[1] or 256) * (8 if t.startswith("bytes") else 1)
+            if isinstance(x, bool):
+                return None
+            X = _Bits.of(x)
+            if t.startswith("bytes"):
+                return X.norm() if w == 256 else None
+            low = (1 << w) - 1
+            return _Bits(X.mask | (_Bits.ALL ^ low), X.val & low).norm()
+        return x if t.startswith("uint") else None
 
 
 def id_key(atom):
@@ -259,6 +355,14 @@ class Flow:
         self.mode = {"local_ctrl": True, "ctx_ctrl": True}
         self.enc_ops = {}                  # (fid, id(op)) -> abi.encode* operation
         self.param_binds = defaultdict(set)  # (fid, param index) -> [(caller FInfo, IR variable)]
+        self._evdefs_memo = {}
+        self._evret_memo = {}
+        self._evloc_memo = {}
+        self._ev_budget = 0
+        self._gfacts_memo = {}
+        self._bfacts_memo = {}
+        self._mgr_memo = {}
+        self._nfacts_memo = {}
 
     # -- value ids ----------------------------------------------------------------------------
     def vid(self, key):
@@ -289,6 +393,33 @@ class Flow:
             for a in d.get("aliases", [d["key"]]):
                 self.alias2key[a] = d["key"]
         self.c2key = {c.name: k for k, c in self.key2c.items()}
+        # Contracts a deployed constructor creates (`x = new C(...)` into an immutable) are
+        # deployed instances too: key `<creator>.<variable>`. Instances of one contract share a
+        # storage domain (their writes are merged, a widening).
+        self.instance_of = {}          # (creator key, immutable name) -> instance key
+        self.domain_contract = {}
+        for key, c in list(self.key2c.items()):
+            for f in c.functions:
+                if not f.is_constructor:
+                    continue
+                made = {}
+                for n in f.nodes:
+                    for op in n.irs:
+                        if isinstance(op, NewContract):
+                            syms = [str(a.value) for a in op.arguments if isinstance(a, Constant)
+                                    and re.fullmatch(r"[A-Z][A-Z0-9]{1,7}", str(a.value))]
+                            made[getattr(op.lvalue, "name", None)] = (op.contract_created, syms)
+                        elif isinstance(op, (Assignment, TypeConversion)) and isinstance(op.lvalue, StateVariable):
+                            src = op.rvalue if isinstance(op, Assignment) else op.variable
+                            cc, syms = made.get(getattr(src, "name", None), (None, []))
+                            if cc is not None and op.lvalue.is_immutable:
+                                # named by its token symbol when the constructor passes one
+                                ik = syms[0] if len(syms) == 1 and syms[0] not in self.key2c else f"{key}.{op.lvalue.name}"
+                                self.key2c[ik] = cc
+                                self.instance_of[(key, op.lvalue.name)] = ik
+                                dom = cc.name.upper() + "_INSTANCES"
+                                self.domain_contract[dom] = cc
+                                self.c2key.setdefault(cc.name, dom)
         # ContractAddresses constants that are not deployment aliases (CREATOR, OWNER, tokens...)
         ca = self.cbyname.get("ContractAddresses")
         self.ca_names = {v.name for v in ca.state_variables} if ca else set()
@@ -302,6 +433,11 @@ class Flow:
     # -- constants ----------------------------------------------------------------------------
     def addr_const(self, var):
         """ContractAddresses key named by a constant/immutable address variable, or None."""
+        if isinstance(var, StateVariable) and var.is_immutable and var.contract is not None:
+            ck = self.c2key.get(var.contract.name)
+            ik = self.instance_of.get((ck, var.name))
+            if ik is not None:
+                return ik
         if isinstance(var, StateVariable):
             if var.contract is not None and var.contract.name == "ContractAddresses":
                 return self.alias2key.get(var.name, "CA:" + var.name)
@@ -365,6 +501,7 @@ class Flow:
         if "CrapsBattleStorage" in names:
             return "CRAPS"
         return self.c2key.get(contract.name, contract.name)
+
 
     # -- functions ----------------------------------------------------------------------------
     def fi_of(self, f, contract=None):
@@ -472,6 +609,19 @@ class Flow:
         for n in fi.nodes:
             for op in n.irs:
                 self._op(fi, n, op)
+        # A Solidity memory object named in assembly shares the function's memory cell: what
+        # assembly stores reaches the object's Solidity reads, and its Solidity contents reach
+        # assembly loads.
+        mem = self.vid(("L", fi.fid, "#mem"))
+        declared = {id(v) for v in list(f.variables) + list(f.parameters) + list(f.returns)}
+        for n in fi.yul_nodes:
+            for op in n.irs:
+                for r in list(getattr(op, "read", []) or []):
+                    if isinstance(r, LocalVariable) and id(r) in declared and getattr(r, "location", None) == "memory":
+                        x = self.val(fi, r)
+                        if x is not None:
+                            fi.deps[x].add(mem)
+                            fi.deps[mem].add(x)
         # Positions returned by assembly `return` are unknown: every position takes them.
         for i in range(self.nret(fi)):
             fi.deps[self.ret_vid(fi, i)].add(self.ret_vid(fi))
@@ -679,6 +829,9 @@ class Flow:
             return
         if base == "sstore":
             fi.slot_ops.append(("sstore", op, node))
+            return
+        if base in ("tload", "tstore"):
+            fi.slot_ops.append((base, op, node))
             return
         if base in ("mstore", "mstore8"):
             fi.deps[mem] |= srcs
@@ -1146,15 +1299,38 @@ class Flow:
                 continue
             targets.append((k if k != "SELF" else self._self_key(cs.fi), t))
         if other:
-            # Unknown destination: every deployed function with this selector, else outside code.
-            cands = self.sel_index.get(sel, [])
+            # Unknown destination: the deployed instances of the receiver's declared contract
+            # type (or of contracts inheriting it); else every deployed function with this
+            # selector together with outside code holding that selector.
+            typed = self._typed_targets(op.destination, sel)
+            cands = typed if typed else self.sel_index.get(sel, [])
             if cands:
                 targets.extend(cands)
-                cs.unresolved = "destination widened to every deployed " + sig
+                cs.unresolved = ("destination bound by declared type " if typed else
+                                 "destination widened to every deployed ") + sig
+                if not typed:
+                    cs.external = True
             else:
                 cs.external = True
         for k, t in targets:
             self._bind_target(cs, k, t, list(op.arguments), delegate=False)
+
+    def _typed_targets(self, dest, sel):
+        """[(key, function)] of deployed contracts whose type is (or inherits) the declared contract
+        type of a call's receiver, for selector sel; [] when the type names no deployed contract."""
+        t = getattr(dest, "type", None)
+        c = getattr(t, "type", None)
+        if not isinstance(c, Contract):
+            return []
+        out = []
+        for key, dc in self.key2c.items():
+            if self.domain_of(dc) in ("GAME", "CRAPS") and key not in ("GAME", "CRAPS"):
+                continue          # modules run only through delegatecall
+            if dc is c or c in dc.inheritance:
+                hit = self.key_sel.get((key, sel))
+                if hit is not None:
+                    out.append((key, hit))
+        return out
 
     def _bind_target(self, cs, key, t, argvars, delegate):
         c = self.key2c[key]
@@ -1412,7 +1588,7 @@ class Flow:
         lay = self._layouts_cache.get(domain)
         if lay is not None:
             return lay
-        c = self.key2c.get(domain)
+        c = self.key2c.get(domain) or self.domain_contract.get(domain)
         lay = []
         if c is not None:
             for base in [c] + list(c.inheritance):
@@ -1502,6 +1678,23 @@ class Flow:
                 probs.append(p)
         return vars_, ("; ".join(sorted(set(probs))) if probs else None)
 
+    def _transient_vars(self, fi, slot):
+        """Transient storage: one variable per constant slot (`#transient:<slot>`)."""
+        vars_, bad = set(), []
+        for ctx in self.joint(fi, [slot]):
+            for a in ctx[0]:
+                if a[0] == "lit":
+                    for d in self._domains_of(fi):
+                        vars_.add(self.vid(("S", d, f"#transient:{a[1]:#x}")))
+                elif a[0] == "unk" and str(a[1]).startswith("const:"):
+                    for d in self._domains_of(fi):
+                        vars_.add(self.vid(("S", d, f"#transient:{a[1][6:]}")))
+                else:
+                    bad.append(str(a))
+        if not vars_:
+            bad.append("no constant transient slot")
+        return vars_, ("transient slot " + "; ".join(sorted(set(bad))) if bad else None)
+
     def _ptr_temp(self, fi, var):
         """A temporary holding a storage pointer returned by an internal call."""
         if not isinstance(var, (TemporaryVariable, TupleVariable)):
@@ -1560,7 +1753,11 @@ class Flow:
             live = fi.fid in reach
             for kind, op, node in fi.slot_ops:
                 slot = op.arguments[0]
-                vars_, prob = self._ctx_vars(fi, slot)
+                if kind in ("tload", "tstore"):
+                    vars_, prob = self._transient_vars(fi, slot)
+                    kind = "sload" if kind == "tload" else "sstore"
+                else:
+                    vars_, prob = self._ctx_vars(fi, slot)
                 if prob and live:
                     self.unresolved.append(("slot", Site(fi, node).as_dict(), f"{kind}: {prob}"))
                 av = [self.val(fi, a) for a in op.arguments]
@@ -1593,7 +1790,7 @@ class Flow:
                 vars_, prob = self._ctx_vars(fi, origin, field)
                 if prob and live:
                     self.unresolved.append(("pointer", Site(fi, node).as_dict(), f"write through {origin.name}: {prob}"))
-                fi.writes.append(("raw", vars_, srcs, keys, node, op))
+                fi.writes.append(("raw", vars_, srcs, keys, node, op, origin))
         seen, uniq = set(), []
         for u in self.unresolved:
             k = (u[0], u[1]["file"], u[1]["line"], u[1]["text"], u[2])
@@ -1601,9 +1798,6 @@ class Flow:
                 seen.add(k)
                 uniq.append(u)
         self.unresolved = uniq
-
-    def _memory_origin(self, fi, var):
-        return getattr(var, "location", None) in ("memory", "calldata")
 
     # -- control dependence -------------------------------------------------------------------
     @staticmethod
@@ -1696,7 +1890,7 @@ class Flow:
                 if isinstance(op, Return):
                     fi.cdeps[self.ret_vid(fi)] |= cv
             for w in fi.writes:
-                if w[4] is node and w[0] in ("var", "raw") and not self._winfo[id(w)]["amount_top"]:
+                if w[4] is node and w[0] in ("var", "raw"):
                     for s in self._winfo[id(w)]["targets"]:
                         fi.cdeps[s] |= cv
 
@@ -1732,11 +1926,13 @@ class Flow:
                         if x in pidx:
                             P.add(pidx[x])
                         k = self.Vk[x]
-                        if k[0] in ("S", "SV"):
+                        if k[0] in ("S", "SV", "RS"):
                             D.add(x)
                             continue
                         nxt = set(fi.deps.get(x, ()))
-                        if self.mode["local_ctrl"]:
+                        if self.mode["local_ctrl"] is True:
+                            nxt |= fi.cdeps.get(x, set())
+                        elif self.mode["local_ctrl"] == "untainted" and not self.tainted.get(x):
                             nxt |= fi.cdeps.get(x, set())
                         for cs, cpos in lval_site.get(x, ()):
                             nxt |= self._site_srcs(cs, cpos, D)
@@ -1776,7 +1972,7 @@ class Flow:
             positions = range(self.nret(gi)) if low or len(cs.lvals) == 1 and self.nret(gi) > 1 else [pos]
             for p in positions:
                 key = (gi.fid, p)
-                D |= self.RetDeps.get(key, set())
+                D |= self._subst_reads(self.RetDeps.get(key, set()), cs, gi)
                 for i in self.P_ret.get(key, ()):
                     if not low and i < len(cs.args):
                         out |= cs.args[i]
@@ -1785,6 +1981,33 @@ class Flow:
         for sv in cs.getters:
             D.add(sv)
         out.discard(None)
+        return out
+
+    def _subst_reads(self, ds, cs, gi):
+        """Read nodes of callee gi with symbolic side labels, resolved for call site cs."""
+        if not getattr(self, "rs_base", None):
+            return ds
+        out = set()
+        for d in ds:
+            k = self.Vk[d]
+            if k[0] != "RS" or not any((self._sym(l) or (0, "", -1, 0))[2] == gi.fid for l in k[2]):
+                out.add(d)
+                continue
+            args = self._call_args(cs, gi)
+
+            def lf(kind, fid, i):
+                if fid != gi.fid:
+                    return None
+                if i not in args:
+                    return {"?"}
+                cfi, var = args[i]
+                return self._labels_of(cfi, var, kind == "p")
+            labs = set()
+            for l in k[2]:
+                labs |= self._replace_sym(l, lf)
+            rs = self.vid(("RS", k[1], tuple(sorted(labs))))
+            self.rs_base[rs] = k[1]
+            out.add(rs)
         return out
 
     def _write_closure(self):
@@ -1800,7 +2023,7 @@ class Flow:
         for fi in self.flist:
             for w in fi.writes:
                 info = self._winfo.get(id(w))
-                if info is not None and not info["amount_top"]:
+                if info is not None:
                     Wna[fi.fid] |= info["targets"]
         for M in (W, Wna):
             changed = True
@@ -1863,6 +2086,11 @@ class Flow:
                         for pv in self._param_vids(gi):
                             for c in cv:
                                 fwd[c].add(pv)
+                        for sv in self.Wclos.get(gi.fid, ()):
+                            for c in cv:
+                                fwd[c].add(sv)
+        for rs, V in getattr(self, "rs_base", {}).items():
+            fwd[V].add(rs)
         self.fwd = fwd
         scale = set()
         for fi in self.flist:
@@ -1899,9 +2127,10 @@ class Flow:
                 if cut and (x, y) in cut:
                     continue
                 if Vk[y][0] == "S":
-                    if lx != "W":
-                        continue
-                    ly = "W" if entropy_vars is None or y in entropy_vars else "S"
+                    if lx == "W":
+                        ly = "W" if entropy_vars is None or y in entropy_vars else "S"
+                    else:
+                        ly = lx
                 elif Vk[x][0] == "S":
                     ly = lx
                 elif (x, y) in scale:
@@ -2248,9 +2477,15 @@ class Flow:
                                 "guard": cls})
         return out
 
+    def _stage(self, label):
+        if os.environ.get("RNG_FLOW_TIMING"):
+            print(f"[rng_flow] {label} {time.time() - self._t0:.1f}s", file=sys.__stderr__, flush=True)
+
     def analyze(self):
         t0 = time.time()
+        self._t0 = t0
         self.build()
+        self._stage("build")
         self._write_edges()
         for fi in self.flist:
             self._control_dependence(fi)
@@ -2260,6 +2495,8 @@ class Flow:
         self._graph()
         self.entry_list = self.entries()
         self.source_list = self.sources(self.entry_list)
+        self._stage("entries")
+        self._side_nodes()
         # A callback parameter is entropy when its value is stored (the request ID is only
         # compared with the stored ID).
         self.mode["local_ctrl"] = False
@@ -2291,9 +2528,14 @@ class Flow:
                     del fi.cond_of[c]
                 self._add_ctrl_edges(fi)
         self._write_closure()
-        self._data_summaries()
+        self._summaries()
         self._graph()
         self.tainted = self.taint_from(self._seeds, cut=self.cut, entropy_vars=self.entropy_vars)
+        self._stage("taint")
+        saved = (self.P_ret, self.RetDeps)
+        self._slice_graph()
+        self.P_ret, self.RetDeps = saved
+        self._stage("slices")
         self.timing = time.time() - t0
         return self
 
@@ -2340,9 +2582,8 @@ class Flow:
                 info = {"targets": targets, "leaves": leaves, "amounts": amounts,
                         "accum": accum, "amount_top": (accum or amounts) and not leaves - self._old_reads(fi, targets, leaves)}
                 self._winfo[id(w)] = info
-                key_srcs = set() if accum else set(keys)
                 for sv in targets:
-                    fi.deps[sv] |= leaves | key_srcs
+                    fi.deps[sv] |= leaves | set(keys) | amounts
                 if amounts or accum:
                     self.amount_sinks.append((fi, w, amounts | (set(keys) if accum else set())))
 
@@ -2425,26 +2666,35 @@ class Flow:
 
     # -- decisions ----------------------------------------------------------------------------
     def decisions(self):
-        """Program points where a tainted value branches, indexes or keys, or picks a target."""
+        """Program points where a tainted value branches, indexes or keys, picks a target, is
+        stored, or addresses raw storage; and branches without a word in their condition that
+        decide whether a word-derived step happens."""
         T = self.tainted
+        R = {"W": 3, "S": 2, "Q": 1}
         out = {}
 
-        def add(fi, node, kind, operands, extra=""):
-            lv = [T.get(x) for x in operands if x is not None]
-            if not any(lv):
-                return
-            level = "W" if "W" in lv else "S" if "S" in lv else "Q"
+        def add(fi, node, kind, operands, extra="", level=None):
+            if level is None:
+                lv = [T.get(x) for x in operands if x is not None]
+                if not any(lv):
+                    return
+                level = "W" if "W" in lv else "S" if "S" in lv else "Q"
             site = Site(fi, node)
             key = (site.decl, site.file, site.line, kind, site.text + extra)
             d = out.get(key)
             if d is None:
                 d = out[key] = {"function": site.decl, "file": site.file, "line": site.line,
                                 "kind": kind, "text": site.text + extra, "level": level,
-                                "operands": set(), "fids": set()}
-            elif {"W": 3, "S": 2, "Q": 1}[level] > {"W": 3, "S": 2, "Q": 1}[d["level"]]:
+                                "operands": set(), "fids": set(), "sites": set()}
+            elif R[level] > R[d["level"]]:
                 d["level"] = level
             d["operands"] |= {x for x in operands if x is not None}
             d["fids"].add(fi.fid)
+            d["sites"].add((fi.fid, node))
+
+        def lvl(xs):
+            ls = [T.get(x) for x in xs if x is not None and T.get(x)]
+            return None if not ls else ("W" if "W" in ls else "S" if "S" in ls else "Q")
 
         for fi in self.flist:
             if fi.fid not in self.reach:
@@ -2465,6 +2715,55 @@ class Flow:
                     args = [x for a in cs.args for x in a]
                     if any(T.get(x) for x in args):
                         add(fi, cs.node, "outside-call-arg", args)
+            # raw storage addressed by a word-derived slot: an index in assembly
+            for kind, op, node in fi.slot_ops:
+                sv = self.val(fi, op.arguments[0])
+                if sv is not None and T.get(sv):
+                    add(fi, node, "slot", [sv])
+            # a stored word-derived value or a store at a word-derived key: the value's slice is
+            # what the stored selection was made from
+            for w in fi.writes:
+                if w[0] not in ("var", "raw"):
+                    continue
+                ops_ = {x for x in set(w[2]) | set(w[3]) if x is not None}
+                if any(T.get(x) for x in ops_):
+                    add(fi, w[4], "store", sorted(ops_))
+            # branches without a word that control a word-derived definition, store, return or call
+            hot = {}
+            for node in fi.nodes:
+                xs = []
+                for op in node.irs:
+                    lv_ = getattr(op, "lvalue", None)
+                    x = self.val(fi, lv_) if lv_ is not None else None
+                    if x is not None:
+                        xs.append(x)
+                    if isinstance(op, Return):
+                        xs += [self.val(fi, r) for r in op.values]
+                for cs in fi.calls:
+                    if cs.node is node:
+                        xs += [y for a in cs.args for y in a] + list(cs.lvals)
+                for w in fi.writes:
+                    if w[4] is node and w[0] in ("var", "raw"):
+                        xs += list(w[2]) + list(w[3])
+                l_ = lvl(xs)
+                if l_:
+                    hot[node] = l_
+            if not hot:
+                continue
+            conds = {}
+            for (node, v, op, k) in fi.conds:
+                if k == "branch" and v is not None and (fi.fid, id(node)) not in self.presence:
+                    conds[node] = v
+            ctl = {}
+            for node, l_ in hot.items():
+                for c in fi.ctrl.get(node, ()):
+                    v = conds.get(c)
+                    if v is None or T.get(v):
+                        continue
+                    if c not in ctl or R[l_] > R[ctl[c]]:
+                        ctl[c] = l_
+            for c, l_ in ctl.items():
+                add(fi, c, "control", [conds[c]], level=l_)
         self.decision_list = list(out.values())
         return self.decision_list
 
@@ -2491,87 +2790,182 @@ class Flow:
         self.writer_map = W
         return W
 
-    def _data_summaries(self):
-        """Return summaries over data flow only (no branch conditions), for identity slices."""
-        saved = dict(self.mode)
-        self.mode["local_ctrl"] = False
-        self._summaries()
-        self.P_data, self.RetDeps_data = self.P_ret, self.RetDeps
-        self.mode.update(saved)
-        self._summaries()
-
-    def identity_inputs(self, d, limit=200000):
-        """Storage (and outside or block) values in the data slice of a decision's operands.
-        Parameters expand to the call sites that pass a tainted value for some tainted parameter
-        of the slice (other sites do not reach the decision with the word)."""
-        T = self.tainted
-        out = set()
-        seen = set()
-        work = []
-        for fid in d["fids"]:
-            fi = self.flist[fid]
-            for x in d["operands"]:
-                if self.Vk[x][0] in ("S", "SV"):
-                    out.add(x)
-                elif self.Vk[x][0] in ("L", "T", "R") and self.Vk[x][1] == fid:
-                    work.append((fid, x))
-        steps = 0
-        while work and steps < limit:
-            fid, x = work.pop()
-            if (fid, x) in seen:
+    def _side_nodes(self):
+        """Reads of double-buffered variables go through a read node that names the side of the
+        key the read used: ("RS", variable, labels)."""
+        self._player_fids = {fi.fid for k, fi, c in self.entry_list if c == "PLAYER"}
+        self.rs_base = {}
+        self._side_fixpoint()
+        tracked = set()
+        for fi in self.flist:
+            if fi.fid not in self.reach or fi.domain is None:
                 continue
-            seen.add((fid, x))
-            steps += 1
-            fi = self.flist[fid]
-            k = self.Vk[x]
-            if k[0] in ("S", "SV"):
-                out.add(x)
-                continue
-            for y in fi.deps.get(x, ()):
-                if y is None:
+            for node, op in fi.index_ops:
+                b = op.variable_left
+                if isinstance(b, StateVariable) and not (b.is_constant or b.is_immutable):
+                    labs = self.expand_labels(self._labels_of(fi, op.variable_right, False))
+                    if any(l.lstrip("~") in self.SIDE_HELPERS or re.match(r"~?bit\d+:", l) for l in labs):
+                        tracked.add(self.svid(fi.domain, b))
+        self.side_tracked = tracked
+        for fi in self.flist:
+            defop = {}
+            for node, op in fi.index_ops + fi.member_ops:
+                x = self.val(fi, op.lvalue)
+                if x is not None:
+                    defop[x] = op
+            for sv, node, op in fi.raw_reads:
+                lv = getattr(op, "lvalue", None)
+                x = self.val(fi, lv) if lv is not None else None
+                if x is not None:
+                    defop[x] = op
+            for x, srcs in list(fi.deps.items()):
+                if self.Vk[x][0] in ("S", "RS"):
                     continue
-                if self.Vk[y][0] in ("S", "SV"):
-                    out.add(y)
-                else:
-                    work.append((fid, y))
-            for cs, pos in self._lval_site.get(x, ()):
-                D = set()
-                saved = (self.P_ret, self.RetDeps)
-                self.P_ret, self.RetDeps = self.P_data, self.RetDeps_data
-                srcs = self._site_srcs(cs, pos, D)
-                self.P_ret, self.RetDeps = saved
-                out |= D
-                for y in srcs:
-                    if self.Vk[y][0] in ("L", "T", "R") and self.Vk[y][1] != fid:
-                        work.append((self.Vk[y][1], y))     # a callee parameter (low-level binding)
-                    else:
-                        work.append((fid, y))
-            pidx = {v: i for i, v in enumerate(self._param_vids(fi))}
-            if x in pidx:
-                i = pidx[x]
-                for cs in self.callers.get(fid, ()):
-                    for (gi, j, var) in cs.bindings:
-                        if gi.fid == fid and j == i and var is not None:
-                            a = self.val(cs.fi, var)
-                            a = cs.fi.whole.get(a, a)
-                            if a is not None and (T.get(a) or not T.get(x) or self._site_tainted(cs, fid)):
-                                work.append((cs.fi.fid, a))
-                    for (gi, j, efi, var) in cs.xbindings:
-                        if gi.fid == fid and j == i:
-                            a = self.val(efi, var)
-                            a = efi.whole.get(a, a)
-                            if a is not None:
-                                work.append((efi.fid, a))
-        return out
+                hit = srcs & tracked
+                if not hit:
+                    continue
+                op = defop.get(x)
+                labs = tuple(sorted(self.read_labels(fi, None, op))) if op is not None else ("whole",)
+                for V in hit:
+                    rs = self.vid(("RS", V, labs))
+                    self.rs_base[rs] = V
+                    fi.deps[rs].add(V)
+                    srcs.discard(V)
+                    srcs.add(rs)
 
-    def _site_tainted(self, cs, fid):
+    def _slice_graph(self):
+        """Backward edges for identity slices: every data edge of the forward graph (locals,
+        memory, storage reads, call arguments and opaque bindings, callee returns through data
+        summaries), and for a value that carries no word the conditions it is defined under.
+        Storage, read nodes, block and caller values and the parameters of player entries are
+        the leaves."""
         T = self.tainted
-        for (gi, j, var) in cs.bindings:
-            if gi.fid == fid and var is not None:
-                a = self.val(cs.fi, var)
-                if a is not None and T.get(a):
-                    return True
-        return False
+        saved = dict(self.mode)
+        self.mode["local_ctrl"] = "untainted"
+        self._summaries()
+        self.mode.update(saved)
+        bwd = defaultdict(set)
+        for fi in self.flist:
+            for dst, srcs in fi.deps.items():
+                for x in srcs:
+                    if x is not None and x != dst:
+                        bwd[dst].add(x)
+            for x, cs_ in fi.cdeps.items():
+                if not T.get(x):
+                    bwd[x] |= cs_
+            for cs in fi.calls:
+                for pos, lv in enumerate(cs.lvals):
+                    D = set()
+                    srcs = self._site_srcs(cs, pos, D)
+                    bwd[lv] |= {y for y in srcs | D if y is not None}
+                for (gi, i, var) in cs.bindings:
+                    pv = self._param_vids(gi)[i]
+                    if var is None:
+                        for a in cs.args:
+                            bwd[pv] |= a
+                        continue
+                    x = self.val(cs.fi, var)
+                    if x is None:
+                        continue
+                    bwd[pv].add(cs.fi.whole.get(x, x))
+                    if cs.kind in ("internal", "library"):
+                        p_ = gi.f.parameters[i]
+                        if getattr(p_, "location", None) == "memory" and not str(p_.type).startswith(
+                                ("uint", "int", "bool", "address", "bytes32")):
+                            bwd[x].add(pv)
+                for (gi, i, efi, var) in cs.xbindings:
+                    x = self.val(efi, var)
+                    if x is not None:
+                        bwd[self._param_vids(gi)[i]].add(efi.whole.get(x, x))
+        names = {fi.fid: f"{k}.{fi.f.full_name}" for k, fi, c in self.entry_list if c == "PLAYER"}
+        for fid, ename in names.items():
+            fi = self.flist[fid]
+            for i, pv in enumerate(self._param_vids(fi)):
+                bwd[pv].add(self.vid(("CD", ename, fi.params[i])))
+        self.bwd = bwd
+        self._leafbits = {}
+        self._leaf_of = []
+        self._reach_memo = {}
+
+    def _is_leaf(self, x):
+        return self.Vk[x][0] in ("S", "SV", "RS", "CD")
+
+    def _slice_bits(self, start):
+        """Bitset of leaves backward-reachable from value start (SCC-condensed, memoised)."""
+        memo = self._reach_memo
+        if start in memo:
+            return memo[start]
+        bwd, leafbits, leaf_of = self.bwd, self._leafbits, self._leaf_of
+
+        def lbit(x):
+            b = leafbits.get(x)
+            if b is None:
+                b = leafbits[x] = 1 << len(leaf_of)
+                leaf_of.append(x)
+            return b
+
+        index, low, onstack, st, counter = {}, {}, set(), [], [0]
+        work = [(start, iter(()) if self._is_leaf(start) else iter(bwd.get(start, ())))]
+        index[start] = low[start] = 0
+        counter[0] = 1
+        st.append(start)
+        onstack.add(start)
+        acc = {start: lbit(start) if self._is_leaf(start) else 0}
+        while work:
+            v, it = work[-1]
+            advanced = False
+            for w in it:
+                if w in memo:
+                    acc[v] |= memo[w]
+                    continue
+                if w not in index:
+                    index[w] = low[w] = counter[0]
+                    counter[0] += 1
+                    st.append(w)
+                    onstack.add(w)
+                    acc[w] = lbit(w) if self._is_leaf(w) else 0
+                    work.append((w, iter(()) if self._is_leaf(w) else iter(bwd.get(w, ()))))
+                    advanced = True
+                    break
+                if w in onstack:
+                    low[v] = min(low[v], index[w])
+            if advanced:
+                continue
+            work.pop()
+            if work:
+                u = work[-1][0]
+                low[u] = min(low[u], low[v])
+            if low[v] == index[v]:
+                comp, bits = [], 0
+                while True:
+                    w = st.pop()
+                    onstack.discard(w)
+                    comp.append(w)
+                    bits |= acc[w]
+                    if w == v:
+                        break
+                for w in comp:
+                    memo[w] = bits
+            if work:
+                u = work[-1][0]
+                if v in memo:
+                    acc[u] |= memo[v]
+        return memo[start]
+
+    def identity_inputs(self, d):
+        """Leaves (storage, read nodes, block and caller values, player calldata) backward-reachable
+        from the decision's operands."""
+        bits = 0
+        for x in d["operands"]:
+            bits |= self._slice_bits(x)
+        out = set()
+        i = 0
+        while bits:
+            if bits & 1:
+                out.add(self._leaf_of[i])
+            bits >>= 1
+            i += 1
+        return out
 
     # -- presence tests -----------------------------------------------------------------------
     def _bits(self, fi, v, depth=0, seen=None):
@@ -2646,7 +3040,7 @@ class Flow:
             if d.type in (BinaryType.CARET, BinaryType.ADDITION, BinaryType.SUBTRACTION):
                 return max(B(fi, l, depth, seen), B(fi, r, depth, seen))
             if d.type == BinaryType.LEFT_SHIFT and isinstance(r, Constant):
-                return B(fi, l, depth, seen)
+                return min(B(fi, l, depth, seen), max(0, 256 - int(r.value)))
             return 0
         if isinstance(d, (Index, Member)):
             lv = self.val(fi, d.lvalue)
@@ -2722,7 +3116,7 @@ class Flow:
     def _is_presence(self, fi, cvar, small, depth):
         if depth > 6:
             return False
-        if self._bits(fi, cvar) >= 64:
+        if self._bits(fi, cvar) >= 64 and self._entropy_only(fi, cvar):
             return True              # `if (word)`
         for d in fi.defs.get(getattr(cvar, "name", None), []):
             if isinstance(d, Assignment):
@@ -2739,9 +3133,9 @@ class Flow:
                     l, r = d.variable_left, d.variable_right
                     cl = self.const_value(l) if isinstance(l, Constant) else None
                     cr = self.const_value(r) if isinstance(r, Constant) else None
-                    if cr in small and self._bits(fi, l) >= 64:
+                    if cr in small and self._bits(fi, l) >= 64 and self._entropy_only(fi, l):
                         continue
-                    if cl in small and self._bits(fi, r) >= 64:
+                    if cl in small and self._bits(fi, r) >= 64 and self._entropy_only(fi, r):
                         continue
                     if not self.tainted.get(self.val(fi, l) or -1) and not self.tainted.get(self.val(fi, r) or -1):
                         continue
@@ -2754,6 +3148,59 @@ class Flow:
                     continue
             return False
         return bool(fi.defs.get(getattr(cvar, "name", None)))
+
+    def _entropy_only(self, fi, v, depth=0, seen=None):
+        """v is computed from recorded words (entropy storage, a seed, a hash) and constants
+        only: no other live value enters it."""
+        if v is None or isinstance(v, Constant):
+            return False
+        if isinstance(v, StateVariable):
+            x = self.val(fi, v)
+            return x is not None and x in (self.entropy_vars or ())
+        x = self.val(fi, v)
+        if x is None:
+            return False
+        if x in self._seed_vids:
+            return True
+        name = getattr(v, "name", None) or self._unnamed(fi, v)
+        seen = seen or frozenset()
+        if depth > 25 or (fi.fid, name) in seen:
+            return False
+        seen = seen | {(fi.fid, name)}
+        defs = fi.defs.get(name, [])
+        if not defs:
+            if name not in fi.params:
+                return False
+            binds = self.param_binds.get((fi.fid, fi.params.index(name)), ())
+            if not binds:
+                return False
+            return all(var is not None and self._entropy_only(cfi, var, depth + 1, seen)
+                       for cfi, var in binds if not (var is not None and isinstance(var, Constant)))
+        C = lambda z: isinstance(z, Constant) or (isinstance(z, StateVariable) and z.is_constant)
+        for d in defs:
+            if isinstance(d, Assignment):
+                ok = C(d.rvalue) or self._entropy_only(fi, d.rvalue, depth + 1, seen)
+            elif isinstance(d, TypeConversion):
+                ok = self._entropy_only(fi, d.variable, depth + 1, seen)
+            elif isinstance(d, Binary):
+                l, r = d.variable_left, d.variable_right
+                ok = (C(r) and self._entropy_only(fi, l, depth + 1, seen)) or \
+                     (C(l) and self._entropy_only(fi, r, depth + 1, seen))
+            elif isinstance(d, (Index, Member)):
+                b = d.variable_left
+                bx = self.val(fi, b) if isinstance(b, StateVariable) else None
+                ok = bx is not None and bx in (self.entropy_vars or ())
+            elif isinstance(d, (InternalCall, LibraryCall)) and isinstance(d.function, Function):
+                g = self.finfo.get(id(d.function))
+                vals = [rv for rop in (g.returns_ops if g else []) for rv in rop.values if not C(rv)]
+                ok = bool(vals) and all(self._entropy_only(g, rv, depth + 1, seen) for rv in vals)
+            elif isinstance(d, SolidityCall) and d.function.name.startswith(("keccak256", "sha256")):
+                ok = True
+            else:
+                ok = False
+            if not ok:
+                return False
+        return True
 
     def presence_compares(self):
         """Edges (word operand -> comparison result) of comparisons against 0, 1 or 2 where the
@@ -2771,11 +3218,1126 @@ class Flow:
                     for a, b in ((l, r), (r, l)):
                         cb = self.const_value(b) if isinstance(b, Constant) or (
                             isinstance(b, StateVariable) and b.is_constant) else None
-                        if cb in small and self._bits(fi, a) >= 64:
+                        if cb in small and self._bits(fi, a) >= 64 and self._entropy_only(fi, a):
                             x, y = self.val(fi, a), self.val(fi, op.lvalue)
                             if x is not None and y is not None:
                                 cut.add((x, y))
         return cut
+
+    # -- guard evaluation ---------------------------------------------------------------------
+    # A guard is an `if` with an exiting branch (a revert, or a return with no write or call) or a
+    # `require`. Its condition is evaluated three-valued (True, False, None = unknown) under one
+    # assumption about a protocol latch (the daily lock, the game-over latch). The guard
+    # establishes a fact when the assumption alone forces the exiting branch: "exits whenever
+    # the lock is set" gives LOCK_OFF after it, "exits whenever the lock is clear" gives LOCK_ON.
+    # View helpers are inlined (feasible paths only), external getters through their resolved
+    # callees; packed fields read with Solidity shifts and masks are tracked bit by bit;
+    # assembly, storage reads other than the assumed latch, and loops evaluate to unknown, so
+    # an unrecognised form never establishes a fact.
+
+    LATCHES = {"LOCK": ("GAME", "rngLockedFlag"), "GO": ("GAME", "gameOver"),
+               "SESSION": ("GAME", "rngFlagsAndNudges", 14), "DRAINED": ("GAME", "rngFlagsAndNudges", 8)}
+
+    def _latch_assumptions(self):
+        # IDLE: no daily lock and no open request session (only the True case says anything)
+        return [(k, v) for k in self.LATCHES for v in (True, False)] + [("IDLE", True)]
+
+    def _ev_lit(self, e):
+        from slither.core.expressions import Literal
+        v = e.value
+        if str(v) in ("true", "false"):
+            return str(v) == "true"
+        if getattr(e, "subdenomination", None):
+            return None
+        try:
+            return int(str(v).replace("_", ""), 0)
+        except (TypeError, ValueError):
+            return None
+
+    def _ev_defs(self, f):
+        """local name -> [defining expressions] (declarations with an initial value and plain
+        assignments); any other update (compound assignment, ++, assembly) makes it None."""
+        memo = self._evdefs_memo.get(id(f))
+        if memo is not None:
+            return memo
+        from slither.core.expressions import AssignmentOperation, AssignmentOperationType, Identifier, UnaryOperation
+        out = defaultdict(list)
+        bad = set()
+        for n in f.nodes:
+            if n.type == NodeType.VARIABLE and n.variable_declaration is not None:
+                v = n.variable_declaration
+                if n.expression is not None and isinstance(n.expression, AssignmentOperation):
+                    out[v.name].append(n.expression.expression_right)
+                elif v.expression is not None:
+                    out[v.name].append(v.expression)
+                else:
+                    out[v.name].append(None)
+            if n.type == NodeType.ASSEMBLY:
+                bad.add("#asm")
+            e = n.expression
+            stack = [e] if e is not None else []
+            walked = set()
+            while stack:
+                x = stack.pop()
+                if id(x) in walked or len(walked) > 400:
+                    continue
+                walked.add(id(x))
+                if isinstance(x, AssignmentOperation):
+                    left = x.expression_left
+                    if isinstance(left, Identifier) and isinstance(left.value, LocalVariable) and n.type != NodeType.VARIABLE:
+                        if x.type == AssignmentOperationType.ASSIGN:
+                            out[left.value.name].append(x.expression_right)
+                        else:
+                            bad.add(left.value.name)
+                    stack.append(x.expression_right)
+                elif isinstance(x, UnaryOperation):
+                    if isinstance(x.expression, Identifier) and str(x.type) not in ("UnaryOperationType.BANG", "!"):
+                        if isinstance(x.expression.value, LocalVariable) and x.type.name not in ("BANG", "TILD", "MINUS_PRE", "PLUS_PRE"):
+                            bad.add(x.expression.value.name)
+                    stack.append(x.expression)
+                else:
+                    from slither.core.expressions.expression import Expression as _Ex
+                    for attr in ("expression_left", "expression_right", "expression", "called"):
+                        y = getattr(x, attr, None)
+                        if isinstance(y, _Ex):
+                            stack.append(y)
+                    for y in getattr(x, "arguments", None) or []:
+                        if isinstance(y, _Ex):
+                            stack.append(y)
+                    for y in getattr(x, "expressions", None) or []:
+                        if isinstance(y, _Ex):
+                            stack.append(y)
+        for b in bad:
+            out[b] = None
+        self._evdefs_memo[id(f)] = out
+        return out
+
+    def _ev_callees(self, fi, node, name):
+        """Resolved callees of the call named `name` made at `node` of fi."""
+        out = []
+        for cs in fi.calls:
+            if cs.node is not node:
+                continue
+            fn = getattr(cs.op, "function", None)
+            fname = getattr(fn, "name", None) or str(getattr(cs.op, "function_name", ""))
+            if fname == name:
+                out.extend(cs.callees)
+        return out
+
+    def ev(self, fi, node, e, assume, env=None, depth=0):
+        """Value of expression e (in function fi at node) under assumption (latch, value)."""
+        from slither.core.expressions import (BinaryOperation, BinaryOperationType, CallExpression,
+                                              ConditionalExpression, Identifier, Literal, MemberAccess,
+                                              TupleExpression, TypeConversion as TC, UnaryOperation,
+                                              ElementaryTypeNameExpression)
+        if e is None or depth > 24:
+            return None
+        self._ev_budget -= 1
+        if self._ev_budget < 0:
+            return None
+        if isinstance(e, Literal):
+            return self._ev_lit(e)
+        if isinstance(e, TupleExpression):
+            xs = [x for x in e.expressions if x is not None]
+            return self.ev(fi, node, xs[0], assume, env, depth) if len(xs) == 1 else None
+        if isinstance(e, Identifier):
+            v = e.value
+            if isinstance(v, StateVariable):
+                if v.is_constant:
+                    return self.const_value(v)
+                dom = fi.domain
+                if assume[0] == "IDLE" and assume[1] and dom == "GAME":
+                    if v.name == "rngLockedFlag":
+                        return False
+                    if v.name == "rngFlagsAndNudges":
+                        return _Bits(1 << 14, 0).norm()
+                lat = self.LATCHES.get(assume[0])
+                if lat and dom == lat[0] and v.name == lat[1] and assume[1] is not None:
+                    if len(lat) == 3:
+                        return _Bits(1 << lat[2], (1 << lat[2]) if assume[1] else 0).norm()
+                    return bool(assume[1])
+                return None
+            if isinstance(v, LocalVariable):
+                if env is not None and v.name in env:
+                    return env[v.name]
+                defs = self._ev_defs(fi.f).get(v.name)
+                if defs and len(defs) == 1 and defs[0] is not None and "#asm" not in self._ev_defs(fi.f):
+                    mk = (fi.fid, v.name, assume)
+                    if mk not in self._evloc_memo:
+                        self._evloc_memo[mk] = None
+                        r = self.ev(fi, node, defs[0], assume, None, depth + 1)
+                        if self._ev_budget < 0:
+                            del self._evloc_memo[mk]
+                            return None
+                        self._evloc_memo[mk] = r
+                    return self._evloc_memo[mk]
+                return None
+            return None
+        if isinstance(e, UnaryOperation):
+            x = self.ev(fi, node, e.expression, assume, env, depth)
+            if e.type.name == "BANG":
+                return None if x is None else (not x)
+            if e.type.name == "TILD" and isinstance(x, int) and not isinstance(x, bool):
+                return (~x) & ((1 << 256) - 1)
+            return None
+        if isinstance(e, ConditionalExpression):
+            c = self.ev(fi, node, e.if_expression, assume, env, depth)
+            a = self.ev(fi, node, e.then_expression, assume, env, depth)
+            b = self.ev(fi, node, e.else_expression, assume, env, depth)
+            if c is True:
+                return a
+            if c is False:
+                return b
+            return a if a == b else None
+        if isinstance(e, BinaryOperation):
+            t = e.type
+            if t in (BinaryOperationType.ANDAND, BinaryOperationType.OROR):
+                a = self.ev(fi, node, e.expression_left, assume, env, depth)
+                b = self.ev(fi, node, e.expression_right, assume, env, depth)
+                if t == BinaryOperationType.ANDAND:
+                    if a is False or b is False:
+                        return False
+                    return True if (a is True and b is True) else None
+                if a is True or b is True:
+                    return True
+                return False if (a is False and b is False) else None
+            a = self.ev(fi, node, e.expression_left, assume, env, depth)
+            b = self.ev(fi, node, e.expression_right, assume, env, depth)
+            return _Bits.binop(t.name, a, b)
+        if isinstance(e, TC):
+            x = self.ev(fi, node, e.expression, assume, env, depth)
+            return _Bits.cast(str(e.type), x)
+        if isinstance(e, MemberAccess):
+            inner = e.expression
+            if isinstance(inner, CallExpression) and str(inner.called) == "type" and e.member_name in ("max", "min"):
+                w = self._width(str(inner.arguments[0])) if inner.arguments else 0
+                if w and str(inner.arguments[0]).startswith("uint"):
+                    return (1 << w) - 1 if e.member_name == "max" else 0
+            return None
+        if isinstance(e, CallExpression):
+            called = e.called
+            if isinstance(called, ElementaryTypeNameExpression):
+                x = self.ev(fi, node, e.arguments[0], assume, env, depth) if e.arguments else None
+                return _Bits.cast(str(called.type), x)
+            args = [self.ev(fi, node, a, assume, env, depth) for a in e.arguments]
+            if isinstance(called, Identifier) and isinstance(called.value, Function) \
+                    and not isinstance(called.value, SolidityFunction):
+                g = called.value
+                gi = None
+                # the implementation this call site resolved to (the inherited copy in fi's contract)
+                for cs in fi.calls:
+                    if cs.node is node and cs.kind in ("internal", "library") and cs.static_callees \
+                            and cs.static_callees[0].f.name == g.name \
+                            and len(cs.static_callees[0].f.parameters) == len(e.arguments):
+                        gi = cs.static_callees[0]
+                        break
+                if gi is None:
+                    gi = self.finfo.get(id(g))
+                if gi is None:
+                    return None
+                return self.ev_return(gi, assume, tuple(args), depth + 1)
+            if isinstance(called, MemberAccess):
+                name = called.member_name
+                gis = self._ev_callees(fi, node, name)
+                if not gis:
+                    return None
+                vals = set()
+                for gi in gis:
+                    if not (gi.f.view or gi.f.pure):
+                        return None
+                    r = self.ev_return(gi, assume, tuple(args), depth + 1)
+                    if r is None:
+                        return None
+                    vals.add(r if not isinstance(r, _Bits) else (r.mask, r.val))
+                return next(iter(vals)) if len(vals) == 1 and not isinstance(next(iter(vals)), tuple) else None
+            return None
+        return None
+
+    def ev_return(self, gi, assume, args, depth):
+        """Value every feasible normal return of a view or pure function gives under the assumption
+        (None when the paths disagree, a loop or assembly is met, or the function writes state)."""
+        f = gi.f
+        if not (f.view or f.pure) or depth > 24:
+            return None
+        key = (gi.fid, assume, tuple(a if not isinstance(a, _Bits) else (a.mask, a.val) for a in args))
+        if key in self._evret_memo:
+            return self._evret_memo[key]
+        self._evret_memo[key] = None
+        if not hasattr(gi, "defs"):
+            self._walk_now(gi)
+        if not hasattr(gi, "ctrl"):
+            pass
+        env0 = {}
+        for i, p in enumerate(f.parameters):
+            if p.name:
+                env0[p.name] = args[i] if i < len(args) else None
+        rets = []
+        named = [r.name for r in f.returns]
+        entry = f.entry_point
+        stack = [(entry, dict(env0))] if entry is not None else []
+        steps = 0
+        unknown = False
+        while stack and not unknown:
+            n, env = stack.pop()
+            steps += 1
+            if steps > 600:
+                unknown = True
+                break
+            if n.type in (NodeType.IFLOOP, NodeType.STARTLOOP, NodeType.ASSEMBLY):
+                unknown = True
+                break
+            if n.type == NodeType.THROW or self._aborts(n):
+                continue
+            if n.type == NodeType.VARIABLE and n.variable_declaration is not None:
+                v = n.variable_declaration
+                from slither.core.expressions import AssignmentOperation
+                rhs = n.expression.expression_right if isinstance(n.expression, AssignmentOperation) else v.expression
+                env[v.name] = self.ev(gi, n, rhs, assume, env, depth + 1) if rhs is not None else 0
+            elif n.type == NodeType.EXPRESSION and n.expression is not None:
+                from slither.core.expressions import AssignmentOperation, AssignmentOperationType, Identifier, CallExpression
+                x = n.expression
+                if isinstance(x, AssignmentOperation):
+                    left = x.expression_left
+                    if isinstance(left, Identifier) and isinstance(left.value, LocalVariable):
+                        env[left.value.name] = (self.ev(gi, n, x.expression_right, assume, env, depth + 1)
+                                                if x.type == AssignmentOperationType.ASSIGN else None)
+                elif isinstance(x, CallExpression) and str(x.called).startswith(("require", "assert")):
+                    c = self.ev(gi, n, x.arguments[0], assume, env, depth + 1) if x.arguments else None
+                    if c is False:
+                        continue
+            if n.type == NodeType.RETURN:
+                from slither.core.expressions import TupleExpression
+                x = n.expression
+                if isinstance(x, TupleExpression) and len([y for y in x.expressions if y is not None]) != 1:
+                    unknown = True
+                    break
+                rets.append(self.ev(gi, n, x, assume, env, depth + 1) if x is not None else
+                            (env.get(named[0]) if len(named) == 1 else None))
+                continue
+            if n.type == NodeType.IF:
+                c = self.ev(gi, n, n.expression, assume, env, depth + 1)
+                t, fl = n.son_true, n.son_false
+                if c is not False and t is not None:
+                    stack.append((t, dict(env)))
+                if c is not True and fl is not None:
+                    stack.append((fl, dict(env)))
+                continue
+            if not n.sons:
+                rets.append(env.get(named[0]) if len(named) == 1 else None)
+                continue
+            for s in n.sons:
+                stack.append((s, env if len(n.sons) == 1 else dict(env)))
+        res = None
+        if not unknown and rets:
+            norm = {r if not isinstance(r, _Bits) else (r.mask, r.val) for r in rets}
+            if len(norm) == 1 and None not in norm:
+                res = rets[0]
+        if self._ev_budget < 0:
+            del self._evret_memo[key]       # cut short by the budget: not a result
+        else:
+            self._evret_memo[key] = res
+        return res
+
+    def _stage_call(self, fi, node, e, depth=0):
+        """True when e is a call returning the read-consumer stage (`_rngConsumerStage`, directly
+        or through a getter whose single return is such a call)."""
+        from slither.core.expressions import CallExpression, Identifier, MemberAccess, TupleExpression
+        if isinstance(e, TupleExpression) and len(e.expressions) == 1:
+            e = e.expressions[0]
+        if not isinstance(e, CallExpression) or depth > 6:
+            return False
+        called = e.called
+        gis = []
+        if isinstance(called, Identifier) and isinstance(called.value, Function):
+            if called.value.name == "_rngConsumerStage":
+                return True
+            gi = self.finfo.get(id(called.value))
+            gis = [gi] if gi is not None else []
+        elif isinstance(called, MemberAccess):
+            gis = self._ev_callees(fi, node, called.member_name)
+        if not gis:
+            return False
+        for gi in gis:
+            rets = [n for n in gi.f.nodes if n.type == NodeType.RETURN]
+            if gi.f.name == "_rngConsumerStage":
+                continue
+            if len(rets) != 1 or not self._stage_call(gi, rets[0], rets[0].expression, depth + 1):
+                return False
+        return True
+
+    def guard_facts(self, fi):
+        """[(region son, facts)]: facts that hold at every node the son dominates. An `if`
+        gives facts to each branch (an assumption under which the condition takes the other
+        branch is excluded there), a `require` to its continuation."""
+        memo = self._gfacts_memo.get(fi.fid)
+        if memo is not None:
+            return memo
+        from slither.core.expressions import BinaryOperation, BinaryOperationType, CallExpression
+        out = []
+        for (node, v, op, kind) in fi.conds:
+            if kind == "branch":
+                if node.type != NodeType.IF:
+                    continue
+                cond = node.expression
+                # a branch's facts hold in the region its son dominates when the son is entered
+                # only from this condition (an aborting branch never rejoins)
+                branches = [(son, t) for son, t in ((node.son_true, True), (node.son_false, False))
+                            if son is not None and [f for f in son.fathers if not self._aborts(f)] == [node]]
+            else:
+                e = node.expression
+                if not isinstance(e, CallExpression) or not e.arguments:
+                    continue
+                cond = e.arguments[0]
+                branches = [(None, True)]          # the require's own continuation
+            vals = {}
+            for lat, val in self._latch_assumptions():
+                self._ev_budget = 4000
+                c = self.ev(fi, node, cond, (lat, val))
+                vals[(lat, val)] = None if self._ev_budget < 0 else c
+            stage = None
+            if isinstance(cond, BinaryOperation) and cond.type in (BinaryOperationType.EQUAL, BinaryOperationType.NOT_EQUAL):
+                for a, b in ((cond.expression_left, cond.expression_right), (cond.expression_right, cond.expression_left)):
+                    self._ev_budget = 2000
+                    k = self.ev(fi, node, b, ("LOCK", None))
+                    if isinstance(k, int) and not isinstance(k, bool) and self._stage_call(fi, node, a):
+                        stage = (k, cond.type == BinaryOperationType.EQUAL)
+            for son, taken in branches:
+                facts = set()
+                for (lat, val), c in vals.items():
+                    if c is not None and isinstance(c, bool) and c != taken:
+                        facts.add(f"{lat}_{'OFF' if val else 'ON'}")
+                if stage is not None and stage[1] == taken:
+                    facts.add(f"STAGE_{stage[0]}")
+                if facts:
+                    out.append((son if son is not None else node, son is None, frozenset(facts)))
+        self._gfacts_memo[fi.fid] = out
+        return out
+
+    def node_facts(self, fi, node):
+        k = (fi.fid, id(node))
+        memo = self._nfacts_memo.get(k)
+        if memo is not None:
+            return memo
+        acc = set()
+        doms = node.dominators
+        for son, strict, fs in self.guard_facts(fi):
+            if son in doms and not (strict and son is node):
+                acc |= fs
+        self._nfacts_memo[k] = frozenset(acc)
+        return self._nfacts_memo[k]
+
+    def base_facts(self, fi):
+        """Facts every node of fi has from the guards of its modifiers."""
+        memo = self._bfacts_memo.get(fi.fid)
+        if memo is not None:
+            return memo
+        acc = set()
+        for m in getattr(fi.f, "modifiers", []) or []:
+            mi = self.fi_of(m, fi.contract)
+            if not hasattr(mi, "defs"):
+                self._walk_now(mi)
+            if not hasattr(mi, "ctrl"):
+                self._control_dependence(mi)
+            for ph in [n for n in mi.nodes if n.type == NodeType.PLACEHOLDER]:
+                acc |= self.node_facts(mi, ph)
+        self._bfacts_memo[fi.fid] = frozenset(acc)
+        return self._bfacts_memo[fi.fid]
+
+    # -- coordinator requests and seals --------------------------------------------------------
+    def request_sites(self):
+        """(fi, node) of every coordinator request (a call whose source names the coordinator's
+        requestRandomWords)."""
+        out = []
+        for fi in self.flist:
+            if fi.fid not in self.reach:
+                continue
+            for n in fi.nodes:
+                if n.expression is not None and "requestRandomWords" in str(n.expression) \
+                        and any(cs.node is n for cs in fi.calls):
+                    out.append((fi, n))
+        return out
+
+    def _int_closure_names(self, gi, memo):
+        if gi.fid in memo:
+            return memo[gi.fid]
+        memo[gi.fid] = {gi.f.name}
+        acc = {gi.f.name}
+        for cs in gi.calls:
+            if cs.kind in ("internal", "library"):
+                for g in cs.static_callees:
+                    acc |= self._int_closure_names(g, memo)
+        memo[gi.fid] = acc
+        return acc
+
+    def requests(self):
+        """{request function: {"sealed_by": functions called at nodes that dominate every step
+        towards the coordinator request, "facts": guard facts at those steps}} for every externally
+        callable function that reaches a coordinator request through internal calls."""
+        sites = self.request_sites()
+        direct = defaultdict(list)
+        for fi, n in sites:
+            direct[fi.fid].append(n)
+        reach = set(direct)
+        changed = True
+        while changed:
+            changed = False
+            for fi in self.flist:
+                if fi.fid in reach:
+                    continue
+                for cs in fi.calls:
+                    if cs.kind in ("internal", "library") and any(g.fid in reach for g in cs.static_callees):
+                        reach.add(fi.fid)
+                        changed = True
+                        break
+        self.req_reach = reach
+        cmemo, smemo = {}, {}
+
+        def dom_calls(fi, n):
+            out = set()
+            for cs in fi.calls:
+                m = cs.node
+                if m is not n and m in n.dominators and cs.kind in ("internal", "library"):
+                    for g in cs.static_callees:
+                        out |= self._int_closure_names(g, cmemo)
+            return out
+
+        def after_calls(fi, n):
+            out = set()
+            for cs in fi.calls:
+                m = cs.node
+                if m is not n and n in m.dominators and cs.kind in ("internal", "library"):
+                    for g in cs.static_callees:
+                        out |= self._int_closure_names(g, cmemo)
+            return out
+
+        tmemo = {}
+
+        def in_tx(fi):
+            """Functions called before or after every step towards the request, in its transaction."""
+            if fi.fid in tmemo:
+                return tmemo[fi.fid]
+            tmemo[fi.fid] = set()
+            lead = [(n, None) for n in direct.get(fi.fid, [])]
+            for cs in fi.calls:
+                if cs.kind in ("internal", "library"):
+                    for g in cs.static_callees:
+                        if g.fid in reach:
+                            lead.append((cs.node, g))
+            res = None
+            for n, g in lead:
+                s_ = dom_calls(fi, n) | after_calls(fi, n) | (in_tx(g) if g is not None else set())
+                res = s_ if res is None else res & s_
+            tmemo[fi.fid] = res or set()
+            return tmemo[fi.fid]
+
+        def sealed(fi):
+            if fi.fid in smemo:
+                return smemo[fi.fid]
+            smemo[fi.fid] = (set(), set())
+            lead = [(n, None) for n in direct.get(fi.fid, [])]
+            for cs in fi.calls:
+                if cs.kind in ("internal", "library"):
+                    for g in cs.static_callees:
+                        if g.fid in reach:
+                            lead.append((cs.node, g))
+            res, facts = None, None
+            for n, g in lead:
+                s = dom_calls(fi, n)
+                fx = set(self.node_facts(fi, n))
+                if g is not None:
+                    s2, f2 = sealed(g)
+                    s, fx = s | s2, fx | f2
+                res = s if res is None else res & s
+                facts = fx if facts is None else facts & fx
+            smemo[fi.fid] = (res or set(), facts or set())
+            return smemo[fi.fid]
+
+        out = {}
+        for fid in sorted(reach):
+            fi = self.flist[fid]
+            if fi.f.visibility not in ("external", "public") or fid not in self.reach:
+                continue
+            s, fx = sealed(fi)
+            out[fi.decl] = {"sealed_by": sorted(s), "sealed_in_tx": sorted(in_tx(fi) | s),
+                            "facts": sorted(fx | self.base_facts(fi))}
+        self.req_top = {fid for fid in reach if self.flist[fid].f.visibility in ("external", "public")}
+        return out
+
+    # -- windows and writer facts ----------------------------------------------------------------
+    CRANK_ENTRIES = ("GAME.mineRun(uint32)", "GAME.minerAction()", "SDGNRS.gameAdvance(uint32)")
+
+    def _crank_fids(self):
+        names = {f"{k}.{fi.f.full_name}": fi for k, fi, c in self.entry_list}
+        out = {names[n].fid for n in self.CRANK_ENTRIES if n in names}
+        # the miner body every crank entry runs
+        out |= {fi.fid for fi in self.flist if fi.f.name == "_mineFlip"}
+        return out
+
+    def _roots(self):
+        """Entries a window starts from: every entry except those only another deployed protocol
+        contract may call (those run inside that contract's calls); the coordinator callback
+        starts the CALLBACK window."""
+        cb = {s["entry"] for s in self.source_list}
+        out = []
+        for key, fi, cls in self.entry_list:
+            name = f"{key}.{fi.f.full_name}"
+            terms = cls.split("+") if cls not in ("PLAYER", "NO-EFFECT") else []
+            if terms and all(t.startswith("CONTRACT:") and t[9:] in self.key2c for t in terms):
+                continue
+            out.append((fi, frozenset({"CALLBACK"}) if name in cb else frozenset()))
+        return out
+
+    def contexts(self):
+        """fid -> set of fact sets (frozensets) under which the function can run."""
+        if getattr(self, "_ctx", None) is not None:
+            return self._ctx
+        ctx = defaultdict(set)
+        seen = set()
+        stack = []
+        for fi, f0 in self._roots():
+            st = (fi.fid, fi.f.solidity_signature, None, f0 | self.base_facts(fi))
+            if st not in seen:
+                seen.add(st)
+                stack.append(st)
+        while stack:
+            fid, sig, hs, facts = stack.pop()
+            ctx[fid].add(facts)
+            g_fi = self.flist[fid]
+            for cs in g_fi.calls:
+                here = None
+                for g, s2, h2 in self.callees_in_ctx(cs, sig, hs):
+                    if here is None:
+                        here = facts | self.node_facts(g_fi, cs.node)
+                    add = here | self.base_facts(g)
+                    if g.fid in self.req_top:
+                        add = add | {"REQUEST"}
+                    st = (g.fid, s2, h2, frozenset(add))
+                    if st not in seen:
+                        seen.add(st)
+                        stack.append(st)
+        self._ctx = ctx
+        return ctx
+
+    def windows(self, d):
+        """Fact sets under which decision d's program points run."""
+        ctx = self.contexts()
+        out = set()
+        for fid, node in d["sites"]:
+            fi = self.flist[fid]
+            nf = self.node_facts(fi, node) | self.base_facts(fi)
+            cs_ = ctx.get(fid) or {frozenset({"UNROOTED"})}
+            for c in cs_:
+                out.add(frozenset(c | nf))
+        return out
+
+    def _call_args(self, cs, g):
+        """{parameter index: (function holding the argument, IR variable)} for callee g at cs."""
+        out = {}
+        if cs.kind in ("internal", "library"):
+            for i, a in enumerate(cs.op.arguments):
+                out[i] = (cs.fi, a)
+            return out
+        for (g2, i, var) in cs.bindings:
+            if g2 is g and var is not None:
+                out[i] = (cs.fi, var)
+        for (g2, i, efi, var) in cs.xbindings:
+            if g2 is g:
+                out[i] = (efi, var)
+        return out
+
+    def _side_params(self):
+        """fid -> symbolic labels of its parameters that its buffer writes, or the side parameters
+        of its callees, depend on."""
+        if getattr(self, "_sp", None) is not None:
+            return self._sp
+        sp = defaultdict(set)
+        for fi in self.flist:
+            for w in fi.writes:
+                info = self._winfo.get(id(w))
+                if info is None or not (info["targets"] & self.side_tracked):
+                    continue
+                for l in self.write_labels(fi, w):
+                    sy = self._sym(l)
+                    if sy and sy[1] and sy[2] == fi.fid:
+                        sp[fi.fid].add(f"P{sy[1]}:{sy[2]}:{sy[3]}")
+        changed = True
+        while changed:
+            changed = False
+            for fi in self.flist:
+                for cs in fi.calls:
+                    for g in cs.callees:
+                        need = sp.get(g.fid)
+                        if not need:
+                            continue
+                        args = self._call_args(cs, g)
+                        for l in list(need):
+                            i = int(l.split(":")[2])
+                            if i not in args:
+                                continue
+                            cfi, var = args[i]
+                            if cfi is not fi:
+                                continue
+                            for l2 in self._labels_of(cfi, var, l.startswith("Pp:")):
+                                sy = self._sym(l2)
+                                if sy and sy[1] and sy[2] == fi.fid:
+                                    c2 = f"P{sy[1]}:{sy[2]}:{sy[3]}"
+                                    if c2 not in sp[fi.fid]:
+                                        sp[fi.fid].add(c2)
+                                        changed = True
+        self._sp = sp
+        return sp
+
+    def _env_labels(self, labels, fi, env):
+        """Resolve symbolic labels through env {core: labels}, the rest through every caller."""
+        out = set()
+        for l in labels:
+            sy = self._sym(l)
+            if not sy or not sy[1]:
+                out.add(l)
+                continue
+            core = f"P{sy[1]}:{sy[2]}:{sy[3]}"
+            if env and core in env:
+                out |= {(sy[0] + a if sy[0] and a != "?" else a) for a in env[core]}
+            else:
+                out |= self.expand_labels({l})
+        return out
+
+    def writer_facts(self, fi, limit=400000):
+        """For entry fi: ({storage value written: facts common to every write of it},
+        {storage values written without entering the crank},
+        {storage value: side labels of every write}, complete)."""
+        crank = self._crank_fids_memo
+        sp = self._side_params()
+        out, nocrank, labels = {}, set(), defaultdict(set)
+        start = (fi.fid, fi.f.solidity_signature, None, frozenset(self.base_facts(fi)), fi.fid in crank, frozenset())
+        seen = {start}
+        stack = [start]
+        complete = True
+        while stack:
+            fid, sig, hs, facts, via, envf = stack.pop()
+            env = dict(envf)
+            g_fi = self.flist[fid]
+            for w in g_fi.writes:
+                info = self._winfo.get(id(w))
+                if info is None:
+                    continue
+                here = facts | self.node_facts(g_fi, w[4])
+                tracked = info["targets"] & self.side_tracked
+                lab = self._env_labels(self.write_labels(g_fi, w), g_fi, env) if tracked else None
+                for t in info["targets"]:
+                    out[t] = here if t not in out else (out[t] & here)
+                    if not via:
+                        nocrank.add(t)
+                    if lab is not None and t in tracked:
+                        labels[t] |= lab
+            for cs in g_fi.calls:
+                here = None
+                for g, s2, h2 in self.callees_in_ctx(cs, sig, hs):
+                    if here is None:
+                        here = facts | self.node_facts(g_fi, cs.node)
+                    genv = frozenset()
+                    if sp.get(g.fid):
+                        args = self._call_args(cs, g)
+                        items = []
+                        for l in sorted(sp[g.fid]):
+                            i = int(l.split(":")[2])
+                            if i in args:
+                                cfi, var = args[i]
+                                got = self._labels_of(cfi, var, l.startswith("Pp:"))
+                                got = self._env_labels(got, cfi, env) if cfi is g_fi else self.expand_labels(got)
+                            else:
+                                got = {"?"}
+                            items.append((l, frozenset(got)))
+                        genv = frozenset(items)
+                    st = (g.fid, s2, h2, frozenset(here | self.base_facts(g)), via or g.fid in crank, genv)
+                    if st not in seen:
+                        if len(seen) >= limit:
+                            complete = False
+                            continue
+                        seen.add(st)
+                        stack.append(st)
+        return out, nocrank, labels, complete
+
+    # -- buffer sides ----------------------------------------------------------------------------
+    # A double-buffered variable is indexed by a key that names its side: the side helpers below,
+    # or one bit of a packed storage word (`(packed >> s) & 1`, negated by `^ 1`). Every read and
+    # write of such a variable carries the side labels of the key it was reached with; a key of
+    # any other provenance is "?".
+    SIDE_HELPERS = {"_tqWriteKey", "_tqReadKey", "_tqFarFutureKey", "_foilWriteKey", "_foilReadKey",
+                    "_rngWriteBuffer", "_rngReadBuffer", "_writeBuffer", "_readBuffer"}
+
+    def _side_fixpoint(self):
+        """Side labels of every local value, as a fixpoint over definitions. A key carries helper
+        names, `sv:<variable>` (a plain storage read), `bit<s>:<label>` for `(x >> s) & 1`
+        (negated by `^ 1` as `~...`), `lit` or `?`; a storage reference or raw slot carries
+        `ptr:<label>` from the key that indexed the state variable (offsets added to a pointer do
+        not change its side). A parameter is `P:<fid>:<i>`; a value returned by a callee has the
+        callee's parameter labels replaced by the call's argument labels."""
+        raw = defaultdict(set)
+        edges = defaultdict(list)          # src vid -> [(dst vid, transform)]
+        rets = []                          # (dst vid, callee fid, [(ret vid)], [arg vids or None])
+        player = self._player_fids
+
+        def C(z):
+            return isinstance(z, Constant) or (isinstance(z, StateVariable) and (z.is_constant or z.is_immutable))
+
+        def seed(x, lab):
+            if x is not None:
+                raw[x].add(lab)
+
+        def vof(fi, src):
+            if src is None or C(src) or isinstance(src, StateVariable):
+                return None
+            return self.val(fi, src)
+
+        def edge(fi, src, x, t="id"):
+            if x is None:
+                return
+            if src is None:
+                seed(x, "?")
+                return
+            if C(src):
+                seed(x, "ptr:lit" if t == "toptr" else "lit")
+                return
+            if isinstance(src, StateVariable):
+                seed(x, "ptr:whole" if t == "toptr" else self._tf({"sv:" + src.name}, t).pop())
+                return
+            y = self.val(fi, src)
+            if y is None:
+                seed(x, "?")
+                return
+            edges[y].append((x, t))
+
+        def ret_edge(fi, op, g, x, index=None):
+            rvs = []
+            for rop in g.returns_ops:
+                vals = list(rop.values)
+                if index is None:
+                    rvs += [self.val(g, rv) if not C(rv) else ("lit",) for rv in vals]
+                elif index < len(vals):
+                    rv = vals[index]
+                    rvs.append(self.val(g, rv) if not C(rv) else ("lit",))
+            argv = [vof(fi, a) for a in op.arguments]
+            argc = [("lit" if C(a) else ("sv:" + a.name) if isinstance(a, StateVariable) else None)
+                    for a in op.arguments]
+            rets.append((x, g.fid, rvs, argv, argc))
+
+        for fi in self.flist:
+            if fi.fid not in self.reach:
+                continue
+            val = lambda v: self.val(fi, v)
+            for n in fi.nodes:
+                for op in n.irs:
+                    lv = getattr(op, "lvalue", None)
+                    x = val(lv) if lv is not None else None
+                    if x is None:
+                        continue
+                    if isinstance(op, (InternalCall, LibraryCall)) and isinstance(op.function, Function):
+                        nm = op.function.name
+                        if nm in self.SIDE_HELPERS:
+                            seed(x, nm)
+                            continue
+                        g = self.finfo.get(id(op.function))
+                        if g is None or not g.returns_ops:
+                            seed(x, "?")
+                            continue
+                        ret_edge(fi, op, g, x)
+                    elif isinstance(op, Unpack):
+                        done = False
+                        for d in fi.defs.get(getattr(op.tuple, "name", None), []):
+                            if isinstance(d, (InternalCall, LibraryCall)) and isinstance(d.function, Function):
+                                g = self.finfo.get(id(d.function))
+                                if g is not None and g.returns_ops:
+                                    ret_edge(fi, d, g, x, op.index)
+                                    done = True
+                        if not done:
+                            seed(x, "?")
+                    elif isinstance(op, Assignment):
+                        edge(fi, op.rvalue, x)
+                        fx = self._mem_field(fi, lv)
+                        if fx is not None:
+                            edge(fi, op.rvalue, fx)       # a memory struct field written
+                    elif isinstance(op, TypeConversion):
+                        edge(fi, op.variable, x)
+                    elif isinstance(op, Unary):
+                        edge(fi, op.rvalue, x)
+                    elif isinstance(op, InitArray):
+                        for iv in op.init_values:
+                            edge(fi, iv, x)
+                    elif isinstance(op, Binary):
+                        l, r = op.variable_left, op.variable_right
+                        bitsrc = self._bit_source(fi, op) if op.type == BinaryType.AND else None
+                        if bitsrc is not None:
+                            edge(fi, bitsrc[0], x, ("bit", bitsrc[1]))
+                        elif op.type == BinaryType.CARET and (C(l) or C(r)) and self.const_value(l if C(l) else r) == 1:
+                            edge(fi, r if C(l) else l, x, "neg")
+                        elif C(l) and C(r):
+                            seed(x, "lit")
+                        elif C(l) or C(r):
+                            edge(fi, r if C(l) else l, x)
+                        else:
+                            edge(fi, l, x)
+                            edge(fi, r, x)
+                    elif isinstance(op, Index):
+                        b = op.variable_left
+                        if isinstance(b, StateVariable):
+                            edge(fi, op.variable_right, x, "toptr")
+                        else:
+                            edge(fi, b, x)
+                    elif isinstance(op, Member):
+                        b = op.variable_left
+                        if isinstance(b, StateVariable):
+                            seed(x, "ptr:whole")
+                        elif isinstance(b, Contract) or b is None:
+                            seed(x, "?")
+                        elif getattr(b, "location", None) == "memory" and getattr(b, "name", None) in fi.elemdefs:
+                            edges[self.vid(("L", fi.fid, f"{b.name}.{op.variable_right}"))].append((x, "id"))
+                            if any(f is None for f, _ in fi.elemdefs[b.name]):
+                                edge(fi, b, x)
+                        else:
+                            edge(fi, b, x)
+                    elif isinstance(op, SolidityCall) and op.function.name.startswith("keccak256") and n in fi.yul_nodes:
+                        if len(op.arguments) == 2:
+                            # keccak256(key, V.slot) is V[key]; keccak256(p.slot) is p's data area
+                            svs = [mv for mv in fi.mem if isinstance(mv, StateVariable) and not mv.is_constant]
+                            if svs:
+                                keys = [mv for mv in fi.mem if not isinstance(mv, StateVariable) and not C(mv)]
+                                for mv in keys:
+                                    edge(fi, mv, x, "toptr")
+                                if not keys:
+                                    seed(x, "ptr:lit" if any(C(mv) for mv in fi.mem) else "ptr:whole")
+                            else:
+                                for mv in fi.mem:
+                                    if not C(mv):
+                                        edge(fi, mv, x)
+                        else:
+                            edge(fi, op.arguments[0], x)
+                    else:
+                        seed(x, "?")
+            for i, pname in enumerate(fi.params):
+                # a parameter's side is its caller's argument: symbolic here, substituted at each
+                # call site or expanded over every caller
+                pv = self.vid(("L", fi.fid, pname))
+                seed(pv, f"P:{fi.fid}:{i}")
+                if fi.fid in player:
+                    seed(pv, "?")
+        # return edges: recomputed when the returned value or an argument changes
+        deps = defaultdict(list)
+        for k, (x, gfid, rvs, argv, argc) in enumerate(rets):
+            for y in rvs:
+                if isinstance(y, int):
+                    deps[y].append(k)
+            for y in argv:
+                if y is not None:
+                    deps[y].append(k)
+        norm = self._norm_labels
+        pat = re.compile(r"^(.*?)P:(\d+):(\d+)$")
+
+        def eval_ret(k):
+            x, gfid, rvs, argv, argc = rets[k]
+            out = set()
+            for y in rvs:
+                ls = {"lit"} if y == ("lit",) else norm(raw.get(y, set())) if y is not None else {"?"}
+                for l in ls:
+                    m = pat.match(l)
+                    if m and int(m[2]) == gfid:
+                        i = int(m[3])
+                        if i < len(argv) and argv[i] is not None:
+                            out |= {m[1] + a for a in norm(raw.get(argv[i], set()))}
+                        elif i < len(argc) and argc[i] is not None:
+                            out.add(m[1] + argc[i])
+                        else:
+                            out.add("?")
+                    else:
+                        out.add(l)
+            return out
+
+        work = list(raw) + [y for k in range(len(rets)) for y in ([rets[k][0]])]
+        for k in range(len(rets)):
+            add = eval_ret(k) - raw[rets[k][0]]
+            if add:
+                raw[rets[k][0]] |= add
+                work.append(rets[k][0])
+        while work:
+            y = work.pop()
+            out = norm(raw[y])
+            for x, t in edges.get(y, ()):
+                add = self._tf(out, t) - raw[x]
+                if add:
+                    raw[x] |= add
+                    work.append(x)
+            for k in deps.get(y, ()):
+                x = rets[k][0]
+                add = eval_ret(k) - raw[x]
+                if add:
+                    raw[x] |= add
+                    work.append(x)
+        self._sides = {k: norm(v) for k, v in raw.items()}
+        self._expand_memo = {}
+
+    def _mem_field(self, fi, lv):
+        """Value id of `c.f` when lv is a reference to field f of memory struct c."""
+        if not isinstance(lv, ReferenceVariable):
+            return None
+        fld = fi.fieldinfo.get(lv.name)
+        base = fi.refinfo.get(lv.name, (None, None))[0]
+        if fld and getattr(base, "location", None) == "memory" and getattr(base, "name", None):
+            return self.vid(("L", fi.fid, f"{base.name}.{fld}"))
+        return None
+
+    @staticmethod
+    def _norm_labels(ls):
+        ptr = {l for l in ls if l.startswith("ptr:")}
+        out = ptr if ptr else set(ls)
+        return {l if len(l) < 200 else "?" for l in out}
+
+    @staticmethod
+    def _tf(ls, t):
+        if t == "id":
+            return set(ls)
+        if t == "neg":
+            return {l if l in ("?", "lit") or l.startswith("ptr:") else (l[1:] if l.startswith("~") else "~" + l)
+                    for l in ls}
+        if t == "toptr":
+            return {"ptr:" + l for l in ls if not l.startswith("ptr:")} or {"ptr:?"}
+        if isinstance(t, tuple) and t[0] == "bit":
+            return {l if l in ("?",) else f"bit{t[1]}:{l}" for l in ls if not l.startswith("ptr:")} or {"?"}
+        return set(ls)
+
+    def _bit_source(self, fi, b):
+        """(shifted value, shift) when b is `(x >> s) & 1` with a constant s."""
+        l, r = b.variable_left, b.variable_right
+        for a, c in ((l, r), (r, l)):
+            if isinstance(c, Constant) and self.const_value(c) == 1 and not isinstance(a, Constant):
+                for d in fi.defs.get(getattr(a, "name", None), []):
+                    if isinstance(d, TypeConversion):
+                        d = next(iter(fi.defs.get(getattr(d.variable, "name", None), [])), d)
+                    if isinstance(d, Binary) and d.type == BinaryType.RIGHT_SHIFT:
+                        rv = d.variable_right
+                        sft = self.const_value(rv) if isinstance(rv, Constant) or (
+                            isinstance(rv, StateVariable) and rv.is_constant) else None
+                        if sft is not None:
+                            return d.variable_left, sft
+        return None
+
+    _SYMRE = re.compile(r"^(.*?)P([kp]?):(\d+):(\d+)$")
+
+    def _sym(self, l):
+        """(prefix, kind, fid, index) of a symbolic label, or None."""
+        m = self._SYMRE.match(l)
+        return (m[1], m[2], int(m[3]), int(m[4])) if m else None
+
+    def _labels_of(self, fi, v, ptr):
+        """Side labels of IR value v: key labels, or (ptr=True) the side a reference points into.
+        `Pk:<fid>:<i>` / `Pp:<fid>:<i>` (possibly under a `bit`/`~` prefix) stand for the key or
+        pointer labels of argument i of function fid."""
+        if v is None:
+            return {"?"}
+        if isinstance(v, Constant) or (isinstance(v, StateVariable) and v.is_constant):
+            return {"lit"}
+        if isinstance(v, StateVariable):
+            return {"whole"} if ptr else {"sv:" + v.name}
+        x = self.val(fi, v)
+        ls = self._sides.get(x, {"?"}) if x is not None else {"?"}
+        out = set()
+        for l in ls:
+            if ptr:
+                if l.startswith("ptr:"):
+                    inner = l[4:]
+                    sy = self._sym(inner)
+                    out.add(f"{sy[0]}Pk:{sy[2]}:{sy[3]}" if sy else inner)
+                else:
+                    sy = self._sym(l)
+                    if sy and not sy[0]:
+                        out.add(f"Pp:{sy[2]}:{sy[3]}")
+            else:
+                if l.startswith("ptr:"):
+                    continue
+                sy = self._sym(l)
+                out.add(f"{sy[0]}Pk:{sy[2]}:{sy[3]}" if sy else l)
+        return out or {"?"}
+
+    def _replace_sym(self, l, labels_for):
+        """Labels for l with its symbolic core replaced: labels_for(kind, fid, i) -> labels or None
+        (None keeps the label)."""
+        sy = self._sym(l)
+        if not sy or not sy[1]:
+            return {l}
+        got = labels_for(sy[1], sy[2], sy[3])
+        if got is None:
+            return {l}
+        out = set()
+        for a in got:
+            if not sy[0]:
+                out.add(a)
+            elif a in ("?",):
+                out.add("?")
+            else:
+                out.add(sy[0] + a)
+        return out
+
+    def expand_labels(self, labels, depth=0, seen=None):
+        """Symbolic labels expanded over every caller (the context-free fallback)."""
+        seen = seen or frozenset()
+        out = set()
+        for l in labels:
+            sy = self._sym(l)
+            if not sy or not sy[1]:
+                out.add(l)
+                continue
+            core = f"P{sy[1]}:{sy[2]}:{sy[3]}"
+            m = self._expand_memo.get(core)
+            if m is None:
+                if core in seen or depth > 20:
+                    continue
+                fid, i = sy[2], sy[3]
+                acc = set()
+                binds = self.param_binds.get((fid, i), ())
+                if not binds or fid in self._player_fids:
+                    acc.add("?")
+                for cfi, var in binds:
+                    if var is None:
+                        acc.add("?")
+                    else:
+                        acc |= self.expand_labels(self._labels_of(cfi, var, sy[1] == "p"), depth + 1, seen | {core})
+                if depth == 0:
+                    self._expand_memo[core] = acc
+                m = acc
+            out |= {(sy[0] + a if sy[0] and a != "?" else a) for a in m}
+        return out
+
+    def read_labels(self, fi, x_name, op):
+        """Side labels of the read that op performs."""
+        if isinstance(op, Index) and isinstance(op.variable_left, StateVariable):
+            return self._labels_of(fi, op.variable_right, False)
+        if isinstance(op, (Index, Member)):
+            if isinstance(op.variable_left, StateVariable):
+                return {"whole"}
+            return self._labels_of(fi, op.variable_left, True)
+        if isinstance(op, SolidityCall) and op.function.name.split("(")[0] in ("sload", "tload"):
+            return self._labels_of(fi, op.arguments[0], True)
+        return {"whole"}
+
+    def write_labels(self, fi, w):
+        op = w[5]
+        if w[0] == "var":
+            lv = getattr(op, "lvalue", None)
+            if isinstance(lv, StateVariable):
+                return {"whole"}
+            cur, seen = lv, set()
+            while isinstance(cur, ReferenceVariable) and cur.name not in seen:
+                seen.add(cur.name)
+                base, k = fi.refinfo.get(cur.name, (cur.points_to, None))
+                if isinstance(base, StateVariable):
+                    return self._labels_of(fi, k, False) if k is not None else {"whole"}
+                cur = base
+            return {"?"}
+        origin = w[6] if len(w) > 6 else None
+        if origin is not None:
+            return self._labels_of(fi, origin, True)
+        if isinstance(op, SolidityCall) and op.function.name.split("(")[0] in ("sstore", "tstore"):
+            return self._labels_of(fi, op.arguments[0], True)
+        return {"?"}
 
     # -- lock guards --------------------------------------------------------------------------
     def _branch_exits(self, start):
@@ -2906,11 +4468,39 @@ class Flow:
             return f"{k[1]}.{k[2]}"
         return f"{k[0]}:{k[1]}"
 
+    AMBIENT = {"msg.sender": "ANY.caller", "tx.origin": "ANY.caller", "msg.value": "ANY.caller",
+               "msg.sig": "ANY.caller", "gasleft": "ANY.caller-gas", "tx.gasprice": "ANY.caller-gas",
+               "block.timestamp": "ANY.block-producer", "block.number": "ANY.block-producer",
+               "block.prevrandao": "ANY.block-producer", "block.difficulty": "ANY.block-producer",
+               "block.coinbase": "ANY.block-producer", "block.basefee": "ANY.block-producer",
+               "block.blobbasefee": "ANY.block-producer", "block.gaslimit": "ANY.block-producer",
+               "blockhash": "ANY.block-producer", "blobhash": "ANY.block-producer",
+               "block.chainid": "ANY.chain"}
+
+    def _latch_set_only(self, domain, name):
+        """Every write of the latch stores the constant true."""
+        sv = self.vid(("S", domain, name))
+        for fi in self.flist:
+            for w in fi.writes:
+                info = self._winfo.get(id(w))
+                if info is None or sv not in info["targets"]:
+                    continue
+                op = w[5]
+                if not (isinstance(op, Assignment) and isinstance(op.rvalue, Constant) and op.rvalue.value is True):
+                    return False
+        return True
+
     def facts(self):
         D = self.decisions()
         W = self.writers()
         cls = {f"{k}.{fi.f.full_name}": c for k, fi, c in self.entry_list}
         player = {e for e, c in cls.items() if c == "PLAYER"}
+        self._stage("decisions")
+        self._crank_fids_memo = self._crank_fids()
+        reqs = self.requests()
+        self._ctx = None
+        self.contexts()
+        self._stage("contexts")
         decisions = []
         ids = defaultdict(int)
         input_writers = {}
@@ -2919,29 +4509,49 @@ class Flow:
             base = f"{d['file']}::{d['function']}::{d['kind']}::{d['text']}"
             ids[base] += 1
             did = base if ids[base] == 1 else f"{base}#{ids[base]}"
-            ins = sorted(self.identity_inputs(d))
-            names = []
-            for v in ins:
-                nm = self.var_name(v)
-                names.append(nm)
-                if self.Vk[v][0] == "S" and nm not in input_writers:
-                    ws = sorted(W.get(v, ()))
-                    input_writers[nm] = {"all": ws, "player": [w for w in ws if w in player or w.startswith("ANY.")],
-                                         "vid": v}
-                if self.Vk[v][0] == "S":
-                    written_inputs |= set(input_writers[nm]["player"])
+            names, sides = set(), defaultdict(set)
+            for v in self.identity_inputs(d):
+                k = self.Vk[v]
+                if k[0] in ("S", "RS"):
+                    sv = v if k[0] == "S" else k[1]
+                    nm = self.var_name(sv)
+                    if k[0] == "RS":
+                        sides[nm] |= self.expand_labels(set(k[2]))
+                    if nm not in input_writers:
+                        ws = sorted(W.get(sv, ()))
+                        input_writers[nm] = {"all": ws, "player": [w for w in ws if w in player or w.startswith("ANY.")]}
+                elif k[0] == "SV":
+                    nm = "SV:" + k[1]
+                    input_writers.setdefault(nm, {"all": [self.AMBIENT.get(k[1], "ANY.ambient")],
+                                                  "player": [self.AMBIENT.get(k[1], "ANY.ambient")]})
+                elif k[0] == "CD":
+                    nm = f"CALLDATA:{k[1]}#{k[2]}"
+                    input_writers.setdefault(nm, {"all": [k[1]], "player": [k[1]]})
+                else:
+                    continue
+                names.add(nm)
+                written_inputs |= set(input_writers[nm]["player"])
+            wins = sorted({",".join(sorted(w)) for w in self.windows(d)})
             decisions.append({"id": did, "function": d["function"], "file": d["file"], "line": d["line"],
-                              "kind": d["kind"], "text": d["text"], "level": d["level"], "inputs": names})
-        input_vids = {v["vid"] for v in input_writers.values()}
-        guards = {}
+                              "kind": d["kind"], "text": d["text"], "level": d["level"], "inputs": sorted(names),
+                              "sides": {k: sorted(v) for k, v in sorted(sides.items())}, "windows": wins})
+        self._stage("slices and windows")
+        input_names = set(input_writers)
+        tracked = {self.var_name(x) for x in self.side_tracked}
+        wfacts, nocrank, wsides, complete, greads = {}, {}, {}, {}, {}
         for key, fi, c in self.entry_list:
             if c != "PLAYER":
                 continue
             name = f"{key}.{fi.f.full_name}"
+            fx, nc, labs, ok = self.writer_facts(fi)
+            wfacts[name] = {self.var_name(v): sorted(f) for v, f in fx.items() if self.var_name(v) in input_names}
+            nocrank[name] = sorted(self.var_name(v) for v in nc if self.var_name(v) in input_names)
+            wsides[name] = {self.var_name(v): sorted(l) for v, l in labs.items() if self.var_name(v) in input_names}
+            complete[name] = ok
             eg = self.entry_guards(fi)
-            for v in input_vids:
-                if v in eg:
-                    guards.setdefault(self.var_name(v), {})[name] = sorted(self.var_name(x) for x in eg[v])
+            greads[name] = {self.var_name(v): sorted(self.var_name(x) for x in g) for v, g in eg.items()
+                            if self.var_name(v) in input_names and g}
+        self._stage("writer facts")
         entries = []
         for key, fi, c in self.entry_list:
             name = f"{key}.{fi.f.full_name}"
@@ -2955,8 +4565,15 @@ class Flow:
             "other_entropy": self.other_entropy(),
             "entries": entries,
             "decisions": decisions,
-            "inputs": {k: {"all": v["all"], "player": v["player"], "guards": guards.get(k, {})}
-                       for k, v in sorted(input_writers.items())},
+            "inputs": {k: {"all": v["all"], "player": v["player"]} for k, v in sorted(input_writers.items())},
+            "writer_facts": wfacts,
+            "nocrank_writes": nocrank,
+            "write_sides": wsides,
+            "writer_complete": complete,
+            "writer_guard_reads": greads,
+            "requests": reqs,
+            "side_tracked": sorted(tracked),
+            "latches": {"GAME.gameOver": self._latch_set_only("GAME", "gameOver")},
             "entropy_storage": sorted(self.var_name(x) for x in (self.entropy_vars or ())),
             "selection_storage": sorted(self.var_name(x) for x, l in self.tainted.items()
                                         if self.Vk[x][0] == "S" and l == "S"),
@@ -3013,6 +4630,56 @@ class Flow:
         return out
 
 
+    def _must_guard_reads(self, fi):
+        """node -> storage values read by early-exit guards on every path from the entry to it
+        (a must-analysis over the CFG: a guard on each branch of an if/else counts)."""
+        memo = self._mgr_memo.get(fi.fid)
+        if memo is not None:
+            return memo
+        guards = self._lock_guards(fi)
+        gen = {}                                    # (node, son) -> svs passed on that edge
+        for (node, v, op, kind) in fi.conds:
+            svs = guards.get(node)
+            if not svs:
+                continue
+            if kind == "branch":
+                t, f = node.son_true, node.son_false
+                te = t is not None and self._branch_exits(t)
+                fe = f is not None and self._branch_exits(f)
+                if te and not fe and f is not None:
+                    gen[(node, f)] = frozenset(svs)
+                elif fe and not te and t is not None:
+                    gen[(node, t)] = frozenset(svs)
+            else:
+                for son in node.sons:
+                    gen[(node, son)] = frozenset(svs)
+        nodes = [n for n in fi.nodes]
+        entry = fi.f.entry_point
+        IN = {n: None for n in nodes}
+        if entry is None:
+            self._mgr_memo[fi.fid] = {}
+            return {}
+        IN[entry] = frozenset()
+        changed = True
+        rounds = 0
+        while changed and rounds < 200:
+            changed = False
+            rounds += 1
+            for n in nodes:
+                if IN.get(n) is None or self._aborts(n):
+                    continue
+                for s in n.sons:
+                    val = IN[n] | gen.get((n, s), frozenset())
+                    cur = IN.get(s)
+                    new_ = val if cur is None else (cur & val)
+                    if new_ != cur:
+                        IN[s] = new_
+                        changed = True
+        out = {n: (v or frozenset()) for n, v in IN.items()}
+        # a require guards what follows it in its own node's successors only
+        self._mgr_memo[fi.fid] = out
+        return out
+
     def entry_guards(self, fi):
         """{storage value id written: storage values read by early-exit guards that dominate
         every write of it reachable from entry fi (empty set = some write is unguarded)}."""
@@ -3023,14 +4690,10 @@ class Flow:
         while stack:
             fid, sig, hs, gs = stack.pop()
             g_fi = self.flist[fid]
-            guards = self._lock_guards(g_fi)
+            must = self._must_guard_reads(g_fi)
 
             def dom(n):
-                acc = set()
-                for g, svs in guards.items():
-                    if g is not n and g in n.dominators:
-                        acc |= svs
-                return acc
+                return set(must.get(n, frozenset()))
 
             for w in g_fi.writes:
                 info = self._winfo.get(id(w))
