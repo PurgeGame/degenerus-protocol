@@ -394,6 +394,26 @@ contract WholeDayChunkingIndependenceTest is DeployProtocol {
         keccak256("PrizePoolDailySnapshot(uint256,uint256,uint256,uint256,uint256,uint256,uint24)");
     bytes32 private constant MINER_BOUNTY_SIG = keccak256("MinerBounty(uint8,address,uint256)");
 
+    bytes32 private constant CLAIMABLE_SPENT_SIG = keccak256("ClaimableSpent(uint32,uint256,uint256,uint8,uint256)");
+    bool private refuseFirst;
+    bool private refused;
+    uint256 private refusedCalls;
+    bool private identityOnly;
+
+    /// @dev With `identityOnly`, the data words that are amounts a stETH donation moves by design are
+    ///      zeroed, event by event; every other word of every log stays. Dropped: the six balances of
+    ///      PrizePoolDailySnapshot (the day stays), the amount of JackpotEthWin (the entry index stays).
+    function _identityData(bytes32 topic0, bytes memory data) private pure returns (bytes memory kept) {
+        kept = bytes.concat(data);
+        uint256 mask;
+        if (topic0 == keccak256("PrizePoolDailySnapshot(uint256,uint256,uint256,uint256,uint256,uint256,uint24)")) mask = 0x3f;
+        else if (topic0 == keccak256("JackpotEthWin(uint32,uint24,uint16,uint256,uint256)")) mask = 0x1;
+        for (uint256 w; (w + 1) * 32 <= kept.length && w < 8; ++w) {
+            if (mask & (uint256(1) << w) == 0) continue;
+            assembly ("memory-safe") { mstore(add(add(kept, 32), mul(w, 32)), 0) }
+        }
+    }
+
     /// @dev Mine the staged day through `miner` at large gas (answering every request), at the
     ///      given offset into the wall day and base fee. Returns a digest of the Game's logs except
     ///      the miner's own records, the count of VRF requests it took, and the named views.
@@ -405,6 +425,9 @@ contract WholeDayChunkingIndependenceTest is DeployProtocol {
         vm.warp(vm.getBlockTimestamp() + offset);
         vm.fee(basefee);
         uint256 firstRequest = mockVRF.lastRequestId();
+        if (refuseFirst) {
+            vm.mockCallRevert(address(mockVRF), abi.encodeWithSelector(mockVRF.requestRandomWords.selector), "refused");
+        }
         for (uint256 i; i < 50_000; ++i) {
             _fulfill();
             vm.recordLogs();
@@ -412,10 +435,25 @@ contract WholeDayChunkingIndependenceTest is DeployProtocol {
             (bool ok, bytes memory err) = address(game).call{gas: BIG_GAS}(
                 abi.encodeWithSignature("mineRun(uint32)", BIG_MULTIPLIER));
             Vm.Log[] memory logs = vm.getRecordedLogs();
+            if (refuseFirst && !refused && mockVRF.lastRequestId() == firstRequest) {
+                // The first daily request was refused; the coordinator answers from the next call on.
+                refused = true;
+                vm.clearMockedCalls();
+                ++refusedCalls;
+                if (!ok) continue;
+            } else if (refuseFirst && !refused) {
+                refused = true;
+                vm.clearMockedCalls();
+            }
             for (uint256 j; j < logs.length; ++j) {
                 if (logs[j].emitter != address(game) || logs[j].topics.length == 0) continue;
                 if (logs[j].topics[0] == MINER_WORK_SIG || logs[j].topics[0] == MINER_BOUNTY_SIG) continue;
                 bytes memory shown = logs[j].data;
+                // A stETH donation moves what sDGNRS can claim on the Game, so a redemption batch
+                // closes with a nonzero reserve and the close logs ClaimableSpent (wallet id, amounts and
+                // the payment kind: no selection). It is skipped in the identity comparison.
+                if (identityOnly && logs[j].topics[0] == CLAIMABLE_SPENT_SIG) continue;
+                if (identityOnly) shown = _identityData(logs[j].topics[0], shown);
                 if (logs[j].topics[0] == SESSION_COMPLETED_SIG) {
                     // The certificate time is the wall clock of the call that completes the session:
                     // the second run mines six hours later by construction.
@@ -480,6 +518,63 @@ contract WholeDayChunkingIndependenceTest is DeployProtocol {
             assertEq(viewsB[i], viewsA[i], string.concat("view differs: ", vm.toString(i)));
         }
         assertEq(b, a, "the day's winners, boxes, bets and settlements are the same");
+    }
+
+    /// @notice The external inputs of the dispatch do not change the day either. The same staged day is
+    ///         mined with the subscription's native balance changed (still above the mid-day threshold),
+    ///         1 ether of stETH donated to the Game, and the coordinator refusing the first daily
+    ///         request once, then compared with the plain run: the same winners, boxes, bets and
+    ///         settlement identities, the same successful requests. Amount words a donation moves by
+    ///         design are dropped from both digests (see `_identityData`).
+    /// forge-config: default.fuzz.runs = 2
+    function testFuzz_DispatchExternalInputsKeepIdentities(uint256 entropy) public {
+        seed = entropy;
+        vm.deal(address(this), 50 ether);
+        mockVRF.fundSubscriptionWithNative{value: 50 ether}(1);
+        uint256 snap = vm.snapshotState();
+        identityOnly = true;
+        delete _trail;
+        delete _heads;
+        (bytes32 a, uint256 requestsA, uint256[] memory viewsA, uint256 logsA) = _dispatchDay(MINER, 0, 25 gwei);
+        bytes32[] memory trailA = _trail;
+        bytes32[] memory headsA = _heads;
+        assertGt(logsA, 0, "the staged day logged its work");
+
+        assertTrue(vm.revertToState(snap));
+        identityOnly = true; // the revert restored the value at the snapshot
+        // Run B': native balance changed, 1 ether of stETH donated, the first request refused once.
+        uint256 stethBefore = mockStETH.balanceOf(address(game));
+        vm.deal(address(this), 7 ether);
+        mockVRF.fundSubscriptionWithNative{value: 7 ether}(1);
+        mockStETH.mint(address(game), 1 ether);
+        assertEq(mockStETH.balanceOf(address(game)) - stethBefore, 1 ether, "the donation landed");
+        refuseFirst = true;
+        refused = false;
+        refusedCalls = 0;
+        (bytes32 b, uint256 requestsB, uint256[] memory viewsB, uint256 logsB) = _dispatchDay(MINER, 0, 25 gwei);
+        for (uint256 i; i < trailA.length && i < _trail.length; ++i) {
+            if (trailA[i] != _trail[i]) {
+                emit log_named_uint("first differing log", i);
+                emit log_named_bytes32("plain run's topic", headsA[i]);
+                emit log_named_bytes32("external-input run's topic", _heads[i]);
+                break;
+            }
+        }
+        emit log_named_uint("logs plain", logsA);
+        emit log_named_uint("logs external", logsB);
+        emit log_named_uint("coordinator refusals met", refusedCalls);
+        assertTrue(refused, "the refusal was armed and cleared");
+        assertEq(requestsB, requestsA, "the same successful requests were taken");
+        // Views: the stETH balance and yield-derived words move by design; every other view equals.
+        uint256 differing;
+        for (uint256 i; i < viewsA.length; ++i) if (viewsB[i] != viewsA[i]) ++differing;
+        emit log_named_uint("views that differ", differing);
+        uint256[7] memory identityViews = [uint256(0), 11, 15, 19, 21, 22, 23];
+        for (uint256 i; i < identityViews.length; ++i) {
+            assertEq(viewsB[identityViews[i]], viewsA[identityViews[i]], string.concat("identity view differs: ", vm.toString(identityViews[i])));
+        }
+        assertEq(logsB, logsA, "the same number of Game logs");
+        assertEq(b, a, "the day's winners, boxes, bets and settlements are the same (amount words aside)");
     }
 
     // ---------------------------------------------------------------------
