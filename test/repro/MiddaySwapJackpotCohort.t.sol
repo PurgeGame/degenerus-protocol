@@ -10,6 +10,9 @@ import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
+import {Vm} from "forge-std/Vm.sol";
+import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
+import {DegenerusVaultShare} from "../../contracts/DegenerusVault.sol";
 
 /// @title MiddaySwapJackpotCohort — the mid-day lootbox freeze against a jackpot-phase cohort.
 ///
@@ -608,6 +611,147 @@ contract MiddaySwapJackpotCohort is DeployProtocol {
             owedBefore,
             "dead ending: every queued entry is left for its claim"
         );
+    }
+
+    /// The terminal entry latches the ending before it swaps and sends its request. From that
+    /// request until game over, every ticket writer is refused, so the cohort the terminal word
+    /// resolves is the one the latch found: the terminal drain and draw match a run with no
+    /// attempts.
+    function testTerminalWritersClosedFromTheLatch() public {
+        vm.pauseGasMetering();
+        (uint24 L, , ) = _runJackpotPhase(MIDDAY_NEVER, MODE_DRAIN_SAME_DAY, true);
+        _buyTickets();
+        assertGt(_queueLen(_writeKeyOf(L + 1)), 0, "harness: a live write cohort exists");
+        {
+            bytes32 poolSlot = bytes32(GameSlots.PRIZE_POOLS_PACKED);
+            uint256 pools = uint256(vm.load(address(game), poolSlot));
+            vm.store(address(game), poolSlot, bytes32(pools & ~((uint256(1) << 128) - 1)));
+            uint256 header = uint256(vm.load(address(game), bytes32(0)));
+            vm.store(address(game), bytes32(0), bytes32(header & ~(uint256(0xff) << 136)));
+        }
+        _setRequestedFixtureDay(game.currentDayView_g542950() + 31);
+        // Settle the day in flight, then cross one boundary without delivering any word.
+        _settleIdle();
+        simTime += 1 days + 1;
+        vm.warp(simTime);
+        assertTrue(game.livenessTriggered(), "the purchase deadline decided the ending");
+
+        // The first terminal crank latches, swaps and sends the terminal request.
+        uint256 priorRequest = mockVRF.lastRequestId();
+        for (uint256 i; i < 300 && mockVRF.lastRequestId() == priorRequest; ++i) {
+            (bool ok, ) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
+            if (!ok) break;
+        }
+        assertGt(mockVRF.lastRequestId(), priorRequest, "the terminal request is in flight");
+        assertFalse(game.gameOver(), "the ending has not finished");
+        uint256 snap = vm.snapshotState();
+
+        // Twin A: no attempts.
+        (bytes32 baseline, uint256 baselineLogs, uint256 baselineLeft) = _finishTerminal();
+        assertGt(baselineLogs, 0, "the terminal draw logged its work");
+
+        // Twin B: every writer is tried before and after the word, and each is refused.
+        assertTrue(vm.revertToState(snap));
+        uint256 lenBefore = _queueLen(_writeKeyOf(L + 1)) + _queueLen(_readKeyOf(L + 1));
+        uint256 refused = _tryEveryWriter();
+        assertEq(refused, 10, "every writer is refused before the word");
+        assertEq(
+            _queueLen(_writeKeyOf(L + 1)) + _queueLen(_readKeyOf(L + 1)),
+            lenBefore,
+            "the attempts leave the queues alone"
+        );
+        _fulfillPending();
+        assertEq(_tryEveryWriter(), 10, "every writer is refused after the word");
+        (bytes32 attempted, uint256 attemptedLogs, uint256 attemptedLeft) = _finishTerminal();
+        assertEq(attemptedLogs, baselineLogs, "the terminal draw logs the same events");
+        assertEq(attempted, baseline, "the terminal drain and draw match the no-attempt run");
+        assertEq(attemptedLeft, baselineLeft, "the payout key ends in the same state");
+        assertTrue(game.gameOver(), "the ending finished");
+    }
+
+    /// @dev Deliver the word and crank to game over; a digest of every Game log from there on.
+    function _finishTerminal() internal returns (bytes32 digest, uint256 count, uint256 left) {
+        vm.recordLogs();
+        for (uint256 i; i < 300 && !game.gameOver(); ++i) {
+            _fulfillPending();
+            (bool ok, ) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
+            if (!ok) break;
+        }
+        assertTrue(game.gameOver(), "the ending ran to game over");
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].emitter != address(game)) continue;
+            digest = keccak256(abi.encode(digest, logs[i].topics, logs[i].data));
+            ++count;
+        }
+        left = _queueLen(_level() + 1) + _queueLen((_level() + 1) | TICKET_SLOT_BIT);
+    }
+
+    /// @dev One attempt of each ticket writer; counts the refusals (the logs it leaves are dropped).
+    function _tryEveryWriter() internal returns (uint256 refused) {
+        vm.deal(buyer, buyer.balance + 1_000 ether);
+        uint32 buyerId = game.walletIdOf_g3120(buyer);
+        bytes[9] memory calls;
+        uint256[9] memory values;
+        calls[0] = abi.encodeWithSignature(
+            "purchaseOrderFor(uint32,uint256,uint256,bytes32,uint8,bool)",
+            uint32(0), uint256(4000), uint256(0), bytes32(0), uint8(0), false);
+        values[0] = 10 ether;
+        calls[1] = abi.encodeWithSignature("purchaseWhalePass(uint32,uint256,bytes32)", uint32(0), uint256(1), bytes32(0));
+        values[1] = 100 ether;
+        calls[2] = abi.encodeWithSignature("purchaseLazyPass(uint32,bytes32)", uint32(0), bytes32(0));
+        values[2] = 10 ether;
+        calls[3] = abi.encodeWithSignature("purchaseDeityPass(uint32,uint8,bytes32)", uint32(0), uint8(7), bytes32(0));
+        values[3] = 100 ether;
+        calls[4] = abi.encodeWithSignature("claimWhalePass(uint32)", buyerId);
+        calls[5] = abi.encodeWithSignature("borrow(uint32,uint24,uint256,uint256)", buyerId, uint24(_level() + 2), uint256(1 ether), uint256(0));
+        calls[6] = abi.encodeWithSignature("redeemFlip(uint32,uint256)", buyerId, uint256(4000));
+        calls[7] = abi.encodeWithSignature("claimFoilMatch(uint32,uint256,uint256)", buyerId, uint256(1), uint256(0));
+        for (uint256 i; i < 8; ++i) {
+            vm.prank(buyer);
+            (bool ok, bytes memory err) = address(game).call{value: values[i]}(calls[i]);
+            if (!ok && _isClosed(err)) ++refused;
+        }
+        // The Vault owner's direct route to the same purchase.
+        if (_vaultDirectRefused()) ++refused;
+        vm.getRecordedLogs();
+        // The foil pack purchase path (a foil order through purchaseOrderFor).
+        vm.prank(buyer);
+        (bool okFoil, bytes memory errFoil) = address(game).call{value: 10 ether}(abi.encodeWithSignature(
+            "purchaseOrderFor(uint32,uint256,uint256,bytes32,uint8,bool)",
+            uint32(0), uint256(0), uint256(0), bytes32(0), uint8(0), true));
+        if (!okFoil && _isClosed(errFoil)) ++refused;
+    }
+
+    function _isClosed(bytes memory err) internal pure returns (bool) {
+        bytes4 sel = bytes4(err);
+        return sel == bytes4(keccak256("GameOver()")) || sel == bytes4(keccak256("E()"))
+            || sel == bytes4(keccak256("RngLocked()"));
+    }
+
+    /// @dev directAction forwarding a Vault ticket purchase is refused like the player's own.
+    function _vaultDirectRefused() internal returns (bool) {
+        address owner = ContractAddresses.CREATOR;
+        DegenerusVaultShare token = ownerGovernance.dgve();
+        uint256 amount = token.balanceOf(owner);
+        if (amount != 0) {
+            vm.startPrank(owner);
+            token.approve(address(ownerGovernance), amount);
+            ownerGovernance.deposit(amount, address(0));
+            vm.stopPrank();
+            vm.roll(vm.getBlockNumber() + 1);
+        }
+        vm.deal(address(vault), 100 ether);
+        address[] memory owners = new address[](1);
+        owners[0] = owner;
+        bytes memory purchase = abi.encodeWithSignature(
+            "purchaseOrderFor(uint32,uint256,uint256,bytes32,uint8,bool)",
+            uint32(0), uint256(4000), uint256(0), bytes32(0), uint8(0), false);
+        bytes memory action = abi.encodeCall(vault.playerAction, (address(game), purchase, 10 ether));
+        vm.prank(owner);
+        (bool ok, bytes memory err) = address(ownerGovernance).call(
+            abi.encodeCall(ownerGovernance.directAction, (action, owners)));
+        return !ok && _isClosed(err);
     }
 
     /// @dev Terminal end-state: the PAYOUT key is fully drained on both parities and
