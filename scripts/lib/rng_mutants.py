@@ -224,6 +224,9 @@ MUTANTS = [
      [("contracts/sDGNRS.sol", "        if (!game.gameOver()) revert NotGameOver();\n        if (yearSweptAt != 0) revert Swept();",
        "        if (yearSweptAt != 0) revert Swept();")],
      ["SDGNRS.claimRedemption"]),
+    ("Q4", "a struct's key field set from a live input in the caller and read as a key in a callee",
+     [("contracts/modules/GameDegeneretteBet.sol", "        c.playerId = id;\n",
+       "        c.playerId = id ^ uint32(claimablePool & 1);\n")], ["GAME.claimablePool", "claimablePool & 1"]),
     ("Q3", "a draw's range reads the wallet table's length",
      [(JD, WALK, "walk.position = (entropy >> 128) % (len + wallets.length);")], ["GAME.wallets"]),
 ]

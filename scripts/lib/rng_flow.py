@@ -385,6 +385,7 @@ class Flow:
         self._field_index = None
         self._sv_types = None
         self._callers = None
+        self._ffw = None
         self._reach_memo_key = {}
         self.bwd_key = {}
         self._nfacts_memo = {}
@@ -3686,11 +3687,15 @@ class Flow:
                         p_ = gi.f.parameters[i]
                         if getattr(p_, "location", None) == "memory" and not str(p_.type).startswith(
                                 ("uint", "int", "bool", "address", "bytes32")):
-                            bwd[x].add(pv)
-                            # a field the callee writes through the reference is the caller's field
+                            field_only = (gi.fid, i) in self._field_forwarding()
                             pall = self.V.get(("L", gi.fid, p_.name + "#all"))
-                            if pall is not None:
-                                bwd[pv].add(pall)
+                            if field_only:
+                                pass                    # fields are bound one by one (_field_params)
+                            else:
+                                bwd[x].add(pv)
+                                # a field the callee writes through the reference is the caller's field
+                                if pall is not None:
+                                    bwd[pv].add(pall)
                             cname = getattr(var, "name", None)
                             if cname:
                                 pre = p_.name + "."
@@ -3707,7 +3712,245 @@ class Flow:
             fi = self.flist[fid]
             for i, pv in enumerate(self._param_vids(fi)):
                 bwd[pv].add(self.vid(("CD", ename, fi.params[i])))
+        self._alias_edges(bwd)
+        self._field_params(bwd)
         return bwd
+
+    @staticmethod
+    def _is_ref_type(t):
+        """An array, bytes, string or struct type (copied by reference in memory)."""
+        tn = type(t).__name__
+        if tn == "ArrayType":
+            return True
+        if tn == "ElementaryType":
+            return str(t) in ("bytes", "string")
+        return tn == "UserDefinedType" and type(getattr(t, "type", None)).__name__.startswith("Structure")
+
+    @staticmethod
+    def _is_mem_ref(v):
+        """A memory variable of a reference type (array, bytes, string, struct)."""
+        if getattr(v, "location", None) != "memory":
+            return False
+        t = getattr(v, "type", None)
+        tn = type(t).__name__
+        if tn == "ArrayType":
+            return True
+        if tn == "ElementaryType":
+            return str(t) in ("bytes", "string")
+        return tn == "UserDefinedType" and type(getattr(t, "type", None)).__name__.startswith("Structure")
+
+    def _ref_root(self, fi, r):
+        """(root local, field nearest the root or None) of a reference chain."""
+        cur, field, seen = r, None, set()
+        while isinstance(cur, ReferenceVariable) and cur.name not in seen:
+            seen.add(cur.name)
+            base, _key = fi.refinfo.get(cur.name, (cur.points_to, None))
+            field = fi.fieldinfo.get(cur.name, field)
+            cur = base
+        return cur, field
+
+    def _alias_edges(self, bwd):
+        """Memory references copied out of a struct field or an array element (`a = s.f`,
+        `a = arr[i]`, `a = s`), or passed by reference into a call (`_fill(s.f)`), alias it: the
+        field (or the whole local, for an element or a whole copy) takes the copy's value with
+        every write made through it, and every read of that field sees it."""
+        for fi in self.flist:
+            targets = []
+            for n in fi.nodes:
+                for op in n.irs:
+                    srcs = []
+                    if isinstance(op, Assignment) and isinstance(op.lvalue, LocalVariable) \
+                            and self._is_mem_ref(op.lvalue) and self._is_ref_type(getattr(op.rvalue, "type", None)):
+                        srcs.append((op.rvalue, self.val(fi, op.lvalue)))
+                    elif isinstance(op, (InternalCall, LibraryCall)):
+                        for a_ in op.arguments:
+                            if isinstance(a_, ReferenceVariable) and self._is_ref_type(getattr(a_, "type", None)):
+                                srcs.append((a_, self.val(fi, a_)))
+                    for r, av in srcs:
+                        if av is None:
+                            continue
+                        if isinstance(r, ReferenceVariable):
+                            root, field = self._ref_root(fi, r)
+                        elif isinstance(r, LocalVariable) and self._is_mem_ref(r):
+                            root, field = r, None
+                        else:
+                            continue
+                        if not isinstance(root, LocalVariable) or getattr(root, "location", None) != "memory":
+                            continue
+                        targets.append((root, field, av))
+            if not targets:
+                continue
+            reads = defaultdict(list)
+            for node, op in fi.member_ops:
+                b = getattr(op.variable_left, "name", None)
+                rv = self.val(fi, op.lvalue)
+                if b and rv is not None:
+                    reads[(b, str(op.variable_right))].append(rv)
+            for root, field, av in targets:
+                rx = self.val(fi, root)
+                if rx is None:
+                    continue
+                whole = self.V.get(("L", fi.fid, root.name + "#all"), rx)
+                if field:
+                    t = self.vid(("L", fi.fid, f"{root.name}.{field}"))
+                    bwd[t].add(av)
+                    for rv in reads.get((root.name, field), ()):
+                        bwd[rv].add(t)
+                    bwd[whole].add(t)
+                else:
+                    bwd[whole].add(av)
+                    if whole != rx:
+                        bwd[rx].add(av)
+
+    def _field_params(self, bwd):
+        """Memory struct parameters handled field by field in the slice. A parameter qualifies when
+        every use of it is a member access or a plain argument to an internal or library call
+        whose parameter qualifies too, every call of its function is such an internal call with a
+        local variable as the argument, and it is never assigned or written whole; then each field
+        is its own value:
+        - a field read in the callee takes the callee's field, which takes at each call site the
+          caller's field, and a field the callee writes flows back to the caller's field;
+        - a caller's own struct (not itself a qualifying parameter) adds its start value (every
+          definition of the struct as a whole, taken before this binding) to each field; the
+          caller's field reads take the start value and their own field; the caller's whole uses
+          also take every field a callee writes.
+        Any other parameter keeps the whole struct."""
+        q = self._field_forwarding()
+        # the caller structs that are not qualifying parameters themselves
+        own = {}
+        for (fid, i), info in q.items():
+            for cs, var in info["sites"]:
+                cfid = cs.fi.fid
+                j = next((k for k, p_ in enumerate(cs.fi.f.parameters) if p_ is var), None)
+                if j is not None and (cfid, j) in q:
+                    continue
+                xv = self.val(cs.fi, var)
+                if xv is None:
+                    continue
+                o = own.setdefault((cfid, var.name), {"fi": cs.fi, "xv": xv, "written": set(), "start": None})
+                o["written"] |= {f for f in info["written"]}
+        for o in own.values():
+            st = self.vid(("L", o["fi"].fid, f"{self.Vk[o['xv']][2]}#start"))
+            bwd[st] = set(bwd.get(o["xv"], ())) - {st}
+            o["start"] = st
+        for (fid, i), info in q.items():
+            fi = self.flist[fid]
+            pname = fi.f.parameters[i].name
+            pv = self._param_vids(fi)[i]
+            for f in info["fields"]:
+                fv = self.vid(("L", fid, f"{pname}.{f}"))
+                for ref in info["reads"].get(f, ()):
+                    if pv in bwd.get(ref, ()):
+                        bwd[ref].discard(pv)
+                    bwd[ref].add(fv)
+                for cs, var in info["sites"]:
+                    cfid = cs.fi.fid
+                    cfv = self.vid(("L", cfid, f"{var.name}.{f}"))
+                    bwd[fv].add(cfv)
+                    bwd[cfv].add(fv)            # a field the callee writes is the caller's field
+                    o = own.get((cfid, var.name))
+                    if o is not None:
+                        bwd[cfv].add(o["start"])
+        for (cfid, name), o in own.items():
+            cfi = o["fi"]
+            xv, st = o["xv"], o["start"]
+            for node, op in cfi.member_ops:
+                if getattr(op.variable_left, "name", None) != name:
+                    continue
+                ref = self.val(cfi, op.lvalue)
+                if ref is None:
+                    continue
+                if xv in bwd.get(ref, ()):
+                    bwd[ref].discard(xv)
+                    bwd[ref].add(st)
+                bwd[ref].add(self.vid(("L", cfid, f"{name}.{op.variable_right}")))
+            whole = self.V.get(("L", cfid, name + "#all"), xv)
+            for f in o["written"]:
+                bwd[whole].add(self.vid(("L", cfid, f"{name}.{f}")))
+
+    def _field_forwarding(self):
+        """{(fid, parameter index): {"fields", "reads": {field: [member read value ids]},
+        "sites": [(call site, caller variable)]}} for the qualifying struct parameters."""
+        if self._ffw is not None:
+            return self._ffw
+        callers = self._callers_of()
+        cand = {}
+        for fi in self.flist:
+            for i, p_ in enumerate(getattr(fi.f, "parameters", [])):
+                t = getattr(p_, "type", None)
+                st = getattr(t, "type", None)
+                if getattr(p_, "location", None) == "memory" and type(st).__name__.startswith("Structure"):
+                    elems = getattr(st, "elems_ordered", None) or list(getattr(st, "elems", {}).values())
+                    cand[(fi.fid, i)] = {"var": p_, "fields": [e.name for e in elems], "reads": defaultdict(list),
+                                         "fwd": [], "sites": []}
+        bad = {}
+        # bound some other way: a calldata leaf, an encoded forward, or an unknown argument
+        for fi in self.flist:
+            for cs in fi.calls:
+                for (gi, i, var) in cs.bindings:
+                    if var is None:
+                        bad.setdefault((gi.fid, i), 'unknown argument')
+                for xb in cs.xbindings:
+                    bad.setdefault((xb[0].fid, xb[1]), 'encoded forward')
+        for (fid, i), info in cand.items():
+            fi = self.flist[fid]
+            p_ = info["var"]
+            sites = callers.get(fid, [])
+            if not sites or getattr(fi.f, "visibility", None) not in ("internal", "private") \
+                    or any(f is None for f, _w in fi.elemdefs.get(p_.name, [])):
+                bad.setdefault((fid, i), "no call site, visible, or whole write")
+                continue
+            for cs in sites:
+                args = list(getattr(cs.op, "arguments", []))
+                if cs.kind not in ("internal", "library") or i >= len(args) or not isinstance(args[i], LocalVariable):
+                    bad.setdefault((fid, i), f"call site {cs.kind} {type(args[i]).__name__ if i < len(args) else ''}")
+                    break
+                info["sites"].append((cs, args[i]))
+            for n in fi.nodes:
+                for op in n.irs:
+                    if getattr(op, "lvalue", None) is p_:
+                        bad.setdefault((fid, i), f"assigned: {op}")
+                    for r in (getattr(op, "read", None) or []):
+                        if r is not p_:
+                            continue
+                        if isinstance(op, Member) and op.variable_left is p_:
+                            x = self.val(fi, op.lvalue)
+                            if x is not None:
+                                info["reads"][str(op.variable_right)].append(x)
+                        elif isinstance(op, (InternalCall, LibraryCall)):
+                            cs = self._call_of_op(fi, op)
+                            ks = [k for k, a_ in enumerate(op.arguments) if a_ is p_]
+                            if cs is None or not cs.callees or not ks:
+                                bad.setdefault((fid, i), f"unresolved forward: {op}")
+                            else:
+                                for g in cs.callees:
+                                    g = g[0] if isinstance(g, tuple) else g
+                                    for k in ks:
+                                        info["fwd"].append((g.fid, k))
+                        else:
+                            bad.setdefault((fid, i), f"use: {type(op).__name__} {op}")
+        changed = True
+        while changed:
+            changed = False
+            for key, info in cand.items():
+                if key not in bad and any(t not in cand or t in bad for t in info["fwd"]):
+                    t = next(t for t in info["fwd"] if t not in cand or t in bad)
+                    bad[key] = f"forwards to {self.flist[t[0]].f.canonical_name}#{t[1]}"
+                    changed = True
+        # fields written by the function or by the qualifying parameters it forwards to
+        for (fid, i), info in cand.items():
+            info["written"] = {fld for fld, _op in self.flist[fid].elemdefs.get(info["var"].name, []) if fld}
+        changed = True
+        while changed:
+            changed = False
+            for key, info in cand.items():
+                for t in info["fwd"]:
+                    if t in cand and not cand[t]["written"] <= info["written"]:
+                        info["written"] |= cand[t]["written"]
+                        changed = True
+        self._ffw = {k: v for k, v in cand.items() if k not in bad}
+        self._ffw_why = bad
+        return self._ffw
 
     def _is_leaf(self, x):
         return self.Vk[x][0] in ("S", "SV", "RS", "CD") or x in self._src_vids
