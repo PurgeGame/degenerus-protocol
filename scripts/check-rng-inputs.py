@@ -92,6 +92,9 @@ Reviewed classes (lines only; a line whose reason starts with `auto:` never sett
                     path to each write; also the vote's re-issue state and retry bit, and sDGNRS
                     stake read by the swap governance functions. RULED-NON-VRF-HASH: checked: block
                     time through the ruled affiliate roll, the only hash of an ambient value.
+                    RULED-PUBLIC-TERMS: checked: a window-terms decision, and the window pick of a
+                    join, upgrade or comp path (enterBattle#slot, amendSlip#betId, throwCraps#period,
+                    upgradeDayWindows#day|id|periodMask, crapsComp#codes) by that entry.
                     RULED-DEITY-MENU: checked: a deity menu decision, the writer giveBoon, its
                     calldata or storage. RULED-CHUNK-SPLIT: only SV:gasleft, the crank's
                     gasMultiplierBps and directAction's forwarded data on a crank decision, every gas
@@ -146,7 +149,8 @@ RULINGS = {
     "FOIL-SHARED-SEED": "foil currency and spin seeds carry no wallet id",
     "POSTWORD-BOON": "spending a held boon after a word is public",
     "QUEST-AT-REQUEST": "quests roll at the request from the prior applied word",
-    "LOAN-WORD-TIMING": "repay or seizure after seeing the word is within the rules",
+    "LOAN-WORD-TIMING": "taking, repaying or seizing a loan after seeing the word is within the rules "
+                        "(loan-word-timing-within-rules.md; borrowing added USER 2026-12-13)",
     "SMURF-ACCOUNTS": "extra IDs of one owner are one person",
     "VRF-STALL-14D": "findings that need a 14-day VRF stall are out of scope",
     "COINFLIP-RAW-WORD": "the coin win bit is the raw word plus nudges",
@@ -155,9 +159,23 @@ RULINGS = {
     "VRF-COORDINATOR-SWAP": "the governance coordinator swap may redraw an undelivered request after a stall "
                             "(vrf-coordinator-swap-scenarios-ruling-2026-12-12.md)",
     "NON-VRF-HASH": "the affiliate payout roll hashes public inputs and takes no VRF word (USER 2026-08-13)",
+    "PUBLIC-TERMS": "choosing which published Craps window to enter, upgrade or comp after its word-derived "
+                    "terms are public is fine; each window settles on a later word "
+                    "(craps-public-window-terms-ruling-2026-12-13.md, USER 2026-12-13)",
     "DEITY-MENU": "deity menus are address-grindable and issuing from the public daily menu after the word is a "
                   "non-issue (boon-council-findings-dispositions-2026-08-02.md item 2)",
 }
+# the window-terms decisions (terms frozen at _openWindow / openBonusDay) and the join, upgrade and
+# comp paths with the calldata that picks a window
+PUBLIC_TERMS_FNS = {"CrapsBattleCore._windowTerms", "CrapsBattleCore._bonusPreset", "CrapsBattleCore._bonusRoll",
+                    "CrapsBattleStorage._highMultOf", "CrapsPriceLib.tier", "CrapsPriceLib.jackpotPrice",
+                    "CrapsPriceLib.highMultiple", "LootboxCraps._dailyWordAt", "LootboxCraps._extsload",
+                    "GameFacade.extsload_g2807007"}
+PUBLIC_TERMS_PICKS = {"CRAPS.amendSlip(uint32,uint256,uint32)": {"betId"},
+                      "CRAPS.enterBattle(uint32,uint64,uint32,uint16)": {"slot"},
+                      "CRAPS.throwCraps(uint32,uint256,uint32,uint16)": {"period"},
+                      "CRAPS.upgradeDayWindows(uint32,uint24,uint8)": {"day", "id", "periodMask"},
+                      "VAULT.crapsComp(uint256[])": {"codes"}}
 DEITY_MENU_FNS = {"GameBoonActions._deityBoonForSlot", "GameBoonActions._issueDeityBoon"}
 DEITY_MENU_WRITER = "GAME.giveBoon(uint32,uint32,uint8)"
 SWAP_WRITERS = {"ADMIN.propose(address,bytes32,uint32)", "ADMIN.vote(uint256,bool)"}
@@ -710,6 +728,15 @@ def _witness(facts, r, row, g):
             return f"a block value enters a hash or modulo in {stray}"
         if g.dec[d]["kind"] in ("index", "slot", "target"):
             return f"{v} selects a key, slot or target in {d}"
+        return None
+    if c == "RULED-PUBLIC-TERMS":
+        if g.dec[d]["function"].split("(")[0] not in PUBLIC_TERMS_FNS:
+            return f"{d} is not a published-window-terms decision"
+        picks = PUBLIC_TERMS_PICKS.get(w)
+        if picks is None or not any(v == f"CALLDATA:{w}#{p_}" for p_ in picks):
+            return f"{v} by {w} is not the window pick of a join, upgrade or comp path"
+        if len(call_sites(g.root, "_joinableSlot")) < 2 or source_function(g.root, "CrapsBattleCore._openWindow") is None:
+            return "the join paths no longer pass _joinableSlot, or _openWindow is gone"
         return None
     if c == "RULED-DEITY-MENU":
         if g.dec[d]["function"].split("(")[0] not in DEITY_MENU_FNS:
@@ -1320,6 +1347,9 @@ def self_test():
              "GAME.bad(uint32)\tfn:C.bad;param:id\tx\n", "I-05",
              lambda f: (f["decisions"].append(dict(helper, inputs=["CALLDATA:GAME.bad(uint32)#id"])),
                         f["inputs"].update({"CALLDATA:GAME.bad(uint32)#id": {"player": ["GAME.bad(uint32)"]}}))),
+            ("public-terms ruling outside the window-terms decisions fails",
+             lambda t: t + "R\tRULED-PUBLIC-TERMS\ta.sol::F.pay()::branch::win\tG.stake\tCOINFLIP.deposit(uint256)\t\tx\n",
+             "I-05"),
             ("deity menu ruling outside the menu decisions fails",
              lambda t: t + "R\tRULED-DEITY-MENU\ta.sol::F.pay()::branch::win\tG.stake\tCOINFLIP.deposit(uint256)\t\tx\n",
              "I-05"),
