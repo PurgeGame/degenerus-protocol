@@ -52,7 +52,9 @@ def main():
     names = sorted({f for _, f in tests})
     log_dir = ROOT / args.log_dir
     log_dir.mkdir(parents=True, exist_ok=True)
-    cmd = [sys.executable, str(ROOT / "scripts" / "test-foundry-groups.py"), "--log-dir", str(log_dir)]
+    # small compile batches: each witness source compiles the whole protocol via IR
+    cmd = [sys.executable, str(ROOT / "scripts" / "test-foundry-groups.py"), "--log-dir", str(log_dir),
+           "--max-sources-per-batch", "6"]
     for f in files:
         cmd += ["--file", f]
     cmd += ["--match-test", "^(" + "|".join(re.escape(n) for n in names) + ")$"]
