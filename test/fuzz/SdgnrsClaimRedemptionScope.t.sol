@@ -30,6 +30,7 @@ contract SdgnrsClaimRedemptionScope is MiddaySwapJackpotCohort {
     uint32 internal batchOpen;
     uint32 internal batchClosed;
     uint32[4] internal ids;
+    uint256[4] internal burned;
 
     bytes32 internal digest;
     uint256 internal logCount;
@@ -54,6 +55,7 @@ contract SdgnrsClaimRedemptionScope is MiddaySwapJackpotCohort {
         sdgnrs.transferFromPool_g106128(sDGNRS.Pool.Reward, who, share);
         vm.prank(who);
         sdgnrs.burn(share);
+        burned[slot] = share;
     }
 
     // ---------------------------------------------------------------------------------------
@@ -207,10 +209,9 @@ contract SdgnrsClaimRedemptionScope is MiddaySwapJackpotCohort {
         assertEq(rollSeen[1], 0, "claim B unwound the open batch");
     }
 
-    /// @notice No word ever arrives: the dead ending gives the closed batch its flat roll and every
-    ///         claim is made after game over. C's claim is the closed batch's terminal push.
-    function testClaimRedemptionTerminalPathAfterDeadEnding() public {
-        // Live days to the last purchase day, then a daily request closes C's batch and is never answered.
+    /// @dev Live days to the last purchase day, then a daily request closes C's batch and is never
+    ///      answered; A and B burn into the batch that opens behind it.
+    function _deadSetup() internal {
         _runJackpotPhase(255, 0, true);
         _buyTickets();
         _settleIdle();
@@ -229,9 +230,55 @@ contract SdgnrsClaimRedemptionScope is MiddaySwapJackpotCohort {
         _burnFor(holderA, 0);
         _burnFor(holderB, 1);
         (batchOpen,,,) = sdgnrs.redemptionBatchState();
+    }
+
+    /// @notice No word ever arrives: the dead ending gives the closed batch its flat roll and every
+    ///         claim is made after game over. C's claim is the closed batch's terminal push.
+    function testClaimRedemptionTerminalPathAfterDeadEnding() public {
+        _deadSetup();
         _compare(true);
         assertEq(rollSeen[0], 0, "claim A unwound the open batch");
         assertEq(rollSeen[1], 0, "claim B unwound the open batch");
         assertEq(rollSeen[2], 100, "claim C paid the closed batch at the ending's flat roll");
+    }
+
+    /// @notice A closed batch claimed after game over pays a direct push of its pro-rata share and calls
+    ///         none of the live legs: no lootbox resolution, no direct credit to the Game, no FLIP credit.
+    ///         sDGNRS `claimRedemption` to `_claimRedemptionFor(..., true, 0)` returning before the lootbox leg.
+    function test_PostGameOverClaimRedemptionSkipsLiveLegs() public {
+        _deadSetup();
+        _drive(false, true);
+        assertTrue(game.gameOver(), "the game is over");
+        (uint80 batchTokens, uint96 ethPayout,,, uint16 rollBefore,) = sdgnrs.redemptionBatches(batchClosed);
+        assertEq(rollBefore, 100, "the ending priced the closed batch at its flat roll");
+        assertGt(ethPayout, 0, "the closed batch has a payout");
+        uint256 expected = (uint256(ethPayout) * burned[2]) / batchTokens;
+        assertGt(expected, 0, "the claim's share is positive");
+
+        vm.expectCall(address(game), abi.encodeWithSelector(game.resolveRedemptionLootbox.selector), 0);
+        vm.expectCall(address(game), abi.encodeWithSelector(game.creditRedemptionDirect.selector), 0);
+        vm.expectCall(address(coinflip), abi.encodeWithSelector(coinflip.creditFlip_g317.selector), 0);
+        uint256 ethBefore = holderC.balance;
+        uint256 stethBefore = mockStETH.balanceOf(holderC);
+        vm.recordLogs();
+        vm.prank(holderC);
+        sdgnrs.claimRedemption(0, batchClosed);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        uint256 seen;
+        for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].emitter != address(sdgnrs) || logs[i].topics[0] != CLAIMED) continue;
+            (uint16 roll, uint256 eth, uint256 lootbox, uint256 flipPaid) =
+                abi.decode(logs[i].data, (uint16, uint256, uint256, uint256));
+            assertEq(roll, 100, "the event carries the stored roll");
+            assertEq(eth, expected, "the payout is ethPayout * tokens / batchTokens");
+            assertEq(lootbox, 0, "no lootbox share");
+            assertEq(flipPaid, 0, "no FLIP");
+            ++seen;
+        }
+        assertEq(seen, 1, "one claim event");
+        uint256 received = (holderC.balance - ethBefore) + (mockStETH.balanceOf(holderC) - stethBefore);
+        assertApproxEqAbs(received, expected, 2, "the claimant received the share in ETH and stETH");
+        (,,,, uint16 rollAfter,) = sdgnrs.redemptionBatches(batchClosed);
+        assertEq(rollAfter, rollBefore, "the stored roll is unchanged");
     }
 }
