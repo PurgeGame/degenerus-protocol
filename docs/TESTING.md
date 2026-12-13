@@ -554,7 +554,9 @@ decision or input matches only inputs the D line marks reviewed, and a wildcard 
 writers the line pins, so a new decision, input or writer is unsettled until reviewed. A line whose
 reason starts with `auto:` settles nothing. An UNSURE row, a FINDING, an unsettled row, a stale
 line, a failed proof or witness, or any list drift fails the gate; `--unsure-out` writes the UNSURE
-set by (input, writer) pair.
+set by (input, writer) pair. The manifest may use a compact form (a reason table, short `d:`
+references to decisions, and lists of decisions or writers on one line); `--compact` and `--expand`
+convert, and both forms classify every row alike.
 
 `make check-rng-witness-tests` compiles only the witness sources the manifest names and requires
 each named test to pass. Each gate has `--self-test`. `--mutants` builds the contracts with one

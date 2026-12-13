@@ -28,6 +28,12 @@ Manifest lines (scripts/rng-input-manifest.tsv):
      (`<function>@tx`: a reviewed exception, the seal runs later in the request transaction).
      Every player writer other than the crank must write only the write side, unless pinned as
      exempt (its rows are then never buffer-proved).
+  T  @<key>  <text>
+     the compact form's table: a reason or witness written once and referenced as `@<key>`.
+     In the compact form an R decision column may also be `d:<12 hex of sha256(id)>` or a `|`
+     list of them (exact decisions, resolved through the D lines; an unknown or ambiguous
+     reference fails, I-14), and an R writer column a `|` list of writers. Both forms classify
+     every row alike (`--compact OUT`, `--expand OUT` convert; a self-test checks the round trip).
   Q  <request function>  fresh|reissue  <reason>
      every function that reaches the coordinator request; a new one is drift. A re-issue must
      be guarded to run only while a request session is open (SESSION_ON at the request).
@@ -109,12 +115,14 @@ I-07 a D line whose inputs differ from the live slice, I-08 a D line whose level
 automatic line offered as a settlement, I-10 an UNSURE row, I-11 a source, entropy or storage
 list that differs from the facts, I-12 a buffer whose seal does not dominate a request or a
 request function without a Q line, I-13 a word or stored-selection decision whose slice is empty
-and does not reach the fresh word, without a NO-INPUT D line.
+and does not reach the fresh word, without a NO-INPUT D line, I-14 a compact-form reference (`@key`
+or `d:<hash>`) that is unknown or ambiguous.
 
 Usage:
   scripts/check-rng-inputs.py <forge-out> | --facts f.json   [--json-out f] [--unsure-out f]
   scripts/check-rng-inputs.py --facts f.json --write    regenerate D, S, E, L lines (keeps reviews and O)
   scripts/check-rng-inputs.py --list-witness-tests      the test witnesses the manifest names
+  scripts/check-rng-inputs.py --manifest m --compact OUT | --expand OUT   convert between the forms
   scripts/check-rng-inputs.py --self-test
   scripts/check-rng-inputs.py --mutants <workdir>       seeded-bug campaign (heavy: builds trees)
 """
@@ -122,6 +130,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import sys
@@ -205,6 +214,8 @@ HEADER = """# Identity-input manifest for the randomness completeness gate (scri
 #          B  variable  write-sides  read-sides  seals  fresh-requests  reason
 #          Q  request-function  fresh|reissue  reason
 #          S  entry  parameter | O  source  sink  file  function  mixed | E  variable | L  variable
+# Compact form: T @key text (a reason or witness used by reference); an R decision column may be
+# d:<12 hex of sha256(decision id)> or a | list of them, an R writer column a | list of writers.
 """
 
 
@@ -219,35 +230,81 @@ def live_rows(facts):
     return rows
 
 
+def dref(did):
+    """Short stable reference of a decision id (R lines of the compact form)."""
+    return "d:" + hashlib.sha256(did.encode()).hexdigest()[:12]
+
+
 def parse(path: Path):
-    m = {"D": {}, "R": [], "B": {}, "Q": {}, "S": set(), "O": set(), "E": set(), "L": set(), "lines": {}}
-    for n, line in enumerate(path.read_text().splitlines(), 1):
+    """Read a manifest in the expanded or the compact form. The compact form adds `T @key text`
+    lines (a reason or witness written once and referenced as `@key`), R decision columns that
+    are `d:<12 hex of sha256(id)>` references or `|` lists of them, and R writer columns that are
+    `|` lists of writers; each R line expands to one pattern per (decision, writer) and keeps its
+    line number. A reference that is unknown or ambiguous is recorded in m["errors"] (I-14)."""
+    m = {"D": {}, "R": [], "B": {}, "Q": {}, "S": set(), "O": set(), "E": set(), "L": set(), "lines": {},
+         "T": {}, "errors": [], "raw_R": []}
+    text = path.read_text().splitlines()
+    for n, line in enumerate(text, 1):
+        if line.startswith("T\t"):
+            c = line.split("\t", 2) + [""]
+            m["T"][c[1]] = c[2]
+
+    def txt(x, n):
+        if x.startswith("@"):
+            if x not in m["T"]:
+                m["errors"].append(f"line {n}: unknown reference {x}")
+                return ""
+            return m["T"][x]
+        return x
+    rlines = []
+    for n, line in enumerate(text, 1):
         if not line.strip() or line.startswith("#"):
             continue
         c = line.split("\t")
         k = c[0]
         if k == "D":
             c += [""] * (7 - len(c))
-            m["D"][c[1]] = {"level": c[2], "inputs": c[3], "class": c[4], "reason": c[5],
-                            "reviewed": c[6], "line": n}
+            m["D"][c[1]] = {"level": c[2], "inputs": c[3], "class": c[4], "reason": txt(c[5], n),
+                            "reason_raw": c[5], "reviewed": c[6], "line": n}
         elif k == "R":
             c += [""] * (7 - len(c))
-            m["R"].append({"class": c[1], "d": c[2], "v": c[3], "w": c[4], "witness": c[5],
-                           "reason": c[6], "line": n})
+            rlines.append((n, c))
         elif k == "B":
             c += [""] * (8 - len(c))
             m["B"][c[1]] = {"write": set(c[2].split("|")) - {""}, "read": set(c[3].split("|")) - {""},
                             "seals": set(c[4].split("|")) - {""}, "requests": set(c[5].split("|")) - {""},
-                            "exempt": set(c[6].split("|")) - {"", "-"}, "reason": c[7], "line": n}
+                            "exempt": set(c[6].split("|")) - {"", "-"}, "reason": txt(c[7], n), "line": n}
         elif k == "Q":
             c += [""] * (4 - len(c))
-            m["Q"][c[1]] = {"kind": c[2], "reason": c[3], "line": n}
+            m["Q"][c[1]] = {"kind": c[2], "reason": txt(c[3], n), "line": n}
         elif k == "S":
             m["S"].add("\t".join(c[1:3]))
         elif k == "O":
             m["O"].add("\t".join(c[1:6]))
         elif k in ("E", "L"):
             m[k].add(c[1])
+    refs = defaultdict(list)
+    if any(c[2].startswith("d:") for _, c in rlines):
+        for did in m["D"]:
+            refs[dref(did)].append(did)
+    for n, c in rlines:
+        m["raw_R"].append((n, c))
+        if c[2].startswith("d:"):
+            ds = []
+            for h in c[2].split("|"):
+                got = refs.get(h, [])
+                if len(got) != 1:
+                    m["errors"].append(f"line {n}: decision reference {h} "
+                                       + ("matches no D line" if not got else f"is ambiguous ({len(got)} ids)"))
+                    continue
+                ds.append(got[0])
+        else:
+            ds = [c[2]]
+        ws = c[4].split("|") if c[4] != "*" else ["*"]
+        wit, rea = txt(c[5], n), txt(c[6], n)
+        for d in ds:
+            for w in ws:
+                m["R"].append({"class": c[1], "d": d, "v": c[3], "w": w, "witness": wit, "reason": rea, "line": n})
     return m
 
 
@@ -515,6 +572,8 @@ def check(facts, manifest: Path, root=ROOT, quiet=False):
     def fail(code, text, d="", v="", w=""):
         fails.append({"code": code, "d": d, "v": v, "w": w, "text": text})
 
+    for e in m.get("errors", []):
+        fail("I-14", f"manifest reference: {e}")
     live_d = g.dec
     for did, d in live_d.items():
         dl = m["D"].get(did)
@@ -650,10 +709,11 @@ ROW_FREE = {"KEY-SEPARATED", "SEALED-BEFORE"}
 
 
 def _wkey(line, row):
-    """Cache key of a line's check: per (line, input, writer) for a check that reads only the line,
-    else per row (every other check reads the decision)."""
+    """Cache key of a line's check: per (class, witness, input, writer) for a check that reads only
+    the line, else per row (every other check reads the decision)."""
     d, v, w = row
-    return (line["line"], v, w) if line["class"] in ROW_FREE else (line["line"], d, v, w)
+    who = (line["class"], line["witness"])     # by content, so the compact and expanded forms agree
+    return who + (v, w) if line["class"] in ROW_FREE else who + (d, v, w)
 
 
 def _witness(facts, r, row, g):
@@ -999,8 +1059,19 @@ def _split_args(text):
     return out
 
 
+_SRCFN: dict = {}
+_CALLS: dict = {}
+
+
 def source_function(root, fn):
     """(parameter declarations, body, visibility) of `Contract.function` in contracts/, or None."""
+    key = (str(root), fn)
+    if key not in _SRCFN:
+        _SRCFN[key] = _source_function(root, fn)
+    return _SRCFN[key]
+
+
+def _source_function(root, fn):
     cname, fname = fn.split(".", 1)
     for rel, text in _sources(root).items():
         m_ = re.search(rf"\b(?:contract|library|abstract\s+contract)\s+{re.escape(cname)}\b", text)
@@ -1023,6 +1094,13 @@ def source_function(root, fn):
 
 def call_sites(root, fname):
     """[(file:line, [argument text])] for every call of `fname` in contracts/ (not its definitions)."""
+    key = (str(root), fname)
+    if key not in _CALLS:
+        _CALLS[key] = _call_sites(root, fname)
+    return _CALLS[key]
+
+
+def _call_sites(root, fname):
     out = []
     for rel, text in _sources(root).items():
         for m_ in re.finditer(rf"(?<!\w){re.escape(fname)}\s*\(", text):
@@ -1088,18 +1166,20 @@ def write(facts, manifest: Path):
     """Regenerate D lines (reviewed class, reason and reviewed inputs kept, the reviewed inputs
     cut to the live slice) and the S, E, L lists; R, B, Q and O lines are review and kept."""
     old = parse(manifest) if manifest.is_file() else parse_empty()
-    keep = []
+    keep, table = [], []
     if manifest.is_file():
         for line in manifest.read_text().splitlines():
             if line.startswith(("R\t", "B\t", "Q\t")):
                 keep.append(line)
-    lines = [HEADER.rstrip("\n")]
+            elif line.startswith("T\t"):
+                table.append(line)
+    lines = [HEADER.rstrip("\n")] + table
     legacy = bool(old["D"]) and not any("*" in od["inputs"] for od in old["D"].values())
     for d in sorted(facts["decisions"], key=lambda d: d["id"]):
         ins = rendered_inputs(d)
         od = old["D"].get(d["id"])
         cls = od["class"] if od else "-"
-        reason = od["reason"] if od else ""
+        reason = od.get("reason_raw", od["reason"]) if od else ""
         # a review covers an input only as it was reviewed: a changed side or level drops it
         old_tok = {t.split("{")[0].rstrip("*"): t for t in od["inputs"].split(" ")} if od else {}
         new_tok = {t.split("{")[0].rstrip("*"): t for t in ins.split(" ")}
@@ -1124,7 +1204,85 @@ def write(facts, manifest: Path):
 
 
 def parse_empty():
-    return {"D": {}, "R": [], "B": {}, "Q": {}, "S": set(), "O": set(), "E": set(), "L": set(), "lines": {}}
+    return {"D": {}, "R": [], "B": {}, "Q": {}, "S": set(), "O": set(), "E": set(), "L": set(), "lines": {},
+            "T": {}, "errors": [], "raw_R": []}
+
+
+def convert(src: Path, dst: Path, compact: bool):
+    """Write `src` in the compact form (`compact`) or the expanded form. Compact: R lines that differ
+    only by decision (exact ids) or only by writer merge into one line with `|` lists, exact
+    decisions become `d:` references, and every reason or witness used twice or more moves to a
+    `T @key` table. Both forms classify every row identically (self-test)."""
+    m = parse(src)
+    if m["errors"]:
+        raise SystemExit("cannot convert a manifest with reference errors: " + "; ".join(m["errors"][:5]))
+    other = [ln for ln in src.read_text().splitlines() if ln.startswith(("B\t", "Q\t", "S\t", "O\t", "E\t", "L\t"))]
+    rows = [(r["class"], r["d"], r["v"], r["w"], r["witness"], r["reason"]) for r in m["R"]]
+    out = [HEADER.rstrip("\n")]
+    if not compact:
+        for did in sorted(m["D"]):
+            dl = m["D"][did]
+            out.append("\t".join(["D", did, dl["level"], dl["inputs"], dl["class"], dl["reason"], dl["reviewed"]]))
+        seen = set()
+        for r in rows:
+            if r not in seen:
+                seen.add(r)
+                out.append("\t".join(("R",) + r))
+        for ln in other:
+            c = ln.split("\t")
+            if c[0] == "B":
+                c[7:8] = [m["B"][c[1]]["reason"]]
+            elif c[0] == "Q":
+                c[3:4] = [m["Q"][c[1]]["reason"]]
+            out.append("\t".join(c))
+        dst.write_text("\n".join(out) + "\n")
+        return
+    # merge decisions (exact ids only), then writers
+    by_d = defaultdict(set)
+    rest = []
+    for cls, d, v, w, wit, rea in dict.fromkeys(rows):
+        if d == "*" or d.startswith("fn:"):
+            rest.append((cls, d, v, w, wit, rea))
+        else:
+            by_d[(cls, v, w, wit, rea)].add(d)
+    by_w = defaultdict(set)
+    for (cls, v, w, wit, rea), ds in by_d.items():
+        if w == "*":
+            rest.append((cls, "|".join(sorted(dref(x) for x in ds)), v, w, wit, rea))
+        else:
+            by_w[(cls, v, wit, rea, frozenset(ds))].add(w)
+    lines = list(rest)
+    for (cls, v, wit, rea, ds), ws in by_w.items():
+        lines.append((cls, "|".join(sorted(dref(x) for x in ds)), v, "|".join(sorted(ws)), wit, rea))
+    texts = Counter()
+    for ln in lines:
+        texts[ln[4]] += 1
+        texts[ln[5]] += 1
+    for dl in m["D"].values():
+        texts[dl["reason"]] += 1
+    for b in m["B"].values():
+        texts[b["reason"]] += 1
+    for q in m["Q"].values():
+        texts[q["reason"]] += 1
+    keys = {}
+    for i, (t, c) in enumerate(texts.most_common()):
+        if c >= 2 and len(t) >= 24:
+            keys[t] = f"@{i:x}"
+    ref = lambda t: keys.get(t, t)
+    out += [f"T\t{k}\t{t}" for t, k in sorted(keys.items(), key=lambda kv: int(kv[1][1:], 16))]
+    for did in sorted(m["D"]):
+        dl = m["D"][did]
+        out.append("\t".join(["D", did, dl["level"], dl["inputs"], dl["class"], ref(dl["reason"]), dl["reviewed"]]))
+    for cls, d, v, w, wit, rea in sorted(lines):
+        out.append("\t".join(["R", cls, d, v, w, ref(wit), ref(rea)]))
+    for ln in other:
+        c = ln.split("\t")
+        if c[0] == "B":
+            c[7:8] = [ref(m["B"][c[1]]["reason"])]
+        elif c[0] == "Q":
+            c[3:4] = [ref(m["Q"][c[1]]["reason"])]
+        out.append("\t".join(c))
+    dst.write_text("\n".join(out) + "\n")
 
 
 def unsure_summary(facts, summary, path: Path):
@@ -1395,6 +1553,35 @@ def self_test():
             if not hit:
                 print("   ", [f["code"] + " " + f["text"][:120] for f in fails[:4]])
             ok = ok and hit
+        # the compact and expanded forms classify every row identically
+        rich = base + "".join(f"R\tAMOUNT-RULED\t{d}\tG.cap\tGAME.setCap(uint256)\t\tthe same long shared reason text\n"
+                              for d in ("a.sol::F.amt()::branch::x > cap",)) + \
+            "R\tKEY-SEPARATED\ta.sol::F.pay()::branch::win\tG.stake\tCOINFLIP.deposit(uint256)\t" \
+            "seal:_swap;test:test/t.t.sol::test_sep\tthe same long shared reason text\n" + \
+            "R\tUNSURE\ta.sol::F.flag()::branch::f & 1\tG.flags\tGAME.setFlag(uint8)\t\tthe same long shared reason text\n" + \
+            "R\tUNSURE\ta.sol::F.reg()::index::w[id]\tG.wallets\tGAME.setFlag(uint8)\t\tthe same long shared reason text\n"
+        full, comp, back = root / "full.tsv", root / "comp.tsv", root / "back.tsv"
+        full.write_text(rich)
+        convert(full, comp, True)
+        convert(comp, back, False)
+
+        def verdicts(path):
+            g_ = Gate(facts, parse(path), root)
+            got_ = {row: (src_, c_) for row, (src_, c_, _l) in g_.classify().items()}
+            fails_, _ = check(facts, path, root, quiet=True)
+            return got_, sorted((f_["code"], f_["d"], f_["v"], f_["w"]) for f_ in fails_)
+        a_, b_, c_ = verdicts(full), verdicts(comp), verdicts(back)
+        hit = a_ == b_ == c_ and "@" in comp.read_text() and "d:" in comp.read_text()
+        print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: compact and expanded forms classify alike")
+        ok = ok and hit
+        bad = comp.read_text().replace("\tR\t", "\tR\t")
+        bad = "\n".join(ln.replace("d:", "d:0", 1) if ln.startswith("R\t") and "d:" in ln else ln
+                        for ln in bad.splitlines()) + "\n"
+        comp.write_text(bad)
+        fails, _ = check(facts, comp, root, quiet=True)
+        hit = any(f["code"] == "I-14" for f in fails)
+        print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: an unknown decision reference fails")
+        ok = ok and hit
         # regeneration keeps the O lines: a new ambient value in a hash or modulo stays drift
         import copy as _copy
         fx = _copy.deepcopy(facts)
@@ -1422,9 +1609,14 @@ def main():
     ap.add_argument("--json-out", help="write the failures as JSON here")
     ap.add_argument("--unsure-out", help="write the UNSURE set by (input, writer) pair here")
     ap.add_argument("--list-witness-tests", action="store_true")
+    ap.add_argument("--compact", metavar="OUT", help="write --manifest in the compact form to OUT")
+    ap.add_argument("--expand", metavar="OUT", help="write --manifest in the expanded form to OUT")
     args = ap.parse_args()
     if args.self_test:
         sys.exit(0 if self_test() else 1)
+    if args.compact or args.expand:
+        convert(Path(args.manifest), Path(args.compact or args.expand), bool(args.compact))
+        return
     if args.list_witness_tests:
         print("\n".join(witness_tests(Path(args.manifest))))
         return
