@@ -84,7 +84,14 @@ except ImportError:  # pragma: no cover
             return _ek(data)
 
 
-FACTS_VERSION = 2
+FACTS_VERSION = 3
+
+
+def sum_or(ms):
+    out = 0
+    for m in ms:
+        out |= m
+    return out
 
 # ----------------------------------------------------------------------------------------------
 # Slither loading
@@ -137,7 +144,7 @@ from slither.slithir.operations import (Assignment, Binary, BinaryType, Conditio
                                         InternalDynamicCall, LibraryCall, LowLevelCall, Member,
                                         NewContract, Return, Send, SolidityCall, Transfer,
                                         TypeConversion, Unpack, InitArray, NewArray, NewStructure,
-                                        Unary)
+                                        Unary, Length)
 from slither.slithir.variables import (Constant, ReferenceVariable, TemporaryVariable,  # noqa: E402
                                        TupleVariable)
 
@@ -328,6 +335,7 @@ class CallSite:
         self.msgdata_sig = {}
         self.ctx_dep = False
         self.split_noted = False
+        self.data_var = None
         self.ext_label = None
 
 
@@ -353,6 +361,7 @@ class Flow:
         self.ctx_callees = {}
         self.helper_sites = defaultdict(list)
         self.mode = {"local_ctrl": True, "ctx_ctrl": True}
+        self.slice_ctrl = os.environ.get("RNG_SLICE_CTRL", "conds")
         self.enc_ops = {}                  # (fid, id(op)) -> abi.encode* operation
         self.param_binds = defaultdict(set)  # (fid, param index) -> [(caller FInfo, IR variable)]
         self._evdefs_memo = {}
@@ -362,6 +371,13 @@ class Flow:
         self._gfacts_memo = {}
         self._bfacts_memo = {}
         self._mgr_memo = {}
+        self._uses_memo = {}
+        self._chain_memo = {}
+        self._wk_memo = {}
+        self._anc_memo = {}
+        self._closure_memo = {}
+        self._src_vids = set()
+        self.data_tainted = set()
         self._nfacts_memo = {}
 
     # -- value ids ----------------------------------------------------------------------------
@@ -688,9 +704,21 @@ class Flow:
                     fi.deps[self.ret_vid(fi, i)].add(x)
             return
         if isinstance(op, Unpack):
+            elem = self.vid(("T", fi.fid, op.tuple.name, op.index))
+            if isinstance(op.lvalue, (ReferenceVariable, StateVariable)):
+                # a tuple position stored through a reference: a storage write or a memory field
+                self._assign(fi, node, op, op.lvalue, {elem})
+                return
             x = self.val(fi, op.lvalue)
             if x is not None:
-                fi.deps[x].add(self.vid(("T", fi.fid, op.tuple.name, op.index)))
+                fi.deps[x].add(elem)
+            return
+        if isinstance(op, Length):
+            # `arr.length` reads the array; its reference is not a write
+            x = self.val(fi, op.lvalue)
+            a = self.val(fi, op.value)
+            if x is not None and a is not None:
+                fi.deps[x].add(a)
             return
         if isinstance(op, (InternalCall, LibraryCall, HighLevelCall, LowLevelCall, InternalDynamicCall,
                            Send, Transfer, NewContract)):
@@ -698,6 +726,9 @@ class Flow:
             return
         if isinstance(op, SolidityCall):
             self._solcall(fi, node, op)
+            if isinstance(lv, ReferenceVariable):
+                x = self.val(fi, lv)
+                self._assign(fi, node, op, lv, {x} - {None})
             return
         if isinstance(op, EventCall):
             return
@@ -1465,6 +1496,7 @@ class Flow:
             if isinstance(data, Constant) and str(data.value) in ("", "0x"):
                 data = Constant("0")
         delegate = fname == "delegatecall"
+        cs.data_var = data
         syms = [self.sym(fi, v) if v is not None else frozenset() for v in (dest, data)]
         ctx_sites = self.int_sites.get(fi.fid, []) if any(self._param_refs(sy) for sy in syms) \
             and fi.f.visibility not in ("external", "public") else []
@@ -1537,9 +1569,13 @@ class Flow:
                         self.unresolved.append(("call", Site(fi, cs.node).as_dict(),
                                                 f"payload and target unresolved ({k})"))
                         continue
+                    allowed = self._guard_selectors(fi, cs.node, cs.data_var)
                     for t in self._entry_points(self.key2c[kk]):
+                        if allowed is not None and self.selector(t.solidity_signature) not in allowed:
+                            continue
                         self._bind_target(cs, kk, t, [], delegate)
-                    cs.unresolved = "payload widened to every entry of " + kk
+                    cs.unresolved = "payload widened to every entry of " + kk + (
+                        "" if allowed is None else " the selector guard admits")
                     continue
                 sel, argvars = p[0], p[1]
                 tag = p[2] if len(p) > 2 else None
@@ -1558,6 +1594,88 @@ class Flow:
                 if t is None:
                     continue
                 self._bind_low(cs, kk, t, argvars, delegate, tag)
+
+    def _all_abort(self, start):
+        """Every path from start reverts."""
+        seen, stack = set(), [start]
+        while stack:
+            n = stack.pop()
+            if n in seen:
+                continue
+            seen.add(n)
+            if len(seen) > 30:
+                return False
+            if self._aborts(n):
+                continue
+            if n.type == NodeType.RETURN or not n.sons:
+                return False
+            stack.extend(n.sons)
+        return True
+
+    def _guard_selectors(self, fi, node, data):
+        """Selectors a forwarded payload can carry at `node`: a dominating branch whose one side
+        reverts unless `bytes4(data)` equals one of some constants admits only those constants.
+        None when no such branch exists."""
+        name = getattr(data, "name", None)
+        if name is None:
+            return None
+        allowed = None
+        for (g, v, op, kind) in fi.conds:
+            if kind != "branch" or g.type != NodeType.IF or g not in node.dominators:
+                continue
+            t, f = self._if_sons(g)
+            for exit_son, exit_when in ((t, True), (f, False)):
+                if exit_son is None or not self._all_abort(exit_son):
+                    continue
+                consts = set()
+                if self._eval_sel(fi, op.value, name, None, consts, 0) is not exit_when:
+                    continue
+                ok = {c for c in consts if self._eval_sel(fi, op.value, name, c, set(), 0) is not exit_when}
+                allowed = ok if allowed is None else allowed & ok
+        return allowed
+
+    def _eval_sel(self, fi, v, name, sel, consts, depth):
+        """Three-valued value of condition v when bytes4(<name>) is `sel` (None: a selector equal
+        to none of the constants compared); `consts` collects the constants compared with it."""
+        if depth > 20:
+            return None
+        if isinstance(v, Constant):
+            c = self.const_value(v)
+            return c if isinstance(c, bool) else None
+        ds = fi.defs.get(getattr(v, "name", None), [])
+        if len(ds) != 1:
+            return None
+        d = ds[0]
+        if isinstance(d, Assignment):
+            return self._eval_sel(fi, d.rvalue, name, sel, consts, depth + 1)
+        if isinstance(d, Unary) and str(d.type).endswith("BANG"):
+            x = self._eval_sel(fi, d.rvalue, name, sel, consts, depth + 1)
+            return None if x is None else not x
+        if not isinstance(d, Binary):
+            return None
+        if d.type in (BinaryType.ANDAND, BinaryType.OROR):
+            a = self._eval_sel(fi, d.variable_left, name, sel, consts, depth + 1)
+            b = self._eval_sel(fi, d.variable_right, name, sel, consts, depth + 1)
+            if d.type == BinaryType.ANDAND:
+                return False if (a is False or b is False) else (True if (a and b) else None)
+            return True if (a is True or b is True) else (False if (a is False and b is False) else None)
+        if d.type in (BinaryType.EQUAL, BinaryType.NOT_EQUAL):
+            for x, y in ((d.variable_left, d.variable_right), (d.variable_right, d.variable_left)):
+                if not self._is_sel_of(fi, x, name):
+                    continue
+                lits = [a[1] for a in self.resolve(fi, y) if a[0] == "lit"]
+                if len(lits) != 1 or not isinstance(lits[0], int):
+                    return None
+                c = lits[0] >> 224 if lits[0] >= 1 << 32 else lits[0]
+                consts.add(c)
+                eq = sel == c
+                return eq if d.type == BinaryType.EQUAL else not eq
+        return None
+
+    def _is_sel_of(self, fi, x, name):
+        ds = fi.defs.get(getattr(x, "name", None), [])
+        return len(ds) == 1 and isinstance(ds[0], TypeConversion) and str(ds[0].type) == "bytes4" \
+            and getattr(ds[0].variable, "name", None) == name
 
     def _bind_low(self, cs, key, t, argvars, delegate, tag=None):
         c = self.key2c[key]
@@ -1934,6 +2052,8 @@ class Flow:
                             nxt |= fi.cdeps.get(x, set())
                         elif self.mode["local_ctrl"] == "untainted" and not self.tainted.get(x):
                             nxt |= fi.cdeps.get(x, set())
+                        elif self.mode["local_ctrl"] == "slice":
+                            nxt |= self._slice_conds(fi, x, lval_site)
                         for cs, cpos in lval_site.get(x, ()):
                             nxt |= self._site_srcs(cs, cpos, D)
                         for y in nxt:
@@ -1990,7 +2110,13 @@ class Flow:
         out = set()
         for d in ds:
             k = self.Vk[d]
-            if k[0] != "RS" or not any((self._sym(l) or (0, "", -1, 0))[2] == gi.fid for l in k[2]):
+            if k[0] != "RS":
+                out.add(d)
+                continue
+            side_sym = any(not l.startswith("rm:") and (self._sym(l) or (0, "", -1, 0))[2] == gi.fid
+                           for l in k[2])
+            rm_sym = any(l.startswith("rm:") and f"P{gi.fid}." in l for l in k[2])
+            if not side_sym and not rm_sym:
                 out.add(d)
                 continue
             args = self._call_args(cs, gi)
@@ -2004,7 +2130,12 @@ class Flow:
                 return self._labels_of(cfi, var, kind == "p")
             labs = set()
             for l in k[2]:
-                labs |= self._replace_sym(l, lf)
+                if l.startswith("rm:"):
+                    labs.add(self._subst_chain(l, gi.fid, args))
+                elif side_sym:
+                    labs |= self._replace_sym(l, lf)
+                else:
+                    labs.add(l)
             rs = self.vid(("RS", k[1], tuple(sorted(labs))))
             self.rs_base[rs] = k[1]
             out.add(rs)
@@ -2528,6 +2659,14 @@ class Flow:
                     del fi.cond_of[c]
                 self._add_ctrl_edges(fi)
         self._write_closure()
+        # values the word reaches through data alone (no condition edges): the slice takes every
+        # condition of a value outside this set
+        saved_mode = dict(self.mode)
+        self.mode.update(local_ctrl=False, ctx_ctrl=False)
+        self._summaries()
+        self._graph()
+        self.data_tainted = set(self.taint_from(self._seeds, cut=self.cut, entropy_vars=self.entropy_vars))
+        self.mode.update(saved_mode)
         self._summaries()
         self._graph()
         self.tainted = self.taint_from(self._seeds, cut=self.cut, entropy_vars=self.entropy_vars)
@@ -2553,7 +2692,7 @@ class Flow:
             for y in fi.deps.get(x, ()):
                 if y not in seen:
                     seen.add(y)
-                    if self.Vk[y][0] == "L":
+                    if self.Vk[y][0] in ("L", "RS"):
                         stack.append(y)
         return seen
 
@@ -2685,7 +2824,8 @@ class Flow:
             if d is None:
                 d = out[key] = {"function": site.decl, "file": site.file, "line": site.line,
                                 "kind": kind, "text": site.text + extra, "level": level,
-                                "operands": set(), "fids": set(), "sites": set()}
+                                "operands": set(), "fids": set(), "sites": set(), "keyops": set(),
+                                "containers": set()}
             elif R[level] > R[d["level"]]:
                 d["level"] = level
             d["operands"] |= {x for x in operands if x is not None}
@@ -2703,14 +2843,26 @@ class Flow:
                 if (fi.fid, id(node)) in self.presence:
                     continue
                 add(fi, node, "branch" if k == "branch" else "require", [v])
+            raw_by_op = defaultdict(set)
+            for sv, n_, op_ in fi.raw_reads:
+                raw_by_op[id(op_)].add(sv)
             for (node, op) in fi.index_ops:
                 key = self.val(fi, op.variable_right)
                 base = self.val(fi, op.variable_left)
                 if key is not None and T.get(key):
                     add(fi, node, "index", [key, base] + ([base] if base else []))
+                    site = Site(fi, node)
+                    dd = out[(site.decl, site.file, site.line, "index", site.text)]
+                    dd["keyops"].add(key)
+                    b = op.variable_left
+                    if isinstance(b, StateVariable) and not (b.is_constant or b.is_immutable) and fi.domain:
+                        dd["containers"].add(self.svid(fi.domain, b))
+                    dd["containers"] |= raw_by_op.get(id(op), set())
             for cs in fi.calls:
                 if cs.target_vids and any(T.get(x) for x in cs.target_vids):
                     add(fi, cs.node, "target", list(cs.target_vids))
+                    site = Site(fi, cs.node)
+                    out[(site.decl, site.file, site.line, "target", site.text)]["keyops"] |= set(cs.target_vids)
                 if cs.external and not cs.callees:
                     args = [x for a in cs.args for x in a]
                     if any(T.get(x) for x in args):
@@ -2720,6 +2872,8 @@ class Flow:
                 sv = self.val(fi, op.arguments[0])
                 if sv is not None and T.get(sv):
                     add(fi, node, "slot", [sv])
+                    site = Site(fi, node)
+                    out[(site.decl, site.file, site.line, "slot", site.text)]["keyops"].add(sv)
             # a stored word-derived value or a store at a word-derived key: the value's slice is
             # what the stored selection was made from
             for w in fi.writes:
@@ -2728,6 +2882,10 @@ class Flow:
                 ops_ = {x for x in set(w[2]) | set(w[3]) if x is not None}
                 if any(T.get(x) for x in ops_):
                     add(fi, w[4], "store", sorted(ops_))
+                    site = Site(fi, w[4])
+                    dd = out[(site.decl, site.file, site.line, "store", site.text)]
+                    dd["keyops"] |= {x for x in w[3] if x is not None}
+                    dd["containers"] |= set(self._winfo[id(w)]["targets"]) if id(w) in self._winfo else set()
             # branches without a word that control a word-derived definition, store, return or call
             hot = {}
             for node in fi.nodes:
@@ -2818,20 +2976,503 @@ class Flow:
                 x = self.val(fi, lv) if lv is not None else None
                 if x is not None:
                     defop[x] = op
+            if fi.fid not in self.reach:
+                continue
             for x, srcs in list(fi.deps.items()):
                 if self.Vk[x][0] in ("S", "RS"):
                     continue
-                hit = srcs & tracked
+                hit = {y for y in srcs if self.Vk[y][0] == "S" and not self.Vk[y][2].startswith("#")}
                 if not hit:
                     continue
                 op = defop.get(x)
-                labs = tuple(sorted(self.read_labels(fi, None, op))) if op is not None else ("whole",)
                 for V in hit:
-                    rs = self.vid(("RS", V, labs))
+                    labs = set()
+                    if V in tracked:
+                        labs |= set(self.read_labels(fi, None, op)) if op is not None else {"whole"}
+                    labs |= {"rm:" + c for c in self._read_chains_at(fi, x, op, V)}
+                    rs = self.vid(("RS", V, tuple(sorted(labs))))
                     self.rs_base[rs] = V
                     fi.deps[rs].add(V)
                     srcs.discard(V)
                     srcs.add(rs)
+
+    # -- bit fields --------------------------------------------------------------------------------
+    # A read's mask chain records the field operations its value goes through before it is used
+    # any other way (`shr=<n>`, `shl=<n>`, `and=<n>`, `cast=<bits>`; `len` for an array length;
+    # an operand that is a parameter is `P<fid>.<i>` until a call site supplies a constant). Its
+    # mask is the set of the variable's bits that can reach that use. A write is classified as an
+    # append (length increment, or the element at the old length), a write-once on a lane (after an
+    # exit unless that lane of the same element is zero), or the bits it may change (a three-valued
+    # bit domain: known 0, known 1, the old bit kept); anything else is unknown.
+    ALLB = (1 << 256) - 1
+    LENB = 1 << 256
+
+    def _uses(self, fi):
+        memo = self._uses_memo.get(fi.fid)
+        if memo is None:
+            memo = defaultdict(list)
+            for n in fi.nodes:
+                for op in n.irs:
+                    for r in getattr(op, "read", []) or []:
+                        x = self.val(fi, r)
+                        if x is not None:
+                            memo[x].append((op, r))
+            self._uses_memo[fi.fid] = memo
+        return memo
+
+    def _enc_operand(self, fi, v):
+        if isinstance(v, Constant) or (isinstance(v, StateVariable) and v.is_constant):
+            c = self.const_value(v)
+            return None if c is None else f"{c:x}"
+        name = getattr(v, "name", None)
+        if name in fi.params and not fi.defs.get(name):
+            return f"P{fi.fid}.{fi.params.index(name)}"
+        return None
+
+    def _transform(self, fi, op, operand):
+        """(kind, encoded operand) when op applies a field operation to operand, ('copy', '') for a
+        plain copy, else None (the value is used some other way)."""
+        if isinstance(op, Assignment) and op.rvalue is operand:
+            return ("copy", "")
+        if isinstance(op, TypeConversion) and op.variable is operand:
+            t = str(op.type)
+            m = re.fullmatch(r"uint(\d*)", t)
+            if m:
+                return ("cast", f"{int(m[1] or 256):x}")
+            return None
+        if isinstance(op, Binary):
+            l, r = op.variable_left, op.variable_right
+            if op.type in (BinaryType.RIGHT_SHIFT, BinaryType.LEFT_SHIFT) and l is operand and r is not operand:
+                e = self._enc_operand(fi, r)
+                return None if e is None else ("shr" if op.type == BinaryType.RIGHT_SHIFT else "shl", e)
+            if op.type == BinaryType.AND and (l is operand) != (r is operand):
+                e = self._enc_operand(fi, r if l is operand else l)
+                return None if e is None else ("and", e)
+        return None
+
+    def _read_chain(self, fi, x, depth=0, seen=frozenset()):
+        """Suffix chains from value x to each use that is not a field operation."""
+        key = (fi.fid, x)
+        if key in self._chain_memo:
+            return self._chain_memo[key]
+        if depth > 10 or x in seen:
+            return {("?",)}
+        uses = self._uses(fi).get(x, [])
+        if not uses:
+            return {(("and", "0"),)}
+        out = set()
+        for op, operand in uses:
+            t = self._transform(fi, op, operand)
+            lv = getattr(op, "lvalue", None)
+            if t is None or lv is None or isinstance(lv, (ReferenceVariable, StateVariable)):
+                out.add(())
+                continue
+            y = self.val(fi, lv)
+            if y is None:
+                out.add(())
+                continue
+            for c in self._read_chain(fi, y, depth + 1, seen | {x}):
+                out.add(c if t[0] == "copy" else (t,) + c)
+            if len(out) > 12:
+                out = {("?",)}
+                break
+        if depth == 0:
+            self._chain_memo[key] = out
+        return out
+
+    def _read_chains_at(self, fi, x, op, V):
+        """Mask chains of the read of V that defines x."""
+        if isinstance(op, Length) or any(isinstance(d, Length) for d in fi.defs.get(self.Vk[x][2] if self.Vk[x][0] == "L" else "", [])):
+            return {"len"}
+        prefix = ()
+        if op is None:
+            # V read directly as an operand of the op that defines x
+            dops = fi.defs.get(self.Vk[x][2], []) if self.Vk[x][0] == "L" else []
+            if len(dops) != 1:
+                return {""}
+            d = dops[0]
+            if isinstance(d, Length):
+                return {"len"}
+            operand = next((r for r in getattr(d, "read", []) or [] if isinstance(r, StateVariable)
+                            and self.val(fi, r) == V), None)
+            t = self._transform(fi, d, operand) if operand is not None else None
+            if t is None:
+                return {""}
+            prefix = () if t[0] == "copy" else (t,)
+        out = set()
+        for c in self._read_chain(fi, x):
+            ch = prefix + c
+            out.add(",".join("?" if e == "?" else f"{e[0]}={e[1]}" for e in ch))
+        return out
+
+    def _subst_chain(self, label, fid, args):
+        """A mask chain with the parameters of callee fid replaced by the call's arguments."""
+        def one(m):
+            i = int(m[1])
+            if i not in args:
+                return "=?"
+            cfi, var = args[i]
+            e = self._enc_operand(cfi, var)
+            return "=" + (e if e is not None else "?")
+        return re.sub(rf"=P{fid}\.(\d+)", one, label)
+
+    @classmethod
+    def chain_mask(cls, label):
+        """Mask of the variable's bits a `rm:` chain can deliver to its use; None when unknown."""
+        ch = label[3:] if label.startswith("rm:") else label
+        if ch == "len":
+            return cls.LENB
+        if "?" in ch or "P" in ch:
+            return None
+        o, L = 0, cls.ALLB
+        for part in [p for p in ch.split(",") if p]:
+            k, e = part.split("=")
+            v = int(e, 16)
+            if k == "shr":
+                if v > 256:
+                    return 0
+                o += v
+                L >>= v
+            elif k == "shl":
+                o -= v
+                L = (L << v) & cls.ALLB
+            elif k == "and":
+                L &= v
+            elif k == "cast":
+                L &= (1 << v) - 1
+        return ((L << o) if o >= 0 else (L >> -o)) & cls.ALLB
+
+    def _bv(self, fi, v, is_old, depth=0, seen=frozenset()):
+        """(known 0, known 1, old bit kept) of a stored value."""
+        A = self.ALLB
+        U = (0, 0, 0)
+        if v is None or depth > 25:
+            return U
+        if isinstance(v, Constant) or (isinstance(v, StateVariable) and v.is_constant):
+            c = self.const_value(v)
+            if c is None:
+                return U
+            if isinstance(c, bool):
+                c = int(c)
+            c &= A
+            return (A & ~c, c, 0)
+        if is_old(v):
+            return (0, 0, A)
+        name = getattr(v, "name", None)
+        if not name or (fi.fid, name) in seen:
+            return U
+        defs = fi.defs.get(name, [])
+        if not defs and name in fi.params and fi.f.visibility in ("internal", "private"):
+            sites = self.int_sites.get(fi.fid, [])
+            if not sites or len(sites) > 40:
+                return U
+            i = fi.params.index(name)
+            res = None
+            never = lambda z: False
+            for cs in sites:
+                args = cs.op.arguments if hasattr(cs.op, "arguments") else []
+                if i >= len(args):
+                    return U
+                r = self._bv(cs.fi, args[i], never, depth + 1, seen | {(fi.fid, name)})
+                res = r if res is None else (res[0] & r[0], res[1] & r[1], 0)
+            return (res[0], res[1], 0) if res else U
+        if not defs:
+            return U
+        seen = seen | {(fi.fid, name)}
+        res = None
+        for d in defs:
+            r = self._bv_op(fi, d, is_old, depth + 1, seen)
+            res = r if res is None else (res[0] & r[0], res[1] & r[1], res[2] & r[2])
+        return res or U
+
+    def _bv_op(self, fi, d, is_old, depth, seen):
+        A = self.ALLB
+        U = (0, 0, 0)
+        B = lambda z: self._bv(fi, z, is_old, depth, seen)
+        if isinstance(d, (Index, Member, SolidityCall)) and is_old(d):
+            return (0, 0, A)
+        if isinstance(d, Assignment):
+            return B(d.rvalue)
+        if isinstance(d, TypeConversion):
+            a = B(d.variable)
+            m = re.fullmatch(r"uint(\d*)", str(d.type))
+            if not m:
+                return a if str(d.type) == "bytes32" else U
+            n = int(m[1] or 256)
+            low = (1 << n) - 1
+            return (a[0] | (A ^ low), a[1] & low, a[2] & low)
+        if isinstance(d, Unary) and str(d.type).endswith("TILD"):
+            a = B(d.rvalue)
+            return (a[1], a[0], 0)
+        if isinstance(d, Binary):
+            a, b = B(d.variable_left), B(d.variable_right)
+            t = d.type
+            if (a[0] | a[1]) == A and (b[0] | b[1]) == A:
+                x, y = a[1], b[1]
+                ops = {BinaryType.ADDITION: lambda: x + y, BinaryType.SUBTRACTION: lambda: x - y,
+                       BinaryType.MULTIPLICATION: lambda: x * y, BinaryType.LEFT_SHIFT: lambda: x << y if y < 512 else 0,
+                       BinaryType.RIGHT_SHIFT: lambda: x >> y, BinaryType.AND: lambda: x & y,
+                       BinaryType.OR: lambda: x | y, BinaryType.CARET: lambda: x ^ y}
+                if t in ops:
+                    c = ops[t]() & A
+                    return (A & ~c, c, 0)
+            if t == BinaryType.AND:
+                return (a[0] | b[0], a[1] & b[1], (a[2] & b[1]) | (b[2] & a[1]) | (a[2] & b[2]))
+            if t == BinaryType.OR:
+                return (a[0] & b[0], a[1] | b[1], (a[2] & b[0]) | (b[2] & a[0]) | (a[2] & b[2]))
+            if t == BinaryType.CARET:
+                return ((a[0] & b[0]) | (a[1] & b[1]), (a[0] & b[1]) | (a[1] & b[0]), (a[2] & b[0]) | (b[2] & a[0]))
+            if t in (BinaryType.LEFT_SHIFT, BinaryType.RIGHT_SHIFT):
+                if b[0] | b[1] != A:
+                    return U
+                sft = b[1]
+                if sft > 256:
+                    return (A, 0, 0)
+                if t == BinaryType.LEFT_SHIFT:
+                    return (((a[0] << sft) | ((1 << sft) - 1)) & A, (a[1] << sft) & A, a[2] if sft == 0 else 0)
+                return ((a[0] >> sft) | (A ^ (A >> sft)), a[1] >> sft, a[2] if sft == 0 else 0)
+            if t in (BinaryType.ADDITION, BinaryType.SUBTRACTION):
+                # adding a value whose low bits are zero leaves the other operand's low bits
+                for x, y in ((a, b), (b, a)) if t == BinaryType.ADDITION else ((a, b),):
+                    z = y[0]
+                    p_ = 0
+                    while p_ < 256 and (z >> p_) & 1:
+                        p_ += 1
+                    low = (1 << p_) - 1
+                    if p_:
+                        return (x[0] & low, x[1] & low, x[2] & low)
+                return U
+            return U
+        return U
+
+    def _ref_path(self, fi, ref):
+        """Access path of a storage reference: [(base, key or field name)], base a state variable."""
+        out, cur, seen = [], ref, set()
+        while isinstance(cur, ReferenceVariable) and cur.name not in seen:
+            seen.add(cur.name)
+            base, k = fi.refinfo.get(cur.name, (cur.points_to, None))
+            fld = fi.fieldinfo.get(cur.name)
+            out.append(fld if fld else ("k:" + str(getattr(k, "name", k))))
+            cur = base
+        if isinstance(cur, StateVariable):
+            return (cur.name, tuple(reversed(out)))
+        return None
+
+    def write_kind(self, fi, w):
+        """('append', None) | ('once', lane) | ('mask', bits) | None for one storage write."""
+        key = id(w)
+        if key in self._wk_memo:
+            return self._wk_memo[key]
+        res = self._write_kind(fi, w)
+        self._wk_memo[key] = res
+        return res
+
+    def _write_kind(self, fi, w):
+        op = w[5]
+        lv = getattr(op, "lvalue", None)
+        # an array push: the length incremented by one, then the element at the old length
+        if isinstance(lv, ReferenceVariable):
+            ldef = [d for d in fi.defs.get(lv.name, []) if isinstance(d, Length)]
+            if ldef:
+                arr = ldef[0].value
+                rv = op.rvalue if isinstance(op, Assignment) else None
+                ok = False
+                for d in fi.defs.get(getattr(rv, "name", None), []):
+                    if isinstance(d, Binary) and d.type == BinaryType.ADDITION:
+                        c = [x for x in (d.variable_left, d.variable_right) if isinstance(x, Constant)]
+                        if c and self.const_value(c[0]) == 1:
+                            ok = True
+                return ("append", None) if ok else None
+            base, k = fi.refinfo.get(lv.name, (None, None))
+            if isinstance(base, StateVariable) and k is not None:
+                idx = next((d for d in fi.defs.get(lv.name, []) if isinstance(d, Index)), None)
+                if self._is_old_length(fi, k, base, idx):
+                    return ("append", None)
+        path = self._ref_path(fi, lv) if isinstance(lv, ReferenceVariable) else None
+        if isinstance(lv, ReferenceVariable) and path is not None:
+            lane = self._once_lane(fi, w[4], path)
+            if lane:
+                return ("once", lane)
+        if isinstance(op, Delete):
+            return ("mask", self.ALLB | self.LENB)
+        if isinstance(lv, StateVariable) and not re.fullmatch(r"(u?int\d*|bool|address|bytes\d+)", str(lv.type)):
+            return ("mask", self.ALLB | self.LENB)
+        is_old = self._old_pred(fi, w, path)
+        if is_old is None:
+            return None
+        roots = self._value_roots(op)
+        if len(roots) != 1:
+            return None
+        raw = isinstance(op, SolidityCall)
+        k0, k1, keep = (self._bv_op(fi, roots[0], is_old, 0, frozenset()) if isinstance(roots[0], Binary)
+                        else self._bv(fi, roots[0], is_old))
+        # a raw slot at a variable's own slot (not one derived by hashing it) may hold an array's
+        # length
+        return ("mask", (self.ALLB & ~keep) | (self.LENB if raw and self._raw_base_slot(fi, op) else 0))
+
+    def _raw_base_slot(self, fi, op):
+        for ctx in self.joint(fi, [op.arguments[0]]):
+            for a in ctx[0]:
+                if a[0] != "derived" and a[0] not in ("off", "val"):
+                    return True
+        return False
+
+    def _is_old_length(self, fi, k, arr, at_op=None):
+        name = getattr(k, "name", None)
+        for _ in range(6):
+            d = self._reaching_def(fi, name, at_op.node, at_op) if at_op is not None else None
+            if d is None:
+                ds = fi.defs.get(name, [])
+                if len(ds) != 1:
+                    return False
+                d = ds[0]
+            at_op = d
+            if isinstance(d, Length):
+                return getattr(d.value, "name", None) == arr.name
+            if isinstance(d, (Assignment, TypeConversion)):
+                name = getattr(d.rvalue if isinstance(d, Assignment) else d.variable, "name", None)
+                continue
+            return False
+        return False
+
+    def _old_pred(self, fi, w, path):
+        op = w[5]
+        lv = getattr(op, "lvalue", None)
+        if isinstance(lv, StateVariable):
+            return lambda v: isinstance(v, StateVariable) and v is lv
+        if path is not None:
+            same = [w2 for w2 in fi.writes if isinstance(getattr(w2[5], "lvalue", None), ReferenceVariable)
+                    and self._ref_path(fi, w2[5].lvalue) == path]
+            if len({id(w2[5]) for w2 in same}) > 1:
+                return None
+
+            def old(v, path=path):
+                if isinstance(v, (Index, Member)):
+                    v = v.lvalue
+                return isinstance(v, ReferenceVariable) and self._ref_path(fi, v) == path
+            return old
+        if isinstance(op, SolidityCall) and op.function.name.startswith("sstore"):
+            slot = op.arguments[0]
+
+            def old(v, slot=slot):
+                ds = [v] if isinstance(v, SolidityCall) else fi.defs.get(getattr(v, "name", None), [])
+                return any(isinstance(d, SolidityCall) and d.function.name.startswith("sload")
+                           and getattr(d.arguments[0], "name", 1) == getattr(slot, "name", 2) for d in ds)
+            return old
+        return None
+
+    def _once_lane(self, fi, node, path):
+        """Lane of the written element an exit requires to be zero before the write, or 0."""
+        lanes = 0
+        for (g, v, op, kind) in fi.conds:
+            if kind != "branch" or g.type != NodeType.IF:
+                continue
+            t, f = self._if_sons(g)
+            for exit_son, cont_son, exit_when in ((t, f, True), (f, t, False)):
+                if exit_son is None or cont_son is None or not self._exits_unwritten(fi, exit_son):
+                    continue
+                if cont_son not in node.dominators:
+                    continue
+                cond = op.value
+                d = self._reaching_def(fi, getattr(cond, "name", None), g)
+                if not isinstance(d, Binary) or d.type not in (BinaryType.NOT_EQUAL, BinaryType.EQUAL):
+                    continue
+                if (d.type == BinaryType.NOT_EQUAL) != exit_when:
+                    continue
+                for x, z in ((d.variable_left, d.variable_right), (d.variable_right, d.variable_left)):
+                    if isinstance(z, Constant) and self.const_value(z) == 0:
+                        m = self._lane_of(fi, x, path, 0, d.node)
+                        if m:
+                            lanes |= m
+        return lanes
+
+    def _ancestors(self, node):
+        memo = self._anc_memo.get(node)
+        if memo is None:
+            memo, stack = set(), list(node.fathers)
+            while stack:
+                n = stack.pop()
+                if n not in memo:
+                    memo.add(n)
+                    stack.extend(n.fathers)
+            self._anc_memo[node] = memo
+        return memo
+
+    def _reaching_def(self, fi, name, at, before=None):
+        """The one definition of local `name` that can reach node `at` (before op `before` when
+        it is in that node), or None."""
+        anc = self._ancestors(at)
+        order = {id(o): i for i, o in enumerate(at.irs)}
+        lim = order.get(id(before), len(at.irs)) if before is not None else len(at.irs)
+        ds = [d for d in fi.defs.get(name, []) if getattr(d, "node", None) in anc
+              or (getattr(d, "node", None) is at and order.get(id(d), lim) < lim)]
+        if len(ds) != 1 or (getattr(ds[0], "node", None) in anc and at in self._ancestors(at)):
+            return None
+        return ds[0]
+
+    def _exits_unwritten(self, fi, start):
+        """Every path from start reverts or returns without a storage write or a call."""
+        wnodes = {w[4] for w in fi.writes}
+        seen, stack = set(), [start]
+        while stack:
+            n = stack.pop()
+            if n in seen:
+                continue
+            seen.add(n)
+            if len(seen) > 60 or n in wnodes:
+                return False
+            if self._aborts(n):
+                continue
+            for op in n.irs:
+                if isinstance(op, (InternalCall, HighLevelCall, LowLevelCall, LibraryCall, Send, Transfer,
+                                   InternalDynamicCall)):
+                    return False
+            if n.type == NodeType.RETURN:
+                continue
+            if not n.sons:
+                return False
+            stack.extend(n.sons)
+        return True
+
+    def _lane_of(self, fi, x, path, depth=0, at=None):
+        """Mask of the element bits x reads when x derives by field operations from a read of the
+        element at `path`."""
+        name = getattr(x, "name", None)
+        if depth > 8 or not name:
+            return 0
+        d = self._reaching_def(fi, name, at)
+        if d is None:
+            return 0
+        at = d.node
+        if isinstance(d, Index) and self._ref_path(fi, d.lvalue) == path:
+            return self.ALLB
+        if isinstance(d, Assignment):
+            return self._lane_of(fi, d.rvalue, path, depth + 1, at)
+        if isinstance(d, TypeConversion):
+            m = re.fullmatch(r"uint(\d*)", str(d.type))
+            inner = self._lane_of(fi, d.variable, path, depth + 1, at)
+            return inner & ((1 << int(m[1] or 256)) - 1) if m and inner else 0
+        if isinstance(d, Binary) and d.type == BinaryType.AND:
+            for a, c in ((d.variable_left, d.variable_right), (d.variable_right, d.variable_left)):
+                if isinstance(c, Constant):
+                    return self._lane_of(fi, a, path, depth + 1, at) & (self.const_value(c) or 0)
+        if isinstance(d, Binary) and d.type == BinaryType.RIGHT_SHIFT and isinstance(d.variable_right, Constant):
+            # x >> s is zero exactly when the bits of x from s up are zero
+            sft = self.const_value(d.variable_right) or 0
+            return self._lane_of(fi, d.variable_left, path, depth + 1, at) & ~((1 << sft) - 1)
+        return 0
+
+    def _slice_conds(self, fi, x, lval_site):
+        """Conditions a slice follows from value x: all of them when x carries no word or carries
+        it only through conditions (a branch-chosen constant); otherwise the conditions that
+        carry no word (a word-carrying condition is a decision of its own)."""
+        cd_ = fi.cdeps.get(x, set())
+        if not cd_:
+            return cd_
+        T = self.tainted
+        if not T.get(x) or x not in self.data_tainted:
+            return cd_
+        return {c for c in cd_ if not T.get(c)}
 
     def _slice_graph(self):
         """Backward edges for identity slices: every data edge of the forward graph (locals,
@@ -2840,8 +3481,9 @@ class Flow:
         Storage, read nodes, block and caller values and the parameters of player entries are
         the leaves."""
         T = self.tainted
+        self._src_vids = {s_["vid"] for s_ in self.source_list}
         saved = dict(self.mode)
-        self.mode["local_ctrl"] = "untainted"
+        self.mode["local_ctrl"] = True if self.slice_ctrl in ("all", "returns") else "slice"
         self._summaries()
         self.mode.update(saved)
         bwd = defaultdict(set)
@@ -2851,15 +3493,22 @@ class Flow:
                     if x is not None and x != dst:
                         bwd[dst].add(x)
             for x, cs_ in fi.cdeps.items():
-                if not T.get(x):
+                if self.slice_ctrl == "all":
                     bwd[x] |= cs_
+                else:
+                    bwd[x] |= self._slice_conds(fi, x, self._lval_site)
             for cs in fi.calls:
                 for pos, lv in enumerate(cs.lvals):
                     D = set()
                     srcs = self._site_srcs(cs, pos, D)
                     bwd[lv] |= {y for y in srcs | D if y is not None}
+                cv = self._ctrl_vids(fi, cs.node) if self.slice_ctrl != "untainted" else set()
                 for (gi, i, var) in cs.bindings:
                     pv = self._param_vids(gi)[i]
+                    if cv and T.get(pv):
+                        # a parameter that carries the word only through the conditions its call
+                        # runs under takes those conditions into the slice
+                        bwd[pv] |= cv if pv not in self.data_tainted else {c for c in cv if not T.get(c)}
                     if var is None:
                         for a in cs.args:
                             bwd[pv] |= a
@@ -2888,7 +3537,7 @@ class Flow:
         self._reach_memo = {}
 
     def _is_leaf(self, x):
-        return self.Vk[x][0] in ("S", "SV", "RS", "CD")
+        return self.Vk[x][0] in ("S", "SV", "RS", "CD") or x in self._src_vids
 
     def _slice_bits(self, start):
         """Bitset of leaves backward-reachable from value start (SCC-condensed, memoised)."""
@@ -2951,6 +3600,24 @@ class Flow:
                 if v in memo:
                     acc[u] |= memo[v]
         return memo[start]
+
+    def _decode(self, bits):
+        out = set()
+        i = 0
+        while bits:
+            if bits & 1:
+                out.add(self._leaf_of[i])
+            bits >>= 1
+            i += 1
+        return out
+
+    def key_inputs(self, d):
+        """Leaves in the slice of the decision's selector operands alone: an index key, a raw slot,
+        a call target, a store key."""
+        bits = 0
+        for x in d.get("keyops", ()):
+            bits |= self._slice_bits(x)
+        return self._decode(bits)
 
     def identity_inputs(self, d):
         """Leaves (storage, read nodes, block and caller values, player calldata) backward-reachable
@@ -3909,6 +4576,7 @@ class Flow:
         crank = self._crank_fids_memo
         sp = self._side_params()
         out, nocrank, labels = {}, set(), defaultdict(set)
+        kinds = defaultdict(lambda: {"append": False, "once": 0, "mask": 0, "unknown": False})
         start = (fi.fid, fi.f.solidity_signature, None, frozenset(self.base_facts(fi)), fi.fid in crank, frozenset())
         seen = {start}
         stack = [start]
@@ -3924,10 +4592,20 @@ class Flow:
                 here = facts | self.node_facts(g_fi, w[4])
                 tracked = info["targets"] & self.side_tracked
                 lab = self._env_labels(self.write_labels(g_fi, w), g_fi, env) if tracked else None
+                wk = self.write_kind(g_fi, w)
                 for t in info["targets"]:
                     out[t] = here if t not in out else (out[t] & here)
                     if not via:
                         nocrank.add(t)
+                    kd = kinds[t]
+                    if wk is None:
+                        kd["unknown"] = True
+                    elif wk[0] == "append":
+                        kd["append"] = True
+                    elif wk[0] == "once":
+                        kd["once"] |= wk[1]
+                    else:
+                        kd["mask"] |= wk[1]
                     if lab is not None and t in tracked:
                         labels[t] |= lab
             for cs in g_fi.calls:
@@ -3956,6 +4634,7 @@ class Flow:
                             continue
                         seen.add(st)
                         stack.append(st)
+        self._last_write_kinds = kinds
         return out, nocrank, labels, complete
 
     # -- buffer sides ----------------------------------------------------------------------------
@@ -4416,7 +5095,7 @@ class Flow:
                     if cs.fi is fi:
                         D = set()
                         self._site_srcs(cs, pos, D)
-                        svs |= {d for d in D if self.Vk[d][0] == "S"}
+                        svs |= {self.rs_base.get(d, d) for d in D if self.Vk[d][0] in ("S", "RS")}
             if svs:
                 out[node] = svs
         self._guard_memo[fi.fid] = out
@@ -4498,6 +5177,7 @@ class Flow:
             return f"{k[1]}.{k[2]}"
         return f"{k[0]}:{k[1]}"
 
+    FIXED_SV = {"block.chainid"}
     AMBIENT = {"msg.sender": "ANY.caller", "tx.origin": "ANY.caller", "msg.value": "ANY.caller",
                "msg.sig": "ANY.caller", "gasleft": "ANY.caller-gas", "tx.gasprice": "ANY.caller-gas",
                "block.timestamp": "ANY.block-producer", "block.number": "ANY.block-producer",
@@ -4506,6 +5186,38 @@ class Flow:
                "block.blobbasefee": "ANY.block-producer", "block.gaslimit": "ANY.block-producer",
                "blockhash": "ANY.block-producer", "blobhash": "ANY.block-producer",
                "block.chainid": "ANY.chain"}
+
+    def entry_closure(self, fi):
+        """Functions an entry's transaction can run (its call closure, selectors resolved per
+        context)."""
+        memo = self._closure_memo.get(fi.fid)
+        if memo is not None:
+            return memo
+        start = (fi.fid, fi.f.solidity_signature, None)
+        seen, stack, out = {start}, [start], set()
+        while stack:
+            fid, sig, hs = stack.pop()
+            out.add(fid)
+            for cs in self.flist[fid].calls:
+                for g, s2, h2 in self.callees_in_ctx(cs, sig, hs):
+                    st = (g.fid, s2, h2)
+                    if st not in seen:
+                        seen.add(st)
+                        stack.append(st)
+        self._closure_memo[fi.fid] = out
+        return out
+
+    def _leaf_name(self, v):
+        k = self.Vk[v]
+        if k[0] == "S":
+            return self.var_name(v)
+        if k[0] == "RS":
+            return self.var_name(k[1])
+        if k[0] == "SV":
+            return "SV:" + k[1]
+        if k[0] == "CD":
+            return f"CALLDATA:{k[1]}#{k[2]}"
+        return None
 
     def _latch_set_only(self, domain, name):
         """Every write of the latch stores the constant true."""
@@ -4534,27 +5246,39 @@ class Flow:
         decisions = []
         ids = defaultdict(int)
         input_writers = {}
+        entry_fi = {f"{k}.{fi.f.full_name}": fi for k, fi, c in self.entry_list}
         written_inputs = set()
         for d in sorted(D, key=lambda d: (d["file"], d["function"], d["line"], d["kind"], d["text"])):
             base = f"{d['file']}::{d['function']}::{d['kind']}::{d['text']}"
             ids[base] += 1
             did = base if ids[base] == 1 else f"{base}#{ids[base]}"
-            names, sides = set(), defaultdict(set)
-            for v in self.identity_inputs(d):
+            names, sides, rmask = set(), defaultdict(set), {}
+            key_in = {self._leaf_name(v) for v in self.key_inputs(d)} - {None}
+            leaves = self.identity_inputs(d)
+            cont = {self.var_name(v) for v in d.get("containers", ())}
+            for v in leaves:
                 k = self.Vk[v]
                 if k[0] in ("S", "RS"):
                     sv = v if k[0] == "S" else k[1]
                     nm = self.var_name(sv)
-                    if k[0] == "RS":
-                        sides[nm] |= self.expand_labels(set(k[2]))
+                    if k[0] == "RS" and sv in self.side_tracked:
+                        sides[nm] |= self.expand_labels({l for l in k[2] if not l.startswith("rm:")})
+                    ms = [self.chain_mask(l) for l in k[2] if l.startswith("rm:")] if k[0] == "RS" else [None]
+                    m = None if not ms or None in ms else sum_or(ms)
+                    rmask[nm] = None if m is None or rmask.get(nm, 0) is None else rmask.get(nm, 0) | m
                     if nm not in input_writers:
                         ws = sorted(W.get(sv, ()))
                         input_writers[nm] = {"all": ws, "player": [w for w in ws if w in player or w.startswith("ANY.")]}
                 elif k[0] == "SV":
                     nm = "SV:" + k[1]
-                    input_writers.setdefault(nm, {"all": [self.AMBIENT.get(k[1], "ANY.ambient")],
-                                                  "player": [self.AMBIENT.get(k[1], "ANY.ambient")]})
+                    amb = self.AMBIENT.get(k[1], "ANY.ambient")
+                    # the chain ID is fixed for a deployment: no player sets it
+                    input_writers.setdefault(nm, {"all": [amb], "player": [] if k[1] in self.FIXED_SV else [amb]})
                 elif k[0] == "CD":
+                    # an entry's calldata reaches only decisions in its own transaction's call closure
+                    efi = entry_fi.get(k[1])
+                    if efi is not None and not (self.entry_closure(efi) & set(d["fids"])):
+                        continue
                     nm = f"CALLDATA:{k[1]}#{k[2]}"
                     input_writers.setdefault(nm, {"all": [k[1]], "player": [k[1]]})
                 else:
@@ -4564,11 +5288,15 @@ class Flow:
             wins = sorted({",".join(sorted(w)) for w in self.windows(d)})
             decisions.append({"id": did, "function": d["function"], "file": d["file"], "line": d["line"],
                               "kind": d["kind"], "text": d["text"], "level": d["level"], "inputs": sorted(names),
-                              "sides": {k: sorted(v) for k, v in sorted(sides.items())}, "windows": wins})
+                              "sides": {k: sorted(v) for k, v in sorted(sides.items())}, "windows": wins,
+                              "selector_inputs": sorted(key_in & names),
+                              "reads_word": bool(leaves & self._src_vids),
+                              "read_masks": {v: ("?" if m is None else f"{m:x}") for v, m in sorted(rmask.items())},
+                              "containers": sorted(cont & names)})
         self._stage("slices and windows")
         input_names = set(input_writers)
         tracked = {self.var_name(x) for x in self.side_tracked}
-        wfacts, nocrank, wsides, complete, greads = {}, {}, {}, {}, {}
+        wfacts, nocrank, wsides, complete, greads, wkinds = {}, {}, {}, {}, {}, {}
         for key, fi, c in self.entry_list:
             if c != "PLAYER":
                 continue
@@ -4577,6 +5305,18 @@ class Flow:
             wfacts[name] = {self.var_name(v): sorted(f) for v, f in fx.items() if self.var_name(v) in input_names}
             nocrank[name] = sorted(self.var_name(v) for v in nc if self.var_name(v) in input_names)
             wsides[name] = {self.var_name(v): sorted(l) for v, l in labs.items() if self.var_name(v) in input_names}
+            wkinds[name] = {}
+            for v, kd in self._last_write_kinds.items():
+                nm = self.var_name(v)
+                if nm in input_names:
+                    k2 = wkinds[name].setdefault(nm, {"append": False, "once": 0, "mask": 0, "unknown": False})
+                    k2["append"] |= kd["append"]
+                    k2["once"] |= kd["once"]
+                    k2["mask"] |= kd["mask"]
+                    k2["unknown"] |= kd["unknown"]
+            for nm, k2 in wkinds[name].items():
+                k2["once"] = f"{k2['once']:x}"
+                k2["mask"] = f"{k2['mask']:x}"
             complete[name] = ok
             eg = self.entry_guards(fi)
             greads[name] = {self.var_name(v): sorted(self.var_name(x) for x in g) for v, g in eg.items()
@@ -4599,6 +5339,7 @@ class Flow:
             "writer_facts": wfacts,
             "nocrank_writes": nocrank,
             "write_sides": wsides,
+            "write_kinds": wkinds,
             "writer_complete": complete,
             "writer_guard_reads": greads,
             "requests": reqs,
