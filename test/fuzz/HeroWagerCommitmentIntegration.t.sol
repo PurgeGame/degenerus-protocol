@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 
+import {Vm} from "forge-std/Vm.sol";
 import {RedemptionFixture} from "./helpers/RedemptionFixture.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
@@ -74,5 +75,61 @@ contract HeroWagerCommitmentIntegrationTest is RedemptionFixture {
         assertTrue(_fulfillPending(0xCAFE));
         assertEq(_metadata(), beforeRequest, "midday callback leaves hero pools intact");
         assertEq(game.getDailyHeroWager(game.currentDayView_g542950(), 1, 5), 100);
+    }
+    /// @dev Make the purchase timeout decide: the last completed day is 30 days past the level's
+    ///      start with the target unmet, and the wall day has moved on.
+    function _ageIntoTimeout() private {
+        bytes32 poolSlot = bytes32(GameSlots.PRIZE_POOLS_PACKED);
+        uint256 pools = uint256(vm.load(address(game), poolSlot));
+        vm.store(address(game), poolSlot, bytes32(pools & ~((uint256(1) << 128) - 1)));
+        uint256 header = uint256(vm.load(address(game), bytes32(0)));
+        vm.store(address(game), bytes32(0), bytes32(header & ~(uint256(0xff) << 136)));
+        vm.warp(vm.getBlockTimestamp() + 1 days);
+        _setRequestedFixtureDay(game.currentDayView_g542950() + 31);
+    }
+
+    /// @dev Send the terminal request, deliver `word` and crank to game over. Returns a digest of
+    ///      every log the Game emitted from the delivery on, and how many there were.
+    function _terminalDrawDigest(uint256 word) private returns (bytes32 digest, uint256 count) {
+        assertTrue(_runUntilNewRequestOrIdle(), "the terminal request is sent");
+        vm.recordLogs();
+        for (uint256 i; i < 300 && !game.gameOver(); ++i) {
+            _fulfillPending(word);
+            (bool ok,) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
+            if (!ok) break;
+        }
+        assertTrue(game.gameOver(), "the ending ran to game over");
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].emitter != address(game)) continue;
+            digest = keccak256(abi.encode(digest, logs[i].topics, logs[i].data));
+            ++count;
+        }
+    }
+
+    /// Once the ending has latched, a wager is refused, so the live hero pool the terminal draw
+    /// reads is the one the latch found.
+    function test_TerminalHeroPoolClosedAfterLiveness() public {
+        _bet(13, 0.01 ether);
+        _bet(15, 0.02 ether);
+        _ageIntoTimeout();
+        assertTrue(game.livenessTriggered(), "the purchase timeout has decided");
+        assertFalse(game.rngLocked(), "no daily request is out yet");
+        uint256 snap = vm.snapshotState();
+
+        // Twin A: the ending runs with the two wagers.
+        (bytes32 baseline, uint256 baseCount) = _terminalDrawDigest(0xFEED);
+        assertGt(baseCount, 0, "the terminal draw logged its work");
+
+        // Twin B: a far larger wager on a third symbol is attempted first and reverts.
+        assertTrue(vm.revertToState(snap));
+        vm.deal(alice, 1_000 ether);
+        vm.prank(alice);
+        vm.expectRevert(abi.encodeWithSignature("GameOver()"));
+        game.betDegenerette{value: 500 ether}(0, 0, 500 ether, 1, 20);
+        assertEq(game.getDailyHeroWager(game.currentDayView_g542950(), 2, 4), 0, "no wager was booked");
+        (bytes32 attempted, uint256 attemptCount) = _terminalDrawDigest(0xFEED);
+        assertEq(attemptCount, baseCount, "the terminal draw logs the same number of events");
+        assertEq(attempted, baseline, "the terminal draw is the same as without the attempt");
     }
 }
