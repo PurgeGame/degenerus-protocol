@@ -809,19 +809,24 @@ def _witness(facts, r, row, g):
     if c in ("RULED-PUBLIC-TERMS", "RULED-DEITY-MENU") and w == FORWARDER and v == f"CALLDATA:{FORWARDER}#data":
         # the forwarder's data passes when a forwarded entry's own row on this decision passes
         dd = g.dec[d]
-        for v2 in dd["inputs"]:
-            if v2.startswith("CALLDATA:") and "#" in v2:
-                w2 = v2[len("CALLDATA:"):].rsplit("#", 1)[0].rstrip("#")
-                if w2 != FORWARDER and _witness(facts, r, (d, v2, w2), g) is None:
-                    return None
-        return f"no forwarded entry's own row on {d} passes {c}"
+        own = [v2 for v2 in dd["inputs"] if v2.startswith("CALLDATA:") and "#" in v2
+               and v2[len("CALLDATA:"):].split("#", 1)[0] != FORWARDER]
+        if not own:
+            return f"no forwarded entry's own row on {d}"
+        for v2 in own:
+            w2 = v2[len("CALLDATA:"):].split("#", 1)[0]
+            why = _witness(facts, r, (d, v2, w2), g)
+            if why is not None:
+                return f"the forwarded row {v2} on {d} does not pass {c}: {why}"
+        return None
     if c == "RULED-PUBLIC-TERMS":
         if g.dec[d]["function"].split("(")[0] not in PUBLIC_TERMS_FNS:
             return f"{d} is not a published-window-terms decision"
         picks = PUBLIC_TERMS_PICKS.get(w)
         if picks is None or not any(v == f"CALLDATA:{w}#{p_}" for p_ in picks):
             return f"{v} by {w} is not the window pick of a join, upgrade or comp path"
-        if len(call_sites(g.root, "_joinableSlot")) < 2 or source_function(g.root, "CrapsBattleCore._openWindow") is None:
+        if len(call_sites(g.root, "CrapsBattleCore._joinableSlot") or []) < 2 or \
+                resolve_fn(g.root, "CrapsBattleCore._openWindow") is None:
             return "the join paths no longer pass _joinableSlot, or _openWindow is gone"
         return None
     if c == "RULED-DEITY-MENU":
@@ -885,20 +890,20 @@ def artifact_problem(g, r, d, v, w):
         return f"unknown artifact kind {kind} (one of {sorted(ARTIFACT_KINDS)})"
     if "." not in fn:
         return "the witness names no fn:<Contract.function>"
-    src = source_function(g.root, fn)
-    if src is None:
-        return f"function {fn} not found in contracts/"
-    params, body, vis = src
-    dfn = g.dec[d]["function"].split("(")[0]
+    fobj = resolve_fn(g.root, fn)
+    if fobj is None:
+        return f"function {fn} not found in contracts/, or overloaded without a signature"
+    params, body, vis = fobj.params, fobj.body, fobj.vis
+    fn = fobj.spec
+    in_fn = resolve_fn(g.root, g.dec[d]["function"]) is fobj    # the decision is in fn itself
     pname = parts.get("param")
-    if kind == "struct-whole" and dfn != fn:
+    if kind == "struct-whole" and not in_fn:
         # a helper with exactly one call site, inside the declaring function, that receives the struct
-        hname = dfn.split(".")[1]
-        sites = call_sites(g.root, hname)
-        fl = _line_range(g.root, fn)
-        if len(sites) != 1 or fl is None or sites[0][0].split(":")[0] != fl[0] or not fl[1] <= int(sites[0][0].split(":")[1]) <= fl[2]:
+        sites = call_sites(g.root, g.dec[d]["function"])
+        fl = _line_range(g.root, fobj)
+        if not sites or len(sites) != 1 or sites[0][0].split(":")[0] != fl[0] or not fl[1] <= int(sites[0][0].split(":")[1]) <= fl[2]:
             return f"{d} is not in {fn} nor in a helper whose one call site is in {fn}"
-    elif kind in ("param-union", "storage-pointer-union", "literal-arg") and dfn != fn:
+    elif kind in ("param-union", "storage-pointer-union", "literal-arg") and not in_fn:
         return f"{d} is not in {fn}"
     if kind in ("param-union", "storage-pointer-union", "literal-arg", "context"):
         decl = next((p_ for p_ in params if p_.split()[-1] == pname), None) if pname else None
@@ -908,21 +913,22 @@ def artifact_problem(g, r, d, v, w):
         if vis in ("external", "public") and not (SYSTEM_GUARD.search(body) or modifier_guard(g.root, fn)
                                                    or is_view(g.root, fn)):
             return f"{fn} is {vis}, writes state, and no revert guard or modifier limits msg.sender to protocol contracts"
-        if len(call_sites(g.root, fn.split(".")[1])) < 2:
-            return f"{fn} has fewer than two call sites"
+        sites = call_sites(g.root, fn)
+        if sites is None or len(sites) < 2:
+            return f"{fn} has fewer than two call sites (or a same-arity overload makes them ambiguous)"
         if kind == "storage-pointer-union" and " storage " not in f" {decl} ":
             return f"parameter {pname} of {fn} is not a storage pointer"
     if kind == "literal-arg":
         i = [p_.split()[-1] for p_ in params].index(pname)
-        sites = call_sites(g.root, fn.split(".")[1])
+        sites = call_sites(g.root, fn)
         if not sites:
-            return f"{fn} has no call site"
+            return f"{fn} has no call site, or a same-arity overload makes them ambiguous"
         for loc, args in sites:
             if i >= len(args) or not LITERAL.fullmatch(args[i].strip()):
                 return f"call of {fn} at {loc} passes `{args[i].strip() if i < len(args) else ''}` for {pname}"
     if kind == "context":
         if not v.startswith("CALLDATA:") or not v.endswith(f"#{pname}") or \
-                v[len("CALLDATA:"):].split("(")[0].split(".")[-1] != fn.split(".")[1]:
+                v[len("CALLDATA:"):].split("(")[0].split(".")[-1] != fobj.name:
             return f"{v} is not the calldata parameter {pname} of {fn}"
         if v in g.dec[d].get("calldata_reach", [v]):
             return f"{v} reaches {d} inside its own entry's call closure"
@@ -932,22 +938,22 @@ def artifact_problem(g, r, d, v, w):
         if decl is None or not lit:
             return f"{fn} has no parameter {pname}, or no literal: is named"
         lines = [g.dec[d]["line"]]
-        if dfn != fn:
+        if not in_fn:
             # a callee whose every call site lies inside the dead block
-            sites = call_sites(g.root, dfn.split(".")[1])
-            fl = _line_range(g.root, fn)
-            if not sites or fl is None or any(s_[0].split(":")[0] != fl[0] for s_ in sites):
+            sites = call_sites(g.root, g.dec[d]["function"])
+            fl = _line_range(g.root, fobj)
+            if not sites or any(s_[0].split(":")[0] != fl[0] for s_ in sites):
                 return f"{d} is not in {fn}, nor in a callee called only from {fn}"
             lines = [int(s_[0].split(":")[1]) for s_ in sites]
         i = [p_.split()[-1] for p_ in params].index(pname)
-        sites = call_sites(g.root, fn.split(".")[1])
+        sites = call_sites(g.root, fn)
         if not sites:
-            return f"{fn} has no call site"
+            return f"{fn} has no call site, or a same-arity overload makes them ambiguous"
         for loc, args in sites:
             if i >= len(args) or args[i].strip() != lit:
                 return f"call of {fn} at {loc} passes `{args[i].strip() if i < len(args) else ''}`, not {lit}"
         for ln in lines:
-            why = dead_block_problem(g.root, fn, body, pname, lit, ln)
+            why = dead_block_problem(g.root, fobj, pname, lit, ln)
             if why:
                 return why
     if kind == "selector-binding":
@@ -966,32 +972,17 @@ def artifact_problem(g, r, d, v, w):
 
 _LIT = r"true|false|\d[\d_]*(?:\s*(?:ether|gwei|wei|days|hours|minutes))?|0x[0-9a-fA-F_]+"
 _CONST = r"(?:[A-Z]\w*\.)*[A-Z][A-Z0-9_]*|[A-Z]\w*(?:\.[A-Z]\w*)+"
-def _line_range(root, fn):
-    """(file, first line, last line) of fn's body in contracts/, or None."""
-    src = source_function(root, fn)
-    if src is None:
-        return None
-    body = src[1]
-    cname = fn.split(".")[0]
-    for rel, t in _sources(root).items():
-        if re.search(rf"\b(?:contract|library|abstract\s+contract)\s+{re.escape(cname)}\b", t) and body in t:
-            at = t.index(body)
-            return rel, t.count("\n", 0, at) + 1, t.count("\n", 0, at + len(body)) + 1
-    return None
+def _line_range(root, f):
+    """(file, first line, last line) of a resolved function's body."""
+    text = _sources(root)[f.rel]
+    return f.rel, text.count("\n", 0, f.start) + 1, text.count("\n", 0, f.start + len(f.body)) + 1
 
 
-def dead_block_problem(root, fn, body, pname, lit, line):
-    """None when source line `line` lies in a block of fn that `if (<pname>)`, `if (!<pname>)` or
+def dead_block_problem(root, f, pname, lit, line):
+    """None when source line `line` lies in a block of f that `if (<pname>)`, `if (!<pname>)` or
     `if (<pname> ==|!= <literal>)` makes dead when the parameter is `lit`."""
-    text = None
-    cname = fn.split(".")[0]
-    for rel, t in _sources(root).items():
-        if re.search(rf"\b(?:contract|library|abstract\s+contract)\s+{re.escape(cname)}\b", t) and body in t:
-            text = t
-            break
-    if text is None:
-        return f"source of {fn} not found"
-    base = text.index(body)
+    text = _sources(root)[f.rel]
+    body, base = f.body, f.start
     for m_ in re.finditer(r"\bif\s*\(", body):
         at = m_.end() - 1
         end = _balanced(body, at)
@@ -1014,7 +1005,7 @@ def dead_block_problem(root, fn, body, pname, lit, line):
             l1 = text.count("\n", 0, base + b1) + 1
             if dead and l0 <= int(line) <= l1:
                 return None
-    return f"line {line} is not in a block that {pname} = {lit} makes dead in {fn}"
+    return f"line {line} is not in a block that {pname} = {lit} makes dead in {f.spec}"
 
 
 def _eval_cond(cond, pname, lit):
@@ -1032,94 +1023,154 @@ def _eval_cond(cond, pname, lit):
     return None
 
 
+def _statements(body):
+    """Top-level statements of a function body: (text, start offset); a statement that opens a
+    block (if, for, while, unchecked) runs to the block's end, and an `else` joins its `if`."""
+    out, i, n = [], 1, len(body) - 1
+    cur = 1
+    depth_p = 0
+    while i < n:
+        ch = body[i]
+        if ch in "([":
+            depth_p += 1
+        elif ch in ")]":
+            depth_p -= 1
+        elif ch == "{" and depth_p == 0:
+            j = _balanced(body, i, "{", "}")
+            k = j
+            while k < n and body[k] in " \t\n":
+                k += 1
+            if body.startswith("else", k):
+                i = k + 4
+                continue
+            out.append((body[cur:j].strip(), cur))
+            cur = i = j
+            continue
+        elif ch == ";" and depth_p == 0:
+            out.append((body[cur:i + 1].strip(), cur))
+            cur = i + 1
+        i += 1
+    if body[cur:n].strip():
+        out.append((body[cur:n].strip(), cur))
+    return [x for x in out if x[0]]
+
+
+# the base resolvers: (function name, account argument position, caller argument position); they
+# return (key, payee, authorized) with authorized true when the caller may act for the account
+_BASE_RESOLVERS = {"resolveAccount_g7029": (0, 1), "_account": (0, 1)}
 _AUTH: dict = {}
-_RESOLVES: dict = {}
 
 
-def _calls(body):
-    return set(re.findall(r"\b(_\w+)\s*\(", body))
+def _own_wallet_branch(stmt, pname):
+    """`if (<p> == 0) ... msg.sender ... return ...;` acts for the caller's own wallet and returns."""
+    m_ = re.match(rf"if\s*\(\s*{re.escape(pname)}\s*==\s*0\s*\)", stmt)
+    return bool(m_) and "msg.sender" in stmt and re.search(r"\breturn\b", stmt) is not None
 
 
-def resolves_sender(root, fn, depth=0):
-    """fn's body resolves an account against msg.sender (resolveAccount_g7029(.., msg.sender) or
-    _account(.., msg.sender)), or calls a helper of its contract that does."""
-    key = (str(root), fn)
-    if key not in _RESOLVES:
-        _RESOLVES[key] = False
-        src = source_function(root, fn)
-        ok = False
-        if src is not None and depth < 4:
-            body = src[1]
-            ok = bool(re.search(r"(?:resolveAccount_g7029|\b_account)\s*\([^;]*msg\.sender", body))
-            cname = fn.split(".")[0]
-            for h in _calls(body):
-                if ok:
-                    break
-                if h != fn.split(".")[1] and source_function(root, f"{cname}.{h}") is not None:
-                    ok = resolves_sender(root, f"{cname}.{h}", depth + 1)
-        _RESOLVES[key] = ok
-    return _RESOLVES[key]
+def _resolver_at(root, f, call, pname):
+    """True when `call` (name, args) resolves the account `pname` against msg.sender and returns
+    the authorized flag third: a base resolver with (pname, msg.sender), or a function of f's
+    contract chain whose every path returns a base resolver on its own parameter (after an
+    optional own-wallet branch)."""
+    name, args = call
+    args = [a_.strip() for a_ in args]
+    if name in _BASE_RESOLVERS:
+        ia, ic = _BASE_RESOLVERS[name]
+        return len(args) > max(ia, ic) and args[ia] == pname and args[ic] == "msg.sender"
+    h = resolve_fn(root, f"{f.contract}.{name}")
+    if h is None or pname not in args:
+        return False
+    j = args.index(pname)
+    if j >= len(h.params):
+        return False
+    hp = h.params[j].split()[-1]
+    rets = [st for st, _o in _statements(h.body)]
+    rets = [st for st in rets if not _own_wallet_branch(st, hp)]
+    if len(rets) != 1 or not rets[0].startswith("return "):
+        return False
+    mm = re.match(r"return\s+(?:[\w.()]+\.)?(\w+)\s*\(", rets[0])
+    if not mm:
+        return False
+    at = rets[0].index("(", mm.start(1))
+    inner = _split_args(rets[0][at + 1:_balanced(rets[0], at) - 1])
+    return _resolver_at(root, h, (mm.group(1), inner), hp)
 
 
-def authorizes(root, fn, depth=0):
-    """fn (Contract.function) reverts unless msg.sender may act for its account parameter: it
-    resolves the account against msg.sender (itself or through a helper) and reverts on
-    `!authorized`, or it calls a helper of its contract that authorizes."""
-    key = (str(root), fn)
+def _first_call(stmt):
+    """(name, [argument text]) of the outermost call on a statement's right-hand side."""
+    rhs = stmt.split("=", 1)[1] if re.search(r"[^=!<>]=[^=]", stmt) else stmt
+    m_ = re.search(r"(\w+)\s*\(", rhs)
+    if not m_:
+        return None, None
+    at = rhs.index("(", m_.start(1))
+    return m_.group(1), _split_args(rhs[at + 1:_balanced(rhs, at) - 1])
+
+
+def authorizes(root, f, pidx, depth=0):
+    """f reverts unless msg.sender may act for its parameter at pidx. After an optional own-wallet
+    branch (`if (p == 0) ... msg.sender ... return`), the first statement that uses p either
+    assigns `authorized` (third tuple position) from a resolver of p against msg.sender and the
+    next statement is `if (!authorized) revert`, or calls a function of f's contract chain that
+    authorizes p at the position p is forwarded to."""
+    key = (id(f), pidx)
     if key in _AUTH:
         return _AUTH[key]
     _AUTH[key] = False
-    src = source_function(root, fn)
+    if pidx >= len(f.params) or depth > 4:
+        return False
+    p_ = f.params[pidx].split()[-1]
+    stmts = [st for st, _o in _statements(f.body)]
+    k = 0
+    while k < len(stmts) and not re.search(rf"\b{re.escape(p_)}\b", stmts[k]):
+        k += 1
+    if k < len(stmts) and _own_wallet_branch(stmts[k], p_):
+        k += 1
+        while k < len(stmts) and not re.search(rf"\b{re.escape(p_)}\b", stmts[k]):
+            k += 1
     ok = False
-    if src is not None and depth < 4:
-        body = src[1]
-        ok = bool(re.search(r"if\s*\(\s*!\s*authorized\s*\)\s*revert\b", body)) and resolves_sender(root, fn)
-        cname = fn.split(".")[0]
-        for h in _calls(body):
-            if ok:
-                break
-            if h != fn.split(".")[1] and source_function(root, f"{cname}.{h}") is not None:
-                ok = authorizes(root, f"{cname}.{h}", depth + 1)
+    if k < len(stmts):
+        st = stmts[k]
+        name, args = _first_call(st)
+        lhs = st.split("=", 1)[0] if "=" in st else ""
+        third = None
+        if lhs.strip().startswith("("):
+            parts = _split_args(lhs.strip()[1:lhs.strip().rfind(")")])
+            third = parts[2].split()[-1] if len(parts) > 2 and parts[2].split() else None
+        if name and third == "authorized" and _resolver_at(root, f, (name, args), p_):
+            nxt = stmts[k + 1] if k + 1 < len(stmts) else ""
+            ok = bool(re.fullmatch(r"if\s*\(\s*!\s*authorized\s*\)\s*revert\b[^;]*;", nxt))
+        elif name and args is not None and p_ in [a_.strip() for a_ in args]:
+            h = resolve_fn(root, f"{f.contract}.{name}")
+            if h is not None:
+                ok = authorizes(root, h, [a_.strip() for a_ in args].index(p_), depth + 1)
     _AUTH[key] = ok
     return ok
 
 
 def account_key_problem(g, r, d, v, w):
     """ACCOUNT-KEY: v is an entry's account parameter (`fn:<Contract.function>;param:<name>` names
-    the function that receives it) whose first statement in that function authorizes it against
-    msg.sender (`_resolveAccountId`, `_resolveAccountPayee`, `_account`, `_requireWalletId`), and
-    in an index, slot, store, target or outside-call decision it is only in the key slice. That a
-    hash or modulo never takes it rests on review (the analysis lists only ambient values there)."""
+    the function that receives it; an unnamed facade parameter `##pN` maps to position N) and fn
+    authorizes it against msg.sender before any other use (`authorizes`); in an index, slot,
+    store, target or outside-call decision it is only in the key slice. That a hash or modulo
+    never takes it rests on review (the analysis lists only ambient values there)."""
     parts = _parts(r["witness"])
     fn, pname = parts.get("fn", ""), parts.get("param", "")
     if not v.startswith("CALLDATA:") or "." not in fn or \
-            v[len("CALLDATA:"):].split("(")[0].split(".")[-1] != fn.split(".")[1]:
+            v[len("CALLDATA:"):].split("(")[0].split(".")[-1] != fn.split(".")[1].split("(")[0]:
         return f"{v} is not a parameter of {fn}"
-    src = source_function(g.root, fn)
-    if src is None:
-        return f"function {fn} not found in contracts/"
-    params, body, vis = src
+    f = resolve_fn(g.root, fn)
+    if f is None:
+        return f"function {fn} not found in contracts/, or overloaded without a signature"
+    names = [x.split()[-1] if x.split() else "" for x in f.params]
     m_ = re.search(r"##p(\d+)$", v)
     if m_:
-        # an unnamed facade parameter: the module function's parameter at that position
         i = int(m_.group(1))
-        if i >= len(params) or params[i].split()[-1] != pname:
+        if i >= len(names) or names[i] != pname:
             return f"parameter {i} of {fn} is not {pname}"
-    elif not v.endswith(f"#{pname}"):
+    elif not v.endswith(f"#{pname}") or pname not in names:
         return f"{v} is not the parameter {pname} of {fn}"
-    first = re.search(rf"\b{re.escape(pname)}\b", body)
-    if first is None:
-        return f"{fn} does not use {pname}"
-    start = max(body.rfind(ch, 0, first.start()) for ch in ";{}") + 1
-    stmt = body[start:body.find(";", first.start()) + 1]
-    helpers = "_resolveAccountId|_resolveAccountPayee|_account|_requireWalletId"
-    helper = parts.get("auth")
-    if helper:
-        if "." not in helper or not authorizes(g.root, helper):
-            return f"{helper} is not an authorization against msg.sender (resolveAccount and a revert unless authorized)"
-        helpers = re.escape(helper.split(".")[1])
-    if not re.search(rf"\b(?:{helpers})\s*\(\s*{re.escape(pname)}\b", stmt):
-        return f"the first statement of {fn} that uses {pname} is not an authorization against msg.sender"
+    if not authorizes(g.root, f, names.index(pname)):
+        return f"{fn} does not authorize {pname} against msg.sender before using it"
     dd = g.dec[d]
     if dd["kind"] in ("store", "index", "slot", "target", "outside-call-arg") and v not in dd.get("selector_inputs", []):
         return f"{v} reaches {dd['kind']} decision {d} outside its key"
@@ -1130,46 +1181,41 @@ LITERAL = re.compile(rf"{_LIT}|{_CONST}|\w+\(\s*(?:{_LIT}|{_CONST})\s*\)")
 # an external function whose callers are protocol contracts: a revert unless msg.sender is one
 SYSTEM_GUARD = re.compile(r"msg\.sender\s*!=\s*(?:ContractAddresses\.[A-Z_]+|address\(this\))[^;{]*\)\s*revert"
                           r"|if\s*\(\s*msg\.sender\s*!=\s*(?:ContractAddresses\.[A-Z_]+|address\(this\))")
+
+
+# -- the source model: contracts, functions and modifiers of contracts/ (comments and string
+# literals blanked), resolved by exact name, signature and inheritance ---------------------------
+_KW = {"external", "public", "internal", "private", "view", "pure", "payable", "returns", "virtual",
+       "override", "memory", "calldata", "storage", "constant", "immutable"}
+_MODEL: dict = {}
 _SRC: dict = {}
 
 
-def _head(root, fn):
-    """Text between a function's parameter list and its body (visibility, mutability, modifiers)."""
-    cname, fname = fn.split(".", 1)
-    for rel, text in _sources(root).items():
-        m_ = re.search(rf"\b(?:contract|library|abstract\s+contract)\s+{re.escape(cname)}\b", text)
-        if not m_:
-            continue
-        f_ = re.search(rf"\bfunction\s+{re.escape(fname)}\s*\(", text[m_.start():])
-        if f_:
-            at = m_.start() + f_.end() - 1
-            end = _balanced(text, at)
-            return text[end:text.find("{", end)], text
-    return None, None
-
-
-def is_view(root, fn):
-    head, _ = _head(root, fn)
-    return bool(head) and bool(re.search(r"\b(?:view|pure)\b", head))
-
-
-def modifier_guard(root, fn):
-    """A modifier on fn whose body reverts unless msg.sender is a protocol contract."""
-    head, text = _head(root, fn)
-    if not head:
-        return False
-    for name in re.findall(r"\b([A-Za-z_]\w*)\b", head):
-        if name in ("external", "public", "internal", "private", "view", "pure", "payable", "returns",
-                    "virtual", "override", "memory", "calldata", "storage"):
-            continue
-        for rel, t in _sources(root).items():
-            mm = re.search(rf"\bmodifier\s+{re.escape(name)}\s*(?:\([^)]*\))?\s*\{{", t)
-            if mm:
-                body = t[mm.end() - 1:_balanced(t, mm.end() - 1, "{", "}")]
-                if SYSTEM_GUARD.search(body) or re.search(
-                        r"require\s*\(\s*msg\.sender\s*==\s*(?:ContractAddresses\.[A-Z_]+|address\(this\))", body):
-                    return True
-    return False
+def _strip_comments(text):
+    """Comments and the contents of string literals blanked (line breaks kept)."""
+    out, i, n = [], 0, len(text)
+    while i < n:
+        c = text[i]
+        if text.startswith("//", i):
+            j = text.find("\n", i)
+            j = n if j < 0 else j
+            out.append(" " * (j - i))
+            i = j
+        elif text.startswith("/*", i):
+            j = text.find("*/", i + 2)
+            j = n if j < 0 else j + 2
+            out.append("".join(ch if ch == "\n" else " " for ch in text[i:j]))
+            i = j
+        elif c in "\"'":
+            j = i + 1
+            while j < n and text[j] != c:
+                j += 2 if text[j] == "\\" else 1
+            out.append(c + " " * (min(j, n) - i - 1) + (c if j < n else ""))
+            i = j + 1
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
 
 
 def _sources(root):
@@ -1183,11 +1229,6 @@ def _sources(root):
             out[str(rel)] = _strip_comments(p_.read_text())
         _SRC[key] = out
     return _SRC[key]
-
-
-def _strip_comments(text):
-    text = re.sub(r"/\*.*?\*/", lambda m_: " " * len(m_.group(0)), text, flags=re.S)
-    return re.sub(r"//[^\n]*", "", text)
 
 
 def _balanced(text, i, open_="(", close=")"):
@@ -1220,58 +1261,253 @@ def _split_args(text):
     return out
 
 
-_SRCFN: dict = {}
-_CALLS: dict = {}
+def _ptype(decl):
+    """Type of a parameter declaration, without location or contract qualifier."""
+    toks = [t for t in decl.split() if t not in ("memory", "calldata", "storage", "payable")]
+    t = toks[0] if toks else ""
+    return t.split(".")[-1]
+
+
+class _Fn:
+    def __init__(self, contract, name, params, head, body, start, rel):
+        self.contract, self.name, self.params, self.head, self.body = contract, name, params, head, body
+        self.start, self.rel = start, rel
+        self.types = [_ptype(x) for x in params]
+        self.vis = next((x for x in ("external", "public", "internal", "private") if re.search(rf"\b{x}\b", head)),
+                        "internal")
+
+    @property
+    def spec(self):
+        return f"{self.contract}.{self.name}({','.join(self.types)})"
+
+
+def _model(root):
+    key = str(root)
+    if key in _MODEL:
+        return _MODEL[key]
+    contracts, fns, mods = {}, defaultdict(list), {}
+    for rel, text in _sources(root).items():
+        for m_ in re.finditer(r"\b(abstract\s+contract|contract|library|interface)\s+(\w+)\s*(is\s+[^{]*)?\{", text):
+            ckind, name = m_.group(1).split()[-1], m_.group(2)
+            ob = m_.end() - 1
+            cb = _balanced(text, ob, "{", "}")
+            bases = [b_.strip().split("(")[0].strip() for b_ in (m_.group(3) or "")[2:].split(",") if b_.strip()]
+            contracts[name] = {"rel": rel, "start": ob, "end": cb, "bases": bases, "kind": ckind}
+            depth, i = 0, ob
+            while i < cb:
+                ch = text[i]
+                if ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+                elif depth == 1 and text.startswith(("function", "modifier"), i) and \
+                        (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")):
+                    mm = re.match(r"(function|modifier)\s+(\w+)\s*(\()?", text[i:])
+                    if mm:
+                        kind, fname = mm.group(1), mm.group(2)
+                        at = i + mm.end() - 1 if mm.group(3) else None
+                        end = _balanced(text, at) if at is not None else i + mm.end()
+                        params = [x.strip() for x in _split_args(text[at + 1:end - 1])] if at is not None else []
+                        hb = text.find("{", end)
+                        semi = text.find(";", end)
+                        if hb >= 0 and not (0 <= semi < hb):
+                            bend = _balanced(text, hb, "{", "}")
+                            if kind == "function":
+                                fns[(name, fname)].append(_Fn(name, fname, params, text[end:hb], text[hb:bend], hb, rel))
+                            else:
+                                mods[(name, fname)] = text[hb:bend]
+                            i = bend
+                            continue
+                i += 1
+    _MODEL[key] = {"contracts": contracts, "fns": fns, "mods": mods}
+    return _MODEL[key]
+
+
+_CHAIN: dict = {}
+_KIDS: dict = {}
+_SITES: dict = {}
+
+
+def _chain(root, cname):
+    """cname and its bases, most derived first."""
+    key = (str(root), cname)
+    if key not in _CHAIN:
+        seen = []
+        stack = [cname]
+        while stack:
+            c = stack.pop(0)
+            if c in seen:
+                continue
+            seen.append(c)
+            stack.extend(_model(root)["contracts"].get(c, {}).get("bases", []))
+        _CHAIN[key] = seen
+    return _CHAIN[key]
+
+
+def _children(root, cname):
+    key = (str(root), cname)
+    if key not in _KIDS:
+        _KIDS[key] = {c for c in _model(root)["contracts"] if cname in _chain(root, c)}
+    return _KIDS[key]
+
+
+def _arg_type(arg):
+    """A coarse type of an argument expression, or None when it cannot be told from the text."""
+    a = arg.strip()
+    if a in ("true", "false") or a.startswith("!"):
+        return "bool"
+    if a == "msg.sender" or a.startswith("address("):
+        return "address"
+    if re.fullmatch(r"\d[\d_]*|0x[0-9a-fA-F_]{1,64}", a):
+        return "int"
+    m_ = re.fullmatch(r"(u?int\d*|bytes\d*|bool|address)\s*\(.*\)", a, flags=re.S)
+    return {"bool": "bool", "address": "address"}.get(m_.group(1), "int") if m_ else None
+
+
+def _cat(t):
+    """Overload category of a type: bool, address, int, or the type itself."""
+    if t == "bool":
+        return "bool"
+    if t.startswith("address"):
+        return "address"
+    if re.match(r"(u?int|bytes\d)", t):
+        return "int"
+    return t
+
+
+def _fits(args, f, env=None):
+    """No argument whose type the text shows (a literal, a cast, or a parameter or local of the
+    calling function) contradicts f's parameter type."""
+    for a_, t in zip(args, f.types):
+        a = a_.strip()
+        k = _arg_type(a)
+        if k is None and env and a in env:
+            k = _cat(env[a])
+        if k is None:
+            continue
+        ct = _cat(t)
+        if k == "int" and ct == "int" or k == "bool" and ct == "bool" or k == "address" and (ct == "address" or t[:1].isupper()):
+            continue
+        if k == ct:
+            continue
+        return False
+    return True
+
+
+def _env_of(root, cname, pos):
+    """Declared types of the parameters and locals of the function around source offset pos."""
+    for g in (x for (c, _n), xs in _model(root)["fns"].items() if c == cname for x in xs):
+        if g.start <= pos < g.start + len(g.body):
+            env = {}
+            for decl in g.params:
+                if len(decl.split()) >= 2:
+                    env[decl.split()[-1]] = _ptype(decl)
+            for m_ in re.finditer(r"\b([A-Za-z_][\w.]*(?:\[\d*\])*)\s+(?:memory\s+|storage\s+|calldata\s+)?"
+                                  r"([A-Za-z_]\w*)\s*(?=[=;,)])", g.body):
+                if m_.group(1) not in ("return", "returns", "emit", "revert", "delete", "new", "else"):
+                    env.setdefault(m_.group(2), m_.group(1).split(".")[-1])
+            return env
+    return {}
+
+
+def resolve_fn(root, spec):
+    """The function `Contract.name` or `Contract.name(type,...)` (declared there or inherited), or
+    None when it is missing or the name is overloaded and no signature says which."""
+    m_ = re.fullmatch(r"(\w+)\.(\w+)(?:\((.*)\))?", spec)
+    if not m_:
+        return None
+    cname, fname, types = m_.group(1), m_.group(2), m_.group(3)
+    cands = []
+    for c in _chain(root, cname):
+        cands = _model(root)["fns"].get((c, fname), [])
+        if cands:
+            break
+    if types is not None:
+        want = [t.split(".")[-1].replace(" ", "") for t in _split_args(types)] if types.strip() else []
+        cands = [f for f in cands if f.types == want]
+    return cands[0] if len(cands) == 1 else None
 
 
 def source_function(root, fn):
-    """(parameter declarations, body, visibility) of `Contract.function` in contracts/, or None."""
-    key = (str(root), fn)
-    if key not in _SRCFN:
-        _SRCFN[key] = _source_function(root, fn)
-    return _SRCFN[key]
+    """(parameter declarations, body, visibility) of a resolved function, or None."""
+    f = resolve_fn(root, fn)
+    return (f.params, f.body, f.vis) if f else None
 
 
-def _source_function(root, fn):
-    cname, fname = fn.split(".", 1)
-    for rel, text in _sources(root).items():
-        m_ = re.search(rf"\b(?:contract|library|abstract\s+contract)\s+{re.escape(cname)}\b", text)
-        if not m_:
-            continue
-        for f_ in re.finditer(rf"\bfunction\s+{re.escape(fname)}\s*\(", text[m_.start():]):
-            at = m_.start() + f_.end() - 1
-            end = _balanced(text, at)
-            params = [x.strip() for x in _split_args(text[at + 1:end - 1])]
-            head_end = text.find("{", end)
-            semi = text.find(";", end)
-            if head_end < 0 or (0 <= semi < head_end):
-                continue
-            head = text[end:head_end]
-            vis = next((x for x in ("external", "public", "internal", "private") if re.search(rf"\b{x}\b", head)),
-                       "internal")
-            return params, text[head_end:_balanced(text, head_end, "{", "}")], vis
-    return None
+def call_sites(root, fn):
+    """[(file:line, [argument text])] for every call of the resolved function (same arity, in the
+    contracts that can call it: its contract's descendants, any contract for an external or public
+    function, `Library.name(` and `x.name(` (using-for) for a library), or None when the function
+    is missing or a call could also be a same-arity overload whose parameter types it fits."""
+    f = resolve_fn(root, fn)
+    if f is None:
+        return None
+    key = (str(root), id(f))
+    if key not in _SITES:
+        _SITES[key] = _call_sites_of(root, f)
+    return _SITES[key]
 
 
-def call_sites(root, fname):
-    """[(file:line, [argument text])] for every call of `fname` in contracts/ (not its definitions)."""
-    key = (str(root), fname)
-    if key not in _CALLS:
-        _CALLS[key] = _call_sites(root, fname)
-    return _CALLS[key]
-
-
-def _call_sites(root, fname):
+def _call_sites_of(root, f):
+    mdl = _model(root)
+    scope = _children(root, f.contract)
+    lib = mdl["contracts"].get(f.contract, {}).get("kind") == "library"
+    others = [g for (c, nme), gs in mdl["fns"].items() for g in gs if nme == f.name and g is not f]
     out = []
-    for rel, text in _sources(root).items():
-        for m_ in re.finditer(rf"(?<!\w){re.escape(fname)}\s*\(", text):
-            before = text[max(0, m_.start() - 12):m_.start()]
-            if re.search(r"\bfunction\s*$", before):
+    texts = _sources(root)
+    for cname, info in mdl["contracts"].items():
+        internal_ok = cname in scope
+        if not internal_ok and f.vis not in ("external", "public") and not lib:
+            continue
+        text = texts[info["rel"]]
+        seg = text[info["start"]:info["end"]]
+        for m_ in re.finditer(rf"(?<![\w]){re.escape(f.name)}\s*\(", seg):
+            pos = info["start"] + m_.start()
+            before = text[max(0, pos - 12):pos]
+            if re.search(r"\b(?:function|modifier)\s*$", before):
                 continue
-            at = m_.end() - 1
-            end = _balanced(text, at)
-            out.append((f"{rel}:{text.count(chr(10), 0, m_.start()) + 1}", _split_args(text[at + 1:end - 1])))
+            member = text[pos - 1] == "." if pos else False
+            recv = re.search(r"(\w+)\s*\.$", text[max(0, pos - 64):pos]) if member else None
+            at = info["start"] + m_.end() - 1
+            args = _split_args(text[at + 1:_balanced(text, at) - 1])
+            if lib and member and recv and recv.group(1) == f.contract:
+                pass                                   # Library.name(args)
+            elif lib and member and len(args) == len(f.params) - 1:
+                args = [recv.group(1) if recv else "?"] + args   # x.name(args) through using-for
+            elif member and f.vis not in ("external", "public"):
+                continue
+            elif not member and not internal_ok:
+                continue
+            env = _env_of(root, cname, pos) if others else None
+            if len(args) != len(f.params) or not _fits(args, f, env):
+                continue
+            if any(len(g.params) == len(args) and _fits(args, g, env)
+                   and (g.contract in _chain(root, cname) or f.vis in ("external", "public") and member) for g in others):
+                return None
+            out.append((f"{info['rel']}:{text.count(chr(10), 0, pos) + 1}", args))
     return out
+
+
+def is_view(root, fn):
+    f = resolve_fn(root, fn)
+    return bool(f) and bool(re.search(r"\b(?:view|pure)\b", f.head))
+
+
+def modifier_guard(root, fn):
+    """A modifier in fn's header (resolved in its contract's inheritance chain) whose body reverts
+    unless msg.sender is a protocol contract."""
+    f = resolve_fn(root, fn)
+    if f is None:
+        return False
+    mods = _model(root)["mods"]
+    for name in re.findall(r"\b([A-Za-z_]\w*)\b", re.sub(r"returns\s*\([^)]*\)", "", f.head)):
+        if name in _KW:
+            continue
+        body = next((mods[(c, name)] for c in _chain(root, f.contract) if (c, name) in mods), None)
+        if body and (SYSTEM_GUARD.search(body) or re.search(
+                r"require\s*\(\s*msg\.sender\s*==\s*(?:ContractAddresses\.[A-Z_]+|address\(this\))", body)):
+            return True
+    return False
 
 
 _REGLEN: dict = {}
@@ -1324,11 +1560,8 @@ _SEALS: dict = {}
 
 
 def _seal_ok(root, name):
-    key = (str(root), name)
-    if key not in _SEALS:
-        pat = re.compile(rf"\bfunction\s+{re.escape(name)}\s*\(")
-        _SEALS[key] = any(pat.search(p.read_text()) for p in (root / "contracts").rglob("*.sol"))
-    return _SEALS[key]
+    """A function of that name is defined in contracts/ (comments and strings do not count)."""
+    return any(fname == name for (_c, fname) in _model(root)["fns"])
 
 
 def witness_tests(manifest: Path):
@@ -1559,7 +1792,19 @@ def self_test():
             "        if (!authorized) revert NotApproved();\n    }\n"
             "    function _peekAcct(uint32 id) private view returns (address key, address payee, bool authorized) {\n"
             "        return game.resolveAccount_g7029(id, msg.sender);\n    }\n"
-            "    function tup(uint32 id) external {\n        (address key, address payee) = _acct(id);\n    }\n}\n")
+            "    function tup(uint32 id) external {\n        (address key, address payee) = _acct(id);\n    }\n"
+            "    function tup2(uint32 id) external {\n        (address key, address payee, bool ok) = _peekAcct(id);\n    }\n"
+            "    function _resolveAccountId(uint32 id) internal view returns (uint32) {\n"
+            "        if (id == 0) return _walletIdOf(msg.sender);\n"
+            "        (, , bool authorized) = _account(id, msg.sender);\n"
+            "        if (!authorized) revert NotApproved();\n        return id;\n    }\n"
+            "    function spoof(uint32 id) external {\n        bool authorized = _free();\n"
+            "        (address a, address b, bool unused) = game.resolveAccount_g7029(id, msg.sender);\n"
+            "        if (!authorized) revert NotApproved();\n    }\n"
+            "    function _dup(uint256 a) internal { if (a == 1) a = 2; }\n"
+            "    function _dup(uint256 a, bool b) internal { a = 3; }\n"
+            "    function d3() external { _dup(1); /* _dup(y) in a comment */ string memory t = \"_dup(z)\"; }\n"
+            "    function d4() external { _dup(2); _dup(5, true); }\n}\n")
         (root / "test").mkdir()
         (root / "test/t.t.sol").write_text("contract T { function test_sep() public { } }\n")
         base = HEADER + "\n".join([
@@ -1718,15 +1963,21 @@ def self_test():
             ("account key authorized in a tuple-form statement passes",
              lambda t: t + hline.replace("\tG.stake\t", "\tCALLDATA:GAME.tup(uint32)#id\t") +
              "R\tACCOUNT-KEY\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tCALLDATA:GAME.tup(uint32)#id\t"
-             "GAME.tup(uint32)\tfn:C.tup;param:id;auth:C._acct\tx\n", None,
+             "GAME.tup(uint32)\tfn:C.tup;param:id\tx\n", None,
              lambda f: (f["decisions"].append(dict(helper, inputs=["CALLDATA:GAME.tup(uint32)#id"])),
                         f["inputs"].update({"CALLDATA:GAME.tup(uint32)#id": {"player": ["GAME.tup(uint32)"]}}))),
             ("account key with a helper that does not authorize fails",
-             lambda t: t + hline.replace("\tG.stake\t", "\tCALLDATA:GAME.tup(uint32)#id\t") +
-             "R\tACCOUNT-KEY\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tCALLDATA:GAME.tup(uint32)#id\t"
-             "GAME.tup(uint32)\tfn:C.tup;param:id;auth:C._peekAcct\tx\n", "I-05",
-             lambda f: (f["decisions"].append(dict(helper, inputs=["CALLDATA:GAME.tup(uint32)#id"])),
-                        f["inputs"].update({"CALLDATA:GAME.tup(uint32)#id": {"player": ["GAME.tup(uint32)"]}}))),
+             lambda t: t + hline.replace("\tG.stake\t", "\tCALLDATA:GAME.tup2(uint32)#id\t") +
+             "R\tACCOUNT-KEY\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tCALLDATA:GAME.tup2(uint32)#id\t"
+             "GAME.tup2(uint32)\tfn:C.tup2;param:id\tx\n", "I-05",
+             lambda f: (f["decisions"].append(dict(helper, inputs=["CALLDATA:GAME.tup2(uint32)#id"])),
+                        f["inputs"].update({"CALLDATA:GAME.tup2(uint32)#id": {"player": ["GAME.tup2(uint32)"]}}))),
+            ("account key with an authorized flag from another source fails",
+             lambda t: t + hline.replace("\tG.stake\t", "\tCALLDATA:GAME.spoof(uint32)#id\t") +
+             "R\tACCOUNT-KEY\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tCALLDATA:GAME.spoof(uint32)#id\t"
+             "GAME.spoof(uint32)\tfn:C.spoof;param:id\tx\n", "I-05",
+             lambda f: (f["decisions"].append(dict(helper, inputs=["CALLDATA:GAME.spoof(uint32)#id"])),
+                        f["inputs"].update({"CALLDATA:GAME.spoof(uint32)#id": {"player": ["GAME.spoof(uint32)"]}}))),
             ("account key used before its authorization fails",
              lambda t: t + hline.replace("\tG.stake\t", "\tCALLDATA:GAME.bad(uint32)#id\t") +
              "R\tACCOUNT-KEY\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tCALLDATA:GAME.bad(uint32)#id\t"
@@ -1736,6 +1987,36 @@ def self_test():
             ("public-terms ruling outside the window-terms decisions fails",
              lambda t: t + "R\tRULED-PUBLIC-TERMS\ta.sol::F.pay()::branch::win\tG.stake\tCOINFLIP.deposit(uint256)\t\tx\n",
              "I-05"),
+            ("artifact: an overloaded function named without a signature fails",
+             lambda t: t + "D\ta.sol::C._dup(uint256)::branch::a == 1\tW\tG.stake\t-\t\t-\n"
+             "R\tANALYSIS-ARTIFACT\ta.sol::C._dup(uint256)::branch::a == 1\tG.stake\tCOINFLIP.deposit(uint256)\t"
+             "kind:literal-arg;fn:C._dup;param:a\tx\n", "I-05",
+             lambda f: f["decisions"].append(dict(helper, id="a.sol::C._dup(uint256)::branch::a == 1", function="C._dup(uint256)"))),
+            ("artifact: a signature picks the overload and comments and strings are not call sites",
+             lambda t: t + "D\ta.sol::C._dup(uint256)::branch::a == 1\tW\tG.stake\t-\t\t-\n"
+             "R\tANALYSIS-ARTIFACT\ta.sol::C._dup(uint256)::branch::a == 1\tG.stake\tCOINFLIP.deposit(uint256)\t"
+             "kind:literal-arg;fn:C._dup(uint256);param:a\tx\n", None,
+             lambda f: f["decisions"].append(dict(helper, id="a.sol::C._dup(uint256)::branch::a == 1", function="C._dup(uint256)"))),
+            ("forwarder data passes only when every forwarded entry passes",
+             lambda t: t + "D\ta.sol::GameBoonActions._deityBoonForSlot(uint32)::branch::s\tW\t"
+             "CALLDATA:GAME.giveBoon(uint32,uint32,uint8)#slot CALLDATA:GAME.other(uint32)#x "
+             "CALLDATA:OWNER_GOVERNANCE.directAction(bytes,address[])#data\t-\t\t=\n"
+             "R\tRULED-DEITY-MENU\ta.sol::GameBoonActions._deityBoonForSlot(uint32)::branch::s\t"
+             "CALLDATA:OWNER_GOVERNANCE.directAction(bytes,address[])#data\tOWNER_GOVERNANCE.directAction(bytes,address[])\t\tx\n"
+             "R\tRULED-DEITY-MENU\ta.sol::GameBoonActions._deityBoonForSlot(uint32)::branch::s\t"
+             "CALLDATA:GAME.giveBoon(uint32,uint32,uint8)#slot\tGAME.giveBoon(uint32,uint32,uint8)\t\tx\n"
+             "R\tAMOUNT-RULED\ta.sol::GameBoonActions._deityBoonForSlot(uint32)::branch::s\t"
+             "CALLDATA:GAME.other(uint32)#x\tGAME.other(uint32)\t\tx\n", "I-05",
+             lambda f: (f["decisions"].append({"id": "a.sol::GameBoonActions._deityBoonForSlot(uint32)::branch::s",
+                                               "level": "W", "kind": "branch", "function": "GameBoonActions._deityBoonForSlot(uint32)",
+                                               "inputs": ["CALLDATA:GAME.giveBoon(uint32,uint32,uint8)#slot",
+                                                          "CALLDATA:GAME.other(uint32)#x",
+                                                          "CALLDATA:OWNER_GOVERNANCE.directAction(bytes,address[])#data"],
+                                               "sides": {}, "windows": [""]}),
+                        f["inputs"].update({"CALLDATA:GAME.giveBoon(uint32,uint32,uint8)#slot": {"player": ["GAME.giveBoon(uint32,uint32,uint8)"]},
+                                            "CALLDATA:GAME.other(uint32)#x": {"player": ["GAME.other(uint32)"]},
+                                            "CALLDATA:OWNER_GOVERNANCE.directAction(bytes,address[])#data":
+                                                {"player": ["OWNER_GOVERNANCE.directAction(bytes,address[])"]}}))),
             ("deity menu ruling outside the menu decisions fails",
              lambda t: t + "R\tRULED-DEITY-MENU\ta.sol::F.pay()::branch::win\tG.stake\tCOINFLIP.deposit(uint256)\t\tx\n",
              "I-05"),

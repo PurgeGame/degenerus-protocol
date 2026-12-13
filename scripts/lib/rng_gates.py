@@ -47,10 +47,38 @@ _FILE_FUNCS: dict[str, dict[str, str]] = {}
 
 
 def file_functions(path: Path) -> dict[str, str]:
+    """Functions defined in a Solidity file; a name inside a comment or a string does not count."""
     key = str(path.resolve())
     if key not in _FILE_FUNCS:
-        _FILE_FUNCS[key] = solidity_functions(path.read_text()) if path.is_file() else {}
+        _FILE_FUNCS[key] = solidity_functions(strip_comments_strings(path.read_text())) if path.is_file() else {}
     return _FILE_FUNCS[key]
+
+
+def strip_comments_strings(text: str) -> str:
+    """Comments and the contents of string literals blanked (line breaks kept)."""
+    out, i, n = [], 0, len(text)
+    while i < n:
+        c = text[i]
+        if text.startswith("//", i):
+            j = text.find("\n", i)
+            j = n if j < 0 else j
+            out.append(" " * (j - i))
+            i = j
+        elif text.startswith("/*", i):
+            j = text.find("*/", i + 2)
+            j = n if j < 0 else j + 2
+            out.append("".join(ch if ch == "\n" else " " for ch in text[i:j]))
+            i = j
+        elif c in "\"'":
+            j = i + 1
+            while j < n and text[j] != c:
+                j += 2 if text[j] == "\\" else 1
+            out.append(c + " " * (min(j, n) - i - 1) + (c if j < n else ""))
+            i = j + 1
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
 
 
 def solidity_functions(text: str) -> dict[str, str]:
