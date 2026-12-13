@@ -986,7 +986,9 @@ def artifact_problem(g, r, d, v, w):
         # an internal helper with one call site whose argument is the caller's parameter of the
         # same name unions over that caller's call sites (up to four helpers)
         for _i in range(4):
-            if vis not in ("internal", "private"):
+            # an external or public function joins the chain only behind a sender guard that
+            # limits its callers to protocol contracts, whose call sites are all in contracts/
+            if vis not in ("internal", "private") and not (SYSTEM_GUARD.search(body) or modifier_guard(g.root, fn)):
                 break
             sites = call_sites(g.root, fn)
             if not sites or len(sites) != 1:
@@ -2190,6 +2192,12 @@ def self_test():
             "    function _batch2(uint256 n, uint256 word) private {\n        uint32[] memory ids = new uint32[](n);\n"
             "        uint256 count;\n        for (uint256 i; i < n; ++i) {\n            ids[count] = uint32(i);\n"
             "            ++count;\n        }\n        uint32 w = ids[word % count];\n        sink(ids);\n    }\n"
+            "    function ext1(uint32 id) external onlyGame { id = id; }\n"
+            "    function _mid3(uint32 id) internal { this.ext1(id); }\n"
+            "    function c5() external { _mid3(1); }\n    function c6(uint32 x) external { _mid3(x); }\n"
+            "    function ext2(uint32 id) external { id = id; }\n"
+            "    function _mid4(uint32 id) internal { this.ext2(id); }\n"
+            "    function c7() external { _mid4(1); }\n    function c8(uint32 x) external { _mid4(x); }\n"
             "    IGame private constant game = IGame(ContractAddresses.GAME);\n}\n")
         (root / "test").mkdir()
         (root / "test/t.t.sol").write_text("contract T { function test_sep() public { } }\n")
@@ -2299,6 +2307,10 @@ def self_test():
              extline("peek(uint256)", "kind:param-union;fn:C.peek;param:amt"), None, ext("peek(uint256)")),
             ("artifact: param union through a one-call-site helper chain passes",
              extline("_leaf(uint32)", "kind:param-union;fn:C._leaf;param:id"), None, ext("_leaf(uint32)")),
+            ("artifact: param union through a game-guarded external one-site callee passes",
+             extline("ext1(uint32)", "kind:param-union;fn:C.ext1;param:id"), None, ext("ext1(uint32)")),
+            ("artifact: param union through an unguarded external one-site callee fails",
+             extline("ext2(uint32)", "kind:param-union;fn:C.ext2;param:id"), "I-05", ext("ext2(uint32)")),
             ("artifact: param union through a helper that changes the argument fails",
              extline("_leaf2(uint32)", "kind:param-union;fn:C._leaf2;param:id"), "I-05", ext("_leaf2(uint32)")),
             ("artifact: struct-whole through a chain of one-call-site helpers passes",
