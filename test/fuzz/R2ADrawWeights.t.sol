@@ -98,6 +98,76 @@ contract R2ADrawWeightsTest is DeployProtocol {
         assertEq(keccak256(abi.encode(smitten)), keccak256(abi.encode(quiet)), "the smite moved the draw");
     }
 
+    uint8 private constant ACT_DECURSE = 1;
+    uint8 private constant ACT_CACHE = 2;
+
+    /// Entrants cursed before they enter are cured after the request, before and after the word:
+    /// the stored weights, winning entry, winner and prize equal the twin without the cure.
+    function test_DecurseAfterRequestLeavesDrawsUnchanged() public {
+        _twinWith(ACT_DECURSE);
+    }
+
+    /// A third party refreshes each entrant's cached activity score after the request and after the
+    /// word: the cache read equals the owner's own view, and the draw equals the twin without it.
+    function test_ActivityCacheRefreshAfterRequest() public {
+        _twinWith(ACT_CACHE);
+    }
+
+    function _twinWith(uint8 action) private {
+        uint24 day = game.currentDayView_g542950();
+        if (action == ACT_DECURSE) {
+            for (uint256 i; i < COHORT; ++i) {
+                uint32 victim = game.walletIdOf_g3120(cohort[i]);
+                vm.prank(deity);
+                game.smite(7, victim);
+                assertGt(game.curseCountOf(cohort[i]), 0, "fixture: the entrant is cursed at entry");
+            }
+        }
+        for (uint256 i; i < COHORT; ++i) {
+            vm.prank(cohort[i]);
+            wwxrp.enterDraw(0, 100 + 37 * i);
+        }
+        bytes32 placed = _dayState(day);
+
+        vm.warp(vm.getBlockTimestamp() + 1 days);
+        _mineToRequest();
+        uint256 word = _prizeWord(day, 1, 2);
+        uint256 snap = vm.snapshotState();
+
+        _deliver(word);
+        _finishDay();
+        Outcome memory quiet = _readAndClaim(day);
+        assertTrue(quiet.prize && quiet.big, "BIG prize day");
+
+        assertTrue(vm.revertToState(snap));
+        _act(action);
+        assertEq(_dayState(day), placed, "the stored entry weights did not move");
+        _deliver(word);
+        _act(action);
+        _finishDay();
+        Outcome memory acted = _readAndClaim(day);
+        assertEq(keccak256(abi.encode(acted)), keccak256(abi.encode(quiet)), "the action moved the draw");
+    }
+
+    function _act(uint8 action) private {
+        for (uint256 i; i < COHORT; ++i) {
+            uint32 id = game.walletIdOf_g3120(cohort[i]);
+            (uint256 before,) = game.playerActivityScore(cohort[i]);
+            if (action == ACT_DECURSE) {
+                if (game.curseCountOf(cohort[i]) == 0) continue;
+                vm.prank(deity);
+                game.decurse(id);
+                (uint256 cured,) = game.playerActivityScore(cohort[i]);
+                assertGt(cured, before, "the cure raised the live activity score");
+            } else {
+                address stranger = address(uint160(0x57A7 + i));
+                vm.prank(stranger);
+                uint256 cached = game.playerActivityScoreCachedById_g975(id);
+                assertEq(cached, before, "the cached value is the owner's own score");
+            }
+        }
+    }
+
     // ---- helpers (the WWXRP draw twin harness) ----
 
     function _mineToRequest() private {

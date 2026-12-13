@@ -177,6 +177,25 @@ contract CrapsPreferredBoardTest is CrapsPins {
         assertEq(_word(bob), 0);
     }
 
+    /// With the daily lock set, an entry whose chips differ from the saved board seats the entry's
+    /// own chips and leaves the saved board alone; a daily play with new chips is refused.
+    function test_lockedEntriesLeaveThePreferredBoard() public {
+        _save(alice, BOARD);
+        uint64 slot = _openFar(c, 300, 5, 1);
+        game.setRngLocked(true);
+        uint32 other = 3 << 27;
+        assertTrue(other != BOARD, "fixture: different chips");
+        vm.prank(alice);
+        uint256 betId = c.enterBattle(slot, other, 1);
+        assertEq(c.preferredBoardOf(aliceId), BOARD, "the saved board is unchanged by a locked entry");
+        assertEq(c.betOf(betId).slot, slot, "the seat is in the battle");
+        assertEq(uint256(c.betOf(betId).chips), uint256(other), "the seat's own chips are the entry's");
+        vm.prank(alice);
+        vm.expectRevert();
+        c.playCraps(other, 1);
+        assertEq(c.preferredBoardOf(aliceId), BOARD, "the refused play left the saved board alone");
+    }
+
     function test_CreditsConversionSpendingAndCapsPreservePreference() public {
         _save(alice, BOARD);
         uint256 saved = _word(alice) | CrapsPreferenceLib.RETAINED;

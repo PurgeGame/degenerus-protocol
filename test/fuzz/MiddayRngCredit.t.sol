@@ -696,4 +696,90 @@ contract MiddayRngCreditTest is DeployProtocol {
             assertGe(4 * charge, 76_000 * 124 / 100 * (fees[i] + 0.25 gwei) * 25);
         }
     }
+    // ──────────────────────────────────────────────────────────────────────
+    // Donations after a request
+    // ──────────────────────────────────────────────────────────────────────
+
+    bytes32 private constant MINER_WORK_SIG = keccak256("MinerWork(address,uint8,uint256,uint256)");
+
+    /// @dev Deliver words and crank to idle, recording the action every kind of caller sees and a
+    ///      digest of the Game's logs. With `donate`, a second donor funds the subscription before
+    ///      every third crank: before the word, after it, and between mining calls.
+    function _mineThroughDonating(bool donate, uint256 word)
+        private
+        returns (bytes32 digest, bytes32 actions, uint256 donations)
+    {
+        address late = makeAddr("midday_late_donor");
+        vm.deal(late, 1_000 ether);
+        for (uint256 i; i < 300; ++i) {
+            if (donate && i % 3 == 0) {
+                vm.prank(late);
+                admin.donateVrf{value: 4 ether}();
+                ++donations;
+                vm.getRecordedLogs();
+            }
+            uint256 id = mockVRF.lastRequestId();
+            if (id != 0) {
+                (,, bool fulfilled) = mockVRF.pendingRequests(id);
+                if (!fulfilled) mockVRF.fulfillRandomWords(id, word ^ id);
+            }
+            actions = keccak256(abi.encode(actions, _actionFor(donor), _actionFor(outsider), game.nextMinerAction()));
+            vm.recordLogs();
+            vm.prank(outsider);
+            (bool ok,) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
+            Vm.Log[] memory logs = vm.getRecordedLogs();
+            for (uint256 j; j < logs.length; ++j) {
+                if (logs[j].emitter != address(game) || logs[j].topics.length == 0) continue;
+                if (logs[j].topics[0] == MINER_WORK_SIG) continue;
+                digest = keccak256(abi.encode(digest, logs[j].topics, logs[j].data));
+            }
+            if (!ok && game.rngComplete() && !game.advanceDue()) break;
+        }
+    }
+
+    /// A donation after a request, after its word, and between mining calls changes only the
+    /// donor's own credit: the action every caller sees at each step and every Game log of the
+    /// session are those of a run without it. Once for a mid-day request, once under the daily lock.
+    function testDonationAfterRequestLeavesSelectionsUnchanged() public pricedBlock {
+        // Leg 1: a mid-day request paid from the donor's credit.
+        _idleRequestRouter();
+        _purchaseBelowThreshold();
+        _grantCredit(donor, _expectedCharge() * 3);
+        _mineRequest(donor);
+        assertFalse(game.rngLocked(), "a mid-day request");
+        uint256 snap = vm.snapshotState();
+
+        (bytes32 digestA, bytes32 actionsA, uint256 donationsA) = _mineThroughDonating(false, 0xA11CE);
+        assertEq(donationsA, 0);
+        assertTrue(vm.revertToState(snap));
+        address late = makeAddr("midday_late_donor");
+        (bytes32 digestB, bytes32 actionsB, uint256 donationsB) = _mineThroughDonating(true, 0xA11CE);
+        assertGt(donationsB, 0, "mid-day: donations landed after the request");
+        assertGt(game.middayRngCredits(late), 0, "mid-day: only the donor's own credit moved");
+        assertEq(actionsB, actionsA, "mid-day: every caller sees the same actions");
+        assertEq(digestB, digestA, "mid-day: boxes, bets and Craps resolve the same");
+
+        // Leg 2: the daily request and the daily phase.
+        vm.warp(block.timestamp + 1 days);
+        for (uint256 i; i < 200 && !game.rngLocked(); ++i) {
+            uint256 id = mockVRF.lastRequestId();
+            if (id != 0) {
+                (,, bool fulfilled) = mockVRF.pendingRequests(id);
+                if (!fulfilled) mockVRF.fulfillRandomWords(id, 0xBEEF);
+            }
+            vm.prank(outsider);
+            (bool ok,) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
+            if (!ok) break;
+        }
+        assertTrue(game.rngLocked(), "the daily request is out");
+        snap = vm.snapshotState();
+        (digestA, actionsA,) = _mineThroughDonating(false, 0xB0B);
+        assertTrue(vm.revertToState(snap));
+        uint256 creditBefore = game.middayRngCredits(late);
+        (digestB, actionsB, donationsB) = _mineThroughDonating(true, 0xB0B);
+        assertGt(donationsB, 0, "daily: donations landed after the request");
+        assertGt(game.middayRngCredits(late), creditBefore, "daily: only the donor's own credit moved");
+        assertEq(actionsB, actionsA, "daily: every caller sees the same actions");
+        assertEq(digestB, digestA, "daily: the daily phase resolves the same");
+    }
 }
