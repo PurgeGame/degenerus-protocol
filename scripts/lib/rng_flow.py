@@ -378,6 +378,7 @@ class Flow:
         self._closure_memo = {}
         self._src_vids = set()
         self.data_tainted = set()
+        self._data_reach = None
         self._callop_memo = {}
         self._fwd_slice = None
         self._reach_memo_data = {}
@@ -3603,7 +3604,7 @@ class Flow:
         if not cd_:
             return cd_
         T = self.tainted
-        if not T.get(x) or x not in self.data_tainted:
+        if not T.get(x) or x not in self.data_tainted or (self._data_reach is not None and x not in self._data_reach):
             return cd_
         return {c for c in cd_ if not T.get(c)}
 
@@ -3614,6 +3615,7 @@ class Flow:
         Storage, read nodes, block and caller values and the parameters of player entries are
         the leaves."""
         self._src_vids = {s_["vid"] for s_ in self.source_list}
+        self._data_reach = None
         saved = dict(self.mode)
         # the key-selection graph: data edges, plus the conditions of a value with two or more
         # definitions (they choose between key expressions); a guard on whether an access runs
@@ -3625,6 +3627,22 @@ class Flow:
         self.mode["local_ctrl"] = False
         self._summaries()
         self.bwd_data = self._build_bwd(key="data")
+        # values the word reaches through field-sensitive data edges (from a seed or a word-tainted
+        # storage read): a value tainted only through a whole-struct merge carries the word only
+        # through conditions, so its slice takes every condition
+        seeds = set(self._seeds) | {x for x in self.data_tainted if self.Vk[x][0] in ("S", "RS")}
+        rev = defaultdict(list)
+        for dst, srcs in self.bwd_data.items():
+            for x in srcs:
+                rev[x].append(dst)
+        reach, stack = set(seeds), list(seeds)
+        while stack:
+            x = stack.pop()
+            for y in rev.get(x, ()):
+                if y not in reach:
+                    reach.add(y)
+                    stack.append(y)
+        self._data_reach = reach
         self.mode["local_ctrl"] = True if self.slice_ctrl in ("all", "returns") else "slice"
         self._summaries()
         self.mode.update(saved)
