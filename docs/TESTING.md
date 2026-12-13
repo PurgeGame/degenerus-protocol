@@ -499,10 +499,14 @@ comparison of a value computed from one recorded word, a seed or a hash alone ag
 which only tests that a word exists. A decision is a branch, an index, a raw slot, a call target,
 an argument to an outside contract or a store that the word reaches, or a branch without a word
 that controls a word-derived definition, store, return or call. Its identity inputs are the
-leaves of its backward slice over the same edges: storage (with the buffer side of each read),
-block and caller values, gas, and the calldata of player entries. Each decision carries its
-windows: the guard facts that hold on every path to it (the daily lock set or clear, the
-game-over latch, the read-consumer stage, the request transaction).
+leaves of its backward slice over the same edges: storage (with the buffer side of each read and
+the bits each read can deliver), block and caller values, gas, and the calldata of player entries
+(an entry's calldata only for decisions in its own call closure). The slice takes every condition
+of a value that carries no word, and every condition of a value the word reaches only through
+conditions (a branch-chosen constant, or a parameter of a call made under a word branch); a
+condition that carries the word is a decision of its own. Each decision carries its windows: the
+guard facts that hold on every path to it (the daily lock set or clear, the game-over latch, the
+read-consumer stage, the request transaction).
 
 `check-rng-entries` requires every externally callable state-changing function of the deployed
 profile, including the share tokens the Vault constructor deploys, in
@@ -513,7 +517,7 @@ doors that send it, or a test that calls it.
 `check-rng-inputs` requires every decision in `scripts/rng-input-manifest.tsv` with its current
 inputs and level, the entropy sources, other entropy-like values, word-holding and
 stored-selection storage as listed, every function that reaches the coordinator request, and every
-(decision, input, player writer) row settled. The gate proves five classes from the facts: the
+(decision, input, player writer) row settled. The gate proves six classes from the facts: the
 crank (the writer is `mineRun`, `minerAction` or `gameAdvance`), a write reachable only through
 the crank, a lock (every window of the decision has the daily lock set, and a guard that exits
 whenever the lock is set dominates every write; the guard's condition is evaluated three-valued
@@ -521,9 +525,22 @@ with the lock assumed, through view helpers and packed fields, so a conjunction,
 or an unrelated condition proves nothing), the game-over latch (set-only; the decision runs only
 before it, the write only after), and a buffer (a B line names the side helpers; every read in
 the slice carries the read side, every write the write side, and the seals dominate the
-coordinator request in each fresh request function). Reviewed lines settle the other rows: an
-amount, a key separation or a seal at the request (each naming a test witness), or an owner
-ruling. A wildcard decision or input matches only inputs the D line marks reviewed, and a wildcard
+coordinator request in each fresh request function), and separated bit fields (every write of the
+input by the writer changes only bits that no read of it in the slice delivers; a read mask
+follows shifts, masks and casts to the first other use, a write mask comes from a three-valued bit
+domain over the old value, an append or a raw base slot counts as changing an array's length, and
+an unknown mask proves nothing). Reviewed lines settle the other rows: an amount (never for an
+input in the slice of an index key, raw slot, call target or store key), a key separation or a
+seal at the request (each naming a test witness), a registry write (an append, a write to an
+element whose lane a dominating exit requires to be zero, or bits the decision does not read; the
+gate checks the writes, review that decisions read only registered elements), the caller's own
+identity (never in a hash or modulo, never stored outside a key), a block-time gate (no block
+value in a hash or modulo outside the ruled affiliate roll, never a key, slot or target), or an
+owner ruling, several with checks (the coordinator swap: Admin governance state, the swap's
+re-issue state and retry bit, VRF configuration behind the stall guard, and sDGNRS stake in the
+governance functions; chunk splits on gas rows: every gas read pinned by `check-gasleft`). A word
+or stored-selection decision with an empty slice that does not read the fresh word fails unless
+a NO-INPUT D line reviews it. A wildcard decision or input matches only inputs the D line marks reviewed, and a wildcard
 writer only the writers the line pins, so a new decision, input or writer is unsettled until
 reviewed. A line whose reason starts with `auto:` settles nothing. An UNSURE row, a FINDING, an
 unsettled row, a stale line, a failed proof or witness, or any list drift fails the gate;
@@ -537,10 +554,11 @@ regenerates them, with a failure the baseline lacks that names the seeded input,
 entry. It takes about eight minutes per mutant.
 
 The analysis over-approximates. Locals are flow-insensitive, parameters take the union of their
-callers, storage is variable-level (the buffer side of a read is the exception), a raw slot access
-covers every variable in its slot, and a call whose receiver is not a fixed address binds to the
-deployed contracts of its declared type, else to every deployed function with its selector plus
-outside state. An unresolved raw slot, transient slot or call target fails both gates. A lock
+callers, storage is variable-level (the buffer side and bit mask of a read are the exceptions), a
+raw slot access covers every variable in its slot, and a call whose receiver is not a fixed address
+binds to the deployed contracts of its declared type, else to every deployed function with its
+selector plus outside state; a forwarded payload binds only the selectors a dominating revert
+guard admits. An unresolved raw slot, transient slot or call target fails both gates. A lock
 proof assumes a decision in the locked window consumes the word of the request that set the lock.
 A buffer proof assumes each read cohort drains before the next seal; the request functions
 require the previous cohort's completion, which the gate does not prove.
