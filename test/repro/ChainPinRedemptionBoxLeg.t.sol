@@ -12,6 +12,8 @@ import {ChainPinFundHarness} from "./ChainPinRedemptionLedger.t.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
 import {TicketQueueStorage} from "../fuzz/helpers/TicketQueueStorage.sol";
+import {EntropyLib} from "../../contracts/libraries/EntropyLib.sol";
+import {RngTags} from "../../contracts/libraries/RngTags.sol";
 
 /// @notice A-F2 / I2: the inline redemption box leg (`Game.resolveRedemptionLootbox`, reached from
 ///         `sDGNRS.runRedemptionWork`) must never revert, in particular never with the shared ticket-queue
@@ -31,6 +33,7 @@ import {TicketQueueStorage} from "../fuzz/helpers/TicketQueueStorage.sol";
 contract ChainPinRedemptionBoxLeg is DeployProtocol {
     uint256 internal constant N = 6;
     bytes32 internal constant ENTRIES_QUEUED = keccak256("EntriesQueued(uint32,uint24,uint32)");
+    bytes32 internal constant BAF_CANDIDATES = keccak256("BafCandidates(uint24,uint16,uint32[])");
     bytes4 internal constant TICKET_GUARD = 0x92bbf6e8;
     /// @dev Gas metering stays on (the miner's meters must see real gas), so the day loops stop before the test's
     ///      own gas runs out.
@@ -58,6 +61,11 @@ contract ChainPinRedemptionBoxLeg is DeployProtocol {
     uint256 internal lastCapAct;
     uint256 internal lastFailAct;
     bytes4 internal lastFailSel;
+    /// @dev Organic BAF scenario: words that pass the BAF gate, FLIP deposits each day, and a tally of the
+    ///      award stage's candidate rounds seen in the crank's own logs.
+    bool internal bafMode;
+    uint256 internal nBafRounds;
+    uint256 internal nFlipDeposits;
     uint24 internal startLevel;
     uint24 internal maxLevel;
     mapping(uint256 => uint256) internal offsetHits; // target level - level at the probe
@@ -120,6 +128,40 @@ contract ChainPinRedemptionBoxLeg is DeployProtocol {
         assertGt(distinct, 10, "box rolls reached many target levels");
     }
 
+    /// @notice Organic level-x0 BAF award: real play from level 0 (no level teleport) reaches level 10 on words
+    ///         that pass the BAF gate, with cast members holding near-level tickets (purchases, boxes, ticket
+    ///         AFKing) and far-future lanes (whale, lazy and deity passes), daily FLIP stakes and claims. The
+    ///         award stage runs candidate rounds and the drain behind it completes with the ticket-queue
+    ///         collision guard never tripping, on any action `_drive` selects.
+    function test_organicX0BafAwardAndDrainNeverTripTheTicketGuard() public {
+        bafMode = true;
+        salt = 0xBAF10;
+        startLevel = game.currentLvl();
+        uint256 bafDay;
+        uint256 d;
+        for (; d < 140 && !game.gameOver() && gasleft() > GAS_FLOOR; ++d) {
+            _playDay(_rand(), d);
+            if (bafDay == 0 && nBafRounds != 0) bafDay = d + 1;
+            if (bafDay != 0 && d >= bafDay + 2) break;
+        }
+        console.log("days", d, "bafDay", bafDay);
+        console.log("maxLevel", maxLevel);
+        console.log("bafRounds", nBafRounds, "flipDeposits", nFlipDeposits);
+        console.log("fails", nFails, "waits", nWaitBreaks);
+        console.log("probesFar", nProbeFar, "passes", nPasses);
+        console.logBytes4(lastFailSel);
+        assertEq(startLevel, 0, "the run starts from a fresh game");
+        assertGe(maxLevel, 10, "real play reached level 10");
+        assertGt(nBafRounds, 0, "the BAF award stage ran candidate rounds at the x0 level");
+        assertGt(nFlipDeposits, 0, "cast members staked FLIP");
+        assertGt(nPasses, 0, "far-future lanes were queued by passes");
+        assertGt(nProbeFar, 0, "far-future ticket keys were written");
+        assertGt(nProbeNormal, 0, "near-level ticket keys were written");
+        assertGt(nSubscribed, 0, "ticket-mode AFKing subscribers held near lanes");
+        assertGt(game.currentLvl(), 10, "the x0 transition and its drain completed");
+        assertTrue(lastFailSel != TICKET_GUARD, "no guard revert");
+    }
+
     // ---------------------------------------------------------------------
     // Driver
     // ---------------------------------------------------------------------
@@ -179,7 +221,13 @@ contract ChainPinRedemptionBoxLeg is DeployProtocol {
         if (req == 0) return false;
         (,, bool done) = mockVRF.pendingRequests(req);
         if (done) return false;
-        mockVRF.fulfillRandomWords(req, uint256(keccak256(abi.encode(r, req))) | 2);
+        uint256 word = uint256(keccak256(abi.encode(r, req))) | 2;
+        if (bafMode) {
+            for (uint256 i; i < 32 && (EntropyLib.hash2(RngTags.BAF_GATE, word) & 1) == 0; ++i) {
+                word = uint256(keccak256(abi.encode(r, req, i))) | 2;
+            }
+        }
+        mockVRF.fulfillRandomWords(req, word);
         return true;
     }
 
@@ -188,6 +236,7 @@ contract ChainPinRedemptionBoxLeg is DeployProtocol {
         vm.warp(simTime);
         if (r % 5 != 0) _seedNextPool(game.prizePoolTargetView() + 0.01 ether);
         for (uint256 a; a < 4; ++a) _act(uint256(keccak256(abi.encode(r, a))));
+        if (bafMode) _flipPlay(r);
         _drive(r);
         // Signup opens once the day is complete: ticket-mode AFKing subscribers join for tomorrow.
         for (uint256 i; i < 3; ++i) {
@@ -199,6 +248,22 @@ contract ChainPinRedemptionBoxLeg is DeployProtocol {
         }
         uint24 lvl = game.currentLvl();
         if (lvl > maxLevel) maxLevel = lvl;
+    }
+
+    /// @dev Real coinflip play by every cast member: a stake each day and a claim of what earlier days won,
+    ///      so winning days exist for the BAF bracket to draw from.
+    function _flipPlay(uint256 r) internal {
+        for (uint256 i; i < N; ++i) {
+            address who = cast[i];
+            vm.prank(address(game));
+            coin.mintForGame_g152734(who, 5_000);
+            vm.startPrank(who);
+            try coinflip.playCoinflip(0, 1_000 + (r >> (i * 4)) % 3_000) {
+                ++nFlipDeposits;
+            } catch {}
+            try coinflip.claimCoinflips(0, type(uint256).max) {} catch {}
+            vm.stopPrank();
+        }
     }
 
     function _act(uint256 r) internal {
@@ -265,13 +330,25 @@ contract ChainPinRedemptionBoxLeg is DeployProtocol {
             bool ok;
             bytes memory data;
             // A refusal for gas is retried with more; anything else on stage 1 is the brick.
+            if (bafMode) vm.recordLogs();
             for (uint256 attempt; attempt < 3; ++attempt) {
                 (ok, data) = address(game).call{gas: attempt == 0 ? gas_ : attempt == 1 ? 16_000_000 : 28_000_000}(
                     abi.encodeWithSignature("mineRun(uint32)", uint32(0))
                 );
                 if (ok) break;
             }
+            if (bafMode) {
+                Vm.Log[] memory crankLogs = vm.getRecordedLogs();
+                for (uint256 i; i < crankLogs.length; ++i) {
+                    if (crankLogs[i].emitter == address(game) && crankLogs[i].topics[0] == BAF_CANDIDATES) ++nBafRounds;
+                }
+            }
             if (!ok && act == uint8(DegenerusGameStorage.MinerAction.Redemption)) revert(string.concat("STAGE 1 REVERTED: ", vm.toString(data)));
+            // The ticket-queue collision guard is unreachable on every crank path: a revert with it on any
+            // action (BAF award, jackpot leg, AFKing, sDGNRS whale buy, deity award, box leg) fails the run.
+            if (!ok && bytes4(data) == TICKET_GUARD) {
+                revert(string.concat("TICKET QUEUE COLLISION GUARD 0x92bbf6e8 on miner action ", vm.toString(uint256(act))));
+            }
             _assertFunding();
             bool settling = sdgnrs.redemptionSettlementPending_g153837();
             if (wasSettling && !settling) ++nBatchesSettled;
