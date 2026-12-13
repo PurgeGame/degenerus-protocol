@@ -45,18 +45,39 @@ Classes proved by the gate from the facts (no line needed; a line naming one is 
   BUFFER-SEPARATED  the input has a B line whose seals dominate the coordinator request in every
                     named fresh request function, every read in the decision's slice carries a
                     read side, and every write by the writer carries a write side.
+  FIELD-SEPARATED   every write of the input by the writer changes only bits that no read of the
+                    input in the decision's slice can deliver (bit 256 stands for an array's
+                    length: an append, a delete, a whole non-value write or a raw write to a
+                    variable's own slot changes it); an unknown read or write mask proves nothing.
 Reviewed classes (lines only; a line whose reason starts with `auto:` never settles a row):
-  AMOUNT-RULED      the input only sizes an amount (owner ruling: amounts follow live reads).
+  AMOUNT-RULED      the input only sizes an amount (owner ruling: amounts follow live reads);
+                    checked: the input is not in the slice of the decision's index key, raw slot,
+                    call target or store key.
   KEY-SEPARATED     the writer writes another key than the decision reads during the window.
                     Witness: seal:<function> and test:<path::fn>; the test is run by
                     `make check-rng-witness-tests`.
   SEALED-BEFORE     the input is copied at the request. Witness: test:<path::fn> (run as above).
+  REGISTRY-PERMANENT the writer's writes of the input are appends, writes to an element whose lane
+                    a dominating exit requires to be zero, or bits the decision does not read, and
+                    the decision does not read a length the writer appends to (checked); review:
+                    the decisions read only elements registered when their entries were placed.
+  CALLER-IDENTITY   the caller reaches the decision as an access check or its own account key;
+                    checked: no hash or modulo takes msg.sender or tx.origin, and an index, slot,
+                    store, target or outside-call decision has the caller only in its key slice.
+  TIME-GATE         a block time value decides only when something may happen; checked: no block
+                    value enters a hash or modulo outside the ruled affiliate roll, and the
+                    decision is not an index, slot or target.
+  NO-INPUT          (D lines only) a word decision whose slice reads nothing a player can write.
   RULED-<name>      an owner ruling from RULINGS (RULED-EXTERNAL-DEPENDENCY: an outside contract's
                     state; checked: the writer is ANY.outside-contract-state and no decision of the
                     row is an index or a raw slot. RULED-VRF-COORDINATOR-SWAP: checked: the writer is
                     ADMIN.propose or ADMIN.vote and the input is Admin governance state, or VRF
                     configuration with an early exit reading GAME.lastVrfProcessedTimestamp on every
-                    path to each write).
+                    path to each write; also the vote's re-issue state and retry bit, and sDGNRS
+                    stake read by the swap governance functions. RULED-NON-VRF-HASH: checked: block
+                    time through the ruled affiliate roll, the only hash of an ambient value.
+                    RULED-CHUNK-SPLIT on gas rows: checked: every gas read is pinned by
+                    scripts/lib/check_gas_meter.py).
   UNSURE            not settled; fails (I-10) with its reason.
   FINDING           fails (I-04).
 
@@ -65,7 +86,8 @@ I-04 a FINDING, I-05 a failed witness or proof re-check, I-06 a live decision wi
 I-07 a D line whose inputs differ from the live slice, I-08 a D line whose level differs, I-09 an
 automatic line offered as a settlement, I-10 an UNSURE row, I-11 a source, entropy or storage
 list that differs from the facts, I-12 a buffer whose seal does not dominate a request or a
-request function without a Q line.
+request function without a Q line, I-13 a word or stored-selection decision whose slice is empty
+and does not reach the fresh word, without a NO-INPUT D line.
 
 Usage:
   scripts/check-rng-inputs.py <forge-out> | --facts f.json   [--json-out f] [--unsure-out f]
