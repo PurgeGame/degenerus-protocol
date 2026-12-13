@@ -378,6 +378,7 @@ class Flow:
         self._closure_memo = {}
         self._src_vids = set()
         self.data_tainted = set()
+        self._callop_memo = {}
         self._nfacts_memo = {}
 
     # -- value ids ----------------------------------------------------------------------------
@@ -2976,8 +2977,6 @@ class Flow:
                 x = self.val(fi, lv) if lv is not None else None
                 if x is not None:
                     defop[x] = op
-            if fi.fid not in self.reach:
-                continue
             for x, srcs in list(fi.deps.items()):
                 if self.Vk[x][0] in ("S", "RS"):
                     continue
@@ -3051,17 +3050,37 @@ class Flow:
         return None
 
     def _read_chain(self, fi, x, depth=0, seen=frozenset()):
-        """Suffix chains from value x to each use that is not a field operation."""
+        """Suffix chains from value x to each use that is not a field operation. Past the depth
+        limit or around a cycle the chain ends (every bit of x counts as delivered)."""
         key = (fi.fid, x)
         if key in self._chain_memo:
             return self._chain_memo[key]
         if depth > 10 or x in seen:
-            return {("?",)}
+            return {()}
         uses = self._uses(fi).get(x, [])
         if not uses:
             return {(("and", "0"),)}
         out = set()
         for op, operand in uses:
+            cont = self._chain_continuations(fi, op, operand)
+            if cont is not None:
+                for cfi, y in cont:
+                    sub = self._read_chain(cfi, y, depth + 1, seen | {x})
+                    if cfi is not fi and isinstance(op, (InternalCall, LibraryCall)):
+                        # the callee's parameters in its transforms are this call's arguments
+                        args = list(op.arguments)
+
+                        def enc(e, gid=cfi.fid):
+                            m = re.fullmatch(rf"P{gid}\.(\d+)", e)
+                            if not m:
+                                return e
+                            j = int(m[1])
+                            got = self._enc_operand(fi, args[j]) if j < len(args) else None
+                            return got if got is not None else "?"
+                        sub = {tuple(c if c == "?" else (c[0], enc(c[1])) for c in ch) for ch in sub}
+                    out |= sub
+                out = self._collapse_chains(out)
+                continue
             t = self._transform(fi, op, operand)
             lv = getattr(op, "lvalue", None)
             if t is None or lv is None or isinstance(lv, (ReferenceVariable, StateVariable)):
@@ -3073,12 +3092,75 @@ class Flow:
                 continue
             for c in self._read_chain(fi, y, depth + 1, seen | {x}):
                 out.add(c if t[0] == "copy" else (t,) + c)
-            if len(out) > 12:
-                out = {("?",)}
-                break
+            out = self._collapse_chains(out)
         if depth == 0:
             self._chain_memo[key] = out
         return out
+
+    def _collapse_chains(self, chains, cap=40):
+        """Past `cap` chains, the chains free of parameters merge into one mask (the bits any of
+        them delivers); still past it, the chains end here (every bit counts as delivered)."""
+        if len(chains) <= cap:
+            return chains
+        fixed, rest = [], set()
+        for ch in chains:
+            label = ",".join("?" if e == "?" else f"{e[0]}={e[1]}" for e in ch)
+            m = self.chain_mask(label)
+            if m is None:
+                rest.add(ch)
+            else:
+                fixed.append(m)
+        out = set(rest)
+        if fixed:
+            u = 0
+            for m in fixed:
+                u |= m
+            out.add((("and", f"{u:x}"),))
+        return out if len(out) <= cap else {()}
+
+    def _chain_continuations(self, fi, op, operand):
+        """Where a value continues when op returns it to internal callers or passes it to an
+        internal callee: [(function, value id)]; None when op is neither, or a continuation is
+        unknown (the chain then ends at op)."""
+        if isinstance(op, Return):
+            if fi.f.visibility not in ("internal", "private"):
+                return None
+            vals = list(op.values)
+            pos = [i for i, v in enumerate(vals) if v is operand]
+            sites = self.int_sites.get(fi.fid, [])
+            if not pos or not sites or len(sites) > 30:
+                return None
+            out = []
+            for cs in sites:
+                for i in pos:
+                    if i < len(cs.lvals):
+                        y = cs.lvals[i]
+                        if y is None or y == -1:
+                            return None
+                        out.append((cs.fi, y))
+            return out
+        if isinstance(op, (InternalCall, LibraryCall)):
+            args = list(op.arguments)
+            pos = [i for i, a in enumerate(args) if a is operand]
+            cs = self._call_of_op(fi, op)
+            if not pos or cs is None or not cs.callees:
+                return None
+            out = []
+            for gi in cs.callees:
+                gi = gi[0] if isinstance(gi, tuple) else gi
+                for i in pos:
+                    if i >= len(gi.params):
+                        return None
+                    out.append((gi, self._param_vids(gi)[i]))
+            return out
+        return None
+
+    def _call_of_op(self, fi, op):
+        m = self._callop_memo.get(fi.fid)
+        if m is None:
+            m = {id(cs.op): cs for cs in fi.calls}
+            self._callop_memo[fi.fid] = m
+        return m.get(id(op))
 
     def _read_chains_at(self, fi, x, op, V):
         """Mask chains of the read of V that defines x."""
