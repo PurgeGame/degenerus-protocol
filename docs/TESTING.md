@@ -559,7 +559,12 @@ references to decisions, and lists of decisions or writers on one line); `--comp
 convert, and both forms classify every row alike. Source checks read contracts/ with comments and
 string literals blanked, resolve a function by its contract, inheritance chain and signature (an
 overloaded name without a signature fails), count only call sites that can reach that function, and
-resolve modifiers from the function's header through its inheritance chain.
+resolve modifiers from the function's header through its inheritance chain. The slice tracks memory struct
+fields one by one: a parameter used only through member reads and plain internal forwarding, at
+call sites that pass a local, takes each field from the caller's field and the caller's starting
+value, and a field the callee writes flows back to that field; any other struct stays whole. A
+memory reference copied out of a struct field or an array element, or passed into a call, aliases
+it, so writes through the copy reach every read of the field.
 
 `make check-rng-witness-tests` compiles only the witness sources the manifest names and requires
 each named test to pass. Each gate has `--self-test`. `--mutants` builds the contracts with one

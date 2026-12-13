@@ -75,12 +75,16 @@ Reviewed classes (lines only; a line whose reason starts with `auto:` never sett
                     table's length through _registerWallet, _requireAllocated or the Affiliate's
                     extsload code checks, with a source check of those readers (checked); review:
                     the decisions read only elements registered when their entries were placed.
-  CALLER-IDENTITY   the caller reaches the decision as an access check or its own account key;
-                    checked: no hash or modulo takes msg.sender or tx.origin, and an index, slot,
-                    store, target or outside-call decision has the caller only in its key slice.
+  CALLER-IDENTITY   the caller reaches the decision as an access check, its own account key, or a
+                    stored value or outside-call argument; checked: no hash or modulo takes
+                    msg.sender or tx.origin, an index, slot or target decision has the caller only
+                    in its key slice, and a store or outside-call decision does not mix it with
+                    word data; review: a stored caller lands under its own key or record.
   ACCOUNT-KEY       an entry's account parameter: checked: its first statement in the named function
-                    authorizes it against msg.sender, and an index, slot, store, target or
-                    outside-call decision has it only in its key slice.
+                    authorizes it against msg.sender (a resolver on the Game, an own-wallet branch,
+                    `if (p != 0)`, if/else, a payee check), an index, slot or target decision has
+                    it only in its key slice, and a store or outside-call decision does not mix it
+                    with word data (the authorized id may be the stored value).
   TIME-GATE         a block time value decides only when something may happen; checked: no block
                     value enters a hash or modulo outside the ruled affiliate roll, and the
                     decision is not an index, slot or target.
@@ -804,9 +808,10 @@ def _witness(facts, r, row, g):
             return f"the caller enters a hash or modulo in {mixed}"
         dd = g.dec[d]
         guard_only = v not in dd.get("data_inputs", [v])
-        if dd["kind"] in ("store", "index", "slot", "target", "outside-call-arg") and not guard_only \
-                and v not in dd.get("selector_inputs", []):
+        if dd["kind"] in ("index", "slot", "target") and not guard_only and v not in dd.get("selector_inputs", []):
             return f"the caller reaches {dd['kind']} decision {d} as data outside its key"
+        if dd["kind"] in ("store", "outside-call-arg") and v in dd.get("mixed_inputs", []):
+            return f"the caller is mixed with word data in {dd['kind']} decision {d}"
         return None
     if c == "TIME-GATE":
         if v not in TIME_SV:
@@ -894,9 +899,12 @@ def artifact_problem(g, r, d, v, w):
                              member, or a cast of one) for the parameter.
       context                the input is that parameter's calldata of the entry fn, and the facts
                              show it does not reach the decision inside the entry's call closure.
-      dead-branch            fn is the decision's function, every call of fn passes `literal:` for
-                             the parameter, and the decision's line lies in a block that
-                             `if (p)`, `if (!p)` or `if (p ==|!= X)` makes dead at that literal.
+      dead-branch            fn is the decision's function (or a callee whose every call site lies
+                             in the dead block), every call of fn (with `site:<Caller.fn>`, every
+                             call from that caller; that the row's context comes through it is
+                             review) passes `literal:` for the parameter, and the decision's line
+                             lies in a block that `if (p)`, `if (!p)` or `if (p ==|!= X)` makes
+                             dead at that literal.
       selector-binding       fn calls .<member>( on a receiver that is one of its own parameters
                              (an unknown receiver bound by selector).
       struct-whole           fn is the decision's function and declares the memory struct
@@ -919,11 +927,20 @@ def artifact_problem(g, r, d, v, w):
     in_fn = resolve_fn(g.root, g.dec[d]["function"]) is fobj    # the decision is in fn itself
     pname = parts.get("param")
     if kind == "struct-whole" and not in_fn:
-        # a helper with exactly one call site, inside the declaring function, that receives the struct
-        sites = call_sites(g.root, g.dec[d]["function"])
-        fl = _line_range(g.root, fobj)
-        if not sites or len(sites) != 1 or sites[0][0].split(":")[0] != fl[0] or not fl[1] <= int(sites[0][0].split(":")[1]) <= fl[2]:
-            return f"{d} is not in {fn} nor in a helper whose one call site is in {fn}"
+        # a chain of helpers, each with exactly one call site, ending inside the declaring function
+        cur, ok = resolve_fn(g.root, g.dec[d]["function"]), False
+        for _i in range(5):
+            if cur is None or cur.vis not in ("internal", "private"):
+                break
+            sites = call_sites(g.root, cur.spec)
+            if not sites or len(sites) != 1:
+                break
+            cur = _fn_at(g.root, sites[0][0])
+            if cur is fobj:
+                ok = True
+                break
+        if not ok:
+            return f"{d} is not in {fn} nor in a chain of one-call-site helpers called from {fn}"
     elif kind in ("param-union", "storage-pointer-union", "literal-arg") and not in_fn:
         return f"{d} is not in {fn}"
     if kind in ("param-union", "storage-pointer-union", "literal-arg", "context"):
@@ -931,6 +948,21 @@ def artifact_problem(g, r, d, v, w):
         if decl is None:
             return f"{fn} has no parameter {pname}"
     if kind in ("param-union", "storage-pointer-union"):
+        # an internal helper with one call site whose argument is the caller's parameter of the
+        # same name unions over that caller's call sites (up to four helpers)
+        for _i in range(4):
+            if vis not in ("internal", "private"):
+                break
+            sites = call_sites(g.root, fn)
+            if not sites or len(sites) != 1:
+                break
+            i = [p_.split()[-1] for p_ in params].index(pname)
+            up = _fn_at(g.root, sites[0][0])
+            if up is None or i >= len(sites[0][1]) or sites[0][1][i].strip() != pname \
+                    or pname not in [p_.split()[-1] for p_ in up.params]:
+                break
+            fobj, params, body, vis, fn = up, up.params, up.body, up.vis, up.spec
+            decl = next(p_ for p_ in params if p_.split()[-1] == pname)
         if vis in ("external", "public") and not (SYSTEM_GUARD.search(body) or modifier_guard(g.root, fn)
                                                    or is_view(g.root, fn)):
             return f"{fn} is {vis}, writes state, and no revert guard or modifier limits msg.sender to protocol contracts"
@@ -970,6 +1002,15 @@ def artifact_problem(g, r, d, v, w):
         sites = call_sites(g.root, fn)
         if not sites:
             return f"{fn} has no call site, or a same-arity overload makes them ambiguous"
+        if parts.get("site"):
+            # one caller's calls pass the literal; that the row's context comes through it is review
+            sf = resolve_fn(g.root, parts["site"])
+            if sf is None:
+                return f"site {parts['site']} not found, or overloaded without a signature"
+            sr = _line_range(g.root, sf)
+            sites = [s_ for s_ in sites if s_[0].split(":")[0] == sr[0] and sr[1] <= int(s_[0].split(":")[1]) <= sr[2]]
+            if not sites:
+                return f"{sf.spec} does not call {fn}"
         for loc, args in sites:
             if i >= len(args) or args[i].strip() != lit:
                 return f"call of {fn} at {loc} passes `{args[i].strip() if i < len(args) else ''}`, not {lit}"
@@ -993,6 +1034,18 @@ def artifact_problem(g, r, d, v, w):
 
 _LIT = r"true|false|\d[\d_]*(?:\s*(?:ether|gwei|wei|days|hours|minutes))?|0x[0-9a-fA-F_]+"
 _CONST = r"(?:[A-Z]\w*\.)*[A-Z][A-Z0-9_]*|[A-Z]\w*(?:\.[A-Z]\w*)+"
+def _fn_at(root, loc):
+    """The resolved function whose body holds source location `file:line`, or None."""
+    rel, line = loc.split(":")[0], int(loc.split(":")[1])
+    for (_c, _n), xs in _model(root)["fns"].items():
+        for x in xs:
+            if x.rel == rel:
+                r = _line_range(root, x)
+                if r[1] <= line <= r[2]:
+                    return x
+    return None
+
+
 def _line_range(root, f):
     """(file, first line, last line) of a resolved function's body."""
     text = _sources(root)[f.rel]
@@ -1079,6 +1132,8 @@ def _statements(body):
 # the base resolvers: (function name, account argument position, caller argument position); they
 # return (key, payee, authorized) with authorized true when the caller may act for the account
 _BASE_RESOLVERS = {"resolveAccount_g7029": (0, 1), "_account": (0, 1)}
+# resolvers that return (key, payee) without a flag: authorization is `if (payee != msg.sender) revert`
+_PAYEE_RESOLVERS = {"_accountKeys": 0}
 _AUTH: dict = {}
 
 
@@ -1088,7 +1143,46 @@ def _own_wallet_branch(stmt, pname):
     return bool(m_) and "msg.sender" in stmt and re.search(r"\breturn\b", stmt) is not None
 
 
-def _resolver_at(root, f, call, pname):
+_GAME_RECV: dict = {}
+
+
+def _game_receiver(root, f, recv):
+    """True when a cross-contract call's receiver text is the Game: a constant of f's contract
+    chain bound to ContractAddresses.GAME, or a cast of such a constant or of
+    ContractAddresses.GAME itself. No receiver (an internal call) is accepted."""
+    if recv is None:
+        return True
+    r = recv.strip()
+    m_ = re.fullmatch(r"\w+\s*\(\s*([\w.]+)\s*\)", r)
+    if m_:
+        r = m_.group(1)
+    if r == "ContractAddresses.GAME":
+        return True
+    if not re.fullmatch(r"\w+", r):
+        return False
+    key = (str(root), f.contract, r)
+    if key not in _GAME_RECV:
+        mdl, texts = _model(root), _sources(root)
+        ok = False
+        for c in _chain(root, f.contract):
+            info = mdl["contracts"].get(c)
+            if not info:
+                continue
+            seg = texts[info["rel"]][info["start"]:info["end"]]
+            if re.search(rf"\bconstant\s+{re.escape(r)}\s*=\s*(?:\w+\s*\(\s*)?ContractAddresses\.GAME\s*\)?\s*;", seg):
+                ok = True
+                break
+        _GAME_RECV[key] = ok
+    return _GAME_RECV[key]
+
+
+def _receiver(stmt, name):
+    """The receiver text of `recv.name(` in a statement, or None for a bare call."""
+    m_ = re.search(rf"((?:\w+\s*\([\w.\s]*\))|[\w.]+?)\s*\.\s*{re.escape(name)}\s*\(", stmt)
+    return m_.group(1) if m_ else None
+
+
+def _resolver_at(root, f, call, pname, recv=None):
     """True when `call` (name, args) resolves the account `pname` against msg.sender and returns
     the authorized flag third: a base resolver with (pname, msg.sender), or a function of f's
     contract chain whose every path returns a base resolver on its own parameter (after an
@@ -1097,7 +1191,8 @@ def _resolver_at(root, f, call, pname):
     args = [a_.strip() for a_ in args]
     if name in _BASE_RESOLVERS:
         ia, ic = _BASE_RESOLVERS[name]
-        return len(args) > max(ia, ic) and args[ia] == pname and args[ic] == "msg.sender"
+        return len(args) > max(ia, ic) and args[ia] == pname and args[ic] == "msg.sender" \
+            and _game_receiver(root, f, recv)
     h = resolve_fn(root, f"{f.contract}.{name}")
     if h is None or pname not in args:
         return False
@@ -1114,17 +1209,20 @@ def _resolver_at(root, f, call, pname):
         return False
     at = rets[0].index("(", mm.start(1))
     inner = _split_args(rets[0][at + 1:_balanced(rets[0], at) - 1])
-    return _resolver_at(root, h, (mm.group(1), inner), hp)
+    return _resolver_at(root, h, (mm.group(1), inner), hp, _receiver(rets[0], mm.group(1)))
 
 
 def _first_call(stmt):
-    """(name, [argument text]) of the outermost call on a statement's right-hand side."""
+    """(name, [argument text]) of the outermost call on a statement's right-hand side; a cast that
+    only names a receiver (`IGame(x).f(..)`) is skipped."""
     rhs = stmt.split("=", 1)[1] if re.search(r"[^=!<>]=[^=]", stmt) else stmt
-    m_ = re.search(r"(\w+)\s*\(", rhs)
-    if not m_:
-        return None, None
-    at = rhs.index("(", m_.start(1))
-    return m_.group(1), _split_args(rhs[at + 1:_balanced(rhs, at) - 1])
+    for m_ in re.finditer(r"(\w+)\s*\(", rhs):
+        at = rhs.index("(", m_.start(1))
+        end = _balanced(rhs, at)
+        if rhs[end:end + 1] == ".":
+            continue
+        return m_.group(1), _split_args(rhs[at + 1:end - 1])
+    return None, None
 
 
 def authorizes(root, f, pidx, depth=0):
@@ -1140,15 +1238,50 @@ def authorizes(root, f, pidx, depth=0):
     if pidx >= len(f.params) or depth > 4:
         return False
     p_ = f.params[pidx].split()[-1]
-    stmts = [st for st, _o in _statements(f.body)]
+    ok = _authorizes_stmts(root, f, [st for st, _o in _statements(f.body)], p_, depth)
+    _AUTH[key] = ok
+    return ok
+
+
+def _else_block(stmt):
+    """(condition, then-block text, else-block text) of `if (c) {..} else {..}`, or None."""
+    m_ = re.match(r"if\s*\(", stmt)
+    if not m_:
+        return None
+    at = stmt.index("(")
+    end = _balanced(stmt, at)
+    cond = stmt[at + 1:end - 1].strip()
+    ob = stmt.find("{", end)
+    if ob < 0 or stmt[end:ob].strip():
+        return None
+    cb = _balanced(stmt, ob, "{", "}")
+    rest = stmt[cb:].strip()
+    if not rest.startswith("else"):
+        return None
+    eb = stmt.find("{", cb)
+    if eb < 0 or stmt[cb:eb].strip() != "else":
+        return None
+    return cond, stmt[ob:cb], stmt[eb:_balanced(stmt, eb, "{", "}")]
+
+
+def _authorizes_stmts(root, f, stmts, p_, depth):
     k = 0
     while k < len(stmts) and not re.search(rf"\b{re.escape(p_)}\b", stmts[k]):
         k += 1
+    eb = _else_block(stmts[k]) if k < len(stmts) else None
+    if eb and re.fullmatch(rf"{re.escape(p_)}\s*==\s*0", eb[0]) and "msg.sender" in eb[1]:
+        # if (p == 0) { own wallet } else { authorize p }
+        return _authorizes_stmts(root, f, [st for st, _o in _statements(eb[2])], p_, depth + 1)
     if k < len(stmts) and _own_wallet_branch(stmts[k], p_):
         k += 1
         while k < len(stmts) and not re.search(rf"\b{re.escape(p_)}\b", stmts[k]):
             k += 1
     ok = False
+    eb = _else_block(stmts[k]) if k < len(stmts) else None
+    m_ = re.fullmatch(rf"if\s*\(\s*{re.escape(p_)}\s*!=\s*0\s*\)\s*(\{{.*\}})", stmts[k], flags=re.S) if k < len(stmts) else None
+    if m_ and not eb:
+        # if (p != 0) { authorize p }: p = 0 names no account
+        return _authorizes_stmts(root, f, [st for st, _o in _statements(m_.group(1))], p_, depth + 1)
     if k < len(stmts):
         st = stmts[k]
         name, args = _first_call(st)
@@ -1157,14 +1290,21 @@ def authorizes(root, f, pidx, depth=0):
         if lhs.strip().startswith("("):
             parts = _split_args(lhs.strip()[1:lhs.strip().rfind(")")])
             third = parts[2].split()[-1] if len(parts) > 2 and parts[2].split() else None
-        if name and third == "authorized" and _resolver_at(root, f, (name, args), p_):
+        second = None
+        if lhs.strip().startswith("("):
+            parts2 = _split_args(lhs.strip()[1:lhs.strip().rfind(")")])
+            second = parts2[1].split()[-1] if len(parts2) > 1 and parts2[1].split() else None
+        if name and third == "authorized" and _resolver_at(root, f, (name, args), p_, _receiver(st, name)):
             nxt = stmts[k + 1] if k + 1 < len(stmts) else ""
             ok = bool(re.fullmatch(r"if\s*\(\s*!\s*authorized\s*\)\s*revert\b[^;]*;", nxt))
+        elif name in _PAYEE_RESOLVERS and second and args is not None \
+                and [a_.strip() for a_ in args][_PAYEE_RESOLVERS[name]:_PAYEE_RESOLVERS[name] + 1] == [p_]:
+            nxt = stmts[k + 1] if k + 1 < len(stmts) else ""
+            ok = bool(re.fullmatch(rf"if\s*\(\s*{re.escape(second)}\s*!=\s*msg\.sender\s*\)\s*revert\b[^;]*;", nxt))
         elif name and args is not None and p_ in [a_.strip() for a_ in args]:
             h = resolve_fn(root, f"{f.contract}.{name}")
             if h is not None:
                 ok = authorizes(root, h, [a_.strip() for a_ in args].index(p_), depth + 1)
-    _AUTH[key] = ok
     return ok
 
 
@@ -1193,8 +1333,10 @@ def account_key_problem(g, r, d, v, w):
     if not authorizes(g.root, f, names.index(pname)):
         return f"{fn} does not authorize {pname} against msg.sender before using it"
     dd = g.dec[d]
-    if dd["kind"] in ("store", "index", "slot", "target", "outside-call-arg") and v not in dd.get("selector_inputs", []):
+    if dd["kind"] in ("index", "slot", "target") and v not in dd.get("selector_inputs", []):
         return f"{v} reaches {dd['kind']} decision {d} outside its key"
+    if dd["kind"] in ("store", "outside-call-arg") and v in dd.get("mixed_inputs", []):
+        return f"{v} is mixed with word data in {dd['kind']} decision {d}"
     return None
 
 
@@ -1825,7 +1967,33 @@ def self_test():
             "    function _dup(uint256 a) internal { if (a == 1) a = 2; }\n"
             "    function _dup(uint256 a, bool b) internal { a = 3; }\n"
             "    function d3() external { _dup(1); /* _dup(y) in a comment */ string memory t = \"_dup(z)\"; }\n"
-            "    function d4() external { _dup(2); _dup(5, true); }\n}\n")
+            "    function d4() external { _dup(2); _dup(5, true); }\n"
+            "    function ifel(uint32 id) external {\n        if (id == 0) {\n            id = _walletIdOf(msg.sender);\n"
+            "        } else {\n            (address key, address payee) = _accountKeys(id);\n"
+            "            if (payee != msg.sender) revert NotApproved();\n        }\n        id = id;\n    }\n"
+            "    function payee2(uint32 id) external {\n        (address key, address payee) = _accountKeys(id);\n"
+            "        if (key != msg.sender) revert NotApproved();\n    }\n"
+            "    function sitecall() external { _deep(7, true); }\n"
+            "    function rogue(uint32 id, address r) external {\n"
+            "        (, , bool authorized) = IGame(r).resolveAccount_g7029(id, msg.sender);\n"
+            "        if (!authorized) revert NotApproved();\n    }\n"
+            "    function nz(uint32 id) external {\n        address payee = msg.sender;\n        if (id != 0) {\n"
+            "            bool authorized;\n            (, payee, authorized) = IGame(ContractAddresses.GAME).resolveAccount_g7029(id, msg.sender);\n"
+            "            if (!authorized) revert NotApproved();\n        }\n    }\n"
+            "    function nz2(uint32 id) external {\n        if (id != 0) {\n"
+            "            (, , bool authorized) = game.resolveAccount_g7029(id, msg.sender);\n        }\n    }\n"
+            "    function _leaf(uint32 id) internal { id = id; }\n"
+            "    function _mid(uint32 id) internal { _leaf(id); }\n"
+            "    function c1() external { _mid(1); }\n    function c2(uint32 x) external { _mid(x); }\n"
+            "    function _leaf2(uint32 id) internal { id = id; }\n"
+            "    function _mid2(uint32 id) internal { _leaf2(id + 1); }\n"
+            "    function c3() external { _mid2(1); }\n    function c4(uint32 x) external { _mid2(x); }\n"
+            "    function sdecl() external {\n        Box memory c;\n        _s1(c);\n    }\n"
+            "    function _s1(Box memory c) internal { _s2(c); }\n"
+            "    function _s2(Box memory c) internal { c.a = 1; }\n"
+            "    function _s3(Box memory c) internal { c.a = 2; }\n"
+            "    function sdecl2() external {\n        Box memory c;\n        _s3(c);\n        _s3(c);\n    }\n"
+            "    IGame private constant game = IGame(ContractAddresses.GAME);\n}\n")
         (root / "test").mkdir()
         (root / "test/t.t.sol").write_text("contract T { function test_sep() public { } }\n")
         base = HEADER + "\n".join([
@@ -1932,6 +2100,18 @@ def self_test():
              extline("credit3(uint256)", "kind:param-union;fn:C.credit3;param:amt"), None, ext("credit3(uint256)")),
             ("artifact: param union of an external view passes",
              extline("peek(uint256)", "kind:param-union;fn:C.peek;param:amt"), None, ext("peek(uint256)")),
+            ("artifact: param union through a one-call-site helper chain passes",
+             extline("_leaf(uint32)", "kind:param-union;fn:C._leaf;param:id"), None, ext("_leaf(uint32)")),
+            ("artifact: param union through a helper that changes the argument fails",
+             extline("_leaf2(uint32)", "kind:param-union;fn:C._leaf2;param:id"), "I-05", ext("_leaf2(uint32)")),
+            ("artifact: struct-whole through a chain of one-call-site helpers passes",
+             (lambda t: t + "D\ta.sol::C._s2(Box)::branch::x\tW\tG.stake\t-\t\t-\n"
+              "R\tANALYSIS-ARTIFACT\ta.sol::C._s2(Box)::branch::x\tG.stake\tCOINFLIP.deposit(uint256)\t"
+              "kind:struct-whole;fn:C.sdecl;struct:c\tx\n"), None, ext("_s2(Box)")),
+            ("artifact: struct-whole through a helper with two call sites fails",
+             (lambda t: t + "D\ta.sol::C._s3(Box)::branch::x\tW\tG.stake\t-\t\t-\n"
+              "R\tANALYSIS-ARTIFACT\ta.sol::C._s3(Box)::branch::x\tG.stake\tCOINFLIP.deposit(uint256)\t"
+              "kind:struct-whole;fn:C.sdecl2;struct:c\tx\n"), "I-05", ext("_s3(Box)")),
             ("artifact: struct-whole in the declaring caller's one-site helper passes",
              (lambda t: t + "D\ta.sol::C._h(uint256)::branch::x\tW\tG.stake\t-\t\t-\n"
               "R\tANALYSIS-ARTIFACT\ta.sol::C._h(uint256)::branch::x\tG.stake\tCOINFLIP.deposit(uint256)\t"
@@ -1955,6 +2135,14 @@ def self_test():
              lambda t: t.replace("\tW\tG.stake\t-\t\t-", "\tW\tG.stake\tRULED-CLAIMANT-TIMING\tclaim\t="), "I-05"),
             ("artifact: dead branch below a literal passes", extline("_deep(uint256,bool)",
              "kind:dead-branch;fn:C._deep;param:terminal;literal:true"), None,
+             lambda f: f["decisions"].append(dict(helper, id="a.sol::C._deep(uint256,bool)::branch::x",
+                                                  function="C._deep(uint256,bool)", line=15))),
+            ("artifact: dead branch at one named call site passes", extline("_deep(uint256,bool)",
+             "kind:dead-branch;fn:C._deep;param:terminal;literal:true;site:C.sitecall()"), None,
+             lambda f: f["decisions"].append(dict(helper, id="a.sol::C._deep(uint256,bool)::branch::x",
+                                                  function="C._deep(uint256,bool)", line=15))),
+            ("artifact: a named call site that does not call the function fails", extline("_deep(uint256,bool)",
+             "kind:dead-branch;fn:C._deep;param:terminal;literal:true;site:C.d3()"), "I-05",
              lambda f: f["decisions"].append(dict(helper, id="a.sol::C._deep(uint256,bool)::branch::x",
                                                   function="C._deep(uint256,bool)", line=15))),
             ("artifact: a live line mislabeled as a dead branch fails", extline("_deep(uint256,bool)",
@@ -1999,6 +2187,62 @@ def self_test():
              "GAME.spoof(uint32)\tfn:C.spoof;param:id\tx\n", "I-05",
              lambda f: (f["decisions"].append(dict(helper, inputs=["CALLDATA:GAME.spoof(uint32)#id"])),
                         f["inputs"].update({"CALLDATA:GAME.spoof(uint32)#id": {"player": ["GAME.spoof(uint32)"]}}))),
+            ("account key in the if/else own-wallet form passes",
+             lambda t: t + hline.replace("\tG.stake\t", "\tCALLDATA:GAME.ifel(uint32)#id\t") +
+             "R\tACCOUNT-KEY\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tCALLDATA:GAME.ifel(uint32)#id\t"
+             "GAME.ifel(uint32)\tfn:C.ifel;param:id\tx\n", None,
+             lambda f: (f["decisions"].append(dict(helper, inputs=["CALLDATA:GAME.ifel(uint32)#id"])),
+                        f["inputs"].update({"CALLDATA:GAME.ifel(uint32)#id": {"player": ["GAME.ifel(uint32)"]}}))),
+            ("account key with a payee guard on the wrong variable fails",
+             lambda t: t + hline.replace("\tG.stake\t", "\tCALLDATA:GAME.payee2(uint32)#id\t") +
+             "R\tACCOUNT-KEY\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tCALLDATA:GAME.payee2(uint32)#id\t"
+             "GAME.payee2(uint32)\tfn:C.payee2;param:id\tx\n", "I-05",
+             lambda f: (f["decisions"].append(dict(helper, inputs=["CALLDATA:GAME.payee2(uint32)#id"])),
+                        f["inputs"].update({"CALLDATA:GAME.payee2(uint32)#id": {"player": ["GAME.payee2(uint32)"]}}))),
+            ("account key through a resolver on an untrusted receiver fails",
+             lambda t: t + hline.replace("\tG.stake\t", "\tCALLDATA:GAME.rogue(uint32,address)#id\t") +
+             "R\tACCOUNT-KEY\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tCALLDATA:GAME.rogue(uint32,address)#id\t"
+             "GAME.rogue(uint32,address)\tfn:C.rogue;param:id\tx\n", "I-05",
+             lambda f: (f["decisions"].append(dict(helper, inputs=["CALLDATA:GAME.rogue(uint32,address)#id"])),
+                        f["inputs"].update({"CALLDATA:GAME.rogue(uint32,address)#id": {"player": ["GAME.rogue(uint32,address)"]}}))),
+            ("account key in the `if (id != 0)` resolver form passes",
+             lambda t: t + hline.replace("\tG.stake\t", "\tCALLDATA:GAME.nz(uint32)#id\t") +
+             "R\tACCOUNT-KEY\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tCALLDATA:GAME.nz(uint32)#id\t"
+             "GAME.nz(uint32)\tfn:C.nz;param:id\tx\n", None,
+             lambda f: (f["decisions"].append(dict(helper, inputs=["CALLDATA:GAME.nz(uint32)#id"])),
+                        f["inputs"].update({"CALLDATA:GAME.nz(uint32)#id": {"player": ["GAME.nz(uint32)"]}}))),
+            ("account key in an `if (id != 0)` block without the revert fails",
+             lambda t: t + hline.replace("\tG.stake\t", "\tCALLDATA:GAME.nz2(uint32)#id\t") +
+             "R\tACCOUNT-KEY\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tCALLDATA:GAME.nz2(uint32)#id\t"
+             "GAME.nz2(uint32)\tfn:C.nz2;param:id\tx\n", "I-05",
+             lambda f: (f["decisions"].append(dict(helper, inputs=["CALLDATA:GAME.nz2(uint32)#id"])),
+                        f["inputs"].update({"CALLDATA:GAME.nz2(uint32)#id": {"player": ["GAME.nz2(uint32)"]}}))),
+            ("authorized account id stored as a value passes",
+             lambda t: t + hline.replace("\tG.stake\t", "\tCALLDATA:GAME.nz(uint32)#id\t").replace("::branch::", "::store::") +
+             "R\tACCOUNT-KEY\ta.sol::C._helper(uint256,bool)::store::isTerminal\tCALLDATA:GAME.nz(uint32)#id\t"
+             "GAME.nz(uint32)\tfn:C.nz;param:id\tx\n", None,
+             lambda f: (f["decisions"].append(dict(helper, id="a.sol::C._helper(uint256,bool)::store::isTerminal", kind="store",
+                                                   inputs=["CALLDATA:GAME.nz(uint32)#id"], selector_inputs=[])),
+                        f["inputs"].update({"CALLDATA:GAME.nz(uint32)#id": {"player": ["GAME.nz(uint32)"]}}))),
+            ("authorized account id mixed with word data in a store fails",
+             lambda t: t + hline.replace("\tG.stake\t", "\tCALLDATA:GAME.nz(uint32)#id\t").replace("::branch::", "::store::") +
+             "R\tACCOUNT-KEY\ta.sol::C._helper(uint256,bool)::store::isTerminal\tCALLDATA:GAME.nz(uint32)#id\t"
+             "GAME.nz(uint32)\tfn:C.nz;param:id\tx\n", "I-05",
+             lambda f: (f["decisions"].append(dict(helper, id="a.sol::C._helper(uint256,bool)::store::isTerminal", kind="store",
+                                                   inputs=["CALLDATA:GAME.nz(uint32)#id"], selector_inputs=[],
+                                                   mixed_inputs=["CALLDATA:GAME.nz(uint32)#id"])),
+                        f["inputs"].update({"CALLDATA:GAME.nz(uint32)#id": {"player": ["GAME.nz(uint32)"]}}))),
+            ("caller stored as a value passes",
+             lambda t: t.replace("\tS\tG.wallets\t-\t\t=", "\tS\tG.wallets SV:msg.sender\t-\t\t=") +
+             "R\tCALLER-IDENTITY\t*\tSV:msg.sender\tANY.caller\t\tcaller\n", None,
+             lambda f: (f["decisions"][4].update(kind="store", inputs=["G.wallets", "SV:msg.sender"]),
+                        f["inputs"].update({"SV:msg.sender": {"player": ["ANY.caller"]}}))),
+            ("caller mixed with word data in a store fails",
+             lambda t: t.replace("\tS\tG.wallets\t-\t\t=", "\tS\tG.wallets SV:msg.sender\t-\t\t=") +
+             "R\tCALLER-IDENTITY\t*\tSV:msg.sender\tANY.caller\t\tcaller\n", "I-05",
+             lambda f: (f["decisions"][4].update(kind="store", inputs=["G.wallets", "SV:msg.sender"],
+                                                 mixed_inputs=["SV:msg.sender"]),
+                        f["inputs"].update({"SV:msg.sender": {"player": ["ANY.caller"]}}))),
             ("account key used before its authorization fails",
              lambda t: t + hline.replace("\tG.stake\t", "\tCALLDATA:GAME.bad(uint32)#id\t") +
              "R\tACCOUNT-KEY\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tCALLDATA:GAME.bad(uint32)#id\t"
