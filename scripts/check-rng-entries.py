@@ -2,7 +2,8 @@
 """Entry completeness gate for the randomness property.
 
 Every externally callable state-changing function of every contract the EIP-170 profile deploys
-(delegatecall modules excluded) is an entry. scripts/lib/rng_flow.py derives each entry's caller
+(delegatecall modules excluded), and of every contract a deployed constructor creates into an
+immutable (the Vault's DGVF and DGVE share tokens), is an entry. scripts/lib/rng_flow.py derives each entry's caller
 class from the sender checks that dominate its effects (PLAYER when none does). Every row of
 scripts/rng-entry-manifest.tsv names one entry, its class, and its coverage:
 
@@ -21,6 +22,7 @@ Usage:
   scripts/check-rng-entries.py --facts f.json    check against saved facts
   scripts/check-rng-entries.py --write ...       rewrite the manifest (keeps reviewed notes)
   scripts/check-rng-entries.py --self-test       prove each failure mode is caught
+  scripts/check-rng-entries.py ... --json-out f  also write the failures as JSON
 """
 
 from __future__ import annotations
@@ -185,11 +187,17 @@ def main():
     ap.add_argument("--manifest", default=str(MANIFEST))
     ap.add_argument("--write", action="store_true")
     ap.add_argument("--self-test", action="store_true")
+    ap.add_argument("--json-out", help="write the failures as JSON here")
     args = ap.parse_args()
     if args.self_test:
         sys.exit(0 if self_test() else 1)
     facts = load_facts(args)
     if facts.get("errors") or facts.get("unresolved"):
+        if args.json_out:
+            Path(args.json_out).write_text(json.dumps({"failures": [
+                {"code": "UNRESOLVED", "d": u.get("function", ""), "v": "", "w": "", "text": json.dumps(u)}
+                for u in facts.get("unresolved", [])] + [{"code": "ERROR", "d": "", "v": "", "w": "", "text": e}
+                                                         for e in facts.get("errors", [])]}))
         for e in facts.get("errors", []):
             print(f"{RED}FAIL{NC} analysis error: {e}")
         for u in facts.get("unresolved", []):
@@ -198,6 +206,13 @@ def main():
     if args.write:
         write(facts, Path(args.manifest))
     fails = check(facts, Path(args.manifest))
+    if args.json_out:
+        recs = []
+        for f in fails:
+            code, _, rest = f.partition(" ")
+            name = rest.split(":")[0].split(" (")[0].strip()
+            recs.append({"code": code, "d": name, "v": "", "w": "", "text": f})
+        Path(args.json_out).write_text(json.dumps({"failures": recs}))
     for f in fails:
         print(f"{RED}FAIL{NC} {f}")
     if fails:
