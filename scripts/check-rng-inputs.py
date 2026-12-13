@@ -96,6 +96,18 @@ Reviewed classes (lines only; a line whose reason starts with `auto:` never sett
                     entry's call closure), selector-binding, struct-whole, dead-branch (the
                     decision lies in a block the literal every call site passes makes dead).
   NO-INPUT          (D lines only) a word decision whose slice reads nothing a player can write.
+  FORWARDED         the forwarder's payload (CALLDATA:<forwarder>#data): checked: every forwarded
+                    entry's own calldata row on the decision passes on its own (a proof or its
+                    line's class check).
+  REFERRER-KEY      an affiliate code: checked: in fn:<Contract.function>;param:<name> the code is
+                    only a route lookup, a nonzero test, a donor id cast, a returned route, or the
+                    referrer binding inside an `if (<x> == 0)` block; review: the rows downstream
+                    come from the referrer or route the code picks.
+  AMOUNT-RULED witnesses that lift its key rule (R lines): const-arm:<Contract.fn>;var:<v> (the
+                    key variable has one non-constant definition, in an `if` arm, every other a
+                    literal) and append:<Contract.fn>;array:<a>;cursor:<e> (a memory array written
+                    only at the cursor, never read by an index); that the input reaches the key
+                    only that way is review.
   RULED-<name>      an owner ruling from RULINGS (RULED-EXTERNAL-DEPENDENCY: an outside contract's
                     state; checked: the writer is ANY.outside-contract-state and no decision of the
                     row is an index or a raw slot. RULED-VRF-COORDINATOR-SWAP: checked: the writer is
@@ -154,7 +166,8 @@ MANIFEST = ROOT / "scripts" / "rng-input-manifest.tsv"
 CRANK = {"GAME.mineRun(uint32)", "GAME.minerAction()", "SDGNRS.gameAdvance(uint32)"}
 PROOFS = {"FROZEN-LOCK", "POST-LATCH", "BUFFER-SEPARATED", "CRANK-ONLY-WRITE", "FIELD-SEPARATED", "VIEW-ONLY"}
 REVIEWED = {"AMOUNT-RULED", "KEY-SEPARATED", "SEALED-BEFORE", "REGISTRY-PERMANENT", "CALLER-IDENTITY",
-            "ACCOUNT-KEY", "TIME-GATE", "ANALYSIS-ARTIFACT", "NO-INPUT", "UNSURE", "FINDING"}
+            "ACCOUNT-KEY", "TIME-GATE", "ANALYSIS-ARTIFACT", "NO-INPUT", "UNSURE", "FINDING",
+            "FORWARDED", "REFERRER-KEY"}
 ARTIFACT_KINDS = {"param-union", "storage-pointer-union", "selector-binding", "literal-arg", "context",
                   "struct-whole", "dead-branch"}
 FORWARDER = "OWNER_GOVERNANCE.directAction(bytes,address[])"
@@ -673,6 +686,7 @@ def check(facts, manifest: Path, root=ROOT, quiet=False):
             fail("I-11", f"{names[k]} in the manifest is not live: {x}", v=x.split("\t")[0])
     # rows
     got = g.classify()
+    g._got = got
     cls = Counter()
     unsure = defaultdict(list)
     wit = {}
@@ -694,7 +708,7 @@ def check(facts, manifest: Path, root=ROOT, quiet=False):
         if c == "AMOUNT-RULED" and (v == "SV:msg.sender" or v.startswith("SV:block.")):
             fail("I-05", f"AMOUNT-RULED cannot settle {v} (use CALLER-IDENTITY or TIME-GATE) on {d} (by {w})",
                  d=d, v=v, w=w)
-        elif c == "AMOUNT-RULED" and v in g.dec[d].get("selector_inputs", []):
+        elif c == "AMOUNT-RULED" and v in g.dec[d].get("selector_inputs", []) and not _key_exempt(g, line):
             fail("I-05", f"AMOUNT-RULED on {v}, which selects the key, slot or target of {d} (by {w})", d=d, v=v, w=w)
         if src == "D":
             if c == "UNSURE":
@@ -810,8 +824,9 @@ def _witness(facts, r, row, g):
         guard_only = v not in dd.get("data_inputs", [v])
         if dd["kind"] in ("index", "slot", "target") and not guard_only and v not in dd.get("selector_inputs", []):
             return f"the caller reaches {dd['kind']} decision {d} as data outside its key"
-        if dd["kind"] in ("store", "outside-call-arg") and v in dd.get("mixed_inputs", []):
-            return f"the caller is mixed with word data in {dd['kind']} decision {d}"
+        if dd["kind"] in ("store", "outside-call-arg") and v in dd.get("mixed_inputs", []) \
+                and not (dd["kind"] == "store" and v in dd.get("selector_inputs", [])):
+            return f"the caller is mixed with word data in {dd['kind']} decision {d} outside a store keyed by the caller"
         return None
     if c == "TIME-GATE":
         if v not in TIME_SV:
@@ -824,11 +839,31 @@ def _witness(facts, r, row, g):
         if dd["kind"] in ("index", "slot", "target") and v in dd.get("data_inputs", [v]):
             return f"{v} reaches the key, slot or target of {d} as data"
         return None
+    if c == "FORWARDED":
+        # the forwarder's data passes when every forwarded entry's own row on the decision passes
+        # the class of its own line (or a proof)
+        if w != FORWARDER or v != f"CALLDATA:{FORWARDER}#data":
+            return f"{v} by {w} is not the forwarder's payload"
+        own = [v2 for v2 in g.dec[d]["inputs"] if v2.startswith("CALLDATA:") and "#" in v2
+               and v2[len("CALLDATA:"):].split("#", 1)[0] != FORWARDER]
+        if not own:
+            return f"no forwarded entry's own row on {d}"
+        for v2 in own:
+            why = _row_passes(facts, g, (d, v2, v2[len("CALLDATA:"):].split("#", 1)[0]))
+            if why:
+                return f"the forwarded row {v2} on {d} does not pass: {why}"
+        return None
+    if c == "REFERRER-KEY":
+        return referrer_problem(g, r, v)
     if c in ("RULED-PUBLIC-TERMS", "RULED-DEITY-MENU") and w == FORWARDER and v == f"CALLDATA:{FORWARDER}#data":
         # the forwarder's data passes when a forwarded entry's own row on this decision passes
+        # (for PUBLIC-TERMS, every window-pick row and only those)
         dd = g.dec[d]
         own = [v2 for v2 in dd["inputs"] if v2.startswith("CALLDATA:") and "#" in v2
                and v2[len("CALLDATA:"):].split("#", 1)[0] != FORWARDER]
+        if c == "RULED-PUBLIC-TERMS":
+            own = [v2 for v2 in own if v2[len("CALLDATA:"):].split("#", 1)[1]
+                   in PUBLIC_TERMS_PICKS.get(v2[len("CALLDATA:"):].split("#", 1)[0], ())]
         if not own:
             return f"no forwarded entry's own row on {d}"
         for v2 in own:
@@ -1034,6 +1069,139 @@ def artifact_problem(g, r, d, v, w):
 
 _LIT = r"true|false|\d[\d_]*(?:\s*(?:ether|gwei|wei|days|hours|minutes))?|0x[0-9a-fA-F_]+"
 _CONST = r"(?:[A-Z]\w*\.)*[A-Z][A-Z0-9_]*|[A-Z]\w*(?:\.[A-Z]\w*)+"
+def _row_passes(facts, g, row):
+    """None when a row passes on its own: a proof, or a line whose class check passes."""
+    d, v, w = row
+    src, c, line = getattr(g, "_got", {}).get(row, (None, None, None))
+    if src is None:
+        return "no class"
+    if src == "proof":
+        return None
+    if c in ("UNSURE", "FINDING", "FORWARDED") or c in PROOFS:
+        return f"class {c}"
+    if c == "AMOUNT-RULED" and (v == "SV:msg.sender" or v.startswith("SV:block.")
+                                or v in g.dec[d].get("selector_inputs", []) and not _key_exempt(g, line)):
+        return "AMOUNT-RULED on a key input"
+    if src == "D":
+        return None
+    if line["reason"].startswith("auto:"):
+        return "automatic line"
+    return _witness(facts, line, row, g)
+
+
+def _block_headers(body, pos):
+    """Headers (the text before `{`) of the blocks enclosing body offset pos, innermost first,
+    with each block's (open, close) offsets."""
+    stack = []
+    for i, ch in enumerate(body[:pos]):
+        if ch == "{":
+            stack.append(i)
+        elif ch == "}" and stack:
+            stack.pop()
+    out = []
+    for b in reversed(stack):
+        j = max(body.rfind(";", 0, b), body.rfind("{", 0, b), body.rfind("}", 0, b))
+        out.append((body[j + 1:b].strip(), b, _balanced(body, b, "{", "}")))
+    return out
+
+
+def _stmt_at(body, pos):
+    a = max(body.rfind(";", 0, pos), body.rfind("{", 0, pos), body.rfind("}", 0, pos)) + 1
+    ends = [x for x in (body.find(";", pos), body.find("{", pos)) if x >= 0]
+    return body[a:min(ends) if ends else len(body)].strip()
+
+
+_LITERAL_RHS = re.compile(rf"(?:{_LIT}|{_CONST}|address\(0\)|bytes32\(0\))")
+
+
+def const_arm_ok(root, fn, var):
+    """In fn, `var` has one non-constant definition, inside an `if` block; every other
+    definition (the default, an `else` arm, a statement outside any `if`) is a literal."""
+    f = resolve_fn(root, fn)
+    if f is None:
+        return f"function {fn} not found, or overloaded without a signature"
+    body = f.body
+    arms = 0
+    pat = rf"(?<![\w.])(?:{re.escape(var)}\s*([-+*/|&^]?=)(?!=)\s*([^;]*)|\(([^()]*\b{re.escape(var)}\b[^()]*)\)\s*=(?!=))"
+    for m_ in re.finditer(pat, body):
+        rhs = (m_.group(2) or "").strip()
+        literal = m_.group(1) == "=" and bool(_LITERAL_RHS.fullmatch(rhs))
+        if literal:
+            continue
+        heads = _block_headers(body, m_.start())
+        if not heads or not re.match(r"if\s*\(", heads[0][0]):
+            return f"{var} has a non-constant definition outside an if arm in {fn}"
+        arms += 1
+    if arms != 1:
+        return f"{var} has {arms} non-constant definitions in {fn} (one gated arm expected)"
+    return None
+
+
+def append_ok(root, fn, arr, cursor):
+    """In fn, the memory array `arr` is declared there, written only at index `cursor`, and
+    otherwise used whole (a call argument or an assembly length store): no read by any other
+    index, so its positions are append order, never a selection."""
+    f = resolve_fn(root, fn)
+    if f is None:
+        return f"function {fn} not found, or overloaded without a signature"
+    body = f.body
+    if not re.search(rf"\bmemory\s+{re.escape(arr)}\s*=\s*new\b", body):
+        return f"{arr} is not a memory array declared with new in {fn}"
+    norm = lambda x: re.sub(r"\s+", "", x)
+    for m_ in re.finditer(rf"(?<![\w.]){re.escape(arr)}\b", body):
+        nxt = body[m_.end():m_.end() + 1]
+        if nxt == "[":
+            at = m_.end()
+            idx = body[at + 1:_balanced(body, at, "[", "]") - 1]
+            if norm(idx) != norm(cursor):
+                return f"{arr} is indexed by `{idx.strip()}` in {fn}, not only at the cursor {cursor}"
+            if not re.match(r"\s*=(?!=)", body[_balanced(body, at, "[", "]"):]):
+                return f"{arr}[{cursor}] is read in {fn}, not only written"
+    return None
+
+
+def _key_exempt(g, line):
+    """An AMOUNT-RULED R line whose witness shows the input's key role is no selection:
+    const-arm:<Contract.fn>;var:<name> or append:<Contract.fn>;array:<name>;cursor:<expr>."""
+    if not line or line.get("kind") == "D" or not line.get("witness"):
+        return False
+    parts = _parts(line["witness"])
+    if "const-arm" in parts and "var" in parts:
+        return const_arm_ok(g.root, parts["const-arm"], parts["var"]) is None
+    if "append" in parts and "array" in parts and "cursor" in parts:
+        return append_ok(g.root, parts["append"], parts["array"], parts["cursor"]) is None
+    return False
+
+
+def referrer_problem(g, r, v):
+    """REFERRER-KEY: v is calldata, and in the named function (fn:<Contract.function>;param:<name>)
+    the code is used only as a route lookup (`_referralTarget(code, ...)`), a nonzero test, a
+    donor id cast, a returned route, or the referrer binding `_setReferral(...)`, which runs only
+    inside an `if (<x> == 0)` block (the one-time binding); never an index, hash or other call."""
+    if not v.startswith("CALLDATA:"):
+        return f"{v} is not calldata"
+    parts = _parts(r["witness"])
+    f = resolve_fn(g.root, parts.get("fn", ""))
+    pname = parts.get("param", "")
+    if f is None or pname not in [x.split()[-1] for x in f.params if x.split()]:
+        return f"{parts.get('fn')} not found (or overloaded without a signature), or has no parameter {pname}"
+    body, q = f.body, re.escape(pname)
+    allowed = [rf"if\s*\(\s*{q}\s*!=\s*bytes32\(\s*0\s*\)\s*\)",
+               rf"(?:\([\w\s,]*\)|\w+)\s*=\s*_referralTarget\(\s*{q}\s*,[^;]*\)",
+               rf"_setReferral\([^;]*\)", rf"return\b[^;]*",
+               rf"uint32\s+\w+\s*=\s*uint32\(\s*uint256\(\s*{q}\s*\)\s*\)"]
+    for m_ in re.finditer(rf"(?<![\w.]){q}\b", body):
+        st = _stmt_at(body, m_.start())
+        if st.split("(")[0].strip() == "function":
+            continue
+        if re.search(rf"\[[^\]]*\b{q}\b|keccak256|abi\.encode", st) or not any(re.fullmatch(a, st, flags=re.S) for a in allowed):
+            return f"{pname} is used as `{st[:80]}` in {f.spec}"
+        if st.startswith("_setReferral") and not any(re.fullmatch(r"if\s*\(\s*\w+\s*==\s*0\s*\)", h)
+                                                     for h, _o, _c in _block_headers(body, m_.start())):
+            return f"_setReferral binds {pname} outside an `if (<x> == 0)` block in {f.spec}"
+    return None
+
+
 def _fn_at(root, loc):
     """The resolved function whose body holds source location `file:line`, or None."""
     rel, line = loc.split(":")[0], int(loc.split(":")[1])
@@ -1272,6 +1440,10 @@ def _authorizes_stmts(root, f, stmts, p_, depth):
     if eb and re.fullmatch(rf"{re.escape(p_)}\s*==\s*0", eb[0]) and "msg.sender" in eb[1]:
         # if (p == 0) { own wallet } else { authorize p }
         return _authorizes_stmts(root, f, [st for st, _o in _statements(eb[2])], p_, depth + 1)
+    if eb and re.fullmatch(rf"{re.escape(p_)}\s*==\s*[A-Z][A-Z0-9_]*", eb[0]) \
+            and not re.search(rf"\b{re.escape(p_)}\s*(?:[-+*/|&^]?=)(?!=)", eb[1]):
+        # if (p == PROTOCOL_ACCOUNT) { p stays that constant } else { authorize p }
+        return _authorizes_stmts(root, f, [st for st, _o in _statements(eb[2])], p_, depth + 1)
     if k < len(stmts) and _own_wallet_branch(stmts[k], p_):
         k += 1
         while k < len(stmts) and not re.search(rf"\b{re.escape(p_)}\b", stmts[k]):
@@ -1282,7 +1454,8 @@ def _authorizes_stmts(root, f, stmts, p_, depth):
     if m_ and not eb:
         # if (p != 0) { authorize p }: p = 0 names no account
         return _authorizes_stmts(root, f, [st for st, _o in _statements(m_.group(1))], p_, depth + 1)
-    if k < len(stmts):
+    if k < len(stmts) and not re.match(r"(?:if|for|while|do|unchecked|else)\b|\{", stmts[k]):
+        # a plain statement; a block statement authorizes only through the forms above
         st = stmts[k]
         name, args = _first_call(st)
         lhs = st.split("=", 1)[0] if "=" in st else ""
@@ -1993,6 +2166,30 @@ def self_test():
             "    function _s2(Box memory c) internal { c.a = 1; }\n"
             "    function _s3(Box memory c) internal { c.a = 2; }\n"
             "    function sdecl2() external {\n        Box memory c;\n        _s3(c);\n        _s3(c);\n    }\n"
+            "    function gn(uint32 id) external {\n        if (id == GNRUS_ID) {\n            uint256 x = msg.value;\n"
+            "        } else {\n            id = _resolveAccountId(id);\n        }\n    }\n"
+            "    function gn2(uint32 id) external {\n        if (id == GNRUS_ID) {\n            id = 7;\n"
+            "        } else {\n            id = _resolveAccountId(id);\n        }\n    }\n"
+            "    function _ref(bytes32 code, uint32 senderId) private returns (uint256 ref, bytes32 route) {\n"
+            "        uint256 stored = refs[senderId];\n        if (stored == 0) {\n            if (code != bytes32(0)) {\n"
+            "                bytes32 word;\n                (ref, word) = _referralTarget(code, senderId);\n"
+            "                if (ref != 0) {\n                    _setReferral(senderId, word, code, uint32(ref));\n"
+            "                    return (ref, code);\n                }\n            }\n        }\n    }\n"
+            "    function _ref2(bytes32 code, uint32 senderId) private returns (uint256 ref, bytes32 route) {\n"
+            "        routes[code] = 1;\n        (ref, route) = _referralTarget(code, senderId);\n    }\n"
+            "    function _ref3(bytes32 code, uint32 senderId) private returns (uint256 ref, bytes32 route) {\n"
+            "        _setReferral(senderId, route, code, 1);\n    }\n"
+            "    function _gate(uint256 shareBase) private returns (uint32 winnerId, uint256 x) {\n"
+            "        if (shareBase != 0) {\n            (winnerId, x) = _pick(shareBase);\n        }\n    }\n"
+            "    function _gate2(uint256 shareBase) private returns (uint32 winnerId) {\n"
+            "        if (shareBase != 0) {\n            winnerId = _pick1(shareBase);\n        } else {\n"
+            "            winnerId = _pick2(shareBase);\n        }\n    }\n"
+            "    function _batch(uint256 n, uint256 word) private {\n        uint32[] memory ids = new uint32[](n);\n"
+            "        uint256 count;\n        for (uint256 i; i < n; ++i) {\n            ids[count] = uint32(i);\n"
+            "            ++count;\n        }\n        assembly { mstore(ids, count) }\n        sink(ids);\n    }\n"
+            "    function _batch2(uint256 n, uint256 word) private {\n        uint32[] memory ids = new uint32[](n);\n"
+            "        uint256 count;\n        for (uint256 i; i < n; ++i) {\n            ids[count] = uint32(i);\n"
+            "            ++count;\n        }\n        uint32 w = ids[word % count];\n        sink(ids);\n    }\n"
             "    IGame private constant game = IGame(ContractAddresses.GAME);\n}\n")
         (root / "test").mkdir()
         (root / "test/t.t.sol").write_text("contract T { function test_sep() public { } }\n")
@@ -2243,6 +2440,58 @@ def self_test():
              lambda f: (f["decisions"][4].update(kind="store", inputs=["G.wallets", "SV:msg.sender"],
                                                  mixed_inputs=["SV:msg.sender"]),
                         f["inputs"].update({"SV:msg.sender": {"player": ["ANY.caller"]}}))),
+            ("account key behind a constant protocol-account branch passes",
+             lambda t: t + hline.replace("\tG.stake\t", "\tCALLDATA:GAME.gn(uint32)#id\t") +
+             "R\tACCOUNT-KEY\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tCALLDATA:GAME.gn(uint32)#id\t"
+             "GAME.gn(uint32)\tfn:C.gn;param:id\tx\n", None,
+             lambda f: (f["decisions"].append(dict(helper, inputs=["CALLDATA:GAME.gn(uint32)#id"])),
+                        f["inputs"].update({"CALLDATA:GAME.gn(uint32)#id": {"player": ["GAME.gn(uint32)"]}}))),
+            ("account key whose constant branch reassigns the id fails",
+             lambda t: t + hline.replace("\tG.stake\t", "\tCALLDATA:GAME.gn2(uint32)#id\t") +
+             "R\tACCOUNT-KEY\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tCALLDATA:GAME.gn2(uint32)#id\t"
+             "GAME.gn2(uint32)\tfn:C.gn2;param:id\tx\n", "I-05",
+             lambda f: (f["decisions"].append(dict(helper, inputs=["CALLDATA:GAME.gn2(uint32)#id"])),
+                        f["inputs"].update({"CALLDATA:GAME.gn2(uint32)#id": {"player": ["GAME.gn2(uint32)"]}}))),
+            ("referrer code used only for the route and the one-time binding passes",
+             lambda t: t + hline.replace("\tG.stake\t", "\tCALLDATA:GAME.buy(bytes32)#code\t") +
+             "R\tREFERRER-KEY\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tCALLDATA:GAME.buy(bytes32)#code\t"
+             "GAME.buy(bytes32)\tfn:C._ref;param:code\tx\n", None,
+             lambda f: (f["decisions"].append(dict(helper, inputs=["CALLDATA:GAME.buy(bytes32)#code"])),
+                        f["inputs"].update({"CALLDATA:GAME.buy(bytes32)#code": {"player": ["GAME.buy(bytes32)"]}}))),
+            ("referrer code used as an index fails",
+             lambda t: t + hline.replace("\tG.stake\t", "\tCALLDATA:GAME.buy(bytes32)#code\t") +
+             "R\tREFERRER-KEY\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tCALLDATA:GAME.buy(bytes32)#code\t"
+             "GAME.buy(bytes32)\tfn:C._ref2;param:code\tx\n", "I-05",
+             lambda f: (f["decisions"].append(dict(helper, inputs=["CALLDATA:GAME.buy(bytes32)#code"])),
+                        f["inputs"].update({"CALLDATA:GAME.buy(bytes32)#code": {"player": ["GAME.buy(bytes32)"]}}))),
+            ("referrer binding outside a first-time block fails",
+             lambda t: t + hline.replace("\tG.stake\t", "\tCALLDATA:GAME.buy(bytes32)#code\t") +
+             "R\tREFERRER-KEY\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tCALLDATA:GAME.buy(bytes32)#code\t"
+             "GAME.buy(bytes32)\tfn:C._ref3;param:code\tx\n", "I-05",
+             lambda f: (f["decisions"].append(dict(helper, inputs=["CALLDATA:GAME.buy(bytes32)#code"])),
+                        f["inputs"].update({"CALLDATA:GAME.buy(bytes32)#code": {"player": ["GAME.buy(bytes32)"]}}))),
+            ("amount whose key role is a constant-arm branch passes",
+             lambda t: t + hline + "R\tAMOUNT-RULED\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tG.stake\t"
+             "COINFLIP.deposit(uint256)\tconst-arm:C._gate;var:winnerId\tx\n", None,
+             lambda f: f["decisions"].append(dict(helper, selector_inputs=["G.stake"]))),
+            ("amount choosing between two non-constant arms fails",
+             lambda t: t + hline + "R\tAMOUNT-RULED\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tG.stake\t"
+             "COINFLIP.deposit(uint256)\tconst-arm:C._gate2;var:winnerId\tx\n", "I-05",
+             lambda f: f["decisions"].append(dict(helper, selector_inputs=["G.stake"]))),
+            ("amount whose key role is an append cursor passes",
+             lambda t: t + hline + "R\tAMOUNT-RULED\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tG.stake\t"
+             "COINFLIP.deposit(uint256)\tappend:C._batch;array:ids;cursor:count\tx\n", None,
+             lambda f: f["decisions"].append(dict(helper, selector_inputs=["G.stake"]))),
+            ("appended list later indexed by word % count stays key-selecting",
+             lambda t: t + hline + "R\tAMOUNT-RULED\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tG.stake\t"
+             "COINFLIP.deposit(uint256)\tappend:C._batch2;array:ids;cursor:count\tx\n", "I-05",
+             lambda f: f["decisions"].append(dict(helper, selector_inputs=["G.stake"]))),
+            ("caller mixed into a store keyed by the caller passes",
+             lambda t: t.replace("\tS\tG.wallets\t-\t\t=", "\tS\tG.wallets SV:msg.sender*\t-\t\t=") +
+             "R\tCALLER-IDENTITY\t*\tSV:msg.sender\tANY.caller\t\tcaller\n", None,
+             lambda f: (f["decisions"][4].update(kind="store", inputs=["G.wallets", "SV:msg.sender"],
+                                                 mixed_inputs=["SV:msg.sender"], selector_inputs=["SV:msg.sender"]),
+                        f["inputs"].update({"SV:msg.sender": {"player": ["ANY.caller"]}}))),
             ("account key used before its authorization fails",
              lambda t: t + hline.replace("\tG.stake\t", "\tCALLDATA:GAME.bad(uint32)#id\t") +
              "R\tACCOUNT-KEY\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tCALLDATA:GAME.bad(uint32)#id\t"
@@ -2278,6 +2527,46 @@ def self_test():
                                                           "CALLDATA:GAME.other(uint32)#x",
                                                           "CALLDATA:OWNER_GOVERNANCE.directAction(bytes,address[])#data"],
                                                "sides": {}, "windows": [""]}),
+                        f["inputs"].update({"CALLDATA:GAME.giveBoon(uint32,uint32,uint8)#slot": {"player": ["GAME.giveBoon(uint32,uint32,uint8)"]},
+                                            "CALLDATA:GAME.other(uint32)#x": {"player": ["GAME.other(uint32)"]},
+                                            "CALLDATA:OWNER_GOVERNANCE.directAction(bytes,address[])#data":
+                                                {"player": ["OWNER_GOVERNANCE.directAction(bytes,address[])"]}}))),
+            ("generic forwarder passes when every forwarded row passes on its own line",
+             lambda t: t + "D\ta.sol::GameBoonActions._deityBoonForSlot(uint32)::branch::s\tW\t"
+             "CALLDATA:GAME.giveBoon(uint32,uint32,uint8)#slot CALLDATA:GAME.other(uint32)#x "
+             "CALLDATA:OWNER_GOVERNANCE.directAction(bytes,address[])#data\t-\t\t=\n"
+             "R\tFORWARDED\ta.sol::GameBoonActions._deityBoonForSlot(uint32)::branch::s\t"
+             "CALLDATA:OWNER_GOVERNANCE.directAction(bytes,address[])#data\tOWNER_GOVERNANCE.directAction(bytes,address[])\t\tx\n"
+             "R\tRULED-DEITY-MENU\ta.sol::GameBoonActions._deityBoonForSlot(uint32)::branch::s\t"
+             "CALLDATA:GAME.giveBoon(uint32,uint32,uint8)#slot\tGAME.giveBoon(uint32,uint32,uint8)\t\tx\n"
+             "R\tAMOUNT-RULED\ta.sol::GameBoonActions._deityBoonForSlot(uint32)::branch::s\t"
+             "CALLDATA:GAME.other(uint32)#x\tGAME.other(uint32)\t\tx\n", None,
+             lambda f: (f["decisions"].append({"id": "a.sol::GameBoonActions._deityBoonForSlot(uint32)::branch::s",
+                                               "level": "W", "kind": "branch", "function": "GameBoonActions._deityBoonForSlot(uint32)",
+                                               "inputs": ["CALLDATA:GAME.giveBoon(uint32,uint32,uint8)#slot",
+                                                          "CALLDATA:GAME.other(uint32)#x",
+                                                          "CALLDATA:OWNER_GOVERNANCE.directAction(bytes,address[])#data"],
+                                               "sides": {}, "windows": [""]}),
+                        f["inputs"].update({"CALLDATA:GAME.giveBoon(uint32,uint32,uint8)#slot": {"player": ["GAME.giveBoon(uint32,uint32,uint8)"]},
+                                            "CALLDATA:GAME.other(uint32)#x": {"player": ["GAME.other(uint32)"]},
+                                            "CALLDATA:OWNER_GOVERNANCE.directAction(bytes,address[])#data":
+                                                {"player": ["OWNER_GOVERNANCE.directAction(bytes,address[])"]}}))),
+            ("generic forwarder with a forwarded row on the key fails",
+             lambda t: t + "D\ta.sol::GameBoonActions._deityBoonForSlot(uint32)::branch::s\tW\t"
+             "CALLDATA:GAME.giveBoon(uint32,uint32,uint8)#slot CALLDATA:GAME.other(uint32)#x "
+             "CALLDATA:OWNER_GOVERNANCE.directAction(bytes,address[])#data\t-\t\t=\n"
+             "R\tFORWARDED\ta.sol::GameBoonActions._deityBoonForSlot(uint32)::branch::s\t"
+             "CALLDATA:OWNER_GOVERNANCE.directAction(bytes,address[])#data\tOWNER_GOVERNANCE.directAction(bytes,address[])\t\tx\n"
+             "R\tRULED-DEITY-MENU\ta.sol::GameBoonActions._deityBoonForSlot(uint32)::branch::s\t"
+             "CALLDATA:GAME.giveBoon(uint32,uint32,uint8)#slot\tGAME.giveBoon(uint32,uint32,uint8)\t\tx\n"
+             "R\tAMOUNT-RULED\ta.sol::GameBoonActions._deityBoonForSlot(uint32)::branch::s\t"
+             "CALLDATA:GAME.other(uint32)#x\tGAME.other(uint32)\t\tx\n", "I-05",
+             lambda f: (f["decisions"].append({"id": "a.sol::GameBoonActions._deityBoonForSlot(uint32)::branch::s",
+                                               "level": "W", "kind": "branch", "function": "GameBoonActions._deityBoonForSlot(uint32)",
+                                               "inputs": ["CALLDATA:GAME.giveBoon(uint32,uint32,uint8)#slot",
+                                                          "CALLDATA:GAME.other(uint32)#x",
+                                                          "CALLDATA:OWNER_GOVERNANCE.directAction(bytes,address[])#data"],
+                                               "sides": {}, "windows": [""], "selector_inputs": ["CALLDATA:GAME.other(uint32)#x"]}),
                         f["inputs"].update({"CALLDATA:GAME.giveBoon(uint32,uint32,uint8)#slot": {"player": ["GAME.giveBoon(uint32,uint32,uint8)"]},
                                             "CALLDATA:GAME.other(uint32)#x": {"player": ["GAME.other(uint32)"]},
                                             "CALLDATA:OWNER_GOVERNANCE.directAction(bytes,address[])#data":
