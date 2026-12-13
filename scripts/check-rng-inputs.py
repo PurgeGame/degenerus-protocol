@@ -1237,7 +1237,9 @@ def dead_block_problem(root, f, pname, lit, line):
         v_, op_, x_ = decls[0]
         assign = lambda nm: len(re.findall(rf"(?<![\w.]){re.escape(nm)}\s*(?:[-+*/|&^]?=)(?!=)|(?:\+\+|--|delete\s+){re.escape(nm)}\b|\b{re.escape(nm)}\s*(?:\+\+|--)", body))
         vv = _eval_cond(f"{pname}{op_}{x_.strip()}", pname, lit)
-        if assign(v_) == 1 and assign(pname) == 0 and vv is not None and \
+        tup = lambda nm: re.search(rf"\(([^()]*\b{re.escape(nm)}\b[^()]*)\)\s*=(?!=)", body)
+        if assign(v_) == 1 and assign(pname) == 0 and vv is not None and not tup(v_) and not tup(pname) \
+                and not re.search(r"\bassembly\b", body) and \
                 not re.search(rf"\bbool\s+{re.escape(v_)}\b[^;]*;[\s\S]*\bbool\s+{re.escape(v_)}\b", body):
             alias = (v_, "true" if vv else "false")
     for m_ in re.finditer(r"\bif\s*\(", body):
@@ -1499,7 +1501,8 @@ def _authorizes_stmts(root, f, stmts, p_, depth):
             if h is not None:
                 ok = authorizes(root, h, [a_.strip() for a_ in args].index(p_), depth + 1)
         if not ok:
-            fw = _delegate_forward(root, f, st, p_, depth)
+            nxt = stmts[k + 1] if k + 1 < len(stmts) else ""
+            fw = _delegate_forward(root, f, st, p_, depth, nxt)
             ok = fw if fw is not None else _nested_resolver(root, f, st, p_, depth)
     return ok
 
@@ -1522,7 +1525,37 @@ def _module_map(root):
     return _MODMAP[key]
 
 
-def _delegate_forward(root, f, st, p_, depth):
+def _always_reverts(root, f, text):
+    """`revert ...;`, a block whose every top-level path reverts, or a call of f's chain whose
+    body has a revert and no return."""
+    t = text.strip()
+    if t.startswith("{"):
+        t = t[1:t.rfind("}")].strip()
+    if re.match(r"revert\b", t):
+        return True
+    m_ = re.fullmatch(r"(\w+)\s*\([^;]*\)\s*;", t, flags=re.S)
+    h = resolve_fn(root, f"{f.contract}.{m_.group(1)}") if m_ else None
+    return h is not None and "revert" in h.body and not re.search(r"\breturn\b", h.body)
+
+
+def _flag_checked(root, f, flag, after):
+    """The text right after a delegatecall statement is `if (!flag) <always reverts>`."""
+    m_ = re.match(rf"\s*if\s*\(\s*!\s*{re.escape(flag)}\s*\)", after)
+    if not m_:
+        return False
+    rest = after[m_.end():]
+    if rest.lstrip().startswith("{"):
+        ob = rest.index("{")
+        body = rest[ob:_balanced(rest, ob, "{", "}")]
+        # every path of the block reverts: an inner `if (..) revert ..;` then a final revert
+        inner = [x for x, _o in _statements(body)]
+        return bool(inner) and all(re.match(r"(?:if\s*\([^)]*\)\s*)?revert\b|assembly\b[^{]*\{[^}]*\brevert\s*\(", x) for x in inner) \
+            and re.match(r"revert\b|assembly\b", inner[-1]) is not None
+    stmt = rest[:rest.find(";") + 1] if ";" in rest else rest
+    return _always_reverts(root, f, stmt)
+
+
+def _delegate_forward(root, f, st, p_, depth, nxt=""):
     """For a statement that delegatecalls a ContractAddresses module with
     abi.encodeWithSelector(I.sel.selector, ..p..): True when the module's `sel` (resolved through
     the deployment profile, same arity) authorizes the position p is passed at; False when the
@@ -1541,14 +1574,20 @@ def _delegate_forward(root, f, st, p_, depth):
     if len(consts) != 1:
         return False
     const = consts.pop()
-    if not re.search(rf"ContractAddresses\s*\.\s*{const}\s*\.\s*delegatecall\s*\(\s*abi\s*\.\s*encodeWithSelector", st):
+    if re.search(rf"ContractAddresses\s*\.\s*{const}\s*\.\s*delegatecall\s*\(\s*abi\s*\.\s*encodeWithSelector", st):
+        # a direct delegatecall: its success flag is checked next, by a revert on !flag
+        fl = re.match(r"\s*\(\s*(?:bool\s+)?(\w+)\s*,", st)
+        if not fl or not _flag_checked(root, f, fl.group(1), nxt):
+            return False
+    else:
         # a helper (module, data) whose body delegatecalls exactly that
         name, hargs = _first_call(st)
         h = resolve_fn(root, f"{f.contract}.{name}") if name else None
         if h is None or len(h.params) != 2 or not hargs or re.sub(r"\s+", "", hargs[0]) != f"ContractAddresses.{const}":
             return False
         hp = [x.split()[-1] for x in h.params]
-        if not re.search(rf"\b{hp[0]}\s*\.\s*delegatecall\s*\(\s*{hp[1]}\s*\)", h.body):
+        dm = re.search(rf"\(\s*(?:bool\s+)?(\w+)\s*,[^()]*\)\s*=\s*{hp[0]}\s*\.\s*delegatecall\s*\(\s*{hp[1]}\s*\)\s*;", h.body)
+        if not dm or not _flag_checked(root, h, dm.group(1), h.body[dm.end():]):
             return False
     contracts = _module_map(root).get(const)
     if not contracts:
@@ -1577,6 +1616,7 @@ def _nested_resolver(root, f, st, p_, depth):
     """`[p =] outer(..., inner(..p..), ...)` with p used exactly once, as a plain argument of a
     call of f's contract chain that authorizes it: the rest of the statement sees only the
     resolver's result."""
+    reassign = re.match(rf"^\s*{re.escape(p_)}\s*=(?!=)", st) is not None
     rhs = re.sub(rf"^\s*{re.escape(p_)}\s*=(?!=)", "", st)
     if len(re.findall(rf"(?<![\w.]){re.escape(p_)}\b", rhs)) != 1:
         return False
@@ -1585,8 +1625,43 @@ def _nested_resolver(root, f, st, p_, depth):
         args = [a_.strip() for a_ in _split_args(rhs[at + 1:_balanced(rhs, at) - 1])]
         if p_ in args:
             h = resolve_fn(root, f"{f.contract}.{m_.group(1)}")
-            return h is not None and authorizes(root, h, args.index(p_), depth + 1)
+            if h is None or not authorizes(root, h, args.index(p_), depth + 1):
+                return False
+            if not reassign:
+                return True
+            # p takes the outer call's result: every return of the outer call is the argument the
+            # resolver's result was passed at, or the caller's own id
+            oname, oargs = _first_call(rhs)
+            o = resolve_fn(root, f"{f.contract}.{oname}") if oname else None
+            j = next((i for i, a_ in enumerate(oargs or []) if re.search(rf"(?<![\w.]){re.escape(p_)}\b", a_)), None)
+            return o is not None and j is not None and _returns_forwarded_or_caller(o, j)
     return False
+
+
+def _returns_forwarded_or_caller(h, j):
+    """Every return of h is its parameter j (assigned, if at all, only from a call whose first
+    argument is msg.sender), or such a call, or a local assigned only from one."""
+    if j >= len(h.params):
+        return False
+    pj = h.params[j].split()[-1]
+    others = {x.split()[-1] for i, x in enumerate(h.params) if i != j and x.split()}
+    caller = lambda e: re.match(r"\s*(?:[\w.]+\.)?\w+\s*\(\s*msg\.sender\b", e) is not None
+    def assigned_from_caller(nm):
+        hits = [m_.group(1) for m_ in re.finditer(rf"(?<![\w.]){re.escape(nm)}\s*(?:[-+*/|&^]?=)(?!=)\s*([^;]*)", h.body)]
+        hits += [m_.group(2) for m_ in re.finditer(rf"\(([^()]*\b{re.escape(nm)}\b[^()]*)\)\s*=(?!=)\s*([^;]*)", h.body)]
+        return all(caller(x) for x in hits), len(hits)
+    rets = re.findall(r"\breturn\b([^;]*);", h.body)
+    if not rets or re.search(r"\bassembly\b", h.body):
+        return False
+    for e in (x.strip() for x in rets):
+        if caller(e):
+            continue
+        if not re.fullmatch(r"\w+", e) or e in others:
+            return False
+        ok, n = assigned_from_caller(e)
+        if not ok or (e != pj and n == 0):
+            return False
+    return True
 
 
 def account_key_problem(g, r, d, v, w):
@@ -2305,8 +2380,8 @@ def self_test():
             "    function _mid4(uint32 id) internal { this.ext2(id); }\n"
             "    function c7() external { _mid4(1); }\n    function c8(uint32 x) external { _mid4(x); }\n"
             "    IGame private constant game = IGame(ContractAddresses.GAME);\n}\n")
-        (root / "contracts/D.sol").write_text('contract D {\n    function _al(uint256 payerId, uint256 a) internal {\n        bool payInCoin = payerId == 0;\n        if (!payInCoin) {\n            a = 1;\n        }\n        a = 2;\n    }\n    function al1() external { _al(0, 5); }\n    function _al2(uint256 payerId, uint256 a) internal {\n        bool payInCoin = payerId == 0;\n        payInCoin = true;\n        if (!payInCoin) {\n            a = 1;\n        }\n    }\n    function al2() external { _al2(0, 5); }\n    function _al3(uint256 payerId, uint256 a, uint256 k) internal {\n        bool payInCoin = payerId == k;\n        if (!payInCoin) {\n            a = 1;\n        }\n    }\n    function al3() external { _al3(0, 5, 0); }\n    function _al4(uint256 payerId, uint256 a) internal {\n        bool payInCoin = payerId == 0;\n        payerId = 7;\n        if (!payInCoin) {\n            a = 1;\n        }\n    }\n    function al4() external { _al4(0, 5); }\n}\n')
-        (root / "contracts/E.sol").write_text('contract ModX {\n    function buy(uint32 id, uint256 q) external { _buyCore(id, q); }\n    function _buyCore(uint32 id, uint256 q) internal { id = _reg(_resolveAccountId(id), q); }\n    function _resolveAccountId(uint32 id) internal view returns (uint32) {\n        if (id == 0) return _walletIdOf(msg.sender);\n        (, , bool authorized) = _account(id, msg.sender);\n        if (!authorized) revert NotApproved();\n        return id;\n    }\n    function free(uint32 id, uint256 q) external { q = id; }\n}\ncontract E {\n    function fwd(uint32 id, uint256 q, bool f) external {\n        if (f) {\n            (bool ok, bytes memory data) = ContractAddresses.GAME_X_MODULE.delegatecall(abi.encodeWithSelector(IX.buy.selector, id, q));\n            if (!ok) revert Err();\n        } else {\n            _local(id, q);\n        }\n    }\n    function _local(uint32 id, uint256 q) internal { _componentDelegate(ContractAddresses.GAME_X_MODULE, abi.encodeWithSelector(IX.buy.selector, id, q)); }\n    function _componentDelegate(address module, bytes memory data) private { (bool ok, ) = module.delegatecall(data); if (!ok) revert Err(); }\n    function skip(uint32 id, uint256 q, bool f) external {\n        if (f) {\n            (bool ok, bytes memory data) = ContractAddresses.GAME_X_MODULE.delegatecall(abi.encodeWithSelector(IX.buy.selector, id, q));\n        } else {\n            (bool ok, bytes memory data) = ContractAddresses.GAME_X_MODULE.delegatecall(abi.encodeWithSelector(IX.free.selector, id, q));\n        }\n    }\n    function chg(uint32 id, uint256 q) external {\n        (bool ok, bytes memory data) = ContractAddresses.GAME_X_MODULE.delegatecall(abi.encodeWithSelector(IX.buy.selector, id + 1, q));\n    }\n}\n')
+        (root / "contracts/D.sol").write_text('contract D {\n    function _al(uint256 payerId, uint256 a) internal {\n        bool payInCoin = payerId == 0;\n        if (!payInCoin) {\n            a = 1;\n        }\n        a = 2;\n    }\n    function al1() external { _al(0, 5); }\n    function _al2(uint256 payerId, uint256 a) internal {\n        bool payInCoin = payerId == 0;\n        payInCoin = true;\n        if (!payInCoin) {\n            a = 1;\n        }\n    }\n    function al2() external { _al2(0, 5); }\n    function _al3(uint256 payerId, uint256 a, uint256 k) internal {\n        bool payInCoin = payerId == k;\n        if (!payInCoin) {\n            a = 1;\n        }\n    }\n    function al3() external { _al3(0, 5, 0); }\n    function _al4(uint256 payerId, uint256 a) internal {\n        bool payInCoin = payerId == 0;\n        payerId = 7;\n        if (!payInCoin) {\n            a = 1;\n        }\n    }\n    function al4() external { _al4(0, 5); }\n    function _al5(uint256 payerId, uint256 a) internal {\n        bool payInCoin = payerId == 0;\n        uint256 x;\n        (payInCoin, x) = _pair();\n        if (!payInCoin) {\n            a = 1;\n        }\n    }\n    function al5() external { _al5(0, 5); }\n    function _al6(uint256 payerId, uint256 a) internal {\n        bool payInCoin = payerId == 0;\n        assembly { a := 7 }\n        if (!payInCoin) {\n            a = 1;\n        }\n    }\n    function al6() external { _al6(0, 5); }\n}\n')
+        (root / "contracts/E.sol").write_text('contract ModX {\n    function buy(uint32 id, uint256 q) external { _buyCore(id, q); }\n    function _buyCore(uint32 id, uint256 q) internal { id = _reg(_resolveAccountId(id), q); }\n    function _reg(uint32 id, uint256 q) internal returns (uint32) {\n        if (id != 0) return id;\n        (id, ) = _registerWallet(msg.sender, q);\n        return id;\n    }\n    function _resolveAccountId(uint32 id) internal view returns (uint32) {\n        if (id == 0) return _walletIdOf(msg.sender);\n        (, , bool authorized) = _account(id, msg.sender);\n        if (!authorized) revert NotApproved();\n        return id;\n    }\n    function free(uint32 id, uint256 q) external { q = id; }\n}\ncontract E {\n    function fwd(uint32 id, uint256 q, bool f) external {\n        if (f) {\n            (bool ok, bytes memory data) = ContractAddresses.GAME_X_MODULE.delegatecall(abi.encodeWithSelector(IX.buy.selector, id, q));\n            if (!ok) revert Err();\n        } else {\n            _local(id, q);\n        }\n    }\n    function _local(uint32 id, uint256 q) internal { _componentDelegate(ContractAddresses.GAME_X_MODULE, abi.encodeWithSelector(IX.buy.selector, id, q)); }\n    function _componentDelegate(address module, bytes memory data) private { (bool ok, ) = module.delegatecall(data); if (!ok) revert Err(); }\n    function skip(uint32 id, uint256 q, bool f) external {\n        if (f) {\n            (bool ok, bytes memory data) = ContractAddresses.GAME_X_MODULE.delegatecall(abi.encodeWithSelector(IX.buy.selector, id, q));\n        } else {\n            (bool ok, bytes memory data) = ContractAddresses.GAME_X_MODULE.delegatecall(abi.encodeWithSelector(IX.free.selector, id, q));\n        }\n    }\n    function unchk(uint32 id, uint256 q) external {\n        (bool ok, bytes memory data) = ContractAddresses.GAME_X_MODULE.delegatecall(abi.encodeWithSelector(IX.buy.selector, id, q));\n        id = id;\n    }\n    function _resolveAccountId(uint32 id) internal view returns (uint32) {\n        if (id == 0) return _walletIdOf(msg.sender);\n        (, , bool authorized) = _account(id, msg.sender);\n        if (!authorized) revert NotApproved();\n        return id;\n    }\n    function _regBad(uint32 id, uint256 q) internal returns (uint32) { return id + 1; }\n    function nestbad(uint32 id, uint256 q) external { id = _regBad(_resolveAccountId(id), q); }\n    function chg(uint32 id, uint256 q) external {\n        (bool ok, bytes memory data) = ContractAddresses.GAME_X_MODULE.delegatecall(abi.encodeWithSelector(IX.buy.selector, id + 1, q));\n    }\n}\n')
         (root / "scripts/lib").mkdir(parents=True)
         (root / "scripts/lib/deploymentProfiles.js").write_text('export const PROFILES = { "t": { "x": [ {\n      "key": "GAME_X_MODULE",\n      "contract": "ModX",\n      "aliases": [\n        "GAME_X_MODULE"\n      ]\n    } ] } };\n')
         (root / "test").mkdir()
@@ -2632,6 +2707,28 @@ def self_test():
              "GAME.chg(uint32,uint256)\tfn:E.chg;param:id\tx\n", "I-05",
              lambda f: (f["decisions"].append(dict(helper, inputs=["CALLDATA:GAME.chg(uint32,uint256)#id"])),
                         f["inputs"].update({"CALLDATA:GAME.chg(uint32,uint256)#id": {"player": ["GAME.chg(uint32,uint256)"]}}))),
+            ("account key through an unchecked delegatecall flag fails",
+             lambda t: t + hline.replace("\tG.stake\t", "\tCALLDATA:GAME.unchk(uint32,uint256)#id\t") +
+             "R\tACCOUNT-KEY\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tCALLDATA:GAME.unchk(uint32,uint256)#id\t"
+             "GAME.unchk(uint32,uint256)\tfn:E.unchk;param:id\tx\n", "I-05",
+             lambda f: (f["decisions"].append(dict(helper, inputs=["CALLDATA:GAME.unchk(uint32,uint256)#id"])),
+                        f["inputs"].update({"CALLDATA:GAME.unchk(uint32,uint256)#id": {"player": ["GAME.unchk(uint32,uint256)"]}}))),
+            ("account key reassigned from an outer call returning another id fails",
+             lambda t: t + hline.replace("\tG.stake\t", "\tCALLDATA:GAME.nestbad(uint32,uint256)#id\t") +
+             "R\tACCOUNT-KEY\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tCALLDATA:GAME.nestbad(uint32,uint256)#id\t"
+             "GAME.nestbad(uint32,uint256)\tfn:E.nestbad;param:id\tx\n", "I-05",
+             lambda f: (f["decisions"].append(dict(helper, inputs=["CALLDATA:GAME.nestbad(uint32,uint256)#id"])),
+                        f["inputs"].update({"CALLDATA:GAME.nestbad(uint32,uint256)#id": {"player": ["GAME.nestbad(uint32,uint256)"]}}))),
+            ("dead branch through an alias written by a tuple fails",
+             (lambda t: t + "D\ta.sol::D._al5(uint256,uint256)::branch::x\tW\tG.stake\t-\t\t-\n"
+              "R\tANALYSIS-ARTIFACT\ta.sol::D._al5(uint256,uint256)::branch::x\tG.stake\tCOINFLIP.deposit(uint256)\t"
+              "kind:dead-branch;fn:D._al5;param:payerId;literal:0\tx\n"), "I-05",
+             lambda f: f["decisions"].append(dict(helper, id="a.sol::D._al5(uint256,uint256)::branch::x", function="D._al5(uint256,uint256)", line=38))),
+            ("dead branch in a function with inline assembly fails",
+             (lambda t: t + "D\ta.sol::D._al6(uint256,uint256)::branch::x\tW\tG.stake\t-\t\t-\n"
+              "R\tANALYSIS-ARTIFACT\ta.sol::D._al6(uint256,uint256)::branch::x\tG.stake\tCOINFLIP.deposit(uint256)\t"
+              "kind:dead-branch;fn:D._al6;param:payerId;literal:0\tx\n"), "I-05",
+             lambda f: f["decisions"].append(dict(helper, id="a.sol::D._al6(uint256,uint256)::branch::x", function="D._al6(uint256,uint256)", line=46))),
             ("dead branch through a literal alias of the parameter passes",
              (lambda t: t + "D\ta.sol::D._al(uint256,uint256)::branch::x\tW\tG.stake\t-\t\t-\n"
               "R\tANALYSIS-ARTIFACT\ta.sol::D._al(uint256,uint256)::branch::x\tG.stake\tCOINFLIP.deposit(uint256)\t"
