@@ -92,11 +92,16 @@ when to claim.
     `test/fuzz/RecordShareLiveReads.t.sol::test_ClaimShareIgnoresBalancesAWalletCanMove` ("the claim
     share read a balance a wallet can move")
   - Whole-source gates over the SlithIR of the deployed profile: `scripts/check-rng-entries.py` (every
-    state-changing entry with its derived caller class; each player entry that writes an identity
-    input names its twin-world doors or a test) and `scripts/check-rng-inputs.py` (every decision
-    the word reaches, its storage inputs and their player writers, each row classified; lock rows
-    are checked for guard dominance). `--mutants` seeds eight selection bugs and requires each to
-    fail a gate. UNSURE rows are listed by the gate, not proven.
+    state-changing entry, including the Vault's share tokens, with its derived caller class; each
+    player entry that writes an identity input names its twin-world doors or a test) and
+    `scripts/check-rng-inputs.py` (every decision the word reaches, including stores and the
+    branches that decide whether a word-derived step runs, with the windows it runs in, its
+    identity inputs from a backward slice over the forward edges, and each player writer; the
+    crank, crank-only writes, the daily lock, the game-over latch and the double buffers are
+    proved from the facts, other rows rest on a review with a run witness test or an owner
+    ruling). `make check-rng-witness-tests` runs the named witness tests. `--mutants` seeds
+    thirty-one selection and protection bugs and requires each to fail both gates attributably,
+    also after the manifests are regenerated. An UNSURE row fails the gate.
 
 ### Callback authority
 
