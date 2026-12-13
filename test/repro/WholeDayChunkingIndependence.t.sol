@@ -9,6 +9,7 @@ import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
 import {GameFunding} from "../helpers/GameFunding.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
+import {CoinflipStakeSetter} from "../helpers/CoinflipStakeSetter.sol";
 
 /// @title WholeDayChunkingIndependence -- caller gas and calibration never change a day's outcome
 /// @notice From one snapshot of a mature game (level 10+, real opening), the same staged days are
@@ -25,6 +26,13 @@ import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 ///         `_settlingReserveLeft`, see `_differs`). Named views (level, pools, claimables, AFKing, tickets,
 ///         sDGNRS balances, redemption reserve, the day's coinflip result and word) are compared
 ///         first for readable failures.
+/// @dev The production Coinflip with a read of one stake lane.
+contract WholeDayStakeProbe is CoinflipStakeSetter {
+    function lane(uint24 day, uint32 id) external view returns (uint256) {
+        return _flipStake(day, id);
+    }
+}
+
 contract WholeDayChunkingIndependenceTest is DeployProtocol {
     address private constant MINER = address(0x3141);
     address private constant DRIVER = address(0xC011D);
@@ -378,4 +386,250 @@ contract WholeDayChunkingIndependenceTest is DeployProtocol {
         seed = entropy;
         _compare(3);
     }
+
+    address private constant MINER2 = address(0x3142);
+    bytes32 private constant MINER_WORK_SIG = keccak256("MinerWork(address,uint8,uint256,uint256)");
+    bytes32 private constant SESSION_COMPLETED_SIG = keccak256("DailySessionCompleted(uint24,uint48)");
+    bytes32 private constant POOL_SNAPSHOT_SIG =
+        keccak256("PrizePoolDailySnapshot(uint256,uint256,uint256,uint256,uint256,uint256,uint24)");
+    bytes32 private constant MINER_BOUNTY_SIG = keccak256("MinerBounty(uint8,address,uint256)");
+
+    /// @dev Mine the staged day through `miner` at large gas (answering every request), at the
+    ///      given offset into the wall day and base fee. Returns a digest of the Game's logs except
+    ///      the miner's own records, the count of VRF requests it took, and the named views.
+    function _dispatchDay(address miner, uint256 offset, uint256 basefee)
+        private
+        returns (bytes32 digest, uint256 requests, uint256[] memory v, uint256 logsSeen)
+    {
+        _stageDay(0);
+        vm.warp(vm.getBlockTimestamp() + offset);
+        vm.fee(basefee);
+        uint256 firstRequest = mockVRF.lastRequestId();
+        for (uint256 i; i < 50_000; ++i) {
+            _fulfill();
+            vm.recordLogs();
+            vm.prank(miner);
+            (bool ok, bytes memory err) = address(game).call{gas: BIG_GAS}(
+                abi.encodeWithSignature("mineRun(uint32)", BIG_MULTIPLIER));
+            Vm.Log[] memory logs = vm.getRecordedLogs();
+            for (uint256 j; j < logs.length; ++j) {
+                if (logs[j].emitter != address(game) || logs[j].topics.length == 0) continue;
+                if (logs[j].topics[0] == MINER_WORK_SIG || logs[j].topics[0] == MINER_BOUNTY_SIG) continue;
+                bytes memory shown = logs[j].data;
+                if (logs[j].topics[0] == SESSION_COMPLETED_SIG) {
+                    // The certificate time is the wall clock of the call that completes the session:
+                    // the second run mines six hours later by construction.
+                    assembly ("memory-safe") { mstore(add(shown, 32), 0) }
+                }
+                digest = keccak256(abi.encode(digest, logs[j].topics, shown));
+                _trail.push(keccak256(abi.encode(logs[j].topics, shown)));
+                _heads.push(logs[j].topics[0]);
+                ++logsSeen;
+            }
+            if (ok) continue;
+            bytes4 sel = bytes4(err);
+            assertTrue(err.length == 4 && (sel == NO_WORK || sel == RNG_NOT_READY), "a mining call failed with work left");
+            if (!_fulfill()) break;
+        }
+        requests = mockVRF.lastRequestId() - firstRequest;
+        v = _views();
+    }
+
+    /// The day's selections do not depend on who mines or when: a miner without an ID at the start
+    /// of the wall day and a miner with an ID and mid-day credit below the charge six hours later,
+    /// at a 50 gwei base fee and with the subscription's native balance topped up, process the same
+    /// staged day to the same Game logs (miner records excepted), views, coinflip result and
+    /// number of requests. No mid-day request is due in either run.
+    /// forge-config: default.fuzz.runs = 2
+    function testFuzz_DispatchInputsDoNotChangeTheDay(uint256 entropy) public {
+        seed = entropy;
+        _giveWalletId(MINER2);
+        vm.prank(address(admin));
+        game.creditMiddayRng(MINER2, 1);
+        uint256 snap = vm.snapshotState();
+
+        // The subscription holds native balance in both runs. Both base fees sit above the
+        // mid-day lootbox ceiling (5 gwei) and above the Craps ceiling (20 gwei), so no mid-day
+        // request is admitted in either run (a Craps window opened by the clock six hours in
+        // would otherwise change the request count legitimately) and the runs differ only in
+        // who mines, when, and at what base fee.
+        vm.deal(address(this), 50 ether);
+        mockVRF.fundSubscriptionWithNative{value: 50 ether}(1);
+        snap = vm.snapshotState();
+        delete _trail;
+        delete _heads;
+        (bytes32 a, uint256 requestsA, uint256[] memory viewsA, uint256 logsA) = _dispatchDay(MINER, 0, 25 gwei);
+        bytes32[] memory trailA = _trail;
+        bytes32[] memory headsA = _heads;
+        assertGt(logsA, 0, "the staged day logged its work");
+
+        assertTrue(vm.revertToState(snap));
+        (bytes32 b, uint256 requestsB, uint256[] memory viewsB, uint256 logsB) = _dispatchDay(MINER2, 6 hours, 30 gwei);
+        for (uint256 i; i < trailA.length && i < _trail.length; ++i) {
+            if (trailA[i] != _trail[i]) {
+                emit log_named_uint("first differing log", i);
+                emit log_named_bytes32("first miner's topic", headsA[i]);
+                emit log_named_bytes32("second miner's topic", _heads[i]);
+                break;
+            }
+        }
+
+        assertEq(requestsB, requestsA, "the same requests were taken (the ceilings refuse every mid-day request in both)");
+        assertEq(logsB, logsA, "the same number of Game logs");
+        for (uint256 i; i < viewsA.length; ++i) {
+            assertEq(viewsB[i], viewsA[i], string.concat("view differs: ", vm.toString(i)));
+        }
+        assertEq(b, a, "the day's winners, boxes, bets and settlements are the same");
+    }
+
+    // ---------------------------------------------------------------------
+    // Doors after a daily request (F2DoorsAfterDailyRequest)
+    // ---------------------------------------------------------------------
+
+    function _lanes(uint24 day) private returns (bytes32 h) {
+        bytes memory code = address(coinflip).code;
+        vm.etch(address(coinflip), type(WholeDayStakeProbe).runtimeCode);
+        for (uint256 i; i < 3; ++i) h = keccak256(abi.encode(h, WholeDayStakeProbe(address(coinflip)).lane(day, ids[i])));
+        h = keccak256(abi.encode(h, WholeDayStakeProbe(address(coinflip)).lane(day, ids[2] + 1)));
+        vm.etch(address(coinflip), code);
+    }
+
+    /// @dev Every door of the coinflip, FLIP, redemption, loan-free account and AFKing families that
+    ///      credits or settles FLIP, called by the staged actors. Returns how many landed.
+    function _doors(uint256 round) private returns (uint256 landed) {
+        bool ok;
+        vm.prank(DRIVER);
+        (ok,) = address(coinflip).call(abi.encodeWithSignature("playCoinflip(uint32,uint256)", uint32(0), uint256(100 + round)));
+        if (ok) ++landed;
+        vm.prank(DRIVER);
+        (ok,) = address(coinflip).call(abi.encodeWithSignature("playCoinflip(uint32,uint256)", ids[1], uint256(50)));
+        if (ok) ++landed;
+        vm.prank(DRIVER);
+        (ok,) = address(coinflip).call(abi.encodeWithSignature("playCoinflip(uint32,uint256)", ids[1], uint256(0)));
+        if (ok) ++landed;
+        vm.prank(DRIVER);
+        (ok,) = address(coinflip).call(abi.encodeWithSignature("claimCoinflips(uint32,uint256)", uint32(0), uint256(0)));
+        if (ok) ++landed;
+        vm.prank(SAVER);
+        (ok,) = address(coinflip).call(abi.encodeWithSignature("setCoinflipAutoRebuy(uint32,bool,uint256)", uint32(0), true, uint256(0)));
+        if (ok) ++landed;
+        vm.prank(DRIVER);
+        (ok,) = address(coin).call(abi.encodeWithSignature("transfer(address,uint256)", address(sdgnrs), uint256(10)));
+        if (ok) ++landed;
+        vm.prank(DRIVER);
+        (ok,) = address(coin).call(abi.encodeWithSignature("decimatorBurn(uint32,uint256,uint32)", uint32(0), uint256(100), uint32(0)));
+        if (ok) ++landed;
+        vm.prank(DRIVER);
+        (ok,) = address(game).call(abi.encodeWithSignature("redeemFlip(uint32,uint256)", uint32(0), uint256(400)));
+        if (ok) ++landed;
+        uint32[] memory subs = new uint32[](1);
+        subs[0] = ids[2];
+        vm.prank(DRIVER);
+        (ok,) = address(game).call(abi.encodeWithSignature("claimAfkingFlip(uint32[])", subs));
+        if (ok) ++landed;
+        vm.prank(DRIVER);
+        (ok,) = address(affiliate).call(abi.encodeWithSignature("claim(uint32[])", subs));
+        if (ok) ++landed;
+        vm.prank(HOLDER);
+        (ok,) = address(game).call(abi.encodeWithSignature("claimAffiliateDgnrs(uint32)", uint32(0)));
+        if (ok) ++landed;
+        vm.prank(SAVER);
+        (ok,) = address(game).call{value: 0.01 ether}(abi.encodeWithSignature("depositAfkingFunding(uint32)", ids[2]));
+        if (ok) ++landed;
+        vm.getRecordedLogs();
+    }
+
+    /// Doors that credit or settle FLIP after a daily request (before the word, after it, and between
+    /// mining calls) leave the requested day's stakes, its coinflip result, and the day's Game logs
+    /// as in a run without them.
+    /// forge-config: default.fuzz.runs = 1
+    function test_F2DoorsAfterDailyRequest() public {
+        seed = 0xF2D0;
+        vm.deal(SAVER, 100 ether);
+        vm.prank(address(game));
+        coin.mintForGame_g152734(DRIVER, 1_000_000);
+        vm.prank(address(game));
+        coin.mintForGame_g152734(SAVER, 1_000_000);
+        _stageDay(0);
+        uint256 before = mockVRF.lastRequestId();
+        for (uint256 i; i < 2_000 && mockVRF.lastRequestId() == before; ++i) {
+            vm.prank(MINER);
+            (bool ok,) = address(game).call{gas: BIG_GAS}(abi.encodeWithSignature("mineRun(uint32)", BIG_MULTIPLIER));
+            if (!ok) break;
+        }
+        assertGt(mockVRF.lastRequestId(), before, "the daily request is out");
+        uint24 day = coinflip.requestedDailyIdx();
+        bytes32 stakesAtRequest = _lanes(day);
+        uint256 snap = vm.snapshotState();
+
+        (bytes32 quiet, uint256 quietLogs, uint256[] memory viewsA) = _finishDoors(false);
+        bytes32[] memory quietTrail = _trail;
+        bytes32[] memory quietHeads = _heads;
+        (uint16 rewardA, bool winA) = coinflip.getCoinflipDayResult(day);
+        assertGt(quietLogs, 0, "the day logged its work");
+
+        assertTrue(vm.revertToState(snap));
+        uint256 landedAtRequest = _doors(1);
+        assertEq(_lanes(day), stakesAtRequest, "the requested day's stakes did not move");
+        (bytes32 acted, uint256 actedLogs, uint256[] memory viewsB) = _finishDoors(true);
+        emit log_named_uint("logs: quiet", quietTrail.length);
+        emit log_named_uint("logs: with doors", _trail.length);
+        for (uint256 i; i < quietTrail.length && i < _trail.length; ++i) {
+            if (quietTrail[i] != _trail[i]) {
+                emit log_named_uint("first differing log", i);
+                emit log_named_bytes32("quiet topic", quietHeads[i]);
+                emit log_named_bytes32("doors topic", _heads[i]);
+                break;
+            }
+        }
+        (uint16 rewardB, bool winB) = coinflip.getCoinflipDayResult(day);
+        assertGt(landedAtRequest, 3, "the doors landed after the request");
+        assertEq(_lanes(day), stakesAtRequest, "the requested day's stakes still did not move");
+        assertEq(rewardB, rewardA, "same coinflip reward");
+        assertEq(winB, winA, "same coinflip result");
+        assertEq(actedLogs, quietLogs, "same number of Game logs");
+        assertEq(acted, quiet, "the day's winners, boxes, bets and settlements are the same");
+        viewsA; viewsB;
+    }
+
+    /// @dev Deliver the word and mine the day to its end; with `doors`, the doors also run right
+    ///      after the word and before every third mining call.
+    function _finishDoors(bool doors) private returns (bytes32 digest, uint256 logsSeen, uint256[] memory v) {
+        delete _trail;
+        delete _heads;
+        if (doors) _fulfill();
+        if (doors) _doors(2);
+        for (uint256 i; i < 50_000; ++i) {
+            _fulfill();
+            if (doors && i % 3 == 1) _doors(3 + i);
+            vm.recordLogs();
+            vm.prank(MINER);
+            (bool ok, bytes memory err) = address(game).call{gas: BIG_GAS}(
+                abi.encodeWithSignature("mineRun(uint32)", BIG_MULTIPLIER));
+            Vm.Log[] memory logs = vm.getRecordedLogs();
+            for (uint256 j; j < logs.length; ++j) {
+                if (logs[j].emitter != address(game) || logs[j].topics.length == 0) continue;
+                if (logs[j].topics[0] == MINER_WORK_SIG || logs[j].topics[0] == MINER_BOUNTY_SIG) continue;
+                bytes memory shown = logs[j].data;
+                if (logs[j].topics[0] == POOL_SNAPSHOT_SIG) {
+                    // The doors' ETH (a deposit) moves the day's pool balances; the day stays.
+                    for (uint256 w; w < 6; ++w) {
+                        assembly ("memory-safe") { mstore(add(add(shown, 32), mul(w, 32)), 0) }
+                    }
+                }
+                digest = keccak256(abi.encode(digest, logs[j].topics, shown));
+                _trail.push(keccak256(abi.encode(logs[j].topics, shown)));
+                _heads.push(logs[j].topics[0]);
+                ++logsSeen;
+            }
+            if (ok) continue;
+            bytes4 sel = bytes4(err);
+            assertTrue(err.length == 4 && (sel == NO_WORK || sel == RNG_NOT_READY), "a mining call failed with work left");
+            if (!_fulfill()) break;
+        }
+        v = _views();
+    }
+
+    bytes32[] private _trail;
+    bytes32[] private _heads;
 }
