@@ -90,8 +90,9 @@ from rng_gates import GREEN, NC, RED, ROOT, load_facts, test_exists  # noqa: E40
 
 MANIFEST = ROOT / "scripts" / "rng-input-manifest.tsv"
 CRANK = {"GAME.mineRun(uint32)", "GAME.minerAction()", "SDGNRS.gameAdvance(uint32)"}
-PROOFS = {"FROZEN-LOCK", "POST-LATCH", "BUFFER-SEPARATED", "CRANK-ONLY-WRITE"}
-REVIEWED = {"AMOUNT-RULED", "KEY-SEPARATED", "SEALED-BEFORE", "UNSURE", "FINDING"}
+PROOFS = {"FROZEN-LOCK", "POST-LATCH", "BUFFER-SEPARATED", "CRANK-ONLY-WRITE", "FIELD-SEPARATED"}
+REVIEWED = {"AMOUNT-RULED", "KEY-SEPARATED", "SEALED-BEFORE", "REGISTRY-PERMANENT", "CALLER-IDENTITY",
+            "TIME-GATE", "NO-INPUT", "UNSURE", "FINDING"}
 CLASSES = PROOFS | REVIEWED
 RULINGS = {
     "OPEN-CRANK": "permissionless in-order crank: its only inputs are gas settings; who calls first is no lever",
@@ -109,10 +110,21 @@ RULINGS = {
     "EXTERNAL-DEPENDENCY": "VRF, stETH and LINK are non-hostile dependencies; other outside state is bounded",
     "VRF-COORDINATOR-SWAP": "the governance coordinator swap may redraw an undelivered request after a stall "
                             "(vrf-coordinator-swap-scenarios-ruling-2026-12-12.md)",
+    "NON-VRF-HASH": "the affiliate payout roll hashes public inputs and takes no VRF word (USER 2026-08-13)",
 }
 SWAP_WRITERS = {"ADMIN.propose(address,bytes32,uint32)", "ADMIN.vote(uint256,bool)"}
 VRF_CONFIG = {"GAME.vrfCoordinator", "GAME.vrfKeyHash", "GAME.vrfSubscriptionId", "GAME.vrfCallbackGasLimit"}
 STALL_GUARD = "GAME.lastVrfProcessedTimestamp"
+# the swap's re-issue state that the deciding vote writes, and the retry bit it spends
+SWAP_REISSUE = {"GAME.vrfReissuedAt", "GAME.vrfRequestId"}
+SWAP_FLAGS = ("GAME.rngFlagsAndNudges", 1 << 10)
+# swap governance (vote weight, threshold, proposer stake) reads sDGNRS holdings of any holder
+SWAP_GOVERNANCE_FNS = {"DegenerusAdmin.propose", "DegenerusAdmin.vote", "DegenerusAdmin._resolveThreshold",
+                       "DegenerusAdmin._votingDenominator", "DegenerusAdmin._setVoterRecord"}
+SWAP_STAKE = {"SDGNRS.balanceOf", "SDGNRS._totalSupply"}
+NON_VRF_HASH_FNS = {"DegenerusAffiliate._purchaseWinner"}
+TIME_SV = {"SV:block.timestamp", "SV:block.number", "SV:block.basefee"}
+LENB = 1 << 256
 HEADER = """# Identity-input manifest for the randomness completeness gate (scripts/check-rng-inputs.py).
 # D lines come from scripts/lib/rng_flow.py; classes, R lines and the reviewed columns are review.
 # Columns: D  decision  level  inputs  class  reason  reviewed
@@ -291,6 +303,45 @@ class Gate:
             ws = set(f.get("write_sides", {}).get(w, {}).get(v, ["?"]))
             if rs and ws and rs <= b["read"] and ws <= b["write"] and not (b["read"] & b["write"]):
                 return "BUFFER-SEPARATED"
+        if self.field_problem(d, v, w) is None:
+            return "FIELD-SEPARATED"
+        return None
+
+    def masks(self, d, v, w):
+        """(read mask of v in d or None, write kinds of v by w or None)."""
+        rm = self.dec[d].get("read_masks", {}).get(v)
+        k = self.f.get("write_kinds", {}).get(w, {}).get(v)
+        return (None if rm in (None, "?") else int(rm, 16)), k
+
+    def field_problem(self, d, v, w):
+        """None when every write of v by w changes only bits that no read of v in d's slice can
+        deliver (bit 256 stands for an array's length), else why not."""
+        rm, k = self.masks(d, v, w)
+        if rm is None:
+            return f"the read mask of {v} in {d} is unknown"
+        if k is None:
+            return f"no write kinds of {v} by {w}"
+        if k["unknown"]:
+            return f"a write of {v} by {w} has no known bit mask"
+        if k["append"] or k["once"] != "0":
+            return f"{w} appends to {v} or writes an empty element"
+        if int(k["mask"], 16) & rm:
+            return f"{w} changes bits {int(k['mask'], 16) & rm:#x} of {v} that {d} reads"
+        return None
+
+    def registry_problem(self, d, v, w):
+        """None when every write of v by w appends, writes an element whose guarded lane is zero
+        on every path, or changes only bits the decision does not read; and the decision does not
+        read the length an append grows."""
+        rm, k = self.masks(d, v, w)
+        if rm is None:
+            return f"the read mask of {v} in {d} is unknown"
+        if k is None or k["unknown"]:
+            return f"a write of {v} by {w} is neither an append, a write-once nor a known bit mask"
+        if k["append"] and rm & LENB:
+            return f"{d} reads the length of {v}, which {w} appends to"
+        if int(k["mask"], 16) & rm:
+            return f"{w} changes bits {int(k['mask'], 16) & rm:#x} of {v} that {d} reads"
         return None
 
     def proof_detail(self, cls, d, v, w):
@@ -306,6 +357,8 @@ class Gate:
             return f"writer facts {wf}, decision windows {dd['windows']}"
         if cls == "POST-LATCH":
             return f"writer facts {wf}, decision windows {dd['windows']}, latch {f.get('latches')}"
+        if cls == "FIELD-SEPARATED":
+            return self.field_problem(d, v, w) or "proved by another class first"
         if cls == "BUFFER-SEPARATED":
             b = self.m["B"].get(v)
             if b is None:
@@ -392,11 +445,17 @@ def check(facts, manifest: Path, root=ROOT, quiet=False):
                 fail("I-09", f"automatic class {dl['class']} on D line {did}", d=did)
             if dl["class"] == "AMOUNT-RULED" and d["level"] != "Q":
                 fail("I-05", f"AMOUNT-RULED D line on a {d['level']}-level decision {did}", d=did)
+            if dl["class"] == "NO-INPUT" and d["inputs"]:
+                fail("I-05", f"NO-INPUT D line on a decision with inputs {did}", d=did)
             if dl["class"] == "FINDING":
                 fail("I-04", f"FINDING (decision): {did}: {dl['reason']}", d=did)
         stray = reviewed_set(dl) - set(d["inputs"])
         if stray:
             fail("I-07", f"reviewed inputs of {did} not in the slice: {sorted(stray)}", d=did)
+        # a word or stored-selection decision that reads nothing is a lost slice unless reviewed
+        if d["level"] in ("W", "S") and d["kind"] != "control" and not d["inputs"] and not d.get("reads_word") \
+                and d.get("windows") != ["UNROOTED"] and dl["class"] != "NO-INPUT":
+            fail("I-13", f"{d['level']}-level decision with an empty slice: {did}", d=did)
     for did in sorted(set(m["D"]) - set(live_d)):
         fail("I-02", f"stale D line: {did}", d=did)
     for r in m["R"]:
@@ -443,6 +502,8 @@ def check(facts, manifest: Path, root=ROOT, quiet=False):
                     if wit[key]:
                         fail("I-05", f"line {line['line']} {line['class']} {v} by {w}: {wit[key]}", d=d, v=v, w=w)
             continue
+        if c == "AMOUNT-RULED" and v in g.dec[d].get("selector_inputs", []):
+            fail("I-05", f"AMOUNT-RULED on {v}, which selects the key, slot or target of {d} (by {w})", d=d, v=v, w=w)
         if src == "D":
             if c == "UNSURE":
                 unsure[(v, w)].append((d, line["reason"]))
@@ -501,12 +562,63 @@ def _witness(facts, r, row, g):
     if c == "RULED-OPEN-CRANK" and w not in CRANK:
         return f"{w} is not the permissionless crank"
     if c == "RULED-VRF-COORDINATOR-SWAP":
+        fn = g.dec[d]["function"].split("(")[0]
+        if v in SWAP_STAKE and fn in SWAP_GOVERNANCE_FNS:
+            return None          # vote weight, threshold and stake of any holder
         if w not in SWAP_WRITERS:
             return f"{w} is not on the Admin coordinator-swap path"
-        if not (v in VRF_CONFIG or v.startswith("ADMIN.")):
-            return f"{v} is neither VRF configuration nor Admin proposal state"
-        if v in VRF_CONFIG and STALL_GUARD not in facts.get("writer_guard_reads", {}).get(w, {}).get(v, []):
+        if v.startswith("ADMIN.") or v.startswith(tuple(f"CALLDATA:{x}#" for x in SWAP_WRITERS)):
+            return None
+        if v in SWAP_REISSUE and w == "ADMIN.vote(uint256,bool)":
+            return None
+        if v == SWAP_FLAGS[0] and w == "ADMIN.vote(uint256,bool)":
+            k = facts.get("write_kinds", {}).get(w, {}).get(v)
+            if k and not (k["unknown"] or k["append"] or k["once"] != "0") and not int(k["mask"], 16) & ~SWAP_FLAGS[1]:
+                return None
+            return f"{w} writes bits of {v} other than the retry bit ({k})"
+        if v not in VRF_CONFIG:
+            return f"{v} is neither VRF configuration nor Admin governance state"
+        if STALL_GUARD not in facts.get("writer_guard_reads", {}).get(w, {}).get(v, []):
             return f"an early exit reading {STALL_GUARD} is not on every path to a write of {v} by {w}"
+        return None
+    if c == "RULED-NON-VRF-HASH":
+        if v != "SV:block.timestamp":
+            return f"{v} is not the wall-clock day the affiliate roll hashes"
+        fn = parts.get("fn")
+        if fn not in NON_VRF_HASH_FNS:
+            return f"fn:{fn} is not a ruled non-VRF hash"
+        stray = sorted({o["function"] for o in facts.get("other_entropy", [])
+                        if o["function"].split("(")[0] not in NON_VRF_HASH_FNS})
+        if stray:
+            return f"other hashes or moduli of ambient values exist: {stray}"
+        return None
+    if c == "REGISTRY-PERMANENT":
+        return g.registry_problem(d, v, w)
+    if c == "CALLER-IDENTITY":
+        if v != "SV:msg.sender":
+            return f"{v} is not the caller"
+        mixed = sorted({o["function"] for o in facts.get("other_entropy", []) if o["source"] in ("msg.sender", "tx.origin")})
+        if mixed:
+            return f"the caller enters a hash or modulo in {mixed}"
+        dd = g.dec[d]
+        if dd["kind"] in ("store", "index", "slot") and v not in dd.get("selector_inputs", []):
+            return f"the caller reaches {dd['kind']} decision {d} outside its key"
+        if dd["kind"] in ("target", "outside-call-arg") and dd["level"] != "Q" and v not in dd.get("selector_inputs", []):
+            return f"the caller reaches {dd['kind']} decision {d} outside its key"
+        return None
+    if c == "TIME-GATE":
+        if v not in TIME_SV:
+            return f"{v} is not a block time value"
+        stray = sorted({o["function"] for o in facts.get("other_entropy", [])
+                        if o["source"].startswith("block.") and o["function"].split("(")[0] not in NON_VRF_HASH_FNS})
+        if stray:
+            return f"a block value enters a hash or modulo in {stray}"
+        if g.dec[d]["kind"] in ("index", "slot", "target"):
+            return f"{v} selects a key, slot or target in {d}"
+        return None
+    if c == "RULED-CHUNK-SPLIT" and (v == "SV:gasleft" or v.endswith("#gasMultiplierBps")):
+        if not gas_pins_ok(g.root):
+            return "a gas read is not pinned by scripts/lib/check_gas_meter.py"
         return None
     if c == "RULED-EXTERNAL-DEPENDENCY":
         if w != "ANY.outside-contract-state":
@@ -514,6 +626,30 @@ def _witness(facts, r, row, g):
         if g.dec[d]["kind"] in ("index", "slot"):
             return f"decision {d} is an index"
     return None
+
+
+_GAS: dict = {}
+
+
+def gas_pins_ok(root):
+    """scripts/lib/check_gas_meter.py passes on the tree: every gas read is a reviewed statement
+    (chunk admission or miner accounting) and the ticket drains read no ambient value."""
+    key = str(root)
+    if key not in _GAS:
+        import contextlib
+        import io
+        import os
+        import check_gas_meter
+        cwd = os.getcwd()
+        try:
+            os.chdir(root)
+            with contextlib.redirect_stdout(io.StringIO()):
+                _GAS[key] = check_gas_meter.main() == 0
+        except Exception:
+            _GAS[key] = False
+        finally:
+            os.chdir(cwd)
+    return _GAS[key]
 
 
 _SEALS: dict = {}
@@ -601,19 +737,30 @@ def self_test():
              "inputs": ["G.stake"], "sides": {}, "windows": ["LOCK_ON"]},
             {"id": "a.sol::F.amt()::branch::x > cap", "level": "Q", "kind": "branch", "function": "F.amt()",
              "inputs": ["G.cap"], "sides": {}, "windows": [""]},
+            {"id": "a.sol::F.flag()::branch::f & 1", "level": "W", "kind": "branch", "function": "F.flag()",
+             "inputs": ["G.flags"], "sides": {}, "windows": [""], "read_masks": {"G.flags": "ff"}},
+            {"id": "a.sol::F.reg()::index::w[id]", "level": "S", "kind": "index", "function": "F.reg()",
+             "inputs": ["G.wallets"], "sides": {}, "windows": [""], "read_masks": {"G.wallets": "ffffffff"},
+             "selector_inputs": []},
         ],
         "inputs": {
             "G.queue": {"player": ["GAME.buy(uint32)", "GAME.mineRun(uint32)"]},
             "G.cursor": {"player": ["GAME.mineRun(uint32)"]},
             "G.stake": {"player": ["COINFLIP.deposit(uint256)"]},
             "G.cap": {"player": ["GAME.setCap(uint256)"]},
+            "G.flags": {"player": ["GAME.setFlag(uint8)"]},
+            "G.wallets": {"player": ["GAME.register()"]},
         },
+        "write_kinds": {"GAME.setFlag(uint8)": {"G.flags": {"append": False, "once": "0", "mask": "ff00", "unknown": False}},
+                        "GAME.register()": {"G.wallets": {"append": True, "once": "0", "mask": "0", "unknown": False}}},
         "writer_facts": {"GAME.buy(uint32)": {"G.queue": []}, "COINFLIP.deposit(uint256)": {"G.stake": ["LOCK_OFF"]},
                          "GAME.setCap(uint256)": {"G.cap": []}},
         "nocrank_writes": {"GAME.buy(uint32)": ["G.queue"], "COINFLIP.deposit(uint256)": ["G.stake"],
-                           "GAME.setCap(uint256)": ["G.cap"]},
+                           "GAME.setCap(uint256)": ["G.cap"], "GAME.setFlag(uint8)": ["G.flags"],
+                           "GAME.register()": ["G.wallets"]},
         "write_sides": {"GAME.buy(uint32)": {"G.queue": ["_writeKey"]}},
-        "writer_complete": {"GAME.buy(uint32)": True, "COINFLIP.deposit(uint256)": True, "GAME.setCap(uint256)": True},
+        "writer_complete": {"GAME.buy(uint32)": True, "COINFLIP.deposit(uint256)": True, "GAME.setCap(uint256)": True,
+                            "GAME.setFlag(uint8)": True, "GAME.register()": True},
         "requests": {"R.request()": {"sealed_by": ["_swap"], "sealed_in_tx": ["_swap"], "facts": ["DRAINED_ON"]}},
         "side_tracked": ["G.queue"], "latches": {"GAME.gameOver": True},
         "sources": [{"entry": "GAME.cb(uint256)", "param": "w"}], "other_entropy": [],
@@ -630,6 +777,9 @@ def self_test():
             "D\ta.sol::F.pick()::index::q[i]\tW\tG.cursor G.queue{_readKey}\t-\t\t-",
             "D\ta.sol::F.pay()::branch::win\tW\tG.stake\t-\t\t-",
             "D\ta.sol::F.amt()::branch::x > cap\tQ\tG.cap\tAMOUNT-RULED\tquantity\t=",
+            "D\ta.sol::F.flag()::branch::f & 1\tW\tG.flags\t-\t\t-",
+            "D\ta.sol::F.reg()::index::w[id]\tS\tG.wallets\t-\t\t=",
+            "R\tREGISTRY-PERMANENT\t*\tG.wallets\tGAME.register()\t\tappend-only",
             "B\tG.queue\t_writeKey\t_readKey\t_swap\tR.request()\t-\tbuffered",
             "Q\tR.request()\tfresh\tthe request",
             "S\tGAME.cb(uint256)\tw", "E\tGAME.word"]) + "\n"
@@ -665,11 +815,45 @@ def self_test():
             ("missing witness test caught",
              lambda t: t + "R\tKEY-SEPARATED\ta.sol::F.pay()::branch::win\tG.stake\tCOINFLIP.deposit(uint256)\t"
                            "seal:_swap;test:test/t.t.sol::test_gone\tx\n", "I-05"),
+            ("overlapping field write is not separated", lambda t: t, "I-10",
+             lambda f: f["write_kinds"]["GAME.setFlag(uint8)"]["G.flags"].update(mask="1ff")),
+            ("unknown field read mask proves nothing", lambda t: t, "I-10",
+             lambda f: f["decisions"][3].update(read_masks={"G.flags": "?"})),
+            ("registry append under a length read caught", lambda t: t, "I-05",
+             lambda f: f["decisions"][4].update(read_masks={"G.wallets": "1" + "0" * 64})),
+            ("registry write of unknown shape caught", lambda t: t, "I-05",
+             lambda f: f["write_kinds"]["GAME.register()"]["G.wallets"].update(unknown=True)),
+            ("AMOUNT-RULED on a key input caught", lambda t: t, "I-05",
+             lambda f: f["decisions"][2].update(selector_inputs=["G.cap"])),
+            ("empty word-level slice caught", lambda t: t.replace("\tW\tG.stake\t-\t\t-", "\tW\t\t-\t\t-"), "I-13",
+             lambda f: f["decisions"][1].update(inputs=[])),
+            ("reviewed empty slice passes", lambda t: t.replace("\tW\tG.stake\t-\t\t-", "\tW\t\tNO-INPUT\treads nothing\t-"),
+             None, lambda f: f["decisions"][1].update(inputs=[])),
+            ("caller stored outside its key caught",
+             lambda t: t.replace("\tS\tG.wallets\t-\t\t=", "\tS\tG.wallets SV:msg.sender\t-\t\t=") +
+             "R\tCALLER-IDENTITY\t*\tSV:msg.sender\tANY.caller\t\tcaller\n", "I-05",
+             lambda f: (f["decisions"][4].update(inputs=["G.wallets", "SV:msg.sender"]),
+                        f["inputs"].update({"SV:msg.sender": {"player": ["ANY.caller"]}}))),
         ]
-        for label, mutate, code in cases:
+        for mask, code in (("400", None), ("c00", "I-05")):
+            cases.append((f"swap vote writing flag bits {mask}",
+                          lambda t: t.replace("\tW\tG.flags\t-\t\t-", "\tW\tG.flags GAME.rngFlagsAndNudges\t-\t\t=") +
+                          "R\tRULED-VRF-COORDINATOR-SWAP\t*\tGAME.rngFlagsAndNudges\tADMIN.vote(uint256,bool)\t\tswap\n",
+                          code,
+                          lambda f, mask=mask: (
+                              f["decisions"][3].update(inputs=["G.flags", "GAME.rngFlagsAndNudges"]),
+                              f["inputs"].update({"GAME.rngFlagsAndNudges": {"player": ["ADMIN.vote(uint256,bool)"]}}),
+                              f["write_kinds"].update({"ADMIN.vote(uint256,bool)": {"GAME.rngFlagsAndNudges": {
+                                  "append": False, "once": "0", "mask": mask, "unknown": False}}}))))
+        import copy
+        for case in cases:
+            label, mutate, code = case[:3]
+            fx = copy.deepcopy(facts)
+            if len(case) > 3:
+                case[3](fx)
             mf = root / "m.tsv"
             mf.write_text(mutate(base))
-            fails, _ = check(facts, mf, root, quiet=True)
+            fails, _ = check(fx, mf, root, quiet=True)
             hit = (not fails) if code is None else any(f["code"] == code for f in fails)
             print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: {label}")
             if not hit:
