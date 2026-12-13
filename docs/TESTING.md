@@ -491,24 +491,25 @@ python3 scripts/check-rng-inputs.py --mutants "$AUDIT_SCRATCH/rng-mutants"
 Both gates read the same Slither build. `scripts/lib/rng_flow.py` loads it once (about six minutes
 and 10 GB) and caches its facts in the build directory by source digest. It finds the coordinator
 callback from its sender check and follows the word through internal, library, cross-contract and
-delegate calls, inline assembly (raw slots resolved through the layout goldens, transient slots
-by constant), memory that assembly fills, and branch conditions, including the storage a callee
-writes under a word branch. Taint has three levels: the word, a stored selection and a quantity
-(a product or quotient of live values). Each level crosses storage; nothing is cut except a
-comparison of a value computed from one recorded word, a seed or a hash alone against 0, 1 or 2,
-which only tests that a word exists. A decision is a branch, an index, a raw slot, a call target,
-an argument to an outside contract or a store that the word reaches, or a branch without a word
-that controls a word-derived definition, store, return or call. Its identity inputs are the
-leaves of its backward slice over the same edges: storage (with the buffer side of each read and
-the bits each read can deliver), block and caller values, gas, and the calldata of player entries
-(an entry's calldata only for decisions in its own call closure). The slice takes every condition
-of a value that carries no word, and every condition of a value the word reaches only through
-conditions (a branch-chosen constant, or a parameter of a call made under a word branch); a
-condition that carries the word is a decision of its own, except inside a callee, whose returned
-values carry every condition that chose them (a tuple destructured by the caller, and a memory
-struct or array the callee fills through a reference, included). Each decision carries its windows: the
-guard facts that hold on every path to it (the daily lock set or clear, the game-over latch, the
-read-consumer stage, the request transaction).
+delegate calls, inline assembly (raw slots resolved through the layout goldens, transient slots by
+constant), memory that assembly fills, and branch conditions, including the storage a callee writes
+under a word branch. Taint has three levels: the word, a stored selection and a quantity (a product
+or quotient of live values). Each level crosses storage; nothing is cut except a comparison of a
+value computed from one recorded word, a seed or a hash alone against 0, 1 or 2, which only tests
+that a word exists. A decision is a branch, an index, a raw slot, a call target, an argument to an
+outside contract or a store that the word reaches, or a branch without a word that controls a
+word-derived definition, store, return or call. Its identity inputs are the leaves of its backward
+slice over the same edges: storage (with the buffer side of each read, the bits each read can
+deliver, and a mark when the value is mixed into a word-derived value on the decision's data path,
+so a new mixing of a listed input is drift), block and caller values, gas, and the calldata of
+player entries (an entry's calldata only for decisions in its own call closure). The slice takes
+every condition of a value that carries no word, and every condition of a value the word reaches
+only through conditions (a branch-chosen constant, or a parameter of a call made under a word
+branch); a condition that carries the word is a decision of its own, except inside a callee, whose
+returned values carry every condition that chose them (a tuple destructured by the caller, and a
+memory struct or array the callee fills through a reference, included). Each decision carries its
+windows: the guard facts that hold on every path to it (the daily lock set or clear, the game-over
+latch, the read-consumer stage, the request transaction).
 
 `check-rng-entries` requires every externally callable state-changing function of the deployed
 profile, including the share tokens the Vault constructor deploys, in
@@ -559,8 +560,9 @@ set by (input, writer) pair.
 each named test to pass. Each gate has `--self-test`. `--mutants` builds the contracts with one
 seeded bug at a time in a scratch tree (never the working tree), runs the unmodified tree as the
 baseline, and requires every mutant to fail both as the manifests stand and after `--write`
-regenerates them, with a failure the baseline lacks that names the seeded input, decision or
-entry. It takes about eight minutes per mutant.
+regenerates them (D, S, E and L lines; review lines and the O list are kept), with a failure the
+baseline lacks that names the seeded input, decision or entry. It takes about eight minutes per
+mutant.
 
 The analysis over-approximates. Locals are flow-insensitive, parameters take the union of their
 callers, storage is variable-level (the buffer side and bit mask of a read are the exceptions), a

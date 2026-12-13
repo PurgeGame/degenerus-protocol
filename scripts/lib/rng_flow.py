@@ -380,6 +380,8 @@ class Flow:
         self.data_tainted = set()
         self._callop_memo = {}
         self._fwd_slice = None
+        self._reach_memo_data = {}
+        self.bwd_data = {}
         self._field_index = None
         self._reach_memo_key = {}
         self.bwd_key = {}
@@ -3587,6 +3589,10 @@ class Flow:
         self.mode["local_ctrl"] = "keysel"
         self._summaries()
         self.bwd_key = self._build_bwd(key=True)
+        # the data graph: data edges only (no condition), for the word-mixing mark
+        self.mode["local_ctrl"] = False
+        self._summaries()
+        self.bwd_data = self._build_bwd(key="data")
         self.mode["local_ctrl"] = True if self.slice_ctrl in ("all", "returns") else "slice"
         self._summaries()
         self.mode.update(saved)
@@ -3595,6 +3601,7 @@ class Flow:
         self._leaf_of = []
         self._reach_memo = {}
         self._reach_memo_key = {}
+        self._reach_memo_data = {}
 
     def _multi_def(self, fi, x):
         """A value with two or more definitions (or a function with two or more returns)."""
@@ -3615,6 +3622,8 @@ class Flow:
                     if x is not None and x != dst:
                         bwd[dst].add(x)
             for x, cs_ in fi.cdeps.items():
+                if key == "data":
+                    continue
                 if key:
                     if self._multi_def(fi, x):
                         bwd[x] |= cs_
@@ -3674,11 +3683,12 @@ class Flow:
 
     def _slice_bits(self, start, key=False):
         """Bitset of leaves backward-reachable from value start (SCC-condensed, memoised); with
-        `key`, over the key-selection graph."""
-        memo = self._reach_memo_key if key else self._reach_memo
+        `key`, over the key-selection graph; with key="data", over the data graph."""
+        memo = self._reach_memo_data if key == "data" else (self._reach_memo_key if key else self._reach_memo)
         if start in memo:
             return memo[start]
-        bwd, leafbits, leaf_of = (self.bwd_key if key else self.bwd), self._leafbits, self._leaf_of
+        bwd = self.bwd_data if key == "data" else (self.bwd_key if key else self.bwd)
+        leafbits, leaf_of = self._leafbits, self._leaf_of
 
         def lbit(x):
             b = leafbits.get(x)
@@ -3744,6 +3754,32 @@ class Flow:
             bits >>= 1
             i += 1
         return out
+
+    def mixed_inputs(self, d):
+        """Leaves mixed into a word-derived value on the decision's data path: walking back from
+        the operands over data edges through word or stored-selection values, every leaf that a
+        data edge brings into such a value (directly or through values without the word). A
+        new mixing of an input the decision already lists (gas or the caller into a draw) changes
+        this set."""
+        T = self.tainted
+        bwd = self.bwd_data
+        bits = 0
+        stack = [x for x in d["operands"] if not self._is_leaf(x)]
+        seen = set(stack)
+        for x in d["operands"]:
+            if self._is_leaf(x):
+                bits |= self._slice_bits(x, key="data")
+        while stack:
+            y = stack.pop()
+            if T.get(y) not in ("W", "S"):
+                continue
+            for z in bwd.get(y, ()):
+                if self._is_leaf(z) or T.get(z) not in ("W", "S"):
+                    bits |= self._slice_bits(z, key="data")
+                elif z not in seen:
+                    seen.add(z)
+                    stack.append(z)
+        return self._decode(bits)
 
     def key_inputs(self, d):
         """Leaves that choose the decision's selector operand (an index key, a raw slot, a call
@@ -5405,6 +5441,7 @@ class Flow:
             did = base if ids[base] == 1 else f"{base}#{ids[base]}"
             names, sides, rmask = set(), defaultdict(set), {}
             key_in = {self._leaf_name(v) for v in self.key_inputs(d)} - {None}
+            mix_in = {self._leaf_name(v) for v in self.mixed_inputs(d)} - {None}
             leaves = self.identity_inputs(d)
             cont = {self.var_name(v) for v in d.get("containers", ())}
             for v in leaves:
@@ -5441,6 +5478,7 @@ class Flow:
                               "kind": d["kind"], "text": d["text"], "level": d["level"], "inputs": sorted(names),
                               "sides": {k: sorted(v) for k, v in sorted(sides.items())}, "windows": wins,
                               "selector_inputs": sorted(key_in & names),
+                              "mixed_inputs": sorted(mix_in & names),
                               "reads_word": bool(leaves & self._src_vids),
                               "view_only": not (set(d["fids"]) & stateful),
                               "crank_reach": bool(set(d["fids"]) & crank_fns),

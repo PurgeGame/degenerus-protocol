@@ -110,7 +110,7 @@ and does not reach the fresh word, without a NO-INPUT D line.
 
 Usage:
   scripts/check-rng-inputs.py <forge-out> | --facts f.json   [--json-out f] [--unsure-out f]
-  scripts/check-rng-inputs.py --facts f.json --write    regenerate D, S, O, E, L lines (keeps reviews)
+  scripts/check-rng-inputs.py --facts f.json --write    regenerate D, S, E, L lines (keeps reviews and O)
   scripts/check-rng-inputs.py --list-witness-tests      the test witnesses the manifest names
   scripts/check-rng-inputs.py --self-test
   scripts/check-rng-inputs.py --mutants <workdir>       seeded-bug campaign (heavy: builds trees)
@@ -234,17 +234,21 @@ def parse(path: Path):
 
 
 def rendered_inputs(d):
-    """A decision's inputs as the D line pins them: a buffered input carries the side labels of
-    its reads (`GAME.ticketQueue{_tqReadKey}`), so a read moving to another key is drift."""
+    """A decision's inputs as the D line pins them: an input mixed into a word-derived value on
+    the decision's data path carries `*` (so a new mixing of an input the decision already lists
+    is drift), and a buffered input carries the side labels of its reads
+    (`GAME.ticketQueue*{_tqReadKey}`), so a read moving to another key is drift."""
     sides = d.get("sides", {})
+    mixed = set(d.get("mixed_inputs", []))
     out = []
     for v in sorted(d["inputs"]):
-        out.append(f"{v}{{{'|'.join(sides[v])}}}" if v in sides else v)
+        t = v + ("*" if v in mixed else "")
+        out.append(f"{t}{{{'|'.join(sides[v])}}}" if v in sides else t)
     return " ".join(out)
 
 
 def _names(text):
-    return {t.split("{")[0] for t in text.split(" ")} - {""}
+    return {t.split("{")[0].rstrip("*") for t in text.split(" ")} - {""}
 
 
 def reviewed_set(dl):
@@ -1055,7 +1059,7 @@ def witness_tests(manifest: Path):
 
 def write(facts, manifest: Path):
     """Regenerate D lines (reviewed class, reason and reviewed inputs kept, the reviewed inputs
-    cut to the live slice) and the S, O, E, L lists; R, B and Q lines are review and kept."""
+    cut to the live slice) and the S, E, L lists; R, B, Q and O lines are review and kept."""
     old = parse(manifest) if manifest.is_file() else parse_empty()
     keep = []
     if manifest.is_file():
@@ -1063,14 +1067,19 @@ def write(facts, manifest: Path):
             if line.startswith(("R\t", "B\t", "Q\t")):
                 keep.append(line)
     lines = [HEADER.rstrip("\n")]
+    legacy = bool(old["D"]) and not any("*" in od["inputs"] for od in old["D"].values())
     for d in sorted(facts["decisions"], key=lambda d: d["id"]):
         ins = rendered_inputs(d)
         od = old["D"].get(d["id"])
         cls = od["class"] if od else "-"
         reason = od["reason"] if od else ""
         # a review covers an input only as it was reviewed: a changed side or level drops it
-        old_tok = {t.split("{")[0]: t for t in od["inputs"].split(" ")} if od else {}
-        new_tok = {t.split("{")[0]: t for t in ins.split(" ")}
+        old_tok = {t.split("{")[0].rstrip("*"): t for t in od["inputs"].split(" ")} if od else {}
+        new_tok = {t.split("{")[0].rstrip("*"): t for t in ins.split(" ")}
+        if legacy:
+            # a manifest written before the mixing mark: compare without it
+            old_tok = {k: t.replace("*", "") for k, t in old_tok.items()}
+            new_tok = {k: t.replace("*", "") for k, t in new_tok.items()}
         rev = {v for v in reviewed_set(od) & set(d["inputs"]) if old_tok.get(v) == new_tok.get(v)}
         if od and od["level"] != d["level"]:
             rev = set()
@@ -1078,6 +1087,9 @@ def write(facts, manifest: Path):
         lines.append("\t".join(["D", d["id"], d["level"], ins, cls, reason, revs]))
     lines += keep
     lists = fact_lists(facts)
+    # the other entropy-like values (an ambient value in a hash or modulo) are review: a new one
+    # is drift even when the decision already lists the value, so they are kept, not regenerated
+    lists["O"] = old["O"]
     for k in ("S", "O", "E", "L"):
         for x in sorted(lists[k]):
             lines.append(f"{k}\t{x}")
@@ -1311,6 +1323,8 @@ def self_test():
             ("deity menu ruling outside the menu decisions fails",
              lambda t: t + "R\tRULED-DEITY-MENU\ta.sol::F.pay()::branch::win\tG.stake\tCOINFLIP.deposit(uint256)\t\tx\n",
              "I-05"),
+            ("a new mixing of an input the decision already lists is drift", lambda t: t, "I-07",
+             lambda f: f["decisions"][1].update(mixed_inputs=["G.stake"])),
             ("a decision no state-changing entry runs is proved VIEW-ONLY", lambda t: t, None,
              lambda f: (f["write_kinds"]["GAME.setFlag(uint8)"]["G.flags"].update(mask="1ff"),
                         f["decisions"][3].update(view_only=True))),
@@ -1351,6 +1365,18 @@ def self_test():
             if not hit:
                 print("   ", [f["code"] + " " + f["text"][:120] for f in fails[:4]])
             ok = ok and hit
+        # regeneration keeps the O lines: a new ambient value in a hash or modulo stays drift
+        import copy as _copy
+        fx = _copy.deepcopy(facts)
+        fx["other_entropy"] = [{"source": "gasleft", "sink": "modulo", "file": "a.sol", "function": "F.pick()",
+                                "mixed_with_word": True}]
+        mf = root / "m.tsv"
+        mf.write_text(base)
+        write(fx, mf)
+        fails, _ = check(fx, mf, root, quiet=True)
+        hit = any(f["code"] == "I-11" and "gasleft" in f["text"] for f in fails)
+        print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: regeneration keeps the O lines")
+        ok = ok and hit
     return ok
 
 
