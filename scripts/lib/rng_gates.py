@@ -50,7 +50,7 @@ def file_functions(path: Path) -> dict[str, str]:
     """Functions defined in a Solidity file; a name inside a comment or a string does not count."""
     key = str(path.resolve())
     if key not in _FILE_FUNCS:
-        _FILE_FUNCS[key] = solidity_functions(strip_comments_strings(path.read_text())) if path.is_file() else {}
+        _FILE_FUNCS[key] = solidity_functions(path.read_text()) if path.is_file() else {}
     return _FILE_FUNCS[key]
 
 
@@ -82,8 +82,12 @@ def strip_comments_strings(text: str) -> str:
 
 
 def solidity_functions(text: str) -> dict[str, str]:
-    """name -> body text for every function in a Solidity source (brace matched)."""
+    """name -> body text for every function in a Solidity source (brace matched). Definitions and
+    braces are read with comments and string literals blanked (a name inside either never counts);
+    the bodies keep their original text (signature strings in calls stay visible)."""
     out = {}
+    raw = text
+    text = strip_comments_strings(raw)
     for m in re.finditer(r"\bfunction\s+(\w+)\s*\(", text):
         start = text.find("{", m.end())
         semi = text.find(";", m.end())
@@ -99,7 +103,7 @@ def solidity_functions(text: str) -> dict[str, str]:
                 if depth == 0:
                     break
             i += 1
-        out.setdefault(m[1], text[m.start():i + 1])
+        out.setdefault(m[1], raw[m.start():i + 1])
     return out
 
 
