@@ -37,6 +37,7 @@ ST = "contracts/storage/DegenerusGameStorage.sol"
 RM = "contracts/modules/DegenerusGameRngModule.sol"
 AF = "contracts/modules/GameAfkingModule.sol"
 DG = "contracts/modules/DegenerusGameDegeneretteModule.sol"
+JK = "contracts/DegenerusJackpots.sol"
 
 QUESTS_HOOK = """
     function mutantPeek(uint256 n) external returns (uint256 s) {
@@ -192,6 +193,28 @@ MUTANTS = [
      [(WH, DEITY_GUARD, DEITY_GUARD.replace("if (rngLockedFlag) revert RngLocked();",
                                             "if (rngLockedFlag && symbolId != 7) revert RngLocked();"))],
      ["purchaseDeityPass"]),
+    # -- seeded bugs for the second hardening round ---------------------------------------------
+    ("P1", "coin result mixing a memory struct field filled from a tuple return",
+     [(CF, WIN, "MutantPair memory mp; (mp.a, mp.b) = _mutantTuple(); bool win = ((rngWord ^ mp.a) & 1) == 1;"),
+      cf_decl("    struct MutantPair { uint256 a; uint256 b; }\n"
+              "    function _mutantTuple() private view returns (uint256, uint256) "
+              "{ return (uint256(biggestBuyEver), 0); }\n")], ["biggestBuyEver"]),
+    ("P2", "a live input mixed into a callee return that only the winners store consumes",
+     [(JK, "            unchecked {\n                ++i;\n            }\n        }\n    }\n\n    /// @notice Mark a BAF bracket",
+       "            unchecked {\n                ++i;\n            }\n        }\n"
+       "        second = uint32(uint256(second) ^ uint256(bafPlayer[best][0].total & 1));\n    }\n\n"
+       "    /// @notice Mark a BAF bracket")], ["bafPlayer"]),
+    ("P3", "coin result mixing a constant a live branch chooses",
+     [(CF, WIN, "bool win = ((rngWord + (biggestBuyEver > 5 ? 2 : 1)) & 1) == 1;")], ["biggestBuyEver"]),
+    ("P4", "a seat pause also sets the protocol-bought bit the box opening reads",
+     [(AF, "        _afkingProtocolFlags |= reason;\n", "        _afkingProtocolFlags |= reason | 1;\n")],
+     ["_afkingProtocolFlags"]),
+    ("P5", "a credit's key picked through the credited balance (AMOUNT-RULED row now selects)",
+     [(ST, "        if (id == 0) revert E();\n        balancesPacked[id] += weiAmount;\n    }\n\n"
+           "    /// @dev Credit claimable at a site that has no event",
+       "        if (id == 0) revert E();\n        id = uint32(uint256(id) ^ (balancesPacked[0] & 1));\n"
+       "        balancesPacked[id] += weiAmount;\n    }\n\n"
+       "    /// @dev Credit claimable at a site that has no event")], ["balancesPacked"]),
 ]
 
 COPY = ["contracts", "deployments", "foundry.toml", "remappings.txt", "scope.txt", "scripts/layout/golden"]
