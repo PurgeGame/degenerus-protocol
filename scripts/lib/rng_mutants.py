@@ -198,14 +198,14 @@ MUTANTS = [
      [(CF, WIN, "MutantPair memory mp; (mp.a, mp.b) = _mutantTuple(); bool win = ((rngWord ^ mp.a) & 1) == 1;"),
       cf_decl("    struct MutantPair { uint256 a; uint256 b; }\n"
               "    function _mutantTuple() private view returns (uint256, uint256) "
-              "{ return (uint256(biggestBuyEver), 0); }\n")], ["biggestBuyEver"]),
+              "{ return (uint256(coinflipStakeRing[1][0]), 0); }\n")], ["coinflipStakeRing"]),
     ("P2", "a live input mixed into a callee return that only the winners store consumes",
      [(JK, "            unchecked {\n                ++i;\n            }\n        }\n    }\n\n    /// @notice Mark a BAF bracket",
        "            unchecked {\n                ++i;\n            }\n        }\n"
        "        second = uint32(uint256(second) ^ uint256(bafPlayer[best][0].total & 1));\n    }\n\n"
        "    /// @notice Mark a BAF bracket")], ["bafPlayer"]),
     ("P3", "coin result mixing a constant a live branch chooses",
-     [(CF, WIN, "bool win = ((rngWord + (biggestBuyEver > 5 ? 2 : 1)) & 1) == 1;")], ["biggestBuyEver"]),
+     [(CF, WIN, "bool win = ((rngWord + (coinflipStakeRing[1][0] > 5 ? 2 : 1)) & 1) == 1;")], ["coinflipStakeRing"]),
     ("P4", "a seat pause also sets the protocol-bought bit the box opening reads",
      [(AF, "        _afkingProtocolFlags |= reason;\n", "        _afkingProtocolFlags |= reason | 1;\n")],
      ["_afkingProtocolFlags"]),
