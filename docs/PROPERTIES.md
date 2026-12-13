@@ -100,7 +100,7 @@ when to claim.
     crank, crank-only writes, the daily lock, the game-over latch, the double buffers,
     view-only decisions and separated bit fields are proved from the facts, other rows rest on a
     review with a run witness test, a machine check or an owner ruling).
-    `make check-rng-witness-tests` runs the named witness tests. `--mutants` seeds thirty-eight
+    `make check-rng-witness-tests` runs the named witness tests. `--mutants` seeds thirty-nine
     selection and protection bugs and requires each to fail both gates attributably, also after
     the manifests are regenerated. An UNSURE row, or a word decision whose slice reads nothing
     and no fresh word, fails the gate.

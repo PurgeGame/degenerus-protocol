@@ -556,7 +556,10 @@ reason starts with `auto:` settles nothing. An UNSURE row, a FINDING, an unsettl
 line, a failed proof or witness, or any list drift fails the gate; `--unsure-out` writes the UNSURE
 set by (input, writer) pair. The manifest may use a compact form (a reason table, short `d:`
 references to decisions, and lists of decisions or writers on one line); `--compact` and `--expand`
-convert, and both forms classify every row alike.
+convert, and both forms classify every row alike. Source checks read contracts/ with comments and
+string literals blanked, resolve a function by its contract, inheritance chain and signature (an
+overloaded name without a signature fails), count only call sites that can reach that function, and
+resolve modifiers from the function's header through its inheritance chain.
 
 `make check-rng-witness-tests` compiles only the witness sources the manifest names and requires
 each named test to pass. Each gate has `--self-test`. `--mutants` builds the contracts with one

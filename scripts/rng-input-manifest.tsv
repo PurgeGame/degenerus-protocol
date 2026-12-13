@@ -5,6 +5,8 @@
 #          B  variable  write-sides  read-sides  seals  fresh-requests  reason
 #          Q  request-function  fresh|reissue  reason
 #          S  entry  parameter | O  source  sink  file  function  mixed | E  variable | L  variable
+# Compact form: T @key text (a reason or witness used by reference); an R decision column may be
+# d:<12 hex of sha256(decision id)> or a | list of them, an R writer column a | list of writers.
 D	contracts/AFKingSubscriptionToken.sol::AFKingSubscriptionToken._dec6s(int256)::branch::x < 0	S	AFKING_SUB_TOKEN._traitWords	-		-
 D	contracts/AFKingSubscriptionToken.sol::AFKingSubscriptionToken._hexChar(uint8)::branch::nibble < 10	S	AFKING_SUB_TOKEN._traitWords*	-		-
 D	contracts/AFKingSubscriptionToken.sol::AFKingSubscriptionToken._mintSeat(address,uint8,uint24,uint24)::index::_balances[to] += 1	S	AFKING_SUB_TOKEN._balances* CALLDATA:GAME.purchaseDeityPass(uint32,uint8,bytes32)##p0* CALLDATA:GAME.purchaseLazyPass(uint32,bytes32)##p0* CALLDATA:GAME.purchaseWhalePass(uint32,uint256,bytes32)##p0* CALLDATA:OWNER_GOVERNANCE.directAction(bytes,address[])#data* GAME.walletIds* GAME.wallets* SV:msg.sender*	-		AFKING_SUB_TOKEN._balances GAME.walletIds GAME.wallets SV:msg.sender
