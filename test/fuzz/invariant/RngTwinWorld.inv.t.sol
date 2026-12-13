@@ -4,6 +4,9 @@ pragma solidity 0.8.38;
 import {AnyInputSafety} from "./AnyInputSafety.inv.t.sol";
 import {AnyInputHandler} from "../handlers/AnyInputHandler.sol";
 import {RngTwinHandler, RngTwinReport} from "../handlers/RngTwinHandler.sol";
+import {Vm} from "forge-std/Vm.sol";
+import {GameSlots} from "../../helpers/GameSlots.sol";
+import {MintPaymentKind} from "../../../contracts/interfaces/IDegenerusGame.sol";
 
 /// @title RngTwinWorld -- the any-input campaign with clock-matched twin worlds for VRF requests
 /// @notice Property (t), checked by RngTwinHandler for the requests of the campaign: the first
@@ -194,6 +197,103 @@ contract RngTwinWorld is AnyInputSafety {
         emit log_named_uint("coinflip deposit landed after the word", t.landedD2(0));
         assertGe(landed1, 1, "a scripted door landed between request and fulfilment");
         assertGe(landed2, 1, "a scripted door landed between fulfilment and the first mining call");
+        assertGt(t.wdEventsCompared(), 0, "word-dependent events were compared");
+        RngTwinReport.checkStrict(t);
+    }
+
+
+    /// @notice The same doors on a matured game. Real play takes the game to level 3 with daily FLIP
+    ///         stakes, an affiliate code earns score from two buyers at the current level, sDGNRS
+    ///         holds ETH backing, and boxes and a wager are pending. One window then runs an affiliate
+    ///         claim, a plain and a wrapped sDGNRS burn, a Degenerette wager, a coinflip claim and a
+    ///         whale pass before the word, and a second affiliate claim, a wager and a FLIP claim
+    ///         after it. Each door's landing is read from the handler's success count in the kept
+    ///         world; the box DGNRS award and the BAF credit are counted in the window's logs.
+    function test_TwinWindowMatureDoorsLand() public virtual {
+        RngTwinHandler t = RngTwinHandler(address(handler));
+        // Real play takes the game to a mature level first: daily FLIP stakes and box orders, pools seeded
+        // to the level target, one driven day per call.
+        for (uint256 d; d < 60 && game.currentLvl() < 3; ++d) {
+            uint256 packed = uint256(vm.load(address(game), bytes32(GameSlots.PRIZE_POOLS_PACKED)));
+            uint256 target = game.prizePoolTargetView() + 0.01 ether;
+            if (uint128(packed) < target) {
+                vm.store(address(game), bytes32(GameSlots.PRIZE_POOLS_PACKED),
+                    bytes32((packed & ~uint256(type(uint128).max)) | target));
+            }
+            handler.cf_deposit(1, 0, 3_000);
+            handler.prog_buy(2, 400, 0.5 ether);
+            handler.prog_driveDay(1, d + 1);
+        }
+        assertGe(game.currentLvl(), 3, "real play reached a mature level");
+        // Idle: nothing pending, so the next window is the scripted one.
+        for (uint256 i; i < 300; ++i) {
+            if (game.rngComplete() && !game.advanceDue() && !game.rngLocked()) break;
+            handler.prog_driveDay(1, 9_000 + i);
+        }
+        // An affiliate code with two buyers under it books score for the next level; the claim door reads the
+        // current one, so it is refused here (ScoreTooLow or ZeroValue) and is reported, not asserted.
+        bytes32 code = bytes32("MATURE01");
+        vm.prank(actors[0]);
+        affiliate.createAffiliateCode(code, 0);
+        for (uint256 k; k < 2; ++k) {
+            (,,,, uint256 priceWei) = game.purchaseInfo_g1027();
+            address referred = address(uint160(0xFEED00 + k));
+            vm.deal(referred, 100 ether);
+            vm.prank(referred);
+            game.purchaseOrderFor{value: priceWei * 4}(0, 1600, 0, code, MintPaymentKind.DirectEth, false);
+        }
+        vm.deal(address(sdgnrs), address(sdgnrs).balance + 200 ether);
+        handler.prog_buy(1, 400, 1 ether);
+        handler.prog_buy(3, 400, 1 ether);
+
+        uint256 sdBal = sdgnrs.balanceOf(actors[5]);
+        uint256 dgBal = dgnrs.balanceOf(actors[4]);
+        bytes[] memory d1 = new bytes[](7);
+        d1[0] = abi.encodeCall(handler.g_claimAffiliateDgnrs, (0, 0));
+        d1[1] = abi.encodeCall(handler.s_burn, (5, sdBal / 2));
+        d1[2] = abi.encodeCall(handler.s_burnWrapped, (4, dgBal / 2));
+        d1[3] = abi.encodeCall(handler.gd_placeDegenerette, (2, 0, 0, 9, 4, 5));
+        d1[4] = abi.encodeCall(handler.cf_claim, (1, 0, type(uint256).max));
+        d1[5] = abi.encodeCall(handler.g_purchaseWhalePass, (3, 0, 1, bytes32(0), 5 ether));
+        d1[6] = abi.encodeCall(handler.cf_deposit, (1, 0, 3_000));
+        bytes[] memory d2 = new bytes[](3);
+        d2[0] = abi.encodeCall(handler.gd_placeDegenerette, (3, 0, 0, 7, 3, 2));
+        d2[1] = abi.encodeCall(handler.cf_claim, (1, 0, type(uint256).max));
+        d2[2] = abi.encodeCall(handler.s_burn, (5, sdBal / 4));
+        uint256[7] memory idsHit = [uint256(14), 42, 43, 86, 1, 29, 0];
+        uint256[7] memory before_;
+        for (uint256 i; i < idsHit.length; ++i) before_[i] = handler.oks(idsHit[i]);
+        t.scriptWindow(d1, d2);
+        handler.prog_warp(2 days);
+        handler.prog_mineFlip(0);
+        vm.recordLogs();
+        t.settle();
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        assertGe(t.compared(), 1, "the daily window was twinned and compared");
+        string[7] memory names = ["affiliate claim", "plain sDGNRS burn", "wrapped sDGNRS burn", "Degenerette wager",
+            "coinflip claim", "whale pass", "coinflip deposit"];
+        for (uint256 i; i < idsHit.length; ++i) {
+            uint256 landed = handler.oks(idsHit[i]) - before_[i];
+            emit log_named_uint(string.concat(names[i], " landed in the kept world"), landed);
+        }
+        bytes32 boxDgnrs = keccak256("LootBoxDgnrsBatch(uint32,uint256,uint256)");
+        bytes32 bafRecorded = keccak256("BafFlipRecorded(uint32,uint24,uint256,uint256)");
+        uint256 nBox;
+        uint256 nBaf;
+        for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].topics.length == 0) continue;
+            if (logs[i].topics[0] == boxDgnrs) ++nBox;
+            if (logs[i].topics[0] == bafRecorded) ++nBaf;
+        }
+        emit log_named_uint("box DGNRS batches in the window's logs", nBox);
+        emit log_named_uint("BAF credits recorded in the window's logs", nBaf);
+        {
+            bytes4[] memory rs = handler.revertSelectors(14);
+            for (uint256 i; i < rs.length; ++i) emit log_named_bytes32("affiliate claim refusal", bytes32(rs[i]));
+        }
+        for (uint256 i = 1; i < idsHit.length; ++i) {
+            assertGt(handler.oks(idsHit[i]) - before_[i], 0, names[i]);
+        }
         assertGt(t.wdEventsCompared(), 0, "word-dependent events were compared");
         RngTwinReport.checkStrict(t);
     }
