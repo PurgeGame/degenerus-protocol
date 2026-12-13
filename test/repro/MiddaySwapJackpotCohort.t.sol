@@ -659,68 +659,114 @@ contract MiddaySwapJackpotCohort is DeployProtocol {
         uint256 snap = vm.snapshotState();
 
         // Word present: the terminal request is answered.
-        (bytes32 plain, uint256 plainLogs,) = _finishTerminal();
+        (bytes32 plain, uint256 plainLogs) = _terminalRun(false);
         assertGt(plainLogs, 0, "the terminal draw logged its work");
         bytes32[] memory plainTrail = _trail;
         bytes32[] memory plainHeads = _heads;
-        bytes32[] memory plainTopics = _topicsDigest;
         assertTrue(vm.revertToState(snap));
         _fundSdgnrsAfking();
-        (bytes32 funded, uint256 fundedLogs,) = _finishTerminal();
-        // Name the first log that differs (diagnostic only; the strict comparison follows).
-        for (uint256 i; i < plainTrail.length && i < _trail.length; ++i) {
-            if (plainTrail[i] != _trail[i]) {
-                emit log_named_uint("first differing log", i);
-                emit log_named_bytes32("plain topic", plainHeads[i]);
-                emit log_named_bytes32("funded topic", _heads[i]);
-                break;
-            }
-        }
+        (bytes32 funded, uint256 fundedLogs) = _terminalRun(false);
+        _listDifferences(plainTrail, plainHeads);
         assertEq(fundedLogs, plainLogs, "word present: the funded run logs the same events");
-        // The donated funding moves amounts (the first differing log is the Degenesis funds
-        // release), never the draw: every log has the same emitter, event and indexed fields
-        // (winners, ids, levels), in the same order.
-        bytes32 plainIds;
-        bytes32 fundedIds;
-        for (uint256 i; i < plainTrail.length; ++i) plainIds = keccak256(abi.encode(plainIds, plainHeads[i], plainTopics[i]));
-        for (uint256 i; i < _trail.length; ++i) fundedIds = keccak256(abi.encode(fundedIds, _heads[i], _topicsDigest[i]));
-        assertEq(fundedIds, plainIds, "word present: the same winners, ids and levels draw and are paid");
+        assertEq(funded, plain, "word present: the same draw, recipients and traits (amount words excepted)");
 
         // No word: the request is never answered; past the dead timeout both runs end the same way.
         assertTrue(vm.revertToState(snap));
-        (bytes32 deadPlain, uint256 deadPlainLogs) = _finishDead();
+        (bytes32 deadPlain, uint256 deadPlainLogs) = _terminalRun(true);
+        plainTrail = _trail;
+        plainHeads = _heads;
         assertTrue(vm.revertToState(snap));
         _fundSdgnrsAfking();
-        (bytes32 deadFunded, uint256 deadFundedLogs) = _finishDead();
+        (bytes32 deadFunded, uint256 deadFundedLogs) = _terminalRun(true);
+        _listDifferences(plainTrail, plainHeads);
         assertGt(deadPlainLogs, 0, "the dead ending logged its work");
         assertEq(deadFundedLogs, deadPlainLogs, "no word: the same events");
-        assertEq(deadFunded, deadPlain, "no word: the dead ending is the same with sDGNRS funded");
+        assertEq(deadFunded, deadPlain, "no word: the dead ending is the same with sDGNRS funded (amount words excepted)");
+    }
+
+    /// @dev Data words that are only amounts the donated funding moves, per event; every other
+    ///      word of every other Game log stays in the digest (so DailyWinningTraits and
+    ///      JackpotTicketBatchTraits keep their traits and owners). Bit w drops data word w:
+    ///      - DegenesisFundsReleased(uint256,uint256): both words (ETH amounts);
+    ///      - MinerWork(address indexed,uint8,uint256,uint256): the measured gas and its reward;
+    ///      - JackpotEthWin(walletId, level, trait indexed; amount, entryIndex): the amount;
+    ///      - GameOverDrained(level, available, claimablePool): the two balances;
+    ///      - PrizePoolDailySnapshot(next, future, current, claimable, totalBalance, yield, day): the
+    ///        six balances, the day stays;
+    ///      - DeadVrfPayoutFixed(level indexed; pot, created, uncreated, traits): the pot, while the
+    ///        created and uncreated ticket counts and the trait count stay.
+    function _dropMask(bytes32 topic0) internal pure returns (uint256) {
+        if (topic0 == keccak256("DegenesisFundsReleased(uint256,uint256)")) return 0x3;
+        if (topic0 == keccak256("MinerWork(address,uint8,uint256,uint256)")) return 0x6;
+        if (topic0 == keccak256("JackpotEthWin(uint32,uint24,uint16,uint256,uint256)")) return 0x1;
+        if (topic0 == keccak256("GameOverDrained(uint24,uint256,uint256)")) return 0x6;
+        if (topic0 == keccak256("PrizePoolDailySnapshot(uint256,uint256,uint256,uint256,uint256,uint256,uint24)")) return 0x3f;
+        if (topic0 == keccak256("DeadVrfPayoutFixed(uint24,uint256,uint256,uint256,uint256)")) return 0x1;
+        return 0;
+    }
+
+    function _identityEntry(bytes32 head, bytes32[] memory topics, bytes memory data) internal pure returns (bytes32) {
+        uint256 mask = _dropMask(head);
+        if (mask == 0) return keccak256(abi.encode(topics, data));
+        bytes memory kept = bytes.concat(data);
+        for (uint256 w; (w + 1) * 32 <= kept.length && w < 8; ++w) {
+            if (mask & (uint256(1) << w) == 0) continue;
+            assembly ("memory-safe") { mstore(add(add(kept, 32), mul(w, 32)), 0) }
+        }
+        return keccak256(abi.encode(topics, kept));
+    }
+
+    /// @dev The terminal run to game over (answering the request, or past the dead timeout), with
+    ///      the digest above, a per-log record for `_listDifferences`, and the log count.
+    function _terminalRun(bool noWord) internal returns (bytes32 digest, uint256 count) {
+        vm.recordLogs();
+        if (noWord) {
+            for (uint256 i; i < 10 && !game.gameOver(); ++i) {
+                simTime += 90 days;
+                vm.warp(simTime);
+                for (uint256 j; j < 40; ++j) {
+                    (bool ok,) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
+                    if (!ok) break;
+                }
+            }
+        } else {
+            for (uint256 i; i < 300 && !game.gameOver(); ++i) {
+                _fulfillPending();
+                (bool ok,) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
+                if (!ok) break;
+            }
+        }
+        assertTrue(game.gameOver(), "the ending ran to game over");
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        delete _trail;
+        delete _heads;
+        for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].emitter != address(game)) continue;
+            bytes32 head = logs[i].topics.length == 0 ? bytes32(0) : logs[i].topics[0];
+            digest = keccak256(abi.encode(digest, _identityEntry(head, logs[i].topics, logs[i].data)));
+            _trail.push(keccak256(abi.encode(logs[i].topics, logs[i].data)));
+            _heads.push(head);
+            ++count;
+        }
+    }
+
+    /// @dev Name every event kind whose data differs between the two runs (diagnostic).
+    function _listDifferences(bytes32[] memory otherTrail, bytes32[] memory otherHeads) internal {
+        bytes32[] memory seen = new bytes32[](_trail.length);
+        uint256 n;
+        for (uint256 i; i < otherTrail.length && i < _trail.length; ++i) {
+            if (otherTrail[i] == _trail[i]) continue;
+            bool known;
+            for (uint256 k; k < n; ++k) if (seen[k] == otherHeads[i]) known = true;
+            if (known) continue;
+            seen[n++] = otherHeads[i];
+            emit log_named_bytes32("event kind whose data differs", otherHeads[i]);
+        }
     }
 
     function _fundSdgnrsAfking() internal {
         vm.deal(address(this), 10 ether);
         game.depositAfkingFunding{value: 5 ether}(2);
-    }
-
-    /// @dev No word is delivered: wait past the dead timeout and crank to game over.
-    function _finishDead() internal returns (bytes32 digest, uint256 count) {
-        vm.recordLogs();
-        for (uint256 i; i < 10 && !game.gameOver(); ++i) {
-            simTime += 90 days;
-            vm.warp(simTime);
-            for (uint256 j; j < 40; ++j) {
-                (bool ok,) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
-                if (!ok) break;
-            }
-        }
-        assertTrue(game.gameOver(), "the dead ending ran to game over");
-        Vm.Log[] memory logs = vm.getRecordedLogs();
-        for (uint256 i; i < logs.length; ++i) {
-            if (logs[i].emitter != address(game)) continue;
-            // Event, winners, ids and levels (indexed fields); the donated funding moves amounts only.
-            digest = keccak256(abi.encode(digest, logs[i].topics));
-            ++count;
-        }
     }
 
     /// The terminal entry latches the ending before it swaps and sends its request. From that
@@ -766,13 +812,11 @@ contract MiddaySwapJackpotCohort is DeployProtocol {
         Vm.Log[] memory logs = vm.getRecordedLogs();
         delete _trail;
         delete _heads;
-        delete _topicsDigest;
         for (uint256 i; i < logs.length; ++i) {
             if (logs[i].emitter != address(game)) continue;
             digest = keccak256(abi.encode(digest, logs[i].topics, logs[i].data));
             _trail.push(keccak256(abi.encode(logs[i].topics, logs[i].data)));
             _heads.push(logs[i].topics.length == 0 ? bytes32(0) : logs[i].topics[0]);
-            _topicsDigest.push(keccak256(abi.encode(logs[i].topics)));
             ++count;
         }
         left = _queueLen(_level() + 1) + _queueLen((_level() + 1) | TICKET_SLOT_BIT);
@@ -781,7 +825,6 @@ contract MiddaySwapJackpotCohort is DeployProtocol {
     /// @dev Per-log digests and first topics of the last `_finishTerminal` (diagnostics).
     bytes32[] internal _trail;
     bytes32[] internal _heads;
-    bytes32[] internal _topicsDigest;
 
     /// @dev One attempt of each ticket writer; counts the refusals (the logs it leaves are dropped).
     function _tryEveryWriter() internal returns (uint256 refused) {
