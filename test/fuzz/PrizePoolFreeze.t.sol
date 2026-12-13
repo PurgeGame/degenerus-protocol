@@ -8,7 +8,7 @@ import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {WalletSeed} from "../helpers/WalletSeed.sol";
 import {GameSlots, GameSlotKeys} from "../helpers/GameSlots.sol";
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
-import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
+import {MintPaymentKind, IDegenerusGame} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
 
 /// @title FreezeHarness -- Exposes freeze-related internal helpers for testing.
@@ -572,12 +572,15 @@ contract FrozenPassPurchasesTest is DeployProtocol {
 
         // Twin B: the purchases happen before the word.
         assertTrue(vm.revertToState(snap));
+        bytes32[2] memory affBefore = _affiliateBoard();
+        uint256 readBoxesBefore = _readBufferBoxWord();
         vm.recordLogs();
         vm.prank(whale);
         game.purchaseWhalePass{value: 100 ether}(0, 1, code);
         vm.prank(lazy);
         game.purchaseLazyPass{value: 10 ether}(0, code);
         Vm.Log[] memory bought = vm.getRecordedLogs();
+        _assertAffiliateBoard(affBefore, "the whale and lazy purchases");
         uint256 covers;
         for (uint256 i; i < bought.length; ++i) {
             if (bought[i].topics.length > 2 && bought[i].topics[0] == BOX_BUY) {
@@ -586,9 +589,93 @@ contract FrozenPassPurchasesTest is DeployProtocol {
             }
         }
         assertGt(covers, 0, "the pass purchases booked cover boxes");
+        assertEq(_readBufferBoxWord(), readBoxesBefore, "the read buffer's box count is unchanged");
         (bytes32 acted, uint256 actedOpened,) = _deliverAndDigest(0xB0C5);
         assertEq(actedOpened, quietOpened, "the same boxes open");
         assertEq(acted, quiet, "the read-buffer boxes open exactly as without the purchases");
+    }
+
+
+
+    /// The Vault plays passes through its owner door (the route `directAction` reaches): a whale pass and
+    /// a lazy pass under the daily lock book their cover boxes in the write buffer and the read-buffer boxes
+    /// open as in a run without them; a deity pass is refused under the lock.
+    function test_VaultPassPurchaseAfterRequestTwin() public {
+        bytes32 code = bytes32("PASSVLT");
+        address codeOwner = address(0xC0DE);
+        _giveWalletId(codeOwner);
+        vm.prank(codeOwner);
+        affiliate.createAffiliateCode(code, 0);
+        address boxer = address(0xB0A1);
+        vm.deal(boxer, 10 ether);
+        vm.deal(address(vault), 600 ether);
+        vm.prank(boxer);
+        game.purchaseOrderFor{value: 1.01 ether}(
+            0, 400, BoxOrderLib.boCustomFloor(1 ether), bytes32(0), MintPaymentKind.DirectEth, false);
+
+        _requestInFlight();
+        assertTrue(game.rngLocked(), "the daily lock is held");
+        uint256 write = (uint256(vm.load(address(game), bytes32(GameSlots.RNG_FLAGS_AND_NUDGES))) >> 252) & 1;
+        uint256 snap = vm.snapshotState();
+
+        (bytes32 quiet, uint256 quietOpened,) = _deliverAndDigest(0xB0C6);
+        assertGt(quietOpened, 0, "the read-buffer box opened");
+
+        assertTrue(vm.revertToState(snap));
+        bytes32[2] memory affBefore = _affiliateBoard();
+        uint256 readBoxesBefore = _readBufferBoxWord();
+        vm.recordLogs();
+        vm.prank(ContractAddresses.OWNER_GOVERNANCE);
+        vault.playerAction(address(game), abi.encodeCall(IDegenerusGame.purchaseWhalePass, (0, 1, code)), 100 ether);
+        vm.prank(ContractAddresses.OWNER_GOVERNANCE);
+        (bool lazyOk,) = address(vault).call(abi.encodeCall(
+            vault.playerAction, (address(game), abi.encodeCall(IDegenerusGame.purchaseLazyPass, (0, code)), 10 ether)));
+        vm.prank(ContractAddresses.OWNER_GOVERNANCE);
+        (bool deityOk, bytes memory deityErr) = address(vault).call(abi.encodeCall(
+            vault.playerAction, (address(game), abi.encodeCall(IDegenerusGame.purchaseDeityPass, (0, 9, code)), 100 ether)));
+        assertFalse(deityOk, "a deity pass is refused under the daily lock");
+        assertEq(bytes4(deityErr), bytes4(keccak256("RngLocked()")), "refused by the lock");
+        Vm.Log[] memory bought = vm.getRecordedLogs();
+        emit log_named_uint("vault lazy pass landed", lazyOk ? 1 : 0);
+        _assertAffiliateBoard(affBefore, "the Vault's pass purchases");
+        uint256 covers;
+        for (uint256 i; i < bought.length; ++i) {
+            if (bought[i].topics.length > 2 && bought[i].topics[0] == BOX_BUY) {
+                assertEq(uint256(bought[i].topics[2]), write, "the cover box sits in the write buffer");
+                ++covers;
+            }
+        }
+        assertGt(covers, 0, "the Vault's pass purchase booked a cover box");
+        assertEq(_readBufferBoxWord(), readBoxesBefore, "the read buffer's box count is unchanged");
+        (bytes32 acted, uint256 actedOpened,) = _deliverAndDigest(0xB0C6);
+        assertEq(actedOpened, quietOpened, "the same boxes open");
+        assertEq(acted, quiet, "the read-buffer boxes open exactly as without the Vault's purchases");
+    }
+
+    /// @dev The affiliate board a pass purchase can touch, per level: the leader, the total, and the code
+    ///      owner's own score. Index 0 is the current level (the one the pending word closes), index 1 the
+    ///      level the purchases pay score toward.
+    function _affiliateBoard() internal returns (bytes32[2] memory d) {
+        uint24 lvl = game.currentLvl();
+        uint32 ownerId = game.walletIdOf_g3120(address(0xC0DE));
+        for (uint24 k; k < 2; ++k) {
+            (uint32 topId, uint96 topScore) = affiliate.affiliateTop(lvl + k);
+            d[k] = keccak256(abi.encode(topId, topScore, affiliate.totalAffiliateScore(lvl + k),
+                affiliate.affiliateScore(lvl + k, ownerId)));
+        }
+    }
+
+    /// @dev The pending-box count word the read buffer's boxes are counted in.
+    function _readBufferBoxWord() internal view returns (uint256) {
+        return uint256(vm.load(address(game), bytes32(GameSlots.PENDING_BOX_COUNT)));
+    }
+
+    function _assertAffiliateBoard(bytes32[2] memory before_, string memory what) internal {
+        bytes32[2] memory after_ = _affiliateBoard();
+        emit log_named_string("affiliate board compared after", what);
+        emit log_named_uint("current level's board unchanged", after_[0] == before_[0] ? 1 : 0);
+        emit log_named_uint("next level's board unchanged", after_[1] == before_[1] ? 1 : 0);
+        assertEq(after_[0], before_[0], "the current level's affiliate board is unchanged");
     }
 
     function _deliverAndDigest(uint256 word) private returns (bytes32 digest, uint256 opened, uint256 total) {
