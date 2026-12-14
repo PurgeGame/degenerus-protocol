@@ -45,9 +45,10 @@ Classes proved by the gate from the facts (no line needed; a line naming one is 
                     the crank's own calldata and gas are inputs that must not select.
   CRANK-ONLY-WRITE  the writer writes the input (its write kinds list it) and reaches every such
                     write only through the crank; a writer with no recorded write proves nothing.
-  FROZEN-LOCK       every window of the decision has the daily lock set (LOCK_ON) and every write
-                    of the input by the writer is dominated by a guard that exits whenever the
-                    lock is set (LOCK_OFF).
+  FROZEN-LOCK       a word-level decision reading the session word (GAME.rngWordCurrent or the
+                    fresh callback word), every window of which has the daily lock set (LOCK_ON),
+                    and every write of the input by the writer is dominated by a guard that exits
+                    whenever the lock is set (LOCK_OFF).
   POST-LATCH        the game-over latch is set-only, every window of the decision has it clear
                     (GO_OFF) and every write of the input by the writer is guarded to run only with
                     it set (GO_ON).
@@ -256,6 +257,8 @@ UNCHECKED_RULINGS = {f"RULED-{k}" for k in ("CLAIMANT-TIMING", "FOIL-CLAIM-TIMIN
                                             "POSTWORD-BOON", "QUEST-AT-REQUEST", "LOAN-WORD-TIMING",
                                             "SMURF-ACCOUNTS", "VRF-STALL-14D", "COINFLIP-RAW-WORD",
                                             "REWARDS-UNCAPPED")}
+# the word of the request whose daily lock is set (FROZEN-LOCK freezes only that request's window)
+SESSION_WORD = {"GAME.rngWordCurrent"}
 TIME_SV = {"SV:block.timestamp", "SV:block.number", "SV:block.basefee"}
 LENB = 1 << 256
 # the wallet table's length readers: _registerWallet turns it into the registering caller's own new
@@ -497,7 +500,7 @@ class Gate:
             return "CRANK-ONLY-WRITE"
         wf = set(f.get("writer_facts", {}).get(w, {}).get(v, []))
         wins = [set(x.split(",")) - {""} for x in dd["windows"]] or [set()]
-        if "LOCK_OFF" in wf and all("LOCK_ON" in x for x in wins):
+        if "LOCK_OFF" in wf and all("LOCK_ON" in x for x in wins) and self.reads_session_word(dd):
             return "FROZEN-LOCK"
         if f.get("latches", {}).get("GAME.gameOver") and "GO_ON" in wf and all("GO_OFF" in x for x in wins):
             return "POST-LATCH"
@@ -510,6 +513,13 @@ class Gate:
         if self.field_problem(d, v, w) is None:
             return "FIELD-SEPARATED"
         return None
+
+    @staticmethod
+    def reads_session_word(dd):
+        """A word-level decision that reads the word of the request that set the lock (the
+        session word, or the fresh callback word): the lock freezes only that request's window,
+        so a stored selection or a word recorded by an earlier request proves nothing."""
+        return dd["level"] == "W" and (bool(dd.get("reads_word")) or bool(SESSION_WORD & set(dd["inputs"])))
 
     def masks(self, d, v, w):
         """(read mask of v in d or None, write kinds of v by w or None)."""
@@ -562,6 +572,8 @@ class Gate:
                 return f"the facts show no write of {v} by {w} (absence proves nothing)"
             return f"{w} writes {v} outside the crank"
         if cls == "FROZEN-LOCK":
+            if not self.reads_session_word(dd):
+                return f"{d} is {dd['level']}-level and does not read the session word {sorted(SESSION_WORD)}"
             return f"writer facts {wf}, decision windows {dd['windows']}"
         if cls == "POST-LATCH":
             return f"writer facts {wf}, decision windows {dd['windows']}, latch {f.get('latches')}"
@@ -2628,7 +2640,7 @@ def self_test():
             {"id": "a.sol::F.pick()::index::q[i]", "level": "W", "kind": "index", "function": "F.pick()",
              "inputs": ["G.queue", "G.cursor"], "sides": {"G.queue": ["_readKey"]}, "windows": [""]},
             {"id": "a.sol::F.pay()::branch::win", "level": "W", "kind": "branch", "function": "F.pay()",
-             "inputs": ["G.stake"], "sides": {}, "windows": ["LOCK_ON"]},
+             "inputs": ["G.stake"], "sides": {}, "windows": ["LOCK_ON"], "reads_word": True},
             {"id": "a.sol::F.amt()::branch::x > cap", "level": "Q", "kind": "branch", "function": "F.amt()",
              "inputs": ["G.cap"], "sides": {}, "windows": [""]},
             {"id": "a.sol::F.flag()::branch::f & 1", "level": "W", "kind": "branch", "function": "F.flag()",
@@ -2887,6 +2899,14 @@ def self_test():
             ("missing witness test caught",
              lambda t: t + "R\tKEY-SEPARATED\ta.sol::F.pay()::branch::win\tG.stake\tCOINFLIP.deposit(uint256)\t"
                            "seal:_swap;test:test/t.t.sol::test_gone\tx\n", "I-05"),
+            ("lock proof on a stored-selection decision is refused", lambda t: t.replace(
+                "D\ta.sol::F.pay()::branch::win\tW", "D\ta.sol::F.pay()::branch::win\tS"), "I-10",
+             lambda f: f["decisions"][1].update(level="S")),
+            ("lock proof on a word decision that does not read the session word is refused", lambda t: t, "I-10",
+             lambda f: f["decisions"][1].update(reads_word=False)),
+            ("lock proof on a word decision reading the session word passes",
+             lambda t: t.replace("\tW\tG.stake\t-", "\tW\tG.stake GAME.rngWordCurrent\t-"), None,
+             lambda f: f["decisions"][1].update(reads_word=False, inputs=["G.stake", "GAME.rngWordCurrent"])),
             ("crank-only proof by the absence of a write is refused", lambda t: t, "I-10",
              lambda f: (f["nocrank_writes"].update({"GAME.setFlag(uint8)": []}),
                         f["write_kinds"].pop("GAME.setFlag(uint8)"))),
@@ -2911,7 +2931,7 @@ def self_test():
             ("AMOUNT-RULED on a key input caught", lambda t: t, "I-05",
              lambda f: f["decisions"][2].update(selector_inputs=["G.cap"])),
             ("empty word-level slice caught", lambda t: t.replace("\tW\tG.stake\t-\t\t-", "\tW\t\t-\t\t-"), "I-13",
-             lambda f: f["decisions"][1].update(inputs=[])),
+             lambda f: f["decisions"][1].update(inputs=[], reads_word=False)),
             ("reviewed empty slice passes", lambda t: t.replace("\tW\tG.stake\t-\t\t-", "\tW\t\tNO-INPUT\treads nothing\t-"),
              None, lambda f: f["decisions"][1].update(inputs=[])),
             ("caller stored outside its key caught",
