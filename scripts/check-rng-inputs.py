@@ -81,11 +81,15 @@ Reviewed classes (lines only; a line whose reason starts with `auto:` never sett
                     or more definitions on the way; a guard on whether the access runs is the
                     guard's own decision, not key selection). On a word or stored-selection
                     branch, control or require (R lines too): the comparison facts (operands_cmp)
-                    show the input only on word_free sides that do not mix it, and the branch's
-                    controls (positions or ids) are shown, non-empty, and only amount-level
-                    decisions or stores whose key the input does not choose and that the
-                    outcome_dependent fact shows outcome-independent under the branch (or amount
-                    sinks), writing nothing that chooses a key anywhere. On an index, slot or
+                    show both sides word_free (the comparison carries no word at all, so the
+                    branch's word level comes only from what it controls; an input compared with
+                    a word-carrying operand moves the outcome) and the input on a side that does
+                    not mix it, and the branch's controls (positions or ids) are shown, non-empty,
+                    and only amount-level decisions or stores whose key the input does not choose
+                    and that the outcome_dependent fact shows outcome-independent under the
+                    branch; controls_writes holds no OUTSIDE: entry, and every variable written
+                    there is written by a listed controlled store that amount_sink shows is an
+                    amount and chooses no key anywhere. On an index, slot or
                     target: not mixed with word data unless the reviewed key facts (key_inputs,
                     key_mixed) leave it out. On a word or stored-selection store or outside-call
                     argument the input reaches (value_inputs, else the data slice): amount_sink
@@ -1923,8 +1927,12 @@ def _key_vars(g):
 
 
 def word_free_side(dd, v):
-    """None when the decision is one comparison (operands_cmp) and v reaches it only on sides the
-    reviewed facts mark word_free that do not mix v; else why not."""
+    """None when the decision is one comparison (operands_cmp), the reviewed facts mark BOTH sides
+    word_free, and v reaches it only on sides that do not mix v; else why not. Rule: an input on a
+    word-free side settles only when the branch's word dependence does not run through the
+    comparison itself. With a word (data or control) on the other side, the input is a threshold
+    the word is measured against (`roll < liveStake`): moving it moves the outcome, whatever side
+    it sits on."""
     ops = trusted(dd, "operands_cmp")
     if not isinstance(ops, dict) or not all(isinstance(ops.get(s_), dict) for s_ in ("left", "right")):
         return "no operand facts for the comparison (a conjunction, a call result, a stored flag, or not reviewed)"
@@ -1935,6 +1943,10 @@ def word_free_side(dd, v):
         x = ops[s_]
         if x.get("word_free") is not True or v in x.get("mixed", [v]):
             return f"{v} reaches the {s_} side, which is not word-free (or mixes it)"
+    wordy = [s_ for s_ in ("left", "right") if ops[s_].get("word_free") is not True]
+    if wordy:
+        return (f"{v} is compared with the {wordy[0]} side, which is not word-free: the word runs through this "
+                f"comparison, so {v} moves the outcome")
     return None
 
 
@@ -1958,26 +1970,37 @@ def amount_controls_problem(g, dd, v):
     """None when the branch's controlled region is shown (controls and controls_writes, non-empty)
     and only sizes amounts: every controlled decision is amount-level, or a store whose key v does
     not choose that the reviewed outcome_dependent fact shows is not outcome-dependent under this
-    branch, or is an amount sink (amount_sink); and no storage written there chooses a key
-    anywhere. A win flag set under `roll < odds` is outcome-dependent and no amount: refused."""
+    branch (an outcome-dependent store is refused even when it is an amount sink: `if (roll < thr)
+    paid += prize` pays by the outcome); controls_writes holds no outside call or transfer
+    (OUTSIDE:), and every variable written there is written by a listed controlled store that the
+    reviewed amount_sink fact shows is an amount; no storage written there chooses a key anywhere."""
     ctl, cw = trusted(dd, "controls"), trusted(dd, "controls_writes")
     if not ctl or cw is None:
         return "what the branch controls is not shown (controls empty, unknown or not reviewed)"
     me = {dd["id"], _position(g, dd), str(_position(g, dd))}
+    sinks = set()
     for c in ctl:
         cd = _controlled(g, c)
         if cd is None:
             return f"controlled decision {c} is not live"
+        if cd["kind"] == "store" and trusted(cd, "amount_sink") is True and cd.get("containers"):
+            sinks.update(cd["containers"])
         if cd["level"] == "Q":
             continue
         if cd["kind"] == "store" and v not in cd.get("selector_inputs", [v]):
             od = trusted(cd, "outcome_dependent")
             dep = next((od[k_] for k_ in od if k_ in me), None) if isinstance(od, dict) else None
-            if dep is False or (dep is True and trusted(cd, "amount_sink") is True):
+            if dep is False:
                 continue
             return (f"the branch controls store {cd['id']}, which no reviewed fact shows is outcome-independent "
-                    f"or an amount sink (outcome_dependent {dep!r})")
+                    f"(outcome_dependent {dep!r})")
         return f"the branch controls a {cd['level']}-level {cd['kind']} decision {cd['id']}"
+    out = sorted(x for x in cw if str(x).startswith("OUTSIDE:"))
+    if out:
+        return f"the branch controls an outside call or transfer {out[0][:120]}"
+    loose = sorted(x for x in cw if x not in sinks)
+    if loose:
+        return f"the branch controls writes of {loose[:3]}, which no listed amount-sink store writes"
     kv = _key_vars(g)
     bad = sorted(set(cw) & kv)
     if bad:
@@ -5307,6 +5330,11 @@ def self_test():
         rid, sid, xid = "a.sol::F.roll()::branch::r < s", "a.sol::F.roll()::store::pay = x", "a.sol::F.roll()::index::q[k]"
         word_side = {"const": False, "inputs": [], "mixed": [], "level": "W", "word_data": True, "word_free": False}
         free_side = {"const": False, "inputs": ["G.stake"], "mixed": [], "level": None, "word_data": False, "word_free": True}
+        free_const = {"const": True, "inputs": [], "mixed": [], "level": None, "word_data": False, "word_free": True}
+        # the comparison carries no word (`stake > cap` under a word branch): the default
+        free_ops = {"op": "<", "negated": False, "left": free_const, "right": free_side}
+        # the reviewer's construct: a player-moved threshold the word is measured against
+        thr_ops = {"op": "<", "negated": False, "left": word_side, "right": free_side}
         amt_text = (base + f"D\t{rid}\tW\tG.stake\t-\t\t=\nD\t{sid}\tW\t\t-\t\t-\nD\t{xid}\tW\tG.stake*\t-\t\t=\n"
                     f"R\tAMOUNT-RULED\t{rid}\tG.stake\tCOINFLIP.deposit(uint256)\t\tsizes the payout\n"
                     f"R\tAMOUNT-RULED\t{xid}\tG.stake\tCOINFLIP.deposit(uint256)\t\tsizes\n")
@@ -5316,11 +5344,11 @@ def self_test():
             f["writer_facts"]["COINFLIP.deposit(uint256)"]["G.stake"] = []
             f["decisions"] += [
                 {"id": rid, "level": "W", "kind": "branch", "function": "F.roll()", "inputs": ["G.stake"], "sides": {},
-                 "windows": [""], "operands_cmp": ops if ops is not None else {"op": "<", "negated": False,
-                                                                                "left": word_side, "right": free_side},
+                 "windows": [""], "operands_cmp": ops if ops is not None else free_ops,
                  "controls": ctl if ctl is not None else [sid], "controls_writes": cw if cw is not None else ["G.pay"]},
                 {"id": sid, "level": "W", "kind": "store", "function": "F.roll()", "inputs": [], "sides": {}, "windows": [""],
-                 "reads_word": True, "selector_inputs": [], "outcome_dependent": {rid: False}},
+                 "reads_word": True, "selector_inputs": [], "outcome_dependent": {rid: False}, "amount_sink": True,
+                 "containers": ["G.pay"]},
                 dict({"id": xid, "level": "W", "kind": "index", "function": "F.roll()", "inputs": ["G.stake"], "sides": {},
                       "windows": [""], "mixed_inputs": ["G.stake"], "selector_inputs": []}, **(xkey or {}))]
             if extra:
@@ -5330,16 +5358,32 @@ def self_test():
                           "outcome_dependent", "amount_sink"})
         amt_cases = [
             ("amount on a word branch fails while the comparison facts are not reviewed", frozenset(), amt_facts(), rid),
-            ("amount on a word-free side of a word branch controlling only amounts passes", allf, amt_facts(), None),
+            ("amount in a word-free comparison of a word branch controlling only an outcome-independent amount sink passes",
+             allf, amt_facts(), None),
+            ("amount as the threshold a word is compared with (`roll < liveStake`, the stake side word-free) fails", allf,
+             amt_facts(ops=thr_ops), rid),
+            ("amount as the threshold of a word comparison gating an amount sink and a transfer fails", allf,
+             amt_facts(ops=thr_ops, cw=["G.pay", "OUTSIDE:a.sol:3:p.transfer(prize)"],
+                       extra=lambda f: f["decisions"][6].update(outcome_dependent={rid: True})), rid),
+            ("amount compared with a side that carries the word only through a condition fails", allf,
+             amt_facts(ops=dict(free_ops, left=dict(free_const, const=False, level="S", word_free=False))), rid),
             ("amount mixed with the word on one side (`(word ^ stake) & 1`) fails", allf,
              amt_facts(ops={"op": "!=", "negated": False, "left": dict(word_side, inputs=["G.stake"], mixed=["G.stake"]),
                             "right": {"const": True, "inputs": [], "mixed": [], "level": None, "word_data": False}}), rid),
             ("amount on a side the facts do not mark word-free fails", allf,
-             amt_facts(ops={"op": "<", "negated": False, "left": word_side, "right": dict(free_side, word_free=False)}), rid),
+             amt_facts(ops=dict(free_ops, right=dict(free_side, word_free=False))), rid),
             ("amount on a branch gating a win flag (`roll < odds` controls `won[p] = true`) fails", allf,
-             amt_facts(extra=lambda f: f["decisions"][6].update(outcome_dependent={rid: True})), rid),
-            ("amount on a branch gating an outcome-dependent amount sink passes", allf,
-             amt_facts(extra=lambda f: f["decisions"][6].update(outcome_dependent={rid: True}, amount_sink=True)), None),
+             amt_facts(extra=lambda f: f["decisions"][6].update(outcome_dependent={rid: True}, amount_sink=False)), rid),
+            ("amount on a branch gating an outcome-dependent amount sink fails (`if (c) paid += prize` pays by outcome)",
+             allf, amt_facts(extra=lambda f: f["decisions"][6].update(outcome_dependent={rid: True}, amount_sink=True)), rid),
+            ("amount on a branch controlling an outside call or transfer fails", allf,
+             amt_facts(cw=["G.pay", "OUTSIDE:a.sol:3:p.transfer(prize)"]), rid),
+            ("amount on a branch controlling a write no listed amount-sink store makes fails", allf,
+             amt_facts(cw=["G.pay", "G.other"]), rid),
+            ("amount on a branch whose controlled store is no amount sink fails", allf,
+             amt_facts(extra=lambda f: f["decisions"][6].update(amount_sink=False)), rid),
+            ("amount on a branch whose controlled store's amount-sink fact is not reviewed fails",
+             allf - {"amount_sink"}, amt_facts(), rid),
             ("amount on a branch gating a store with no outcome facts fails (no store exemption)", allf,
              amt_facts(extra=lambda f: f["decisions"][6].pop("outcome_dependent")), rid),
             ("amount on a branch with unknown outcome facts fails", allf,
@@ -5350,7 +5394,7 @@ def self_test():
             ("amount on a branch whose controls are empty fails", allf, amt_facts(ctl=[]), rid),
             ("amount on a branch controlling a word index fails", allf, amt_facts(ctl=[sid, xid]), rid),
             ("amount on a branch controlling a write of a key input fails", allf, amt_facts(
-                cw=["G.cursor"], extra=lambda f: f["decisions"][4].update(selector_inputs=["G.cursor"])), rid),
+                extra=lambda f: f["decisions"][4].update(selector_inputs=["G.pay"])), rid),
             ("amount mixed into an index's operands fails without key facts", allf, amt_facts(), xid),
             ("amount mixed into an index's operands outside its reviewed key facts passes", allf,
              amt_facts(xkey={"key_inputs": [], "key_mixed": []}), None),
