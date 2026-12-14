@@ -17,10 +17,12 @@ Manifest lines (scripts/rng-input-manifest.tsv):
   R  <CLASS>  <decision or *>  <input or *>  <writer or *>  <witness>  <reason>
      a reviewed pattern; the most specific matching pattern classifies a row
      (decision+input+writer > decision+input > decision > input+writer > input > writer).
+     Every pattern, an exact one included, matches only rows of inputs the decision's D line
+     marks reviewed, so drift that --write records (a new mixing mark, side or level) unsettles
+     the row until it is re-reviewed.
      `fn:<Contract.function>` as decision (ANALYSIS-ARTIFACT only) matches the decisions of that
      function, after exact decisions and before `*`.
-     A pattern with `*` as decision or input matches only rows of reviewed inputs; a pattern
-     with `*` as writer must pin its writers (`writers:<a>|<b>` in the witness) and matches only
+     A pattern with `*` as writer must pin its writers (`writers:<a>|<b>` in the witness) and matches only
      those.
   B  <variable>  <write sides>  <read sides>  <seals>  <fresh requests>  <exempt writers>  <reason>
      a double-buffered variable: the side labels its writes and its reads must carry, and the
@@ -614,7 +616,10 @@ class Gate:
             line = None
             for spec in SPEC:
                 for r in lookup.get((spec, tuple(vals[k] for k in spec)), ()):
-                    if (("d" not in spec and "f" not in spec) or "v" not in spec) and v not in rev:
+                    # every line, an exact decision's too, settles only an input the decision's
+                    # D line marks reviewed: --write drops the mark when the input's mixing,
+                    # sides or the decision's level change, so a drifted row is never laundered
+                    if v not in rev:
                         continue
                     if "w" not in spec and w not in _pinned(r):
                         continue
@@ -2626,7 +2631,6 @@ def write(facts, manifest: Path):
             elif line.startswith("T\t"):
                 table.append(line)
     lines = [HEADER.rstrip("\n")] + table
-    legacy = bool(old["D"]) and not any("*" in od["inputs"] for od in old["D"].values())
     for d in sorted(facts["decisions"], key=lambda d: d["id"]):
         ins = rendered_inputs(d)
         od = old["D"].get(d["id"])
@@ -2635,10 +2639,6 @@ def write(facts, manifest: Path):
         # a review covers an input only as it was reviewed: a changed side or level drops it
         old_tok = {t.split("{")[0].rstrip("*"): t for t in od["inputs"].split(" ")} if od else {}
         new_tok = {t.split("{")[0].rstrip("*"): t for t in ins.split(" ")}
-        if legacy:
-            # a manifest written before the mixing mark: compare without it
-            old_tok = {k: t.replace("*", "") for k, t in old_tok.items()}
-            new_tok = {k: t.replace("*", "") for k, t in new_tok.items()}
         rev = {v for v in reviewed_set(od) & set(d["inputs"]) if old_tok.get(v) == new_tok.get(v)}
         if od and od["level"] != d["level"]:
             rev = set()
@@ -2981,10 +2981,10 @@ def self_test():
             "        x.call(abi.encodeWithSignature(\"buys(uint32,uint8)\", 1, 0));\n"
             "        x.call(abi.encodeWithSignature(\"buyf(uint32,uint8)\", 1, 0));\n    }\n}\n")
         base = HEADER + "\n".join([
-            "D\ta.sol::F.pick()::index::q[i]\tW\tG.cursor G.queue{_readKey}\t-\t\t-",
-            "D\ta.sol::F.pay()::branch::win\tW\tG.stake\t-\t\t-",
+            "D\ta.sol::F.pick()::index::q[i]\tW\tG.cursor G.queue{_readKey}\t-\t\t=",
+            "D\ta.sol::F.pay()::branch::win\tW\tG.stake\t-\t\t=",
             "D\ta.sol::F.amt()::branch::x > cap\tQ\tG.cap\tAMOUNT-RULED\tquantity\t=",
-            "D\ta.sol::F.flag()::branch::f & 1\tW\tG.flags\t-\t\t-",
+            "D\ta.sol::F.flag()::branch::f & 1\tW\tG.flags\t-\t\t=",
             "D\ta.sol::F.reg()::index::w[id]\tS\tG.wallets\t-\t\t=",
             "R\tREGISTRY-PERMANENT\t*\tG.wallets\tGAME.register()\t\tappend-only",
             "B\tG.queue\t_writeKey\t_readKey\t_swap\tR.request()\t-\tbuffered",
@@ -2992,13 +2992,13 @@ def self_test():
             "S\tGAME.cb(uint256)\tw", "E\tGAME.word"]) + "\n"
         cases = [
             ("matching manifest passes", lambda t: t, None),
-            ("new decision caught", lambda t: t.replace("D\ta.sol::F.pay()::branch::win\tW\tG.stake\t-\t\t-\n", ""), "I-06"),
+            ("new decision caught", lambda t: t.replace("D\ta.sol::F.pay()::branch::win\tW\tG.stake\t-\t\t=\n", ""), "I-06"),
             ("changed decision slice caught", lambda t: t.replace("G.cursor G.queue", "G.queue"), "I-07"),
             ("changed read side caught", lambda t: t.replace("G.queue{_readKey}", "G.queue{_writeKey}"), "I-07"),
             ("changed level caught", lambda t: t.replace("D\ta.sol::F.pay()::branch::win\tW", "D\ta.sol::F.pay()::branch::win\tS"), "I-08"),
             ("stale decision caught", lambda t: t + "D\tgone\tW\t\t-\t\t-\n", "I-02"),
             ("AMOUNT-RULED on a word-level decision caught",
-             lambda t: t.replace("G.stake\t-\t\t-", "G.stake\tAMOUNT-RULED\tx\t="), "I-05"),
+             lambda t: t.replace("G.stake\t-\t\t=", "G.stake\tAMOUNT-RULED\tx\t="), "I-05"),
             ("automatic D class caught", lambda t: t.replace("AMOUNT-RULED\tquantity", "AMOUNT-RULED\tauto: q"), "I-09"),
             ("unknown class caught", lambda t: t + "R\tBOGUS\t*\tG.cap\tGAME.setCap(uint256)\t\tx\n", "I-03"),
             ("finding fails", lambda t: t.replace("G.cap\tAMOUNT-RULED", "G.cap\tFINDING"), "I-04"),
@@ -3053,9 +3053,9 @@ def self_test():
              lambda f: f["write_kinds"]["GAME.register()"]["G.wallets"].update(unknown=True)),
             ("AMOUNT-RULED on a key input caught", lambda t: t, "I-05",
              lambda f: f["decisions"][2].update(selector_inputs=["G.cap"])),
-            ("empty word-level slice caught", lambda t: t.replace("\tW\tG.stake\t-\t\t-", "\tW\t\t-\t\t-"), "I-13",
+            ("empty word-level slice caught", lambda t: t.replace("\tW\tG.stake\t-\t\t=", "\tW\t\t-\t\t="), "I-13",
              lambda f: f["decisions"][1].update(inputs=[], reads_word=False)),
-            ("reviewed empty slice passes", lambda t: t.replace("\tW\tG.stake\t-\t\t-", "\tW\t\tNO-INPUT\treads nothing\t-"),
+            ("reviewed empty slice passes", lambda t: t.replace("\tW\tG.stake\t-\t\t=", "\tW\t\tNO-INPUT\treads nothing\t-"),
              None, lambda f: f["decisions"][1].update(inputs=[])),
             ("caller stored outside its key caught",
              lambda t: t.replace("\tS\tG.wallets\t-\t\t=", "\tS\tG.wallets SV:msg.sender\t-\t\t=") +
@@ -3063,14 +3063,14 @@ def self_test():
              lambda f: (f["decisions"][4].update(inputs=["G.wallets", "SV:msg.sender"]),
                         f["inputs"].update({"SV:msg.sender": {"player": ["ANY.caller"]}}))),
             ("each row of a line is checked (first passes, second fails)",
-             lambda t: t.replace("\tW\tG.flags\t-\t\t-", "\tW\tG.flags SV:msg.sender\t-\t\tSV:msg.sender")
+             lambda t: t.replace("\tW\tG.flags\t-\t\t=", "\tW\tG.flags SV:msg.sender\t-\t\tSV:msg.sender")
              .replace("\tS\tG.wallets\t-\t\t=", "\tS\tG.wallets SV:msg.sender\t-\t\t=") +
              "R\tCALLER-IDENTITY\t*\tSV:msg.sender\tANY.caller\t\tcaller\n", "I-05",
              lambda f: (f["decisions"][3].update(inputs=["G.flags", "SV:msg.sender"]),
                         f["decisions"][4].update(inputs=["G.wallets", "SV:msg.sender"]),
                         f["inputs"].update({"SV:msg.sender": {"player": ["ANY.caller"]}}))),
             ("a line whose every row passes is accepted",
-             lambda t: t.replace("\tW\tG.flags\t-\t\t-", "\tW\tG.flags SV:msg.sender\t-\t\tSV:msg.sender")
+             lambda t: t.replace("\tW\tG.flags\t-\t\t=", "\tW\tG.flags SV:msg.sender\t-\t\tSV:msg.sender")
              .replace("\tS\tG.wallets\t-\t\t=", "\tS\tG.wallets SV:msg.sender\t-\t\t=") +
              "R\tCALLER-IDENTITY\t*\tSV:msg.sender\tANY.caller\t\tcaller\n", None,
              lambda f: (f["decisions"][3].update(inputs=["G.flags", "SV:msg.sender"]),
@@ -3079,7 +3079,7 @@ def self_test():
         ]
         helper = {"id": "a.sol::C._helper(uint256,bool)::branch::isTerminal", "level": "W", "kind": "branch",
                   "function": "C._helper(uint256,bool)", "inputs": ["G.stake"], "sides": {}, "windows": [""]}
-        hline = "D\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tW\tG.stake\t-\t\t-\n"
+        hline = "D\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tW\tG.stake\t-\t\t=\n"
 
         def art(witness, dcol="fn:C._helper", cls="ANALYSIS-ARTIFACT"):
             return lambda t: t + hline + f"R\t{cls}\t{dcol}\tG.stake\tCOINFLIP.deposit(uint256)\t{witness}\tartifact\n"
@@ -3098,7 +3098,7 @@ def self_test():
             return label, mut, code, fx_
 
         def extline(fn, witness):
-            return lambda t: (t + f"D\ta.sol::C.{fn}::branch::x\tW\tG.stake\t-\t\t-\n"
+            return lambda t: (t + f"D\ta.sol::C.{fn}::branch::x\tW\tG.stake\t-\t\t=\n"
                               f"R\tANALYSIS-ARTIFACT\tfn:C.{fn.split('(')[0]}\tG.stake\tCOINFLIP.deposit(uint256)\t"
                               f"{witness}\tartifact\n")
         cases += [
@@ -3121,15 +3121,15 @@ def self_test():
             ("artifact: param union through a helper that changes the argument fails",
              extline("_leaf2(uint32)", "kind:param-union;fn:C._leaf2;param:id"), "I-05", ext("_leaf2(uint32)")),
             ("artifact: struct-whole through a chain of one-call-site helpers passes",
-             (lambda t: t + "D\ta.sol::C._s2(Box)::branch::x\tW\tG.stake\t-\t\t-\n"
+             (lambda t: t + "D\ta.sol::C._s2(Box)::branch::x\tW\tG.stake\t-\t\t=\n"
               "R\tANALYSIS-ARTIFACT\ta.sol::C._s2(Box)::branch::x\tG.stake\tCOINFLIP.deposit(uint256)\t"
               "kind:struct-whole;fn:C.sdecl;struct:c\tx\n"), None, ext("_s2(Box)")),
             ("artifact: struct-whole through a helper with two call sites fails",
-             (lambda t: t + "D\ta.sol::C._s3(Box)::branch::x\tW\tG.stake\t-\t\t-\n"
+             (lambda t: t + "D\ta.sol::C._s3(Box)::branch::x\tW\tG.stake\t-\t\t=\n"
               "R\tANALYSIS-ARTIFACT\ta.sol::C._s3(Box)::branch::x\tG.stake\tCOINFLIP.deposit(uint256)\t"
               "kind:struct-whole;fn:C.sdecl2;struct:c\tx\n"), "I-05", ext("_s3(Box)")),
             ("artifact: struct-whole in the declaring caller's one-site helper passes",
-             (lambda t: t + "D\ta.sol::C._h(uint256)::branch::x\tW\tG.stake\t-\t\t-\n"
+             (lambda t: t + "D\ta.sol::C._h(uint256)::branch::x\tW\tG.stake\t-\t\t=\n"
               "R\tANALYSIS-ARTIFACT\ta.sol::C._h(uint256)::branch::x\tG.stake\tCOINFLIP.deposit(uint256)\t"
               "kind:struct-whole;fn:C.decl;struct:c\tx\n"), None, ext("_h(uint256)")),
             ("caller reaching a keyed decision only through a guard passes",
@@ -3142,13 +3142,13 @@ def self_test():
              "I-05", lambda f: (f["decisions"][2].update(inputs=["G.cap", "SV:msg.sender"]),
                                 f["inputs"].update({"SV:msg.sender": {"player": ["ANY.caller"]}}))),
             ("chunk-split ruling on a non-gas input fails",
-             lambda t: t.replace("\tW\tG.stake\t-\t\t-", "\tW\tG.stake\t-\t\tG.stake") +
+             lambda t: t.replace("\tW\tG.stake\t-\t\t=", "\tW\tG.stake\t-\t\tG.stake") +
              "R\tRULED-CHUNK-SPLIT\t*\tG.stake\tCOINFLIP.deposit(uint256)\t\tchunks\n", "I-05"),
             ("an unchecked ruling with a `*` input fails",
              lambda t: t + "R\tRULED-CLAIMANT-TIMING\ta.sol::F.pay()::branch::win\t*\tCOINFLIP.deposit(uint256)\t\tx\n",
              "I-05"),
             ("an unchecked ruling as a D-line class fails",
-             lambda t: t.replace("\tW\tG.stake\t-\t\t-", "\tW\tG.stake\tRULED-CLAIMANT-TIMING\tclaim\t="), "I-05"),
+             lambda t: t.replace("\tW\tG.stake\t-\t\t=", "\tW\tG.stake\tRULED-CLAIMANT-TIMING\tclaim\t="), "I-05"),
             ("artifact: dead branch below a literal passes", extline("_deep(uint256,bool)",
              "kind:dead-branch;fn:C._deep;param:terminal;literal:true"), None,
              lambda f: f["decisions"].append(dict(helper, id="a.sol::C._deep(uint256,bool)::branch::x",
@@ -3342,12 +3342,12 @@ def self_test():
              lambda f: (f["decisions"].append(dict(helper, inputs=["CALLDATA:GAME.nestbad(uint32,uint256)#id"])),
                         f["inputs"].update({"CALLDATA:GAME.nestbad(uint32,uint256)#id": {"player": ["GAME.nestbad(uint32,uint256)"]}}))),
             ("dead branch through an alias written by a tuple fails",
-             (lambda t: t + "D\ta.sol::D._al5(uint256,uint256)::branch::x\tW\tG.stake\t-\t\t-\n"
+             (lambda t: t + "D\ta.sol::D._al5(uint256,uint256)::branch::x\tW\tG.stake\t-\t\t=\n"
               "R\tANALYSIS-ARTIFACT\ta.sol::D._al5(uint256,uint256)::branch::x\tG.stake\tCOINFLIP.deposit(uint256)\t"
               "kind:dead-branch;fn:D._al5;param:payerId;literal:0\tx\n"), "I-05",
              lambda f: f["decisions"].append(dict(helper, id="a.sol::D._al5(uint256,uint256)::branch::x", function="D._al5(uint256,uint256)", line=38))),
             ("dead branch in a function with inline assembly fails",
-             (lambda t: t + "D\ta.sol::D._al6(uint256,uint256)::branch::x\tW\tG.stake\t-\t\t-\n"
+             (lambda t: t + "D\ta.sol::D._al6(uint256,uint256)::branch::x\tW\tG.stake\t-\t\t=\n"
               "R\tANALYSIS-ARTIFACT\ta.sol::D._al6(uint256,uint256)::branch::x\tG.stake\tCOINFLIP.deposit(uint256)\t"
               "kind:dead-branch;fn:D._al6;param:payerId;literal:0\tx\n"), "I-05",
              lambda f: f["decisions"].append(dict(helper, id="a.sol::D._al6(uint256,uint256)::branch::x", function="D._al6(uint256,uint256)", line=46))),
@@ -3390,22 +3390,22 @@ def self_test():
              "seal:_swap;test:test/t.t.sol::test_untyped\tx\n", "I-05",
              lambda f: f["inputs"]["G.stake"].update(player=["GAME.setCap(uint256)"])),
             ("dead branch through a literal alias of the parameter passes",
-             (lambda t: t + "D\ta.sol::D._al(uint256,uint256)::branch::x\tW\tG.stake\t-\t\t-\n"
+             (lambda t: t + "D\ta.sol::D._al(uint256,uint256)::branch::x\tW\tG.stake\t-\t\t=\n"
               "R\tANALYSIS-ARTIFACT\ta.sol::D._al(uint256,uint256)::branch::x\tG.stake\tCOINFLIP.deposit(uint256)\t"
               "kind:dead-branch;fn:D._al;param:payerId;literal:0\tx\n"), None,
              lambda f: f["decisions"].append(dict(helper, id="a.sol::D._al(uint256,uint256)::branch::x", function="D._al(uint256,uint256)", line=5))),
             ("dead branch through a reassigned alias fails",
-             (lambda t: t + "D\ta.sol::D._al2(uint256,uint256)::branch::x\tW\tG.stake\t-\t\t-\n"
+             (lambda t: t + "D\ta.sol::D._al2(uint256,uint256)::branch::x\tW\tG.stake\t-\t\t=\n"
               "R\tANALYSIS-ARTIFACT\ta.sol::D._al2(uint256,uint256)::branch::x\tG.stake\tCOINFLIP.deposit(uint256)\t"
               "kind:dead-branch;fn:D._al2;param:payerId;literal:0\tx\n"), "I-05",
              lambda f: f["decisions"].append(dict(helper, id="a.sol::D._al2(uint256,uint256)::branch::x", function="D._al2(uint256,uint256)", line=14))),
             ("dead branch through an alias of a non-literal fails",
-             (lambda t: t + "D\ta.sol::D._al3(uint256,uint256,uint256)::branch::x\tW\tG.stake\t-\t\t-\n"
+             (lambda t: t + "D\ta.sol::D._al3(uint256,uint256,uint256)::branch::x\tW\tG.stake\t-\t\t=\n"
               "R\tANALYSIS-ARTIFACT\ta.sol::D._al3(uint256,uint256,uint256)::branch::x\tG.stake\tCOINFLIP.deposit(uint256)\t"
               "kind:dead-branch;fn:D._al3;param:payerId;literal:0\tx\n"), "I-05",
              lambda f: f["decisions"].append(dict(helper, id="a.sol::D._al3(uint256,uint256,uint256)::branch::x", function="D._al3(uint256,uint256,uint256)", line=21))),
             ("dead branch through an alias whose parameter is written fails",
-             (lambda t: t + "D\ta.sol::D._al4(uint256,uint256)::branch::x\tW\tG.stake\t-\t\t-\n"
+             (lambda t: t + "D\ta.sol::D._al4(uint256,uint256)::branch::x\tW\tG.stake\t-\t\t=\n"
               "R\tANALYSIS-ARTIFACT\ta.sol::D._al4(uint256,uint256)::branch::x\tG.stake\tCOINFLIP.deposit(uint256)\t"
               "kind:dead-branch;fn:D._al4;param:payerId;literal:0\tx\n"), "I-05",
              lambda f: f["decisions"].append(dict(helper, id="a.sol::D._al4(uint256,uint256)::branch::x", function="D._al4(uint256,uint256)", line=29))),
@@ -3419,12 +3419,12 @@ def self_test():
              lambda t: t + "R\tRULED-PUBLIC-TERMS\ta.sol::F.pay()::branch::win\tG.stake\tCOINFLIP.deposit(uint256)\t\tx\n",
              "I-05"),
             ("artifact: an overloaded function named without a signature fails",
-             lambda t: t + "D\ta.sol::C._dup(uint256)::branch::a == 1\tW\tG.stake\t-\t\t-\n"
+             lambda t: t + "D\ta.sol::C._dup(uint256)::branch::a == 1\tW\tG.stake\t-\t\t=\n"
              "R\tANALYSIS-ARTIFACT\ta.sol::C._dup(uint256)::branch::a == 1\tG.stake\tCOINFLIP.deposit(uint256)\t"
              "kind:literal-arg;fn:C._dup;param:a\tx\n", "I-05",
              lambda f: f["decisions"].append(dict(helper, id="a.sol::C._dup(uint256)::branch::a == 1", function="C._dup(uint256)"))),
             ("artifact: a signature picks the overload and comments and strings are not call sites",
-             lambda t: t + "D\ta.sol::C._dup(uint256)::branch::a == 1\tW\tG.stake\t-\t\t-\n"
+             lambda t: t + "D\ta.sol::C._dup(uint256)::branch::a == 1\tW\tG.stake\t-\t\t=\n"
              "R\tANALYSIS-ARTIFACT\ta.sol::C._dup(uint256)::branch::a == 1\tG.stake\tCOINFLIP.deposit(uint256)\t"
              "kind:literal-arg;fn:C._dup(uint256);param:a\tx\n", None,
              lambda f: f["decisions"].append(dict(helper, id="a.sol::C._dup(uint256)::branch::a == 1", function="C._dup(uint256)"))),
@@ -3628,7 +3628,7 @@ def self_test():
             cases.append((label, mut, code, fx_))
         for mask, code in (("400", None), ("c00", "I-05")):
             cases.append((f"swap vote writing flag bits {mask}",
-                          lambda t: t.replace("\tW\tG.flags\t-\t\t-", "\tW\tG.flags GAME.rngFlagsAndNudges\t-\t\t=") +
+                          lambda t: t.replace("\tW\tG.flags\t-\t\t=", "\tW\tG.flags GAME.rngFlagsAndNudges\t-\t\t=") +
                           "R\tRULED-VRF-COORDINATOR-SWAP\t*\tGAME.rngFlagsAndNudges\tADMIN.vote(uint256,bool)\t\tswap\n",
                           code,
                           lambda f, mask=mask: (
@@ -3679,6 +3679,31 @@ def self_test():
         hit = any(f["code"] == "I-14" for f in fails)
         print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: an unknown decision reference fails")
         ok = ok and hit
+        # --write never launders drift through an exact-decision line: a Q branch that becomes a
+        # word-level mixing branch, and a word branch whose input becomes mixed, both unsettle
+        for label, fxm, extra in [
+            ("an exact AMOUNT-RULED line does not settle a row --write moved to a mixing word branch",
+             lambda f: f["decisions"][2].update(level="W", mixed_inputs=["G.cap"]),
+             "R\tAMOUNT-RULED\ta.sol::F.amt()::branch::x > cap\tG.cap\tGAME.setCap(uint256)\t\tsizes\n"),
+            ("an exact KEY-SEPARATED line does not settle a row whose input --write marks newly mixed",
+             lambda f: f["decisions"][1].update(mixed_inputs=["G.stake"]),
+             "R\tKEY-SEPARATED\ta.sol::F.pay()::branch::win\tG.stake\tCOINFLIP.deposit(uint256)\t"
+             "seal:_swap;test:test/t.t.sol::test_sep\tx\n")]:
+            fx = copy.deepcopy(facts)
+            if "KEY" in label:
+                fx["writer_facts"]["COINFLIP.deposit(uint256)"]["G.stake"] = []     # no lock proof
+            mf = root / "m.tsv"
+            mf.write_text(base + extra)
+            f0, _ = check(fx, mf, root, quiet=True)
+            fxm(fx)
+            write(fx, mf)
+            fails, _ = check(fx, mf, root, quiet=True)
+            v_ = "G.cap" if "AMOUNT" in label else "G.stake"
+            hit = not f0 and any(f["code"] in ("I-10", "I-05") and f["v"] == v_ for f in fails)
+            print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: {label}")
+            if not hit:
+                print("   ", [f["code"] + " " + f["text"][:120] for f in (f0 or fails)[:4]])
+            ok = ok and hit
         # regeneration keeps the O lines: a new ambient value in a hash or modulo stays drift
         import copy as _copy
         fx = _copy.deepcopy(facts)
