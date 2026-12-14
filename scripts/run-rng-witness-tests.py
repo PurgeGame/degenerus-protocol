@@ -21,7 +21,8 @@ the tests record nothing themselves, so no cheatcode warms an account or turns o
 recording) and writes one execution-evidence JSON per witness test into DIR (format in
 scripts/lib/rng_gates.py): every external call to or from a deployed protocol address with its
 selector, order, depth and outcome, the coordinator requests and fulfilments, the word-application
-events and the cheatcode calls that mock, etch or roll back state. Addresses map to their
+events, the cheatcode calls that mock, etch, edit state, move the clock or roll back state, and
+the run environment (the Foundry build and any environment override). Addresses map to their
 ContractAddresses keys through the Foundry deployment the runner patches in
 (scripts/lib/patchForFoundry.js). The gate reads DIR with `--witness-evidence DIR`; pass and fail
 then come from the JSON results.
@@ -129,11 +130,25 @@ def json_results(log_dir: Path):
                 del obj
 
 
-def evidence_of(ref: str, res: dict, addresses: dict, digest: str) -> dict:
+def evidence_of(ref: str, res: dict, addresses: dict, digest: str, config=None) -> dict:
     ev = rng_gates.extract_evidence(res.get("traces"), addresses)
     return {"format": rng_gates.EVIDENCE_FORMAT, "test": ref, "passed": res.get("status") == "Success",
             "status": res.get("status"), "reason": res.get("reason"), "kind": res.get("kind"),
-            "sources_sha256": digest, "addresses": addresses, **ev}
+            "sources_sha256": digest, "run_config": config, "addresses": addresses, **ev}
+
+
+def forge_version():
+    try:
+        r = subprocess.run(["forge", "--version"], capture_output=True, text=True)
+    except OSError:
+        return None
+    return r.stdout if r.returncode == 0 else None
+
+
+def _pin(root: Path, sha="c07d504b4ae67754584f4e05ff0c547a43c50f7b"):
+    """A CI toolchain pin in a self-test tree."""
+    (root / ".github" / "workflows").mkdir(parents=True, exist_ok=True)
+    (root / ".github" / "workflows" / "ci.yml").write_text(f"env:\n  AUDIT_FOUNDRY_VERSION: nightly-{sha}\n")
 
 
 def _evidence_cases():
@@ -193,18 +208,21 @@ def _evidence_cases():
          judge(ev(win([{"to": "0x" + "ab" * 20, "data": g.calldata("0x22222222"), "sub": [wcall]}]))) is None),
         ("a mocked writer selector fails", judge(ev(win([mock(sel), wcall]))) is not None),
         ("a mock with empty calldata on the writer's address fails", judge(ev(win([mock("0x"), wcall]))) is not None),
-        ("a mock of another selector on the writer's address does not block",
-         judge(ev(win([mock(g.selector("other()")), wcall]))) is None),
-        ("a mock cleared before the call does not block",
-         judge(ev(win([mock(sel), {"to": g.CHEATCODE, "data": g.calldata("clearMockedCalls()")}, wcall]))) is None),
+        ("a mock of another selector on the writer's address live in the window fails (it can change what the "
+         "protocol computes there)", judge(ev(win([mock(g.selector("other()")), wcall]))) is not None),
+        ("a mock live in the window and cleared before the call still fails",
+         judge(ev(win([mock(sel), {"to": g.CHEATCODE, "data": g.calldata("clearMockedCalls()")}, wcall]))) is not None),
+        ("a mock cleared before the request does not block",
+         judge(ev([mock(sel), {"to": g.CHEATCODE, "data": g.calldata("clearMockedCalls()")}] + win([wcall]))) is None),
         ("etching back the code the writer's address was created with does not block",
          (lambda e: judge(e) is None)(dict(ev(win([wcall])), cheats=[{"seq": 0, "cheat": "etch", "sig": "etch(address,bytes)",
                                                                       "target": ad["COINFLIP"], "code_sha": "c0de"}],
                                            code_sha={ad["COINFLIP"]: "c0de"}))),
         ("an etched writer address fails",
          judge(ev(win([{"to": g.CHEATCODE, "data": enc_bytes_call("etch(address,bytes)", ad["COINFLIP"], "0x00")}, wcall]))) is not None),
-        ("a foreign etch ended by an etch of the address's own created code does not block",
-         (lambda e: judge(e) is None)(dict(ev(win([wcall])), cheats=[
+        ("a foreign etch later replaced by the address's own created code still fails (the foreign code may have "
+         "written state)",
+         (lambda e: judge(e) is not None)(dict(ev(win([wcall])), cheats=[
              {"seq": 0, "cheat": "etch", "sig": "etch(address,bytes)", "target": ad["COINFLIP"], "code_sha": "beef"},
              {"seq": 1, "cheat": "etch", "sig": "etch(address,bytes)", "target": ad["COINFLIP"], "code_sha": "c0de"}],
              code_sha={ad["COINFLIP"]: "c0de"}))),
@@ -277,6 +295,103 @@ def _evidence_cases():
         ("refused mode: a revert before any request fails",
          judge(ev([dict(wcall, ok=False, out=bad)] + win([])), "refused", bad[:10]) is not None),
     ]
+    # reviewer 6b P6-P8 and the history replay
+    helper = "0x" + "ab" * 20
+    ad_m = dict(ad, GAME_TICKET_MODULE=g.synth_address("GAME_TICKET_MODULE"))
+
+    def ev_m(frames):
+        x = g.extract_evidence(g.synth_traces(ad_m, frames), ad_m)
+        return {"format": g.EVIDENCE_FORMAT, "test": "t::m", "passed": True, "addresses": ad_m, **x}
+
+    def cheat(sig, *words):
+        return {"to": g.CHEATCODE, "data": g.calldata(sig, *words)}
+    gid = int(ad["GAME"], 16)
+    noise = {"to": "GAME", "data": g.calldata("0x99999999")}
+    snap2 = {"to": g.CHEATCODE, "data": g.calldata("snapshotState()"), "out": f"0x{8:064x}"}
+    roll2 = {"to": g.CHEATCODE, "data": g.calldata("revertToState(uint256)", 8), "out": f"0x{1:064x}"}
+    gbuy = {"to": "GAME", "data": g.calldata("buy(uint256)", 1), "sub": [
+        {"to": "GAME_TICKET_MODULE", "kind": "DELEGATECALL", "data": g.calldata("buy(uint256)", 1)}]}
+    etch_mod = {"to": g.CHEATCODE, "data": enc_bytes_call("etch(address,bytes)", ad_m["GAME_TICKET_MODULE"], "0x00")}
+    rec = g.extract_evidence(g.synth_traces(ad, [cheat("store(address,bytes32,bytes32)", gid, 1, 2),
+                                                 cheat("copyStorage(address,address)", int(helper, 16), gid),
+                                                 cheat("setNonce(address,uint64)", gid, 9), cheat("cool(address)", gid),
+                                                 cheat("deal(address,uint256)", gid, 5),
+                                                 cheat("setArbitraryStorage(address)", gid),
+                                                 cheat("warp(uint256)", 9), cheat("deleteStateSnapshot(uint256)", 7)]), ad)
+    cases += [
+        ("P6 a writer call whose own frame runs the consuming crank (a hook mines inside it) fails: the call must "
+         "end before the crank call starts",
+         judge(ev([req(), ful(), {"to": "COINFLIP", "data": W, "sub": [
+             {"to": helper, "data": g.calldata("0x22222222"), "sub": [crk()]}]}])) is not None),
+        ("P6 control: the same writer call ending before the crank call passes",
+         judge(ev([req(), ful(), {"to": "COINFLIP", "data": W, "sub": [
+             {"to": helper, "data": g.calldata("0x22222222")}]}, crk()])) is None),
+        ("P7 an etch of the module the writer delegatecalls (any protocol address, not only the writer's) fails",
+         g.window_problem(ev_m([etch_mod, req(), gbuy, ful(), crk()]), "GAME", g.selector("buy(uint256)"), crank)
+         is not None),
+        ("P7 control: the same window without the etch passes",
+         g.window_problem(ev_m([req(), gbuy, ful(), crk()]), "GAME", g.selector("buy(uint256)"), crank) is None),
+        ("P8 a vm.store on a protocol address before the window fails (state the protocol never wrote)",
+         judge(ev([cheat("store(address,bytes32,bytes32)", gid, 1, 2)] + win([wcall]))) is not None),
+        ("P8 the deploy fixture's vm.store in the Setup phase (DeployProtocol's seeded day) does not block",
+         (lambda x: judge({"format": g.EVIDENCE_FORMAT, "test": "t::x", "passed": True, "addresses": ad, **x}) is None)(
+             g.extract_evidence(g.synth_traces(ad, win([wcall]), setup=[cheat("store(address,bytes32,bytes32)", gid, 1, 2)]),
+                                ad))),
+        ("P8 an etch of a protocol address in the Setup phase still blocks (other code runs in the window)",
+         (lambda x: judge({"format": g.EVIDENCE_FORMAT, "test": "t::x", "passed": True, "addresses": ad, **x}) is not None)(
+             g.extract_evidence(g.synth_traces(ad, win([wcall]), setup=[
+                 {"to": g.CHEATCODE, "data": enc_bytes_call("etch(address,bytes)", ad["GAME"], "0x00")}]), ad))),
+        ("P8 a vm.store on an outside address does not block",
+         judge(ev([cheat("store(address,bytes32,bytes32)", int(helper, 16), 1, 2)] + win([wcall]))) is None),
+        ("P8 a vm.store rolled back (to a snapshot taken before it) before the window does not block",
+         judge(ev([snap, cheat("store(address,bytes32,bytes32)", gid, 1, 2), roll] + win([wcall]))) is None),
+        ("P8 a mock of another protocol address live in the window fails",
+         judge(ev(win([{"to": g.CHEATCODE, "data": enc_bytes_call("mockCall(address,bytes,bytes)", ad["GAME"], "0x", "0x")},
+                       wcall]))) is not None),
+        ("P8 state cheats are recorded with their target: store, copyStorage (its second address), setNonce, cool, "
+         "deal, setArbitraryStorage; warp and snapshot deletes too",
+         [(x["cheat"], x["target"]) for x in rec["cheats"]][:6] == [(c_, ad["GAME"]) for c_ in (
+             "store", "copyStorage", "setNonce", "cool", "deal", "setArbitraryStorage")]
+         and [x["cheat"] for x in rec["cheats"]][6:] == ["warp", "deleteStateSnapshot"]),
+        ("a rollback to a snapshot taken in another branch restores that branch's history (a writer call that "
+         "branch never ran does not count)",
+         judge(ev([req(), snap, noise, snap2, roll, wcall, roll2, ful(), crk()])) is not None),
+        ("control: the writer call in the branch the rollback restores counts",
+         judge(ev([req(), snap, wcall, snap2, roll, noise, roll2, ful(), crk()])) is None),
+    ]
+    # the run environment the gate credits (run_config_problem) and what the sources digest covers
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        r_ = Path(d)
+        _pin(r_)
+        fv = "forge Version: 1.6.0-nightly\nCommit SHA: c07d504b4ae67754584f4e05ff0c547a43c50f7b\n"
+        rc_ = lambda env, v=fv: {"run_config": g.run_config(env, v)}  # noqa: E731
+        d0 = g.sources_digest(r_)
+        (r_ / "foundry.toml").write_text("[profile.default]\nvia_ir = true\n")
+        g._DIGESTS.pop(str(r_.resolve()), None)
+        d1 = g.sources_digest(r_)
+        (r_ / "lib/forge-std/src").mkdir(parents=True)
+        (r_ / "lib/forge-std/src/Vm.sol").write_text("interface Vm {}")
+        g._DIGESTS.pop(str(r_.resolve()), None)
+        d2 = g.sources_digest(r_)
+        cases += [
+            ("run environment: the pinned Foundry build with no overrides is credited", g.run_config_problem(rc_({}), r_) is None),
+            ("run environment: the default deployment profile named explicitly is credited",
+             g.run_config_problem(rc_({"PROFILE": "eip170", "FOUNDRY_PROFILE": "default"}), r_) is None),
+            ("run environment: another Foundry build fails",
+             g.run_config_problem(rc_({}, fv.replace("c07d504b", "deadbeef")), r_) is not None),
+            ("run environment: the lite profile (no via-IR: other gas, other stops) fails",
+             g.run_config_problem(rc_({"FOUNDRY_PROFILE": "lite"}), r_) is not None),
+            ("run environment: an overridden fuzz seed fails",
+             g.run_config_problem(rc_({"FOUNDRY_FUZZ_SEED": "0x1"}), r_) is not None),
+            ("run environment: another deployment profile fails",
+             g.run_config_problem(rc_({"PROFILE": "glamsterdam"}), r_) is not None),
+            ("run environment: evidence without one fails", g.run_config_problem({}, r_) is not None),
+            ("the sources digest covers foundry.toml and forge-std", len({d0, d1, d2}) == 3),
+        ]
+    with tempfile.TemporaryDirectory() as d:
+        cases += [("run environment: a tree without a CI Foundry pin credits no run",
+                   g.run_config_problem({"run_config": g.run_config({}, "Commit SHA: c07d504b")}, Path(d)) is not None)]
     # chunking variants: per marked variant, each committed crank call's stop worker
     mod = "GAME_JACKPOT_MODULE"
     ad2 = dict(ad, GAME_MINER_MODULE=g.synth_address("GAME_MINER_MODULE"), **{mod: g.synth_address(mod)})
@@ -300,7 +415,7 @@ def _evidence_cases():
         ("chunk variants: a probe rolled back inside the variant is not a stop",
          len(probe) == 1 and len(probe[0]["stops"]) == 2),
         ("chunk variants: a failed crank call is counted, not a stop; a broken worker is the stop",
-         (lambda v: v[0]["failed_calls"] == 1 and len(v[0]["stops"]) == 1 and v[0]["stops"][0].endswith("!"))(
+         (lambda v: v[0]["failed_calls"] == 1 and len(v[0]["stops"]) == 1 and "!" in v[0]["stops"][0])(
              chunks([g.marker_frame(1), mine([1], ok=False), mine([1], broke=True)]))),
         ("chunk variants: sDGNRS.gameAdvance counts once (not again for its inner mineRun)",
          len(chunks([g.marker_frame(1), {"to": "SDGNRS", "data": g.calldata("gameAdvance(uint32)", 0),
@@ -310,7 +425,9 @@ def _evidence_cases():
     import tempfile
     with tempfile.TemporaryDirectory() as d:
         x = g.extract_evidence(g.synth_traces(ad2, [g.marker_frame(1), mine([1])]), ad2)
-        fresh = {"format": g.EVIDENCE_FORMAT, "test": "t::a", "passed": True, "sources_sha256": g.sources_digest(Path(d)), **x}
+        _pin(Path(d))
+        fresh = {"format": g.EVIDENCE_FORMAT, "test": "t::a", "passed": True, "sources_sha256": g.sources_digest(Path(d)),
+                 "run_config": g.synth_run_config(Path(d)), **x}
         cw = ["GAME.mineRun(uint32)", "GAME.minerAction()", "SDGNRS.gameAdvance(uint32)"]
         cases += [("chunk evidence is read only from evidence of this tree's sources",
                    set(g.chunk_evidence({"t::a": fresh, "t::b": dict(fresh, test="t::b", sources_sha256="0")}, Path(d), cw))
@@ -441,6 +558,10 @@ def evidence_run(root, cmd, log_dir, tests, out_dir: Path, json_out):
     group runner's text totals are absent in JSON mode, so its exit code is not the verdict)."""
     addresses = address_map(root)
     digest = rng_gates.sources_digest(root)        # before the run patches ContractAddresses.sol
+    config = rng_gates.run_config(forge_version=forge_version())
+    why = rng_gates.run_config_problem({"run_config": config}, root)
+    if why:
+        print(f"WARNING the gate will not credit this run's evidence: {why}")
     cmd = cmd + ["--json", "-vvvv"]
     print("running:", " ".join(cmd), flush=True)
     with (log_dir / "runner.out").open("w") as fh:
@@ -458,7 +579,7 @@ def evidence_run(root, cmd, log_dir, tests, out_dir: Path, json_out):
         ref = f"{path}::{name}"
         if ref not in want:
             continue
-        ev = evidence_of(ref, res, addresses, digest)
+        ev = evidence_of(ref, res, addresses, digest, config)
         if ref in got:
             # a suite run twice (an imported helper suite): both runs must pass; keep the first trace
             if got[ref] and not ev["passed"]:

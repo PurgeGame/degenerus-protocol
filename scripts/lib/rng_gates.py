@@ -182,16 +182,22 @@ def test_exists(root: Path, ref: str) -> bool:
 # scripts/run-rng-witness-tests.py --evidence-dir writes one JSON per witness test, read from the
 # Foundry traces of that run (forge test --json -vvvv; nothing in the test records anything):
 #   {"format": EVIDENCE_FORMAT, "test": "path::name", "passed": bool, "sources_sha256": hex,
-#    "addresses": {key: address}, "created": [address],
-#    "calls":  [{"seq", "end", "phase", "depth", "to", "keys", "from", "from_keys", "sel", "ok", "kept",
-#                "revert", "request_id"?, "word"?}],
+#    "run_config": {"forge_version", "env"}, "addresses": {key: address}, "created": [address],
+#    "code_sha": {address: hex},
+#    "calls":  [{"seq", "end", "parent", "phase", "depth", "to", "keys", "from", "from_keys", "sel", "ok",
+#                "kept", "revert", "request_id"?, "word"?}],
 #    "events": [{"seq", "event", "word", "kept", "emitter_keys"}],
-#    "cheats": [{"seq", "cheat", "target", "data4"?, "id"?}]}
+#    "cheats": [{"seq", "phase", "cheat", "sig", "target", "data4"?, "id"?, "code_sha"?}],
+#    "workers": [{"seq", "end", "parent", "to", "keys", "sel", "ok", "kept", "kind", "progressed", "done",
+#                 "data_sha"}],
+#    "markers": [{"seq", "kind": "variant"|"matched", "variant", "kept"}]}
 # seq orders every frame of the Deployment, Setup and Execution traces (pre-order); end is the
-# last seq inside the frame; ok is the frame's own success, kept that the frame and every frame
-# around it succeeded (its writes persisted); revert the first four bytes a failed frame returned.
-# Only CALL frames to or from a deployed address, coordinator requests and cheatcode calls that
-# mock, etch or roll back state are kept.
+# last seq inside the frame; parent the seq of the enclosing frame; ok is the frame's own success,
+# kept that the frame and every frame around it succeeded (its writes persisted); revert the
+# first four bytes a failed frame returned. Only CALL frames to or from a deployed address,
+# coordinator requests and the cheatcode calls that mock, etch, edit state, move the clock, or
+# snapshot and roll back state are kept. sources_sha256 is sources_digest; run_config the
+# Foundry build and environment overrides (run_config_problem).
 EVIDENCE_FORMAT = "rng-witness-evidence/1"
 CHEATCODE = "0x7109709ecfa91a80626ff3989d68f67f5b1dd12d"
 REQUEST_SIG = "requestRandomWords((bytes32,uint256,uint16,uint32,uint32,bytes))"
@@ -205,10 +211,21 @@ MOCK_CHEATS = {  # signature -> index of the target's calldata argument (None: n
     "mockCallRevert(address,bytes,bytes)": 1, "mockCallRevert(address,uint256,bytes,bytes)": 2,
     "mockCallRevert(address,bytes4,bytes)": 1, "mockCallRevert(address,uint256,bytes4,bytes)": 2,
     "mockFunction(address,address,bytes)": 2, "etch(address,bytes)": None}
+# cheatcodes that edit an account's state outside its code (signature -> index of the target
+# address argument; None: every account). StdCheats' deployCodeTo and ERC20 deal reach the trace
+# as etch and store.
+STATE_CHEATS = {"store(address,bytes32,bytes32)": 0, "copyStorage(address,address)": 1,
+                "setArbitraryStorage(address)": 0, "setArbitraryStorage(address,bool)": 0, "cool(address)": 0,
+                "coolSlot(address,bytes32)": 0, "deal(address,uint256)": 0, "setNonce(address,uint64)": 0,
+                "setNonceUnsafe(address,uint64)": 0, "resetNonce(address)": 0, "loadAllocs(string)": None}
+# block clock moves: new work can fall due across them
+CLOCK_CHEATS = ("warp(uint256)", "roll(uint256)")
 CLEAR_CHEATS = ("clearMockedCalls()",)
 SNAPSHOT_CHEATS = ("snapshot()", "snapshotState()")
 ROLLBACK_CHEATS = ("revertTo(uint256)", "revertToState(uint256)", "revertToAndDelete(uint256)",
                    "revertToStateAndDelete(uint256)")
+DELETE_CHEATS = ("deleteSnapshot(uint256)", "deleteStateSnapshot(uint256)", "deleteSnapshots()",
+                 "deleteStateSnapshots()")
 
 
 # workers the miner runs by an outside call (not a delegatecall): their frames are worker rows too
@@ -228,8 +245,11 @@ def _result_flags(out: str):
 
 
 # a test marks the start of each chunking variant with forge-std's
-# `emit log_named_uint("rng-chunk-variant", k)` (from the test contract, outside the protocol)
+# `emit log_named_uint("rng-chunk-variant", k)`, and after its own assertion that variant k's
+# results equal the reference's, `emit log_named_uint("rng-chunk-matched", k)`; both count only
+# when the test contract emits them in its own frame, outside every protocol frame
 MARKER_KEY = "rng-chunk-variant"
+MATCHED_KEY = "rng-chunk-matched"
 MARKER_SIG = "log_named_uint(string,uint256)"
 
 
@@ -283,18 +303,95 @@ def abi_signature(writer: str, enums=frozenset()) -> tuple[str, str] | None:
 _DIGESTS: dict[str, str] = {}
 
 
+# everything a witness run compiles or runs besides its environment: the sources and the
+# libraries they import, the Foundry configuration (profiles, fuzz seed, via-IR, remappings), and
+# the scripts that patch the deployment, predict its addresses and read the traces
+DIGEST_TREES = ("contracts", "test", "lib/forge-std/src", "node_modules/@openzeppelin")
+DIGEST_FILES = ("foundry.toml", "remappings.txt", "scripts/test-foundry-groups.py", "scripts/run-rng-witness-tests.py",
+                "scripts/lib/rng_gates.py", "scripts/lib/patchForFoundry.js", "scripts/lib/predictAddresses.js",
+                "scripts/lib/selectProfile.js", "scripts/lib/deploymentProfiles.js")
+
+
 def sources_digest(root: Path) -> str:
-    """sha256 over the paths and bytes of every .sol file under contracts/ and test/ (the sources
-    a witness run executes); cached per root."""
+    """sha256 over the paths and bytes of every .sol file under DIGEST_TREES and of DIGEST_FILES (a
+    missing file is hashed as absent); cached per root."""
     key = str(Path(root).resolve())
     if key not in _DIGESTS:
         h = hashlib.sha256()
-        for sub in ("contracts", "test"):
+        for sub in DIGEST_TREES:
             base = Path(root) / sub
             for p in sorted(base.rglob("*.sol")) if base.is_dir() else []:
                 h.update(str(p.relative_to(root)).encode() + b"\0" + p.read_bytes() + b"\0")
+        for rel in DIGEST_FILES:
+            p = Path(root) / rel
+            h.update(rel.encode() + b"\0" + (p.read_bytes() if p.is_file() else b"<absent>") + b"\0")
         _DIGESTS[key] = h.hexdigest()
     return _DIGESTS[key]
+
+
+def facts_digest(root: Path) -> str:
+    """The digest scripts/lib/rng_flow.py stamps on its facts (source_digest there): the contracts,
+    the golden layouts, deployments/eip170.json and rng_flow.py itself. Facts carrying another
+    digest describe another tree."""
+    root = Path(root)
+    h = hashlib.sha256()
+    inputs = sorted((root / "contracts").rglob("*.sol")) + sorted((root / "scripts/layout/golden").glob("*.json"))
+    inputs.append(root / "deployments" / "eip170.json")
+    for p in inputs:
+        h.update(str(p.relative_to(root)).encode())
+        h.update(p.read_bytes())
+    h.update((root / "scripts" / "lib" / "rng_flow.py").read_bytes())
+    return h.hexdigest()
+
+
+# the run environment a witness run records (run_config) and the gate requires: the pinned
+# Foundry build, the default Foundry profile, the default deployment profile, and no environment
+# override of what foundry.toml sets (the digest covers foundry.toml)
+RUN_ENV_KEYS = ("PROFILE", "FOUNDRY_PROFILE", "FOUNDRY_ISOLATE", "FOUNDRY_FUZZ_RUNS", "FOUNDRY_FUZZ_SEED",
+                "FOUNDRY_INVARIANT_RUNS", "FOUNDRY_INVARIANT_DEPTH", "FOUNDRY_INVARIANT_FAIL_ON_REVERT", "FOUNDRY_SOLC",
+                "FOUNDRY_SOLC_VERSION", "FOUNDRY_VIA_IR", "FOUNDRY_OPTIMIZER", "FOUNDRY_OPTIMIZER_RUNS",
+                "FOUNDRY_EVM_VERSION", "FOUNDRY_GAS_LIMIT", "FOUNDRY_BLOCK_GAS_LIMIT", "FOUNDRY_CONFIG",
+                "FOUNDRY_ROOT", "NATIVE_PAID_MULTIPLIER", "DAPP_ROOT", "DAPP_CONFIG")
+DEFAULT_DEPLOY_PROFILE = "eip170"
+
+
+def toolchain_pin(root: Path):
+    """The Foundry nightly commit CI pins (AUDIT_FOUNDRY_VERSION: nightly-<sha> in
+    .github/workflows/ci.yml), or None."""
+    p = Path(root) / ".github" / "workflows" / "ci.yml"
+    m = re.search(r"AUDIT_FOUNDRY_VERSION:\s*nightly-([0-9a-f]{7,40})", p.read_text()) if p.is_file() else None
+    return m.group(1) if m else None
+
+
+def run_config(env=None, forge_version=None) -> dict:
+    """What a witness run records about its environment."""
+    import os
+    env = os.environ if env is None else env
+    return {"forge_version": forge_version, "env": {k: env[k] for k in RUN_ENV_KEYS if env.get(k) not in (None, "")}}
+
+
+def run_config_problem(ev: dict, root: Path):
+    """None when the evidence's run environment is the one the gate credits: the Foundry build
+    CI pins (toolchain_pin), no environment override of the profile, fuzz seed, compiler or
+    gas settings, and the default deployment profile."""
+    rc = ev.get("run_config")
+    if not isinstance(rc, dict):
+        return "the evidence records no run environment (run_config)"
+    pin = toolchain_pin(root)
+    if not pin:
+        return "no Foundry pin (AUDIT_FOUNDRY_VERSION: nightly-<sha> in .github/workflows/ci.yml) to check the run against"
+    fv = rc.get("forge_version") or ""
+    m = re.search(r"Commit SHA:\s*([0-9a-f]+)", fv)
+    if not m or not (m.group(1).startswith(pin) or pin.startswith(m.group(1))):
+        return f"the evidence run used another Foundry build ({fv.splitlines()[:2]}; CI pins nightly-{pin})"
+    env = rc.get("env")
+    if not isinstance(env, dict):
+        return "the evidence records no run environment (run_config.env)"
+    ok_ = {("PROFILE", DEFAULT_DEPLOY_PROFILE), ("FOUNDRY_PROFILE", "default")}
+    bad = sorted(k for k in env if (k, env[k]) not in ok_)
+    if bad:
+        return f"the evidence run overrode {bad} in its environment (profile, fuzz seed, compiler or gas settings)"
+    return None
 
 
 def load_evidence(path: Path) -> dict:
@@ -320,7 +417,8 @@ def _word(data: str, i: int) -> str:
 
 
 def _marker(data: str):
-    """The variant number of a `log_named_uint(MARKER_KEY, k)` log's data, else None."""
+    """("variant" or "matched", k) of a `log_named_uint(MARKER_KEY or MATCHED_KEY, k)` log's data,
+    else None."""
     d = data[2:]
     try:
         off, val = int(_word(d, 0), 16) * 2, int(_word(d, 1), 16)
@@ -328,12 +426,13 @@ def _marker(data: str):
         key = bytes.fromhex(d[off + 64:off + 64 + 2 * n]).decode()
     except (ValueError, UnicodeDecodeError):
         return None
-    return val if key == MARKER_KEY else None
+    return {MARKER_KEY: ("variant", val), MATCHED_KEY: ("matched", val)}.get(key)
 
 
 def _cheat_args(sig: str, data: str):
     """(target address, first four bytes of the mocked calldata or None) of a cheatcode call."""
-    target = "0x" + _word(data, 0)[24:] if len(_word(data, 0)) == 64 else None
+    ti = STATE_CHEATS.get(sig, 0)
+    target = "0x" + _word(data, ti)[24:] if ti is not None and len(_word(data, ti)) == 64 else None
     idx = MOCK_CHEATS.get(sig)
     if idx is None:
         return target, None
@@ -349,16 +448,16 @@ def _cheat_args(sig: str, data: str):
 
 
 def extract_evidence(traces, addresses: dict) -> dict:
-    """{"calls", "events", "cheats", "created"} of a test's Foundry trace arenas
-    ([[kind, {"arena": [...]}], ...], in phase order) with addresses {key: address}."""
+    """{"calls", "events", "cheats", "created", "code_sha", "workers", "markers"} of a test's Foundry
+    trace arenas ([[kind, {"arena": [...]}], ...], in phase order) with addresses {key: address}."""
     by_addr = defaultdict(list)
     for k, a in addresses.items():
         by_addr[a.lower()].append(k)
     req, ful = selector(REQUEST_SIG), selector(FULFIL_SIG)
     applied = {"0x" + keccak(s.encode()).hex(): s.split("(")[0] for s in APPLIED_EVENTS}
     marker_topic = "0x" + keccak(MARKER_SIG.encode()).hex()
-    cheats = {selector(s): s for s in list(MOCK_CHEATS) + list(CLEAR_CHEATS) + list(SNAPSHOT_CHEATS)
-              + list(ROLLBACK_CHEATS)}
+    cheats = {selector(s): s for s in list(MOCK_CHEATS) + list(STATE_CHEATS) + list(CLOCK_CHEATS) + list(CLEAR_CHEATS)
+              + list(SNAPSHOT_CHEATS) + list(ROLLBACK_CHEATS) + list(DELETE_CHEATS)}
     calls, events, cheat_rows, created, workers, markers = [], [], [], [], [], []
     ext_sels = {selector(x) for x in EXTERNAL_WORKER_SIGS}
     code_sha = {}
@@ -366,7 +465,9 @@ def extract_evidence(traces, addresses: dict) -> dict:
     for phase, body in traces or []:
         arena = (body or {}).get("arena") or []
         base = seq
-        ctx, kept, ends = {}, {}, {}
+        ctx, kept, ends, prot = {}, {}, {}, {}
+        # the phase's root frame is the test contract (its setUp, its test function)
+        test_addr = (arena[0]["trace"].get("address") or "").lower() if arena else ""
         for n in arena:
             t = n["trace"]
             p = n.get("parent")
@@ -374,6 +475,8 @@ def extract_evidence(traces, addresses: dict) -> dict:
             addr = (t.get("address") or "").lower()
             ctx[n["idx"]] = ctx.get(p, addr) if kind in ("DELEGATECALL", "CALLCODE") and p is not None else addr
             kept[n["idx"]] = bool(t.get("success")) and (p is None or kept.get(p, False))
+            # the frame runs inside a protocol frame (its own context or an enclosing one)
+            prot[n["idx"]] = ctx[n["idx"]] in by_addr or (p is not None and prot.get(p, False))
         # the last pre-order index inside each frame
         for n in reversed(arena):
             i = n["idx"]
@@ -381,6 +484,8 @@ def extract_evidence(traces, addresses: dict) -> dict:
         for n in arena:
             i, t = n["idx"], n["trace"]
             s = base + i
+            par = n.get("parent")
+            par = None if par is None else base + par
             seq = max(seq, s + 1)
             kind = t.get("kind", "")
             to = (t.get("address") or "").lower()
@@ -401,19 +506,22 @@ def extract_evidence(traces, addresses: dict) -> dict:
             if to in by_addr and (kind == "DELEGATECALL" or kind == "CALL" and sel in ext_sels):
                 # a module (worker) run in a deployed contract's context, or a worker the miner calls
                 # outside: the crank's stop points; its returned Result says whether it progressed
-                # and finished
+                # and finished; parent is the frame that dispatched it
                 prog, done = _result_flags(out) if t.get("success") else (None, None)
-                workers.append({"seq": s, "end": base + ends[i], "to": to, "keys": sorted(by_addr[to]), "sel": sel,
-                                "ok": bool(t.get("success")), "kept": kept[i], "kind": kind,
+                workers.append({"seq": s, "end": base + ends[i], "parent": par, "to": to, "keys": sorted(by_addr[to]),
+                                "sel": sel, "ok": bool(t.get("success")), "kept": kept[i], "kind": kind,
                                 "progressed": prog, "done": done,
                                 "data_sha": hashlib.sha256(bytes.fromhex(data[:len(data) // 2 * 2])).hexdigest()[:16]})
-            for lg in n.get("logs", []) if not by_addr.get(ctx[i]) else []:
-                raw = lg.get("raw_log") or {}
-                topics = raw.get("topics") or []
-                if topics and topics[0].lower() == marker_topic:
-                    m = _marker(raw.get("data") or "0x")
-                    if m is not None:
-                        markers.append({"seq": s, "variant": m, "kept": kept[i]})
+            # markers: only the test contract's own frames, never inside a protocol frame (a hook
+            # the protocol calls, even back into the test contract, cannot mark)
+            if ctx[i] == test_addr and not prot[i]:
+                for lg in n.get("logs", []):
+                    raw = lg.get("raw_log") or {}
+                    topics = raw.get("topics") or []
+                    if topics and topics[0].lower() == marker_topic:
+                        m = _marker(raw.get("data") or "0x")
+                        if m is not None:
+                            markers.append({"seq": s, "kind": m[0], "variant": m[1], "kept": kept[i]})
             if kind != "CALL":
                 continue
             frm = (t.get("caller") or "").lower()
@@ -421,7 +529,7 @@ def extract_evidence(traces, addresses: dict) -> dict:
                 sig = cheats.get(sel)
                 if sig:
                     target, data4 = _cheat_args(sig, data[8:])
-                    row = {"seq": s, "cheat": sig.split("(")[0], "sig": sig, "target": target}
+                    row = {"seq": s, "phase": phase, "cheat": sig.split("(")[0], "sig": sig, "target": target}
                     if sig in MOCK_CHEATS and MOCK_CHEATS[sig] is not None:
                         row["data4"] = data4
                     if sig.startswith("etch("):
@@ -429,20 +537,20 @@ def extract_evidence(traces, addresses: dict) -> dict:
                         # with changes nothing
                         try:
                             off = int(_word(data[8:], 1), 16) * 2
-                            n = int(data[8:][off:off + 64], 16)
-                            code = bytes.fromhex(data[8:][off + 64:off + 64 + 2 * n])
+                            n_ = int(data[8:][off:off + 64], 16)
+                            code = bytes.fromhex(data[8:][off + 64:off + 64 + 2 * n_])
                             row["code_sha"] = hashlib.sha256(code).hexdigest()[:32]
                         except ValueError:
                             pass
                     if sig in SNAPSHOT_CHEATS and len(out) >= 64:
                         row["id"] = int(out[:64], 16)
-                    if sig in ROLLBACK_CHEATS and len(data) >= 72:
+                    if (sig in ROLLBACK_CHEATS or sig in DELETE_CHEATS) and len(data) >= 72:
                         row["id"] = int(data[8:72], 16)
                     cheat_rows.append(row)
                 continue
             if to not in by_addr and frm not in by_addr and sel != req:
                 continue
-            row = {"seq": s, "end": base + ends[i], "phase": phase, "depth": t.get("depth"), "to": to,
+            row = {"seq": s, "end": base + ends[i], "parent": par, "phase": phase, "depth": t.get("depth"), "to": to,
                    "keys": sorted(by_addr.get(to, [])), "from": frm, "from_keys": sorted(by_addr.get(frm, [])),
                    "sel": sel, "ok": bool(t.get("success")), "kept": kept[i],
                    "revert": None if t.get("success") else ("0x" + out[:8] if len(out) >= 8 else "0x")}
@@ -457,65 +565,207 @@ def extract_evidence(traces, addresses: dict) -> dict:
             "workers": workers, "markers": markers}
 
 
+HIST_CHEATS = {s.split("(")[0] for s in SNAPSHOT_CHEATS + ROLLBACK_CHEATS + DELETE_CHEATS}
+
+
+def _replay(items, cheats, until=None):
+    """Replay rows that live in the state history (items, each with "seq") through the test's
+    snapshots and rollbacks: a snapshot keeps the history as it stands (its content, so a rollback
+    to a snapshot taken in another branch restores that branch); a rollback ends the current
+    history and continues from the snapshot's (from nothing when the snapshot is unknown or
+    deleted). Returns (ended histories, the current history), each a list in seq order; with
+    `until`, only rows and cheats before that seq count."""
+    order = sorted([(x["seq"], 0, x) for x in cheats if x.get("cheat") in HIST_CHEATS]
+                   + [(x["seq"], 1, x) for x in items], key=lambda t: (t[0], t[1]))
+    hist, snaps, ended = None, {}, []
+
+    def mat(h):
+        out = []
+        while h is not None:
+            out.append(h[0])
+            h = h[1]
+        return out[::-1]
+    for s, k, x in order:
+        if until is not None and s >= until:
+            break
+        if k == 1:
+            hist = (x, hist)
+            continue
+        c = x["cheat"]
+        if c in ("snapshot", "snapshotState"):
+            snaps[x.get("id")] = hist
+        elif c.startswith("revertTo"):
+            ended.append(hist)
+            hist = snaps.get(x.get("id"))
+            if c.endswith("AndDelete"):
+                snaps.pop(x.get("id"), None)
+        elif c in ("deleteSnapshot", "deleteStateSnapshot"):
+            snaps.pop(x.get("id"), None)
+        elif c in ("deleteSnapshots", "deleteStateSnapshots"):
+            snaps.clear()
+    return [mat(h) for h in ended], mat(hist)
+
+
+def _protocol(ev: dict) -> set:
+    return {str(a).lower() for a in (ev.get("addresses") or {}).values()}
+
+
+# trace phases of the deploy fixture: its storage seeding (DeployProtocol's header-only
+# post-Degenesis day, vm.store on the Game and Craps) is the shared, reviewed starting state
+FIXTURE_PHASES = ("Deployment", "Setup")
+
+
+def _state_edit(x: dict, prot: set, code_sha: dict) -> bool:
+    """A cheat row that edits a protocol account's state or code: a state cheat on a protocol
+    address (or on every account) made by the test itself (not in the fixture phases), or an etch
+    of a protocol address, in any phase, with code other than the code the address was created
+    with."""
+    sig = x.get("sig") or ""
+    tgt = (x.get("target") or "").lower()
+    if sig in STATE_CHEATS:
+        return (STATE_CHEATS[sig] is None or tgt in prot) and x.get("phase") not in FIXTURE_PHASES
+    if sig.startswith("etch(") and tgt in prot:
+        own = code_sha.get(tgt)
+        return not (x.get("code_sha") and own and x["code_sha"] == own)
+    return False
+
+
+def _mock_live(cheats, prot: set, lo: int, hi: int):
+    """A mock of a protocol address that is live at some point in [lo, hi]: set before hi and not
+    cleared (clearMockedCalls) before lo. Mocks are cheatcode settings: rollbacks never end them."""
+    for x in cheats:
+        if x["seq"] > hi:
+            break
+        if x.get("sig") in MOCK_CHEATS and x.get("cheat") != "etch" and (x.get("target") or "").lower() in prot:
+            if not any(y["cheat"] == "clearMockedCalls" and x["seq"] < y["seq"] < lo for y in cheats):
+                return x
+    return None
+
+
+def _call_stop(c, inner_w, inner_c, game_sels):
+    """Where a crank call stopped, from the miner frame's own dispatches: the miner frame is the
+    outermost GAME_MINER_MODULE frame inside the call (or, with the miner inlined in the Game, the
+    outermost GAME crank frame); its dispatches are the worker frames it calls directly (a frame a
+    worker calls itself, or swallows, is not one). The stop is the last dispatch; it broke when
+    that frame failed, and it left its worker unfinished when it broke or returned done false."""
+    miners = [w for w in inner_w if "GAME_MINER_MODULE" in w["keys"]]
+    m = min(miners, key=lambda w: w["seq"]) if miners else \
+        min((x for x in inner_c if "GAME" in x["keys"] and x["sel"] in game_sels), key=lambda x: x["seq"], default=None)
+    direct = sorted((w for w in inner_w if m is not None and w.get("parent") == m["seq"]), key=lambda w: w["seq"])
+    stop = direct[-1] if direct else None
+    broke = stop is not None and not stop["ok"]
+    return {"direct": direct, "stop_w": stop, "stop": "-" if stop is None else stop["sel"], "broke": broke,
+            "unfinished": broke or (stop is not None and stop.get("done") is False),
+            "ran": [w["sel"] for w in direct if w["kept"] and w.get("progressed") is not False]}
+
+
 def chunk_variants(ev: dict, crank) -> list:
-    """The crank's stop points per marked variant of a test's evidence: [{"variant": k,
-    "stopped_at": "<stop>|<stop>|..", "stops": [...], "failed_calls": n, "matched": true, "calls":
-    [{"stop": <worker selector or ->, "broke": bool, "ran": [worker selectors], "resumed": [worker
-    selectors]}]}], one stop per crank call
-    (crank: [(key, selector)], outermost calls only) that succeeded and was not rolled back inside
-    the variant (a probe: a rollback, before the next marker, to a snapshot taken after the
-    variant's marker and before the call). A stop is `KEY.selector:calldata-digest` of the worker
-    delegatecall the call broke at (the first that failed inside it), else of the last one that
-    succeeded; `-` when no worker ran. `resumed`: the outermost worker frames of the call that
-    progressed while a previous call of the variant had left that worker unfinished (its frame was
-    that call's stop and broke or returned done false): the worker continued its own list. Calls
-    before the first marker belong to no variant. `matched`: the variant's results equalled the
-    reference (the test passed: the determinism test asserts each variant against it). Empty when
-    the test marks no variant (MARKER_KEY) or did not pass."""
+    """The crank's stop points per marked variant of a test's evidence: [{"variant": k, "matched":
+    bool, "stopped_at": "<stop>|<stop>|..", "stops": [...], "failed_calls": n, "calls": [{"stop":
+    <worker selector or ->, "broke", "unfinished", "left_work", "ran": [..], "resumed": [..]}]}].
+
+    A variant runs from its marker (`log_named_uint(MARKER_KEY, k)` by the test contract) to the
+    next marker or to the first rollback to a snapshot taken before its marker (or unknown),
+    whichever comes first. Its calls are the outermost kept crank calls (crank: [(key, selector)])
+    of the state history that stands at that end (_replay): a probe rolled back inside the variant,
+    and a call a later rollback discarded, are not in it, and every listed call ran on the state
+    the earlier listed calls left. Per call (_call_stop): `stop` is the selector of the miner's
+    last dispatch, `broke` whether it failed, `unfinished` whether it broke or returned done false;
+    `ran` every kept dispatch that did not return progressed false; `resumed` every kept dispatch
+    that progressed in a worker an earlier call of the history left unfinished; `left_work` that
+    the call stopped after a finished dispatch and the next call of the history, with no protocol
+    call from outside (a player, the coordinator) and no clock move between them, progressed in a
+    worker this call did not report done (the stop was the miner's own: work was left). `matched`: the test contract emitted
+    `log_named_uint(MATCHED_KEY, k)` after the marker (before the next marker of the same k), and
+    no state edit or mock of a protocol address touched the variant. A stop token is
+    `KEY.selector` with `!` when it broke and `~` when it left its worker unfinished. Empty when
+    the test marks no variant or did not pass."""
     if not ev.get("passed"):
         return []
-    marks = sorted((m for m in ev.get("markers") or [] if m.get("kept")), key=lambda m: m["seq"])
+    mk = sorted((m for m in ev.get("markers") or [] if m.get("kept")), key=lambda m: m["seq"])
+    marks = [m for m in mk if m.get("kind", "variant") == "variant"]
+    oks = [m for m in mk if m.get("kind") == "matched"]
     if not marks:
         return []
-    calls = ev.get("calls") or []
+    import bisect
+    calls = sorted(ev.get("calls") or [], key=lambda x: x["seq"])
+    workers = sorted(ev.get("workers") or [], key=lambda x: x["seq"])
+    cheats = sorted(ev.get("cheats") or [], key=lambda x: x["seq"])
+    prot, code_sha = _protocol(ev), ev.get("code_sha") or {}
+    game_sels = {s_ for k, s_ in crank if k == "GAME"}
     cr = [c for c in calls if any(k in c["keys"] and c["sel"] == sel_ for k, sel_ in crank)]
-    outer = [c for c in cr if not any(o is not c and o["seq"] < c["seq"] <= o["end"] for o in cr)]
-    workers = ev.get("workers") or []
-    cheats = ev.get("cheats") or []
-    snaps = {x.get("id"): x["seq"] for x in cheats if x["cheat"] in ("snapshot", "snapshotState")}
+    # outermost crank calls: frames nest, so a sweep in seq order keeps the open outer frame
+    outer, top_end = [], -1
+    for c in cr:
+        if c["seq"] > top_end:
+            outer.append(c)
+            top_end = c["end"]
+    o_seq = [o["seq"] for o in outer]
+
+    def in_outer(sq):
+        i = bisect.bisect_right(o_seq, sq) - 1
+        return i >= 0 and outer[i]["seq"] <= sq <= outer[i]["end"]
+    # inputs between crank calls: a kept call into the protocol from outside it (a player, a test
+    # helper) or from the coordinator, outside every crank call
+    inputs = [c for c in calls if c["kept"] and c["keys"] and not in_outer(c["seq"])
+              and (not c["from_keys"] or "VRF_COORDINATOR" in c["from_keys"])]
+    clocks = [x["seq"] for x in cheats if x.get("sig") in CLOCK_CHEATS]
+    w_seq, c_seq = [w["seq"] for w in workers], [x["seq"] for x in calls]
+    info = {}
+    for c in outer:
+        iw = workers[bisect.bisect_right(w_seq, c["seq"]):bisect.bisect_right(w_seq, c["end"])]
+        ic = calls[bisect.bisect_left(c_seq, c["seq"]):bisect.bisect_right(c_seq, c["end"])]
+        info[c["seq"]] = _call_stop(c, iw, ic, game_sels)
     out = []
     for j, m in enumerate(marks):
+        lo = m["seq"]
         hi = marks[j + 1]["seq"] if j + 1 < len(marks) else float("inf")
-        stops, failed, calls = [], 0, []
-        unfinished = {}             # worker selector -> a previous call stopped inside it unfinished
-        for c in outer:
-            if not m["seq"] < c["seq"] < hi:
-                continue
-            if not c["ok"]:
-                failed += 1
-                continue
-            if any(x["cheat"].startswith("revertTo") and c["seq"] < x["seq"] < hi
-                   and m["seq"] < snaps.get(x.get("id"), -1) < c["seq"] for x in cheats):
-                continue          # a probe rolled back inside the variant
-            inner = [w for w in workers if c["seq"] < w["seq"] <= c["end"]]
-            broke = next((w for w in inner if not w["ok"]), None)
-            w = broke or (max((w for w in inner if w["ok"]), key=lambda w: w["seq"]) if inner else None)
-            stops.append("-" if w is None else f"{w['keys'][0]}.{w['sel']}:{w['data_sha']}" + ("!" if broke else ""))
-            # per call: the worker it stopped at and every worker it ran (function-level, from the
-            # call trace), so a gate can ask whether a stop on a row's path precedes a run of the row
-            outer_w = [x for x in inner if not any(o is not x and o["seq"] < x["seq"] <= o.get("end", o["seq"])
-                                                   for o in inner)]
-            resumed = [x["sel"] for x in outer_w if x["ok"] and x.get("progressed") is True and unfinished.get(x["sel"])]
-            for x in outer_w:
-                if x["ok"] and x.get("done") is True:
-                    unfinished[x["sel"]] = False
-            if w is not None:
-                top = next((o for o in outer_w if o["seq"] <= w["seq"] <= o.get("end", o["seq"])), w)
-                unfinished[top["sel"]] = bool(broke) or (top["ok"] and top.get("done") is False)
-            calls.append({"stop": "-" if w is None else w["sel"], "broke": bool(broke),
-                          "ran": [x["sel"] for x in inner if x["ok"]], "resumed": resumed})
-        out.append({"variant": m["variant"], "stopped_at": "|".join(stops), "stops": stops, "failed_calls": failed,
-                    "matched": True, "calls": calls})
+        snap_at = {}
+        for x in cheats:
+            if x["seq"] >= hi:
+                break
+            if x["cheat"] in ("snapshot", "snapshotState"):
+                snap_at[x.get("id")] = x["seq"]
+            elif x["cheat"].startswith("revertTo") and x["seq"] > lo and snap_at.get(x.get("id"), -1) < lo:
+                hi = x["seq"]          # the variant's state is rolled back to before its marker
+                break
+        _ended, hist = _replay([c for c in outer if c["kept"]] + inputs, cheats, hi)
+        chain = [x for x in hist if lo < x["seq"] < hi]
+        cranks = [x for x in chain if x["seq"] in info]
+        failed = sum(1 for c in outer if lo < c["seq"] < hi and not c["kept"])
+        same_k = [x["seq"] for x in marks if x["seq"] > lo and x["variant"] == m["variant"]]
+        nxt = same_k[0] if same_k else float("inf")
+        matched = any(x["variant"] == m["variant"] and lo < x["seq"] < nxt for x in oks)
+        touched = any(lo < x["seq"] < hi and _state_edit(x, prot, code_sha) for x in cheats) \
+            or _mock_live(cheats, prot, lo, hi) is not None
+        stops, rows, unfinished = [], [], {}
+        between = sorted([x["seq"] for x in chain if x["seq"] not in info] + clocks)
+
+        def quiet(a, b):
+            # no outside protocol call of the history and no clock move strictly between a and b
+            i_ = bisect.bisect_right(between, a)
+            return i_ >= len(between) or between[i_] >= b
+        for i, c in enumerate(cranks):
+            st = info[c["seq"]]
+            resumed = [w["sel"] for w in st["direct"] if w["kept"] and w.get("progressed") is True
+                       and unfinished.get(w["sel"])]
+            for w in st["direct"]:
+                if w["kept"] and w.get("done") is True:
+                    unfinished[w["sel"]] = False
+            if st["stop_w"] is not None:
+                unfinished[st["stop"]] = st["unfinished"]
+            nx = cranks[i + 1] if i + 1 < len(cranks) else None
+            # work the next call did in a worker this call reported done is no work this call left
+            done_here = {w["sel"] for w in st["direct"] if w["kept"] and w.get("done") is True}
+            left = bool(nx is not None and st["stop_w"] is not None and not st["unfinished"]
+                        and set(info[nx["seq"]]["ran"]) - done_here and quiet(c["end"], nx["seq"]))
+            w = st["stop_w"]
+            stops.append("-" if w is None else f"{w['keys'][0]}.{w['sel']}" + ("!" if st["broke"] else "")
+                         + ("~" if st["unfinished"] else ""))
+            rows.append({"stop": st["stop"], "broke": st["broke"], "unfinished": st["unfinished"], "left_work": left,
+                         "ran": st["ran"], "resumed": resumed})
+        out.append({"variant": m["variant"], "matched": matched and not touched, "stopped_at": "|".join(stops),
+                    "stops": stops, "failed_calls": failed, "calls": rows})
     return out
 
 
@@ -529,14 +779,16 @@ def window_problem(ev: dict, key: str, sel: str, crank, mode: str = "call", reve
     selector)]) after the fulfilment inside which a deployed contract emits a word-application
     event carrying the fulfilled word. A writer call goes to the writer's deployed address (CREATEd
     by the test) with its selector (`0x`, empty calldata, for `receive()`), from outside the deployed
-    contracts, with no live mock or etch of that address (a mock whose calldata cannot match the
-    selector excepted; clearMockedCalls ends mocks; an etch ends at an etch of the address's own
-    created code or at a rollback to a snapshot taken while it held that code). Windows are judged inside one state history (_branches: a rollback to a snapshot
-    starts another). mode "call": the call and every frame around it succeed and it lies after a
-    request and before that request's consumption in the same history (window "pre-fulfil": before
-    its fulfilment). mode "refused": the
-    call itself reverts with the selector `revert`, after a request and before its consumption (if
-    any). The test must have passed."""
+    contracts. Windows are judged inside one state history (_replay: a rollback to a snapshot
+    starts another). mode "call": the call and every frame around it succeed, it starts after a
+    request and ends before that request's consumption starts (window "pre-fulfil": before its
+    fulfilment) in the same history. mode "refused": the call itself reverts with the selector
+    `revert`, after a request and ending before its consumption (if any). Either way nothing
+    edits a protocol account in that history before the window ends (_state_edit: a state cheat
+    the test body makes, or an etch in any phase with other code than the account was created
+    with, on any deployed address: the writer, a module it delegatecalls, anything the window
+    runs), and no mock of a deployed address is live between the request and the window's end
+    (mocks outlive rollbacks; clearMockedCalls ends them). The test must have passed."""
     if not ev.get("passed"):
         return "the witness test did not pass in the evidence run"
     addr = (ev.get("addresses") or {}).get(key)
@@ -546,41 +798,24 @@ def window_problem(ev: dict, key: str, sel: str, crank, mode: str = "call", reve
     if addr not in set(ev.get("created") or []):
         return f"the test never deployed {key} at {addr}"
     all_calls = ev.get("calls") or []
-    cheats = ev.get("cheats") or []
+    cheats = sorted(ev.get("cheats") or [], key=lambda x: x["seq"])
     req, ful = selector(REQUEST_SIG), selector(FULFIL_SIG)
     if not any(c["sel"] == req and c["kept"] and c["from_keys"] and "request_id" in c for c in all_calls):
         return "no coordinator request runs in the test"
-
-    def mocked(c):
-        # mocks are cheatcode settings: they outlive rollbacks and end only at clearMockedCalls;
-        # an etch is state: a later etch of the address's own created code ends it, and so does a
-        # rollback to a snapshot taken while the address held its own code
-        live, etched, at_snap = False, False, {}
-        for x in cheats:
-            if x["seq"] >= c["seq"]:
-                break
-            if x["cheat"] == "clearMockedCalls":
-                live = False
-            elif x["cheat"] in ("snapshot", "snapshotState"):
-                at_snap[x.get("id")] = etched
-            elif x["cheat"].startswith("revertTo"):
-                # a rollback to an unknown snapshot keeps the address as it stands
-                etched = at_snap.get(x.get("id"), etched)
-            elif x.get("sig") in MOCK_CHEATS and (x.get("target") or "").lower() == addr:
-                if x["cheat"] == "etch":
-                    own = (ev.get("code_sha") or {}).get(addr)
-                    etched = not (x.get("code_sha") and own and x["code_sha"] == own)
-                    continue
-                d4 = x.get("data4")
-                if d4 is None or len(d4) < 10 or d4.lower() == sel.lower():
-                    live = True
-        return live or etched
-
+    prot, code_sha = _protocol(ev), ev.get("code_sha") or {}
+    is_crank = lambda c: any(k in c["keys"] and c["sel"] == s_ for k, s_ in crank)  # noqa: E731
+    is_writer = lambda c: addr == c["to"] and c["sel"] == sel and not c["from_keys"]  # noqa: E731
+    rel = [c for c in all_calls if c["sel"] in (req, ful) or is_crank(c) or is_writer(c)]
+    edits = [x for x in cheats if _state_edit(x, prot, code_sha)]
+    evs = list(ev.get("events") or [])
+    ended, cur = _replay(rel + evs + edits, cheats)
     stats = Counter()
-    for calls, events in _branches(ev):
+    for hist in ended + [cur]:
+        calls = [x for x in hist if "sel" in x and "kept" in x and "keys" in x]
+        events = [x for x in hist if "event" in x and x.get("kept") and x.get("emitter_keys")]
+        hedits = [x for x in hist if "cheat" in x]
         reqs = [c for c in calls if c["sel"] == req and c["kept"] and c["from_keys"] and "request_id" in c]
-        crank_calls = [c for c in calls if c["kept"] and any(k in c["keys"] and c["sel"] == s_ for k, s_ in crank)]
-        events = [e for e in events if e["kept"] and e["emitter_keys"]]
+        crank_calls = [c for c in calls if c["kept"] and is_crank(c)]
         wins = []
         for r in reqs:
             f = next((c for c in calls if c["seq"] > r["seq"] and c["sel"] == ful and c["kept"] and c["to"] == r["from"]
@@ -595,62 +830,42 @@ def window_problem(ev: dict, key: str, sel: str, crank, mode: str = "call", reve
         stats["requests"] += len(reqs)
         stats["fulfilled"] += sum(1 for _r, f, _c in wins if f)
         stats["applied"] += sum(1 for _r, _f, c in wins if c)
+
+        def clean(r, upto):
+            # nothing edited a protocol account in this history before the window's end, and no
+            # mock of a protocol address was live inside the window
+            return not any(x["seq"] < upto for x in hedits) and _mock_live(cheats, prot, r["seq"], upto) is None
         for c in calls:
-            if addr != c["to"] or c["sel"] != sel or c["from_keys"]:
+            if not is_writer(c):
                 continue
             stats["writer calls"] += 1
-            if mocked(c):
-                stats["mocked"] += 1
-                continue
             if mode == "refused":
                 if c["ok"] or (c.get("revert") or "").lower() != (revert or "").lower():
                     continue
-                if any(r["seq"] < c["seq"] and (cons is None or c["seq"] < cons["seq"]) for r, _f, cons in wins):
-                    return None
+                for r, _f, cons in wins:
+                    if r["seq"] < c["seq"] and (cons is None or c["end"] < cons["seq"]):
+                        if clean(r, cons["end"] if cons is not None else c["end"]):
+                            return None
+                        stats["edited"] += 1
                 continue
             if not c["kept"]:
                 continue
             stats["kept"] += 1
             for r, f, cons in wins:
                 end = f if window == "pre-fulfil" else cons
-                if end is not None and r["seq"] < c["seq"] < end["seq"]:
-                    return None
+                if end is not None and r["seq"] < c["seq"] and c["end"] < end["seq"]:
+                    if clean(r, end["seq"] if window == "pre-fulfil" else end["end"]):
+                        return None
+                    stats["edited"] += 1
     seen_ = ", ".join(f"{stats[k]} {k}" for k in ("branches", "requests", "fulfilled", "applied", "writer calls",
-                                                   "kept", "mocked"))
+                                                   "kept", "edited"))
     if not stats["writer calls"]:
         return f"no call to {key} {sel} from outside the protocol runs in the test ({seen_})"
     if mode == "refused":
         return f"no call to {key} {sel} reverts with {revert} inside a request window ({seen_})"
-    return (f"no kept, unmocked call to {key} {sel} lies after a coordinator request and before "
-            + ("its fulfilment" if window == "pre-fulfil" else "a crank call that applies its word") + f" ({seen_})")
-
-
-def _branches(ev: dict):
-    """The test's state histories as (calls, events) lists: a rollback to a snapshot ends the
-    history it discards (still a history the test ran, up to the rollback) and continues from the
-    history as it stood at the snapshot; a rollback to an unknown snapshot continues from nothing.
-    A window is judged inside one history, so a call whose effect a rollback discarded before the
-    word was applied never counts."""
-    items = sorted([(c["seq"], 0, "c", c) for c in ev.get("calls") or []]
-                   + [(e["seq"], 1, "e", e) for e in ev.get("events") or []]
-                   + [(x["seq"], 2, "x", x) for x in ev.get("cheats") or []
-                      if x["cheat"] in ("snapshot", "snapshotState") or x["cheat"].startswith("revertTo")],
-                   key=lambda t: (t[0], t[1]))
-    hist, snaps, out = [], {}, []
-    for _s, _o, kind, x in items:
-        if kind == "x":
-            if x["cheat"].startswith("revertTo"):
-                out.append(hist)
-                n = snaps.get(x.get("id"))
-                hist = list(hist[:n]) if n is not None else []
-                if x["cheat"].endswith("AndDelete"):
-                    snaps.pop(x.get("id"), None)
-            else:
-                snaps[x.get("id")] = len(hist)
-            continue
-        hist.append((kind, x))
-    out.append(hist)
-    return [([x for k, x in h if k == "c"], [x for k, x in h if k == "e"]) for h in out]
+    return (f"no kept call to {key} {sel}, with no mock or state edit of a protocol address, lies after a coordinator "
+            "request and ends before " + ("its fulfilment" if window == "pre-fulfil" else "a crank call that applies its word")
+            + f" ({seen_})")
 
 
 # ---- synthetic traces (self-tests) ---------------------------------------------------------------
@@ -667,10 +882,11 @@ def calldata(sig: str, *words: int) -> str:
     return head + "".join(f"{x:064x}" for x in words)
 
 
-def synth_traces(addresses: dict, frames: list, created=None) -> list:
+def synth_traces(addresses: dict, frames: list, created=None, setup=()) -> list:
     """Foundry-shaped trace arenas ([[phase, {"arena": [...]}]]) for self-tests: a Setup phase that
     CREATEs `created` (default every address) and an Execution phase whose test call makes
-    `frames`. A frame: {"to": key or address, "data": hex, "ok": bool, "out": hex, "kind": "CALL",
+    `frames` (`setup`: frames the Setup phase runs after its CREATEs). A frame: {"to": key or
+    address, "data": hex, "ok": bool, "out": hex, "kind": "CALL",
     "frm": key or None (the test contract), "logs": [(event signature, [words])], "sub": [frames]}."""
     def addr(x):
         return addresses.get(x, x) if x else TEST_CONTRACT
@@ -698,7 +914,7 @@ def synth_traces(addresses: dict, frames: list, created=None) -> list:
         return {"arena": arena}
     made = [{"to": a, "kind": "CREATE", "data": "0x60806040"} for a in (created if created is not None
                                                                          else sorted(set(addresses.values())))]
-    return [["Setup", arena_of("Setup", made)], ["Execution", arena_of("Execution", frames)]]
+    return [["Setup", arena_of("Setup", made + list(setup))], ["Execution", arena_of("Execution", frames)]]
 
 
 def synth_window(writer_frames, word=12345, rid=1, crank=("GAME", "mineRun(uint32)")) -> list:
@@ -723,26 +939,53 @@ def synthetic_evidence(root: Path, refs, writers, enums=frozenset()) -> dict:
     for ref in refs:
         ev = extract_evidence(synth_traces(addresses, frames), addresses)
         out[ref] = {"format": EVIDENCE_FORMAT, "test": ref, "passed": True, "sources_sha256": sources_digest(root),
-                    "addresses": addresses, **ev}
+                    "run_config": synth_run_config(root), "addresses": addresses, **ev}
     return out
 
 
-def marker_frame(k: int) -> dict:
-    """A self-test frame: the test's helper emitting the variant marker `k`."""
-    key = MARKER_KEY.encode()
-    data = f"{64:064x}{k:064x}{len(key):064x}" + key.hex() + "00" * ((32 - len(key) % 32) % 32)
-    return {"to": "0x" + "cd" * 20, "data": calldata("0x55555555"), "logs": [(MARKER_SIG, "0x" + data)]}
+def marker_frame(k: int, key: str = MARKER_KEY, to: str = TEST_CONTRACT) -> dict:
+    """A self-test frame: the test contract (a self-call; `to` another emitter) emitting the
+    variant marker `k` (key MATCHED_KEY: the matched marker)."""
+    kb = key.encode()
+    data = f"{64:064x}{k:064x}{len(kb):064x}" + kb.hex() + "00" * ((32 - len(kb) % 32) % 32)
+    return {"to": to, "data": calldata("0x55555555"), "logs": [(MARKER_SIG, "0x" + data)]}
+
+
+def matched_frame(k: int) -> dict:
+    return marker_frame(k, MATCHED_KEY)
+
+
+def synth_run_config(root: Path) -> dict:
+    """A run_config the gate credits for root (self-tests)."""
+    pin = toolchain_pin(root) or "0"
+    return run_config({}, f"forge Version: 1.6.0-nightly\nCommit SHA: {pin}\n")
+
+
+def evidence_problem(ev, root: Path):
+    """None when a test's evidence may be credited for the tree at root: it passed, comes from this
+    tree's sources (sources_digest) and from the pinned run environment (run_config_problem)."""
+    if not isinstance(ev, dict):
+        return "no execution evidence"
+    if ev.get("sources_sha256") != sources_digest(root):
+        return "the execution evidence comes from other sources (stale)"
+    why = run_config_problem(ev, root)
+    if why:
+        return why
+    if not ev.get("passed"):
+        return "the witness test did not pass in the evidence run"
+    return None
 
 
 def chunk_evidence(evs: dict, root: Path, crank_writers, enums=frozenset()) -> dict:
-    """{path::test: {"variants": chunk_variants(..)}} for the evidence of this tree's sources whose
-    test passed and marks variants; crank_writers are the crank entries (`KEY.name(types)`)."""
+    """{path::test: {"variants": chunk_variants(..), "sources_sha256": ..}} for the evidence that
+    evidence_problem credits for root and that marks variants; crank_writers are the crank entries
+    (`KEY.name(types)`)."""
     crank = [(k, selector(sg)) for k, sg in (abi_signature(w, enums) for w in crank_writers) if k]
     out = {}
     for ref, ev in evs.items():
-        if ev.get("sources_sha256") != sources_digest(root) or not ev.get("passed"):
+        if evidence_problem(ev, root):
             continue
         v = chunk_variants(ev, crank)
         if v:
-            out[ref] = {"variants": v}
+            out[ref] = {"variants": v, "sources_sha256": ev["sources_sha256"]}
     return out
