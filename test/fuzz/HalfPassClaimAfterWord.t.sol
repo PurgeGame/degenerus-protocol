@@ -38,11 +38,11 @@ import {BitPackingLib} from "../../contracts/libraries/BitPackingLib.sol";
 ///           both salts); a fresh holder's twin has no holder run at all;
 ///         - the addition adds holder runs, and every one is rolled under a later request, its
 ///           outcome differs under the other salt (the later word picks the traits), and under the
-///           second known word a run with the same records (stream keys and sizes) has the same
-///           outcome (the known word does not pick them). Every added claim run meets that control.
-///           A run whose records the second known word changes is allowed only when that word's
-///           session queued other entries for the holder, which join the run (asserted; the Vault
-///           route meets this: the second word's session queues Vault entries at the run's level);
+///           second known word the same run (stream keys and sizes) has the same outcome (the known
+///           word does not pick them). The second known word is the first of KNOWN_WORD_2 + i whose
+///           own session queues no other holder entries into an added run, so the run's records are
+///           the same and only the word differs (for the Vault route KNOWN_WORD_2's session queues
+///           Vault entries into the run, so a later candidate is taken);
 ///         - every run drains its sessions to completion.
 ///         Not witnessed: added entries at levels not rolled within the mined days (in this fixture
 ///         only level + 1 is rolled, on the next day). The lazy route clears the lazier's freeze
@@ -61,6 +61,7 @@ contract HalfPassClaimAfterWord is DeployProtocol {
     uint256 private constant KNOWN_WORD = 0x4A1F;
     uint256 private constant KNOWN_WORD_2 = 0x51D3_9E37;
     uint256 private constant EXTRA_DAYS = 2;
+    uint256 private constant SECOND_WORD_TRIES = 32;
     uint8 private constant BOON_WHALE_PASS = 28;
 
     uint8 private constant ROUTE_CLAIM = 0;
@@ -114,9 +115,8 @@ contract HalfPassClaimAfterWord is DeployProtocol {
     bytes32[] private _oc;
     bool[] private _lt;
     bytes32[] private _rk;
-    // Added runs the known-word control checked, and those whose records another known word changed.
+    // Added runs the known-word control checked.
     uint256 private controlled;
-    uint256 private explained;
 
     function setUp() public {
         _deployProtocol();
@@ -285,7 +285,7 @@ contract HalfPassClaimAfterWord is DeployProtocol {
         }
         assertFalse(game.rngLocked(), "the daily lock is released");
         assertEq(mockVRF.lastRequestId(), knownReq, "the known request is the live one at the window");
-        emit log_named_uint("the known word's boxes still pending at the window", game.boxesPending() ? 1 : 0);
+        assertTrue(game.boxesPending(), "the known word's boxes are still opening at the window");
     }
 
     function _step() private returns (bool ok) {
@@ -355,11 +355,22 @@ contract HalfPassClaimAfterWord is DeployProtocol {
         _act(route, unlocked, holder);
         Run memory a2 = _finish(knownReq, 2, holder);
 
-        assertTrue(vm.revertToState(pre));
-        _deliver(knownReq, KNOWN_WORD_2, unlocked);
-        _prepare(route, unlocked, holder);
-        _act(route, unlocked, holder);
-        Run memory k2 = _finish(knownReq, 1, holder);
+        // The second known word: the first of KNOWN_WORD_2 + i whose session leaves every added run's
+        // records (stream keys and sizes) as they are under the first word, so the comparison of
+        // outcomes isolates the word. A word whose session queues other entries for the holder at an
+        // added run's level changes that run's records and is passed over.
+        Run memory k2;
+        uint256 tries;
+        for (; tries < SECOND_WORD_TRIES; ++tries) {
+            assertTrue(vm.revertToState(pre));
+            _deliver(knownReq, KNOWN_WORD_2 + tries, unlocked);
+            _prepare(route, unlocked, holder);
+            _act(route, unlocked, holder);
+            k2 = _finish(knownReq, 1, holder);
+            if (_addedRecordsKept(a1, q1, k2)) break;
+        }
+        emit log_named_uint("second known words passed over", tries);
+        require(tries < SECOND_WORD_TRIES, "no second known word within the bound keeps the added runs' records");
 
         _report(q1, "twin, salt 1");
         _report(q2, "twin, salt 2");
@@ -393,9 +404,7 @@ contract HalfPassClaimAfterWord is DeployProtocol {
         uint256 added2 = _assertAddedRunsFollowTheLaterWord(a2, q2, a1, none);
         emit log_named_uint("holder runs the addition adds (salt 1)", added1);
         emit log_named_uint("added runs under the known-word control", controlled);
-        emit log_named_uint("added runs whose records the other known word changed", explained);
-        assertEq(controlled + explained, added1, "every added run meets the known-word control or its records changed");
-        if (route == ROUTE_CLAIM) assertEq(controlled, added1, "every added claim run meets the known-word control");
+        assertEq(controlled, added1, "every added run meets the known-word control");
         emit log_named_uint("holder runs the addition adds (salt 2)", added2);
         assertGt(added1, 0, "the addition adds holder runs (salt 1)");
         assertGt(added2, 0, "the addition adds holder runs (salt 2)");
@@ -418,19 +427,25 @@ contract HalfPassClaimAfterWord is DeployProtocol {
             assertTrue(a.later[i], "an added holder run is rolled under a later request");
             assertFalse(_has(other, a.level[i], a.outcome[i]), "an added run's traits differ under another later word");
             if (!checkK) continue;
-            // The known-word control: a run with the same records (stream keys and sizes) under the
-            // second known word has the same outcome. When the second word's own session queues other
-            // entries for the holder, they join the run and its records differ; that is asserted.
+            // The known-word control: the same run (stream keys and sizes) under the second known word
+            // has the same outcome.
             uint256 m = _sameRecords(k, usedK, a.level[i], a.keys[i]);
-            if (m != 0) {
-                assertEq(k.outcome[m - 1], a.outcome[i], "an added run's traits are the same under another known word");
-                ++controlled;
-            } else {
-                assertTrue(k.queuedUnderKnown != a.queuedUnderKnown, "a run's records differ under another known word only when it queued other holder entries");
-                emit log_named_uint("known-word control not applicable at level (other holder entries joined)", a.level[i]);
-                ++explained;
-            }
+            assertGt(m, 0, "the added run has the same records under the second known word");
+            assertEq(k.outcome[m - 1], a.outcome[i], "an added run's traits are the same under another known word");
+            ++controlled;
         }
+    }
+
+    /// @dev Whether every run of `a` absent from its twin `q` has a later run with the same level and
+    ///      records in `k`.
+    function _addedRecordsKept(Run memory a, Run memory q, Run memory k) private pure returns (bool) {
+        bool[] memory used = new bool[](q.level.length);
+        bool[] memory usedK = new bool[](k.level.length);
+        for (uint256 i; i < a.level.length; ++i) {
+            if (_take(q, used, a.level[i], a.outcome[i])) continue;
+            if (_sameRecords(k, usedK, a.level[i], a.keys[i]) == 0) return false;
+        }
+        return true;
     }
 
     function _sameRecords(Run memory r, bool[] memory used, uint24 lvl, bytes32 keys) private pure returns (uint256) {

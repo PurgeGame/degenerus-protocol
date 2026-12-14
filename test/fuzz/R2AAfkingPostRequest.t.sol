@@ -222,7 +222,7 @@ contract R2AAfkingPostRequest is AutoOpenCursorRing {
     /// between each request and its draw, change only the member's checkpoint and streak fields;
     /// the stamped cohort's opening, the openings of every day of the subscriber no door acts for,
     /// and every day's draws are those of a run without them. Ten fresh registrations, an operator approval
-    /// toggle and twenty-one writers acting for the member land between the same points; which of
+    /// toggle and twenty-one writers acting for the member are called between the same points; which of
     /// the writers land, and which are refused in every window, is pinned in `_pinnedOutcome`.
     function test_StreakWritesBetweenRequestAndDrawKeepOpeningsAndWinner() public {
         address[] memory subs = _stampSealedOpenableSubs(3);
@@ -315,6 +315,7 @@ contract R2AAfkingPostRequest is AutoOpenCursorRing {
     uint256 private constant ROUNDS = 2 * DAYS + 2;
     bytes4 private constant LANDED = bytes4(0);
     bytes4 private constant UNPINNED = bytes4(0xdeadbeef);
+    bytes4 private constant NO_EFFECT = bytes4(0x00000002);
 
     // Outcome of every door in every window of the streak run: a landed call, or its refusal selector.
     bytes4[DOORS][ROUNDS] private doorOutcome;
@@ -324,11 +325,16 @@ contract R2AAfkingPostRequest is AutoOpenCursorRing {
     address private otherMember;
     uint32 private otherMemberId;
 
+    /// @dev One door call. It counts as landed only when the called contract logs a record of it;
+    ///      a call that succeeds with no record of its own is NO_EFFECT.
     function _try(address from, address to, uint256 value, bytes memory data) private returns (bytes4 sel) {
+        vm.recordLogs();
         vm.prank(from);
         (bool ok, bytes memory err) = to.call{value: value}(data);
-        if (ok) return LANDED;
-        sel = err.length >= 4 ? bytes4(err) : bytes4(0x00000001);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        if (!ok) return err.length >= 4 ? bytes4(err) : bytes4(0x00000001);
+        for (uint256 i; i < logs.length; ++i) if (logs[i].emitter == to) return LANDED;
+        return NO_EFFECT;
     }
 
     function _doors(address member, uint32 id, uint256 round) private {
@@ -381,9 +387,11 @@ contract R2AAfkingPostRequest is AutoOpenCursorRing {
     }
 
     /// @dev The pinned outcome of a door in a window: round 0 is the stamp window, even rounds follow a
-    ///      daily request and odd rounds follow its word. Zero means the call landed.
+    ///      daily request and odd rounds follow its word. Zero means the call landed and the called
+    ///      contract logged a record of it; NO_EFFECT means it succeeded with no record.
     ///      Landing in every window: 0 (future Craps days), 6 (Degenerette bet), 9 (deity boon),
-    ///      12 (whale pass), 14 (affiliate claim), 16 (coinflip stake), 19 (Vault Craps comp).
+    ///      12 (whale pass), 16 (coinflip stake), 19 (Vault Craps comp).
+    ///      NO_EFFECT in every window: 14 (affiliate claim: the member has nothing to claim).
     ///      Landing in the stamp window only, refused after a request or word by design: 10 (deity
     ///      pass purchase, `RngLocked`), 11 (lazy pass, `PassNotExpired` once the member holds one).
     ///      Refused in every window, so this test witnesses no landing of them (refusal-only):
@@ -396,7 +404,8 @@ contract R2AAfkingPostRequest is AutoOpenCursorRing {
         if (door == 0 || door == 19) return LANDED;
         if (door == 1 || door == 2 || door == 4 || door == 20) return _sel("BonusPeriodSpent()");
         if (door == 3) return round == 0 ? _sel("BonusPeriodSpent()") : _sel("RngNotReady()");
-        if (door == 6 || door == 12 || door == 14 || door == 16) return LANDED;
+        if (door == 6 || door == 12 || door == 16) return LANDED;
+        if (door == 14) return NO_EFFECT;
         if (door == 7) return round == 0 ? _sel("NoClaimableMatch()") : _sel("RngLocked()");
         if (door == 8) return round == 0 ? _sel("StaleBatch()") : _sel("RngLocked()");
         if (door == 9) return LANDED;
