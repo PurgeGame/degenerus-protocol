@@ -23,7 +23,8 @@ import {CrapsBattleStorage} from "../../contracts/storage/CrapsBattleStorage.sol
 ///            after the seat call are equal in A and B. The only mask anywhere is MinerWork's
 ///            `executionGas`, the gas a crank call burned.
 ///         2. Every record that differs between A and B is a Craps record of day D; or a balance
-///            log (Coinflip/FLIP/WWXRP or a BAF flip score), a Craps pot funding record or a later day's opening (same
+///            or score record whose data words are amounts (an allowlist by emitter and event; any
+///            other word must match), a Craps pot funding record or a later day's opening (same
 ///            terms, its quoted boost budgets aside) with a same-account (same-pot, same-day),
 ///            same-event counterpart in the matching call of the other world (the same request
 ///            count and session word before it, at the same position among such calls); or a
@@ -678,15 +679,14 @@ contract VaultSeatGiftAfterRequest is LogicalDaysFixture {
         emit log_named_uint(string.concat("(2) world ", label, ": earliest request among their words"), minReq);
     }
 
-    /// @dev A balance log (Coinflip, FLIP, WWXRP, or a BAF flip score record), a Craps pot record (progressive or high-roller
+    /// @dev A balance or score record of `_amountOnly` (its other words equal), a Craps pot record (progressive or high-roller
     ///      reserve funding) or a later day's opening (a high-roller day or a window) with the same
     ///      terms, whose counterpart in the other world sits in the matching call with the
     ///      same emitter and topics: the same account or pot and event, so only its amounts differ,
     ///      carried from day D's payouts (running totals, claim balances, pot balances). Amount tier
     ///      only, as the twin-amount ruling names.
     function _sameIdentity(Rec memory r, World memory w, World memory other) internal view returns (bool) {
-        bool balanceLog = r.emitter == ContractAddresses.COINFLIP || r.emitter == address(coin) || r.emitter == ContractAddresses.WWXRP
-            || (r.emitter == ContractAddresses.JACKPOTS && r.topic0 == BAF_FLIP_SIG);
+        (bool balanceLog, uint256 balanceAmounts) = _amountOnly(r);
         // The table's pot records: every data word is an amount, the day or slot is the topic.
         bool potLog = r.emitter == address(crapsBattle)
             && (r.topic0 == CrapsBattleStorage.CrapsProgressiveFunded.selector
@@ -695,25 +695,54 @@ contract VaultSeatGiftAfterRequest is LogicalDaysFixture {
         // budgets they quote are pot amounts (a high-roller day's two boost budgets, words 1-2; a
         // window's boost, word 0).
         uint256 amountWords;
-        if (r.emitter == address(crapsBattle) && r.topic0 == CrapsBattleStorage.CrapsHighRollerDayOpened.selector) amountWords = 0x6;
+        if (balanceLog) amountWords = balanceAmounts;
+        else if (r.emitter == address(crapsBattle) && r.topic0 == CrapsBattleStorage.CrapsHighRollerDayOpened.selector) amountWords = 0x6;
         else if (r.emitter == address(crapsBattle) && r.topic0 == CrapsBattleStorage.CrapsBonusOpened.selector) amountWords = 0x1;
-        bool openLog = amountWords != 0;
+        bool openLog = !balanceLog && amountWords != 0;
         if (!balanceLog && !potLog && !openLog) return false;
         uint256 k = _counterpartCall(w, r.call, other);
         if (k == NONE) return false;
         Call memory c = other.calls[k];
         for (uint256 i = c.first; i < c.end; ++i) {
             if (other.recs[i].key != r.key) continue;
-            if (!openLog || _sameTerms(other.recs[i].data, r.data, amountWords)) return true;
+            if (potLog || _sameTerms(other.recs[i].data, r.data, amountWords)) return true;
         }
         return false;
+    }
+
+    /// @dev The balance and score records whose data words are amounts, by emitter and event, and
+    ///      the words that are amounts (every other word must match): Coinflip's stake update and
+    ///      claim state (its claim cursor day is compared), FLIP's transfer, Vault allowance and
+    ///      escrow records and Craps comp records, WWXRP's transfer and prize records, and the
+    ///      Jackpots BAF flip score. Every other event of these contracts carries identity in its
+    ///      data and must match exactly.
+    function _amountOnly(Rec memory r) internal view returns (bool ok, uint256 amountWords) {
+        bytes32 t = r.topic0;
+        if (r.emitter == ContractAddresses.COINFLIP) {
+            if (t == COIN_STAKE_SIG) return (true, 0x3);
+            if (t == CLAIM_STATE_SIG) return (true, 0x3);
+        } else if (r.emitter == address(coin)) {
+            if (
+                t == keccak256("Transfer(address,address,uint256)") || t == ALLOWANCE_SPENT_SIG
+                    || t == keccak256("VaultEscrowRecorded(address,uint256)") || t == keccak256("CrapsCompSpent(uint32,uint256)")
+            ) return (true, 0x1);
+            if (t == COMPS_ACCRUED_SIG) return (true, 0x3);
+        } else if (r.emitter == ContractAddresses.WWXRP) {
+            if (t == keccak256("Transfer(address,address,uint256)") || t == keccak256("PrizeWithdrawn(uint32,address,uint256)")) {
+                return (true, 0x1);
+            }
+            if (t == PRIZE_CREDITED_SIG || t == keccak256("PrizeConsumed(uint32,uint256,uint256)")) return (true, 0x3);
+        } else if (r.emitter == ContractAddresses.JACKPOTS && t == BAF_FLIP_SIG) {
+            return (true, 0x3);
+        }
+        return (false, 0);
     }
 
     /// @dev A balance log of an account that a day-D Craps payout record of the same call names
     ///      (its player topic): the credit that payout makes, whose presence follows day D's field.
     function _paidByDayD(World memory w, Rec memory r, uint24 day) internal view returns (bool) {
-        bool balanceLog = r.emitter == ContractAddresses.COINFLIP || r.emitter == address(coin) || r.emitter == ContractAddresses.WWXRP;
-        if (!balanceLog) return false;
+        (bool balanceLog,) = _amountOnly(r);
+        if (!balanceLog || r.topic0 == BAF_FLIP_SIG) return false;
         uint32 id = uint32(uint256(r.topic1));
         Call memory c = w.calls[r.call];
         for (uint256 i = c.first; i < c.end; ++i) {
