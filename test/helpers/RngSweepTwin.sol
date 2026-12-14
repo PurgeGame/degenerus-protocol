@@ -5,6 +5,7 @@ import {Vm} from "forge-std/Vm.sol";
 import {RngDoorSweep} from "./RngDoorSweep.sol";
 import {BoxOrderLib} from "./BoxOrderLib.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
+import {MultiLevelHandler} from "../fuzz/handlers/MultiLevelHandler.sol";
 
 /// @title RngSweepTwin -- one VRF window, its word consumed with and without the door sweep
 /// @notice A window test drives the real deployment to a request, then calls `_twin(word)`. From a
@@ -76,6 +77,52 @@ abstract contract RngSweepTwin is RngDoorSweep {
         _twinSettle(50);
         _sweepPrepare();
         _twinSettle(100);
+    }
+
+    /// @dev A mature deployment: the real-money scripted opening to level 10 or more (no pool
+    ///      seeding, no etch of protocol code), the engine idle, then the sweep prepared outside
+    ///      any lock. Preparing after the opening leaves the opening's own path untouched.
+    function _twinMatureFixture() internal {
+        _deployProtocol();
+        vm.warp(vm.getBlockTimestamp() + 1 days);
+        MultiLevelHandler opening = new MultiLevelHandler(game, mockVRF, 1);
+        opening.scriptedOpening();
+        require(game.currentLvl() >= 10, "fixture: real mature opening");
+        mockVRF.fundSubscription(1, 1_000_000 ether);
+        vm.deal(TWIN_BUYER, 1_000_000 ether);
+        vm.deal(TWIN_DRIVER, 10 ether);
+        _twinSettle(70);
+        require(!game.rngLocked(), "fixture: the engine is idle");
+        _sweepPrepare();
+        _twinSettle(80);
+    }
+
+    /// @dev One day's real play while climbing: tickets, a box sized to move the pools, and a
+    ///      small box and a Degenerette bet for the word's consumers.
+    function _twinClimbDay(uint256 boxEth) internal {
+        (,,, bool locked, uint256 price) = game.purchaseInfo_g1027();
+        if (locked) return;
+        vm.prank(TWIN_BUYER);
+        game.purchaseOrderFor{value: price * 10 + boxEth}(
+            0, 4000, BoxOrderLib.boCustomFloor(boxEth), bytes32(0), MintPaymentKind.DirectEth, false
+        );
+        _twinBox(1 ether);
+        _twinBet();
+    }
+
+    /// @dev Plays day by day until a daily request promotes `fromLevel` to the next level, and
+    ///      leaves that request pending. Returns the number of days played.
+    function _twinClimbToTransition(uint24 fromLevel, uint256 maxDays, uint256 boxEth) internal returns (uint256 d) {
+        for (; d < maxDays; ++d) {
+            _twinClimbDay(boxEth);
+            uint24 before = game.currentLvl();
+            _twinToDayStart();
+            _twinMineToRequest();
+            if (game.rngLocked() && before == fromLevel && game.currentLvl() == fromLevel + 1) return d;
+            require(game.currentLvl() <= fromLevel, "fixture: climbed past the transition");
+            _twinSettle(5000 + d);
+        }
+        revert("fixture: the transition request never came");
     }
 
     function _twinBuy(uint256 qty) internal {
@@ -197,6 +244,16 @@ abstract contract RngSweepTwin is RngDoorSweep {
     }
 
     // ------------------------------------------------------------------ door pins
+
+    /// @dev Whether a sweep actor held deferred whale half-passes right before the sweep.
+    bool internal twinWhaleClaimable;
+
+    /// @dev The whale-pass claim: nothing to claim without deferred half-passes; with some, the
+    ///      far-future entries the claim writes are refused while the daily lock holds.
+    function _whaleGuard(bytes4[DOOR_COUNT] memory e) internal view {
+        if (!twinWhaleClaimable) e[D_GAME_CLAIM_WHALE_PASS] = _err("NothingToClaim()");
+        else e[D_GAME_CLAIM_WHALE_PASS] = game.rngLocked() ? _err("RngLocked()") : bytes4(0);
+    }
 
     /// @dev Doors landed by the last pinned sweep, for the report.
     uint256 internal twinLandedMask;
@@ -378,6 +435,7 @@ abstract contract RngSweepTwin is RngDoorSweep {
     }
 
     function _sweepAt(uint8 point) internal {
+        twinWhaleClaimable = game.whalePassClaimAmount(SWEEP_A) != 0 || game.whalePassClaimAmount(SWEEP_B) != 0;
         _sweepDoorsExcept(_skipDoors(point));
         _logDoors(string.concat(_pointName(point), " at call ", vm.toString(twinChunkAt)));
         emit log_named_uint(string.concat("doors landed at ", _pointName(point)), _popcount(doorsLanded));
@@ -397,12 +455,18 @@ abstract contract RngSweepTwin is RngDoorSweep {
         w.recs[w.n++] = l;
     }
 
-    function _masked(Vm.Log memory l) internal pure returns (Vm.Log memory m) {
+    function _masked(Vm.Log memory l) internal view returns (Vm.Log memory m) {
         m.emitter = l.emitter;
         m.topics = l.topics;
         m.data = bytes.concat(l.data);
         if (l.topics.length == 0) return m;
         uint256 mask = _amountMask(l.topics[0]);
+        // The stETH the transition stakes: the Game's live ETH balance above its claimable pool,
+        // read when the crank stakes it (twin-amount-differences-part-of-game). The staked amount
+        // is the one data word of the mock stETH's mint Transfer.
+        if (l.emitter == address(mockStETH) && l.topics[0] == keccak256("Transfer(address,address,uint256)")) {
+            mask = 1;
+        }
         bytes memory d = m.data;
         for (uint256 w; mask != 0 && (w + 1) * 32 <= d.length; ++w) {
             if (mask & (uint256(1) << w) == 0) continue;
