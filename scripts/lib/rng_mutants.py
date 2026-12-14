@@ -258,7 +258,7 @@ MUTANTS = [
               "    function mutantSetTry(uint256 v) external { mutantTrySrc = v; }\n"
               "    function mutantTryPeek() external view { if (mutantTrySrc > 5) revert(); }\n")], ["mutantTrySrc"]),
     ("T5", "a try with a ternary argument (Slither splits it) whose success chooses the coin result",
-     [(CF, WIN, "bool mutantOk2; try IMutantTry2(address(this)).mutantTryPeek2(epoch == 0 ? 1 : 2) { mutantOk2 = true; } "
+     [(CF, WIN, "bool mutantOk2; try IMutantTry2(address(this)).mutantTryPeek2(msg.sender == address(0) ? 1 : 2) { mutantOk2 = true; } "
                 "catch {} bool win = (rngWord & 1) == 1; if (mutantOk2) win = ((rngWord >> 1) & 1) == 1;"),
       (CF, "abstract contract CoinflipCore {",
        "interface IMutantTry2 { function mutantTryPeek2(uint256 k) external view; }\nabstract contract CoinflipCore {"),
