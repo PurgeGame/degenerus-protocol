@@ -259,6 +259,25 @@ MUTANTS = [
      [(CF, WIN, WIN + " if (mutantCmpSrc == 3) mutantCmpDst = rngWord;"),
       cf_decl("    uint256 internal mutantCmpSrc;\n    uint256 internal mutantCmpDst;\n"
               "    function mutantSetCmp(uint256 v) external { mutantCmpSrc = v; }\n")], ["mutantCmpSrc"]),
+    # -- seeded bugs for the fourth hardening round (gate checks) -------------------------------
+    ("U1", "an input AMOUNT-RULED downstream (the lender debit) mixed with the word upstream; --write must not launder it",
+     [("contracts/modules/GamePurchase.sol", "        uint256 fromClaim = amount < usable ? amount : usable;\n",
+       "        amount += rngWordCurrent & 1;\n        uint256 fromClaim = amount < usable ? amount : usable;\n")],
+     ["_debitLender"]),
+    ("U2", "the crank stores its caller where a draw reads its winner position",
+     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
+       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantCrankPos;\n"),
+      (GM, "        uint256 rewardStart = gasleft();\n",
+       "        uint256 rewardStart = gasleft();\n        mutantCrankPos = uint160(msg.sender);\n"),
+      (JD, WALK, "walk.position = ((entropy >> 128) + mutantCrankPos) % len;")], ["mutantCrankPos"]),
+    ("U3", "a payable entry whose ETH lands in the balance a word decision reads (no recorded write: crank-only by absence)",
+     [("contracts/modules/GameFacade.sol",
+       "    function lastVrfProcessed() external view returns (uint48) {\n        return lastVrfProcessedTimestamp;\n    }\n",
+       "    function lastVrfProcessed() external view returns (uint48) {\n        return lastVrfProcessedTimestamp;\n    }\n\n"
+       "    function mutantPay() external payable {}\n")], ["mutantPay"]),
+    ("U4", "the community path proposes a coordinator swap without waiting for the stall",
+     [("contracts/DegenerusAdmin.sol", "            if (stall < COMMUNITY_STALL_THRESHOLD) revert NotStalled();\n", "")],
+     ["stall threshold"]),
 ]
 
 COPY = ["contracts", "deployments", "foundry.toml", "remappings.txt", "scope.txt", "scripts/layout/golden"]
