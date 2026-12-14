@@ -12,9 +12,10 @@ import {DeployProtocol} from "./helpers/DeployProtocol.sol";
 /// @notice The WWXRP daily draw stores each entry's winner weight, scaled by the entrant's
 ///         activity score, in the entry itself. A smite that lowers an entrant's live activity score
 ///         after the request cannot change the stored weights, the winning bucket, the winner or the
-///         prize.
+///         prize. Each prize word is chosen so the winning bucket holds two or more entries, so the
+///         stored weights decide the winner inside it.
 contract R2ADrawWeightsTest is DeployProtocol {
-    uint256 private constant COHORT = 5;
+    uint256 private constant COHORT = 8;
 
     address[COHORT] private cohort;
     address private deity;
@@ -71,7 +72,7 @@ contract R2ADrawWeightsTest is DeployProtocol {
         vm.warp(vm.getBlockTimestamp() + 1 days);
         _mineToRequest();
         assertEq(game.currentDayView_g542950(), day + 1, "the request advanced the logical day");
-        uint256 word = _prizeWord(day, 1, 2);
+        uint256 word = _prizeWord(day, 1, _sharedPick(day));
         uint256 snap = vm.snapshotState();
 
         // Twin A: the word arrives with nothing in between.
@@ -103,8 +104,9 @@ contract R2ADrawWeightsTest is DeployProtocol {
     uint8 private constant ACT_DECURSE = 1;
     uint8 private constant ACT_CACHE = 2;
 
-    /// Entrants cursed before they enter are cured after the request, before and after the word:
-    /// the stored weights, winning entry, winner and prize equal the twin without the cure.
+    /// Entrants cursed before they enter are cured after the request, before the word, and (cursed
+    /// again after the word) cured again: the stored weights, winning entry, winner and prize equal
+    /// the twin without the cures.
     function test_DecurseAfterRequestLeavesDrawsUnchanged() public {
         _twinWith(ACT_DECURSE);
     }
@@ -126,6 +128,7 @@ contract R2ADrawWeightsTest is DeployProtocol {
     ///      by address, 1 = by ID).
     uint256[2][2] private cacheWrites;
     uint256 private cacheWindow;
+    uint256[2] private decurses;
 
     function _twinWith(uint8 action) private {
         uint24 day = game.currentDayView_g542950();
@@ -145,7 +148,7 @@ contract R2ADrawWeightsTest is DeployProtocol {
 
         vm.warp(vm.getBlockTimestamp() + 1 days);
         _mineToRequest();
-        uint256 word = _prizeWord(day, 1, 2);
+        uint256 word = _prizeWord(day, 1, _sharedPick(day));
         uint256 snap = vm.snapshotState();
 
         _deliver(word);
@@ -158,8 +161,20 @@ contract R2ADrawWeightsTest is DeployProtocol {
         _act(action);
         assertEq(_dayState(day), placed, "the stored entry weights did not move");
         _deliver(word);
+        if (action == ACT_DECURSE) {
+            // Curse the entrants again after the word, so the cure lands in this window too.
+            for (uint256 i; i < COHORT; ++i) {
+                uint32 victim = game.walletIdOf_g3120(cohort[i]);
+                vm.prank(deity);
+                game.smite(7, victim);
+            }
+        }
         cacheWindow = 1;
         _act(action);
+        if (action == ACT_DECURSE) {
+            assertEq(decurses[0], COHORT, "every entrant was cured after the request");
+            assertEq(decurses[1], COHORT, "every entrant was cured after the word");
+        }
         _finishDay();
         Outcome memory acted = _readAndClaim(day);
         assertEq(keccak256(abi.encode(acted)), keccak256(abi.encode(quiet)), "the action moved the draw");
@@ -170,11 +185,13 @@ contract R2ADrawWeightsTest is DeployProtocol {
             uint32 id = game.walletIdOf_g3120(cohort[i]);
             (uint256 before,) = game.playerActivityScore(cohort[i]);
             if (action == ACT_DECURSE) {
-                if (game.curseCountOf(cohort[i]) == 0) continue;
+                assertGt(game.curseCountOf(cohort[i]), 0, "the entrant is cursed before the cure");
                 vm.prank(deity);
                 game.decurse(id);
                 (uint256 cured,) = game.playerActivityScore(cohort[i]);
                 assertGt(cured, before, "the cure raised the live activity score");
+                assertEq(game.curseCountOf(cohort[i]), 0, "the cure cleared the curse");
+                ++decurses[cacheWindow];
             } else {
                 address stranger = address(uint160(0x57A7 + i));
                 // By address: the stale cache is rewritten and the returned score is the live one.
@@ -246,6 +263,17 @@ contract R2ADrawWeightsTest is DeployProtocol {
         return uint256(keccak256(abi.encode(tag, word)));
     }
 
+    /// @dev A cohort member whose bucket for `day` holds another member's entry too.
+    function _sharedPick(uint24 day) private view returns (uint256) {
+        for (uint256 i; i < COHORT; ++i) {
+            uint8 b = wwxrp.bucketOf(day, _fixtureId(cohort[i]));
+            for (uint256 j; j < COHORT; ++j) {
+                if (j != i && wwxrp.bucketOf(day, _fixtureId(cohort[j])) == b) return i;
+            }
+        }
+        revert("fixture: no bucket holds two cohort entries on the day");
+    }
+
     /// @dev A word whose BIG gate hits and whose winning bucket holds the entry of member `pick`.
     function _prizeWord(uint24 day, uint8 kind, uint256 pick) private view returns (uint256 w) {
         uint8 want = wwxrp.bucketOf(day, _fixtureId(cohort[pick % COHORT]));
@@ -273,6 +301,8 @@ contract R2ADrawWeightsTest is DeployProtocol {
         assertTrue(available, "word recorded");
         o.dayState = _dayState(day);
         if (!o.prize) return o;
+        (,, uint32 inBucket) = wwxrp.bucketInfo(day, o.bucket);
+        assertGe(inBucket, 2, "the winning bucket holds two or more entries");
         bool found;
         (found, o.entryIndex, o.winnerId) = wwxrp.findWinningEntry(day);
         assertTrue(found, "winning entry");
