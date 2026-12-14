@@ -118,11 +118,13 @@ Stages (see docs/TESTING.md, "Randomness completeness gates"):
    values computed in MineFlipGas) reaches through data alone (data edges and data-only callee
    summaries), stopping at chunk conditions; the
    gate refuses a gas or crank-calldata row as chunk timing on any decision listed there.
-   `chunk_heads`: {value: "chunk-local" | "resume-anchored"} for every value defined under a chunk
-   condition's control: resume-anchored when all its data comes, through locals, from storage the
-   worker running it writes (the cursor it resumes from), else chunk-local (a literal start outside
-   the loop, a fresh counter or accumulator, a parameter or a call result). Per decision,
-   `chunk_local_reach` lists the chunk-local values that reach it through data alone (not through
+   `chunk_heads`: {value: class} for the values that carry where a chunk stopped: in a loop a chunk
+   condition can leave, a variable the loop carries whose start is per-call (a literal, a
+   parameter, a call result) carries the stop in the loop and after it; one whose start is a
+   storage load of the worker's resume slot carries it only after the loop (inside, it is the
+   global position); what a callee leaves in a memory argument (not the meter) under a chunk
+   condition is kept as carrying. Per decision, `chunk_local_reach` lists the carrying values
+   that reach it through data alone (not through
    storage or another chunk condition; chunk conditions, the meter library and amount sinks are not
    counted), `chunk_stop_workers` the miner's dispatch targets holding a chunk condition its slice
    crosses (`*` for the miner's own), `chunk_run_workers` the dispatch targets that run it.
@@ -3478,38 +3480,9 @@ class Flow:
             for x in seen:
                 wwrites[sel] |= self.Wna.get(x, set())
         miner = {fi.fid for fi in self.flist if fi.decl.split("(")[0] == "GameMiner._mineFlip"}
-        # classify the heads
-        lab, cls = {}, {}
-        for x in allh:
-            k = self.Vk[x]
-            if k[0] != "L" or not isinstance(k[1], int):
-                cls[x] = "chunk-local"
-                lab[x] = str(k)
-                continue
-            fi = self.flist[k[1]]
-            lab[x] = f"{fi.decl.split('(')[0]}:{k[2]}"
-            clo = self._local_closure(fi, {x}, 4000)
-            roots = set()
-            fresh = False
-            for y in clo:
-                ky = self.Vk[y]
-                if ky[0] in ("S", "RS"):
-                    roots.add(y if ky[0] == "S" else ky[1])
-                elif ky[0] in ("SV", "CD") or (ky[0] == "L" and isinstance(ky[1], int) and ky[2] in fi.params):
-                    fresh = True
-                elif y in self._outside_lvals_all() or self._is_call_result(y):
-                    fresh = True
-            # a literal start: a definition outside every loop of the function that is a constant
-            # (a reset inside the loop, `pos = 0` for the next queue, is not the start)
-            cyc = self._cycle_nodes(fi)
-            for nm in {k[2]} | {self.Vk[y][2] for y in clo if self.Vk[y][0] == "L" and self.Vk[y][1] == fi.fid}:
-                for d in fi.defs.get(nm, []):
-                    if isinstance(getattr(d, "rvalue", None), Constant) and getattr(d, "node", None) not in cyc:
-                        fresh = True
-            ws = set().union(*(wwrites.get(sel, set()) for sel in in_worker.get(fi.fid, ()))) if in_worker.get(fi.fid) \
-                else self.Wclos.get(fi.fid, set())
-            cls[x] = "resume-anchored" if roots and not fresh and roots <= ws else "chunk-local"
-        # chunk-local reach by data alone
+        # stop-carrying values: the stop point moves by data only through a merge a chunk
+        # condition's outcome tells apart (_stop_carrying)
+        seeds, direct, cls = self._stop_carrying(D, C, wwrites, in_worker)
         rev = defaultdict(set)
         for dst, srcs in self.bwd_data.items():
             for y in srcs:
@@ -3519,23 +3492,28 @@ class Flow:
             for x in d["operands"]:
                 opd[x].add(i)
         mlib = {fi.fid for fi in self.flist if fi.decl.startswith(("MineFlipGas.", "BoundedCall."))}
+
+        def counts(i):
+            d = D[i]
+            return d["level"] in ("W", "S") and not (set(d["operands"]) & C) \
+                and not any(fid in mlib for (fid, _n) in d["sites"])
         reach = defaultdict(set)
-        for x in allh:
-            if cls[x] != "chunk-local":
-                continue
+        for i, labs_ in direct.items():
+            if counts(i):
+                reach[i] |= labs_
+        for x, lab_ in seeds.items():
             seen, stack = {x}, [x]
             while stack:
                 y = stack.pop()
                 for i in opd.get(y, ()):
-                    d = D[i]
-                    if d["level"] in ("W", "S") and not (set(d["operands"]) & C) \
-                            and not any(fid in mlib for (fid, _n) in d["sites"]):
-                        reach[i].add(lab[x])
+                    if counts(i):
+                        reach[i].add(lab_)
                 for z in rev.get(y, ()):
                     if z in seen or z in C or self.Vk[z][0] in ("S", "RS"):
                         continue
                     seen.add(z)
                     stack.append(z)
+        lab = {}
         # crossing: which workers' chunk conditions a decision's slice crosses (identity graph)
         rbwd = defaultdict(set)
         for dst, srcs in self.bwd.items():
@@ -3570,8 +3548,150 @@ class Flow:
         for i, d in enumerate(D):
             for fid in d["fids"]:
                 runs[i] |= in_worker.get(fid, set())
-        return {"heads": {lab[x]: cls[x] for x in sorted(allh, key=lambda y: lab[y])}, "reach": reach,
-                "stops": stops, "runs": runs}
+        return {"heads": dict(sorted(cls.items())), "reach": reach, "stops": stops, "runs": runs}
+
+    def _loops(self, fi):
+        """The loops of fi: strongly connected components of its CFG with a cycle."""
+        index, low, onstack, st, out = {}, {}, set(), [], []
+        counter = [0]
+        for root in fi.nodes:
+            if root in index:
+                continue
+            work = [(root, iter(root.sons))]
+            index[root] = low[root] = counter[0]
+            counter[0] += 1
+            st.append(root)
+            onstack.add(root)
+            while work:
+                v, it = work[-1]
+                adv = False
+                for w in it:
+                    if w not in index:
+                        index[w] = low[w] = counter[0]
+                        counter[0] += 1
+                        st.append(w)
+                        onstack.add(w)
+                        work.append((w, iter(w.sons)))
+                        adv = True
+                        break
+                    if w in onstack:
+                        low[v] = min(low[v], index[w])
+                if adv:
+                    continue
+                work.pop()
+                if work:
+                    low[work[-1][0]] = min(low[work[-1][0]], low[v])
+                if low[v] == index[v]:
+                    comp = []
+                    while True:
+                        w = st.pop()
+                        onstack.discard(w)
+                        comp.append(w)
+                        if w is v:
+                            break
+                    if len(comp) > 1 or v in v.sons:
+                        out.append(set(comp))
+        return out
+
+    def _storage_rooted(self, fi, var, ws, seen=frozenset()):
+        """The value of var derives only from storage slots in ws (the worker's own writes: its
+        resume slots), constants and locals that do (through every definition)."""
+        if isinstance(var, Constant):
+            return True
+        x = self.val(fi, var)
+        if x is None:
+            return True
+        k = self.Vk[x]
+        if k[0] in ("S", "RS"):
+            return (x if k[0] == "S" else k[1]) in ws
+        name = getattr(var, "name", None)
+        if k[0] != "L" or name is None or name in seen or name in fi.params:
+            return False
+        defs = fi.defs.get(name, [])
+        if not defs:
+            return False
+        for d in defs:
+            if isinstance(d, (InternalCall, LibraryCall, HighLevelCall, LowLevelCall, InternalDynamicCall)):
+                return False
+            reads = list(getattr(d, "read", None) or [])
+            if not reads and not isinstance(d, Assignment):
+                return False
+            for r in reads:
+                if isinstance(r, ReferenceVariable):
+                    rr = self.val(fi, r)
+                    if rr is not None and self.Vk[rr][0] in ("S", "RS"):
+                        if (rr if self.Vk[rr][0] == "S" else self.Vk[rr][1]) not in ws:
+                            return False
+                        continue
+                if not self._storage_rooted(fi, r, ws, seen | {name}):
+                    return False
+        return True
+
+    def _stop_carrying(self, D, C, wwrites, in_worker):
+        """(seeds {value id: label}, direct {D index: labels}, classes {label: class}): the values
+        that carry where the chunk stopped. In a loop a chunk condition can leave, a variable the
+        loop carries: whose start (its definitions before the loop) is per-call (a literal, a
+        parameter, a call result, anything but the worker's resume slots) carries the stop in the
+        loop and after it (it counts this call's iterations); whose start is a storage load of the
+        worker's resume slot carries it only after the loop (in the loop it is the global position,
+        the same in any chunking). What a callee leaves in a memory argument (not the meter) under a
+        chunk condition is kept as carrying (no per-field confinement). Values computed fresh from
+        storage, parameters, getters, the word or constants carry nothing."""
+        seeds, direct, cls = {}, defaultdict(set), {}
+        cond_nodes = defaultdict(set)
+        for fi in self.flist:
+            for node, vs in fi.cond_of.items():
+                if vs & C:
+                    cond_nodes[fi.fid].add(node)
+        site_dec = defaultdict(set)
+        for i, d in enumerate(D):
+            for (fid, node) in d["sites"]:
+                site_dec[(fid, id(node))].add(i)
+        for fid, cnodes in cond_nodes.items():
+            fi = self.flist[fid]
+            ws = set().union(*(wwrites.get(sel, set()) for sel in in_worker.get(fid, ()))) if in_worker.get(fid) \
+                else self.Wclos.get(fid, set())
+            for L in self._loops(fi):
+                if not (cnodes & L):
+                    continue
+                after, stack = set(), [s_ for n in L for s_ in n.sons if s_ not in L]
+                while stack:
+                    n = stack.pop()
+                    if n in after or n in L:
+                        continue
+                    after.add(n)
+                    stack.extend(n.sons)
+                names = {name for name, ds in fi.defs.items() for d in ds if getattr(d, "node", None) in L
+                         and self.V.get(("L", fi.fid, name)) is not None and not name.startswith(("TMP_", "REF_", "TUPLE_"))}
+                for name in sorted(names):
+                    entry = [d for d in fi.defs[name] if getattr(d, "node", None) not in L
+                             and getattr(d, "node", None) not in after]
+                    if not entry:
+                        continue            # defined fresh in each iteration: not carried
+                    resume = all(not isinstance(getattr(d, "rvalue", None), Constant)
+                                 and self._storage_rooted(fi, getattr(d, "lvalue", None), ws) for d in entry)
+                    label = f"{fi.decl.split('(')[0]}:{name}"
+                    cls[label] = "resume-anchored (carries the stop after the loop)" if resume else "per-call (carries the stop)"
+                    where = after if resume else (L | after)
+                    x = self.V.get(("L", fi.fid, name))
+                    for n in where:
+                        for op in n.irs:
+                            if any(getattr(r, "name", None) == name for r in (getattr(op, "read", None) or [])):
+                                lv = getattr(op, "lvalue", None)
+                                y = self.val(fi, lv) if lv is not None else None
+                                if y is not None and y != x:
+                                    seeds.setdefault(y, label)
+                        for i in site_dec.get((fid, id(n)), ()):
+                            if x in D[i]["operands"]:
+                                direct[i].add(label)
+        M = self._meter_vids()
+        for (x, c) in self._chunk_cut:
+            k = self.Vk[x]
+            if c in C and k[0] == "T" and "#out" in str(k[2]) and x not in M:
+                lab_ = f"{self.flist[k[1]].decl.split('(')[0]}:{k[2]}" if isinstance(k[1], int) else str(k)
+                seeds.setdefault(x, lab_)
+                cls[lab_] = "callee memory out under a chunk condition (no per-field confinement)"
+        return seeds, direct, cls
 
     def _cycle_nodes(self, fi):
         """The nodes of fi that lie on a CFG cycle (inside a loop)."""
