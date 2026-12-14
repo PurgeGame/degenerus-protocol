@@ -109,6 +109,11 @@ contract FlipCreditDuringDailyLock is DeployProtocol {
             }
             if (!ok) break;
         }
+        // The loop ends by completion: the day's chain is sealed with nothing pending, so the twin
+        // compare cannot pass on a mining call that stopped early.
+        assertTrue(
+            game.rngComplete() && !game.advanceDue() && !game.rngLocked(), "the day's chain completed"
+        );
     }
 
     function _answerStale() private {
