@@ -595,7 +595,7 @@ class Gate:
         if w.startswith("ANY.") or v.startswith(("SV:", "CALLDATA:")):
             return None          # the crank's gas and calldata may only move chunk boundaries
         if w in CRANK:
-            return "RULED-OPEN-CRANK" if crank_write_problem(self.f, w, v) is None else None
+            return "RULED-OPEN-CRANK" if crank_write_problem(self.f, w, v, self.dec[d]) is None else None
         f = self.f
         if not f.get("writer_complete", {}).get(w, False):
             return None
@@ -892,6 +892,8 @@ def check(facts, manifest: Path, root=ROOT, quiet=False):
                 key = _wkey(line, row)
                 if key not in wit:
                     wit[key] = _witness(facts, line, row, g)
+                    if isinstance(wit[key], tuple):
+                        wit[key] = wit[key][2]
                     if wit[key]:
                         fail("I-05", f"line {line['line']} {line['class']} {v} by {w} on {d}: {wit[key]}", d=d, v=v, w=w)
             continue
@@ -916,7 +918,16 @@ def check(facts, manifest: Path, root=ROOT, quiet=False):
         key = _wkey(line, row)
         if key not in wit:
             wit[key] = _witness(facts, line, row, g)
-        if wit[key]:
+        if isinstance(wit[key], tuple):
+            # a crank-progress row stopped only by a miner swallow site: name the site itself
+            for tok in wit[key][1]:
+                sk = ("site", tok)
+                if sk not in wit:
+                    wit[sk] = True
+                    fail("I-05", f"RULED-CHUNK-SPLIT crank-progress rows rest on swallow site {tok}, which is not "
+                                 f"break-only with bounty-only effects", d=tok, v=tok)
+            fail("I-05", f"line {line['line']} {c} {v} by {w} on {d}: {wit[key][2]}", d=d, v=v, w=w)
+        elif wit[key]:
             fail("I-05", f"line {line['line']} {c} {v} by {w} on {d}: {wit[key]}", d=d, v=v, w=w)
         if c == "FINDING":
             fail("I-04", f"FINDING: decision {d} | input {v} | writer {w}: {line['reason']}", d=d, v=v, w=w)
@@ -990,7 +1001,7 @@ def _witness(facts, r, row, g):
             return f"{w} is not the permissionless crank"
         if v.startswith(("CALLDATA:", "SV:")):
             return f"{v} is the crank's own calldata, caller or gas, which must not select (not ruled by OPEN-CRANK)"
-        return crank_write_problem(facts, w, v)
+        return crank_write_problem(facts, w, v, g.dec[d])
     if c == "RULED-VRF-COORDINATOR-SWAP":
         fn = g.dec[d]["function"].split("(")[0]
         if v in SWAP_STAKE and fn in SWAP_GOVERNANCE_FNS:
@@ -1190,22 +1201,46 @@ def _witness(facts, r, row, g):
     return None
 
 
-CRANK_AMBIENT = ("SV:msg.sender", "SV:tx.origin", "SV:gasleft")
+CRANK_AMBIENT = ("SV:msg.sender", "SV:tx.origin", "SV:gasleft", "SV:msg.value")
 
 
-def crank_write_problem(facts, w, v):
-    """None when the reviewed write facts (write_leaves[w][v] = {"key": [...], "value": [...]}) show
-    the crank's writes of v take neither the crank's caller, its gas nor any crank entry's
-    calldata into their key or value; the ruling covers who calls first, not what the caller
-    chooses. Fails closed when the field is absent, unknown or not reviewed."""
+def crank_write_problem(facts, w, v, dd=None):
+    """None when the reviewed write facts (write_leaves[w][x] = {"key": [..], "value": [..],
+    "control": [..]}) show the crank's writes of v take neither the crank's caller, its gas, its
+    value nor any crank entry's calldata into their key, value or controlling conditions, followed
+    to a fixpoint through every storage leaf the crank itself writes; a leaf a player writes outside
+    the crank must be one of the decision's own inputs (its rows are then judged on their own). The
+    ruling covers who calls first, not what the caller chooses. Fails closed when the field is
+    absent, unknown, not reviewed, or lacks the control leaves."""
     wl = facts.get("write_leaves") if "write_leaves" in CREDIT_FIELDS else None
-    x = wl.get(w, {}).get(v) if isinstance(wl, dict) and isinstance(wl.get(w), dict) else None
-    if not isinstance(x, dict) or not isinstance(x.get("key"), list) or not isinstance(x.get("value"), list):
+    mine = wl.get(w) if isinstance(wl, dict) and isinstance(wl.get(w), dict) else None
+    if mine is None:
         return f"no reviewed write facts (write_leaves) for {v} by the crank {w}"
-    bad = sorted({y for y in x["key"] + x["value"] if y in CRANK_AMBIENT or any(
-        y.startswith(f"CALLDATA:{c}") for c in CRANK)})
+    seen, todo, leaves = set(), [v], set()
+    while todo:
+        x = todo.pop()
+        if x in seen:
+            continue
+        seen.add(x)
+        e = mine.get(x)
+        if x != v and e is None:
+            continue                  # storage the crank does not write: a leaf, not a hop
+        if not isinstance(e, dict) or not all(isinstance(e.get(k_), list) for k_ in ("key", "value", "control")):
+            return f"no reviewed write facts with key, value and control leaves for {x} by the crank {w}"
+        for y in e["key"] + e["value"] + e["control"]:
+            leaves.add(y)
+            if not y.startswith(("SV:", "CALLDATA:")):
+                todo.append(y)
+    bad = sorted({y for y in leaves if y in CRANK_AMBIENT or any(y.startswith(f"CALLDATA:{c}") for c in CRANK)})
     if bad:
-        return f"the crank's write of {v} takes {bad[:3]} into its key or value"
+        return f"the crank's write of {v} takes {bad[:3]} into its key, value or condition (through the crank's own writes)"
+    ins = set((dd or {}).get("inputs", []))
+    stray = sorted(y for y in leaves - {v} if not y.startswith(("SV:", "CALLDATA:"))
+                   and any(x2 not in CRANK and y in facts.get("nocrank_writes", {}).get(x2, [y])
+                           for x2 in facts.get("inputs", {}).get(y, {}).get("player", []))
+                   and y not in ins)
+    if stray:
+        return f"the crank copies {stray[:3]}, which players write outside the crank, into {v}, and the decision does not list them"
     return None
 
 
@@ -1248,37 +1283,61 @@ def mix_problem(dd, v):
     return None
 
 
-def chunk_progress_problem(facts, g, r, dd, v):
-    """RULED-CHUNK-SPLIT on a crank-progress branch (any input): the decision runs in the crank's
-    closure and is a branch or control; the reviewed control facts show it controls only crank
-    bookkeeping (controlled decisions amount-level or stores of crank-only variables; every
-    controlled write a variable no player writes outside the crank: a cursor, latch or chunk
-    store); and the line names a chunking witness (test:<path::test*|invariant*>) that calls a
-    crank entry, which shows the work is the same however it is chunked."""
-    if not dd.get("crank_reach") or dd["kind"] not in ("branch", "control"):
-        return f"{v} is not gas, and {dd['id']} is no crank-progress branch"
-    ctl, cw = trusted(dd, "controls"), trusted(dd, "controls_writes")
-    if not ctl or cw is None:
-        return "what the progress branch controls is not shown (controls empty, unknown or not reviewed)"
+# the crank's chunk-split worker dispatch and its differential determinism witness
+MINEFLIP_FN = ("contracts/modules/GameMiner.sol", "GameMiner._mineFlip")
+CHUNK_WITNESS = ("test/fuzz/MineFlipDeterminism.t.sol", "MineFlipDeterminism")
+# trace evidence per witness test (`path::test` -> {"variants": [{"stopped_at": <worker>}, ..]}),
+# loaded from the witness runner's evidence; empty until it is wired, so the form fails closed
+CHUNK_EVIDENCE: dict = {}
 
-    def crank_only(x):
-        return all(w2 in CRANK or x not in facts.get("nocrank_writes", {}).get(w2, [x])
-                   for w2 in facts["inputs"].get(x, {}).get("player", []))
-    bad = sorted(x for x in cw if not crank_only(x))
+
+def mineflip_sites(facts):
+    """{site key: "GameMiner.sol:<line>"} of the swallow sites in the miner's dispatch function
+    (identified from the facts' swallow_sites keys by file and function, never by line)."""
+    out = {}
+    for k_ in facts.get("swallow_sites", {}) or {}:
+        parts = k_.split(":", 3)
+        if len(parts) >= 3 and parts[0] == MINEFLIP_FN[0] and parts[2].split("(")[0] == MINEFLIP_FN[1]:
+            out[k_] = f"{Path(parts[0]).name}:{parts[1]}"
+    return out
+
+
+def chunk_progress_problem(facts, g, r, dd, v):
+    """RULED-CHUNK-SPLIT on a crank decision whose input matters only through where a chunk stops
+    (any input): settled only when (1) the reviewed chunk_break_inputs of the decision list v (every
+    path from v to the decision runs through a break-only swallow site's failure edge); (2) every
+    swallow site of GameMiner._mineFlip is "break-only" in the reviewed swallow_arm fact and its only
+    effects are `bounty:` sinks; (3) the line names the differential determinism witness
+    (test:test/fuzz/MineFlipDeterminism.t.sol::<test*|invariant*> of MineFlipDeterminism) and it calls
+    a crank entry; (4) that witness has trace evidence of crank calls stopping at different workers
+    across its variants. Absent or "unknown" facts fail closed. Returns ("SITE", tokens, why) when
+    only a swallow site that is not break-only stands in the way."""
+    if not dd.get("crank_reach"):
+        return f"{v} is not gas, and {dd['id']} is not in the crank's closure"
+    sw = trusted(facts, "swallow_arm")
+    sites = mineflip_sites(facts)
+    if not isinstance(sw, dict) or not sites:
+        return "no reviewed swallow_arm facts for the miner's dispatch sites (GameMiner._mineFlip)"
+    bad = sorted(tok for k_, tok in sites.items() if not isinstance(sw.get(k_), dict) or sw[k_].get("arm") != "break-only"
+                 or any(not str(e).startswith("bounty:") for e in sw[k_].get("effects", ["?"])))
     if bad:
-        return f"the progress branch controls writes of {bad[:3]}, which players write outside the crank"
-    for c in ctl:
-        cd = g.dec.get(c)
-        if cd is None:
-            return f"controlled decision {c} is not live"
-        if cd["level"] != "Q" and not (cd["kind"] == "store" and cd.get("text") and
-                                       all(crank_only(x) for x in cd.get("selector_inputs", []))):
-            return f"the progress branch controls a {cd['level']}-level {cd['kind']} decision {c}"
+        return ("SITE", bad, f"the miner's swallow sites {bad} are not break-only with bounty-only effects")
+    cbi = trusted(dd, "chunk_break_inputs")
+    if not isinstance(cbi, list) or v not in cbi:
+        return f"{v} is not in the reviewed chunk_break_inputs of {dd['id']}"
     ref = _parts(r["witness"]).get("test")
-    if not ref or not test_exists(g.root, ref) or not _TEST_NAME.fullmatch(ref.split("::", 1)[1]):
-        return "no chunking witness test (test:<path::test*>) named"
+    if not ref or ref.split("::", 1)[0] != CHUNK_WITNESS[0] or not test_exists(g.root, ref) \
+            or not _TEST_NAME.fullmatch(ref.split("::", 1)[1]):
+        return f"the line does not name the determinism witness ({CHUNK_WITNESS[0]}::test*)"
+    home = [c for c, x in _test_model(g.root).items() if x[2] == ref.split("::", 1)[0] and ref.split("::", 1)[1] in x[1]]
+    if CHUNK_WITNESS[1] not in home:
+        return f"{ref} is not a test of {CHUNK_WITNESS[1]}"
     if not any(_calls_writer(g.root, ref, x, False) for x in sorted(CRANK)):
-        return f"the chunking witness {ref} calls no crank entry"
+        return f"the determinism witness {ref} calls no crank entry"
+    ev = CHUNK_EVIDENCE.get(ref)
+    stops = {json.dumps(x.get("stopped_at"), sort_keys=True) for x in (ev or {}).get("variants", []) if isinstance(x, dict)}
+    if len(stops - {"null"}) < 2:
+        return f"no trace evidence that {ref}'s crank calls stopped at different workers across variants"
     return None
 
 
@@ -1741,7 +1800,8 @@ def _row_passes(facts, g, row):
         return None
     if line["reason"].startswith("auto:"):
         return "automatic line"
-    return _witness(facts, line, row, g)
+    why = _witness(facts, line, row, g)
+    return why[2] if isinstance(why, tuple) else why
 
 
 # Analysis fields the gate may credit from. `controls`, `controls_writes`, `operands_cmp`,
@@ -1767,8 +1827,8 @@ def _key_vars(g):
 
 
 def word_free_side(dd, v):
-    """None when the decision is one comparison (operands_cmp) and v reaches it only on sides
-    that carry no word data (level null, no word data edge, v not mixed there); else why not."""
+    """None when the decision is one comparison (operands_cmp) and v reaches it only on sides the
+    reviewed facts mark word_free that do not mix v; else why not."""
     ops = trusted(dd, "operands_cmp")
     if not isinstance(ops, dict) or not all(isinstance(ops.get(s_), dict) for s_ in ("left", "right")):
         return "no operand facts for the comparison (a conjunction, a call result, a stored flag, or not reviewed)"
@@ -1777,27 +1837,51 @@ def word_free_side(dd, v):
         return f"{v} reaches the decision outside its comparison operands"
     for s_ in sides:
         x = ops[s_]
-        if x.get("level") is not None or x.get("word_data", True) or v in x.get("mixed", [v]):
-            return f"{v} reaches the {s_} side, which carries word data (level {x.get('level')})"
+        if x.get("word_free") is not True or v in x.get("mixed", [v]):
+            return f"{v} reaches the {s_} side, which is not word-free (or mixes it)"
     return None
+
+
+def _controlled(g, c):
+    """A controlled decision named by position in the facts' decisions list (the analysis's
+    format) or by id; None when neither resolves."""
+    if isinstance(c, int) or (isinstance(c, str) and c.isdigit()):
+        i = int(c)
+        ds = g.f.get("decisions", [])
+        return ds[i] if 0 <= i < len(ds) else None
+    return g.dec.get(c)
+
+
+def _position(g, dd):
+    if not hasattr(g, "_posmap"):
+        g._posmap = {x["id"]: i for i, x in enumerate(g.f.get("decisions", []))}
+    return g._posmap.get(dd["id"])
 
 
 def amount_controls_problem(g, dd, v):
     """None when the branch's controlled region is shown (controls and controls_writes, non-empty)
     and only sizes amounts: every controlled decision is amount-level, or a store whose key v does
-    not choose, and no storage written there chooses a key anywhere."""
+    not choose that the reviewed outcome_dependent fact shows is not outcome-dependent under this
+    branch, or is an amount sink (amount_sink); and no storage written there chooses a key
+    anywhere. A win flag set under `roll < odds` is outcome-dependent and no amount: refused."""
     ctl, cw = trusted(dd, "controls"), trusted(dd, "controls_writes")
     if not ctl or cw is None:
         return "what the branch controls is not shown (controls empty, unknown or not reviewed)"
+    me = {dd["id"], _position(g, dd), str(_position(g, dd))}
     for c in ctl:
-        cd = g.dec.get(c)
+        cd = _controlled(g, c)
         if cd is None:
             return f"controlled decision {c} is not live"
         if cd["level"] == "Q":
             continue
         if cd["kind"] == "store" and v not in cd.get("selector_inputs", [v]):
-            continue
-        return f"the branch controls a {cd['level']}-level {cd['kind']} decision {c}"
+            od = trusted(cd, "outcome_dependent")
+            dep = next((od[k_] for k_ in od if k_ in me), None) if isinstance(od, dict) else None
+            if dep is False or (dep is True and trusted(cd, "amount_sink") is True):
+                continue
+            return (f"the branch controls store {cd['id']}, which no reviewed fact shows is outcome-independent "
+                    f"or an amount sink (outcome_dependent {dep!r})")
+        return f"the branch controls a {cd['level']}-level {cd['kind']} decision {cd['id']}"
     kv = _key_vars(g)
     bad = sorted(set(cw) & kv)
     if bad:
@@ -3815,8 +3899,8 @@ def self_test():
         "sources": [{"entry": "GAME.cb(uint256)", "param": "w"}], "other_entropy": [],
         "entropy_storage": ["GAME.word"], "selection_storage": [],
         "entries": [{"entry": "GAME.buy(uint32)", "signature": "buy(uint32)", "contract": "GAME"}],
-        "write_leaves": {"GAME.mineRun(uint32)": {"G.queue": {"key": ["G.cursor"], "value": []},
-                                                  "G.cursor": {"key": [], "value": ["G.cursor"]}}},
+        "write_leaves": {"GAME.mineRun(uint32)": {"G.queue": {"key": ["G.cursor"], "value": [], "control": []},
+                                                  "G.cursor": {"key": [], "value": ["G.cursor"], "control": []}}},
     }
     with tempfile.TemporaryDirectory() as d:
         root = Path(d)
@@ -4011,6 +4095,10 @@ def self_test():
         (root / "contracts/interfaces/I.sol").write_text("enum Kind {\n    A,\n    B\n}\nstruct Thing {\n    uint8 x;\n}\n"
                                                          "// enum Fake { C }\n")
         (root / "test").mkdir()
+        (root / "test/fuzz").mkdir()
+        (root / "test/fuzz/MineFlipDeterminism.t.sol").write_text(
+            "contract MineFlipDeterminism {\n    function test_det() public { game.mineRun(1); }\n"
+            "    function test_nocrank() public { game.setCap(1); }\n}\n")
         (root / "test/t.t.sol").write_text(
             "contract Base {\n    function _dep() internal { coinflip.deposit(1); }\n}\n"
             "contract T is Base {\n    function test_sep() public { _dep(); }\n"
@@ -4196,6 +4284,23 @@ def self_test():
             ("the open-crank proof on a write keyed by the crank's gas multiplier is withheld", lambda t: t, "I-10",
              lambda f: f["write_leaves"]["GAME.mineRun(uint32)"]["G.queue"].update(
                  key=["CALLDATA:GAME.mineRun(uint32)#gasMultiplierBps"])),
+            ("the open-crank proof through a crank-written hop that stores the caller is withheld (fixpoint)", lambda t: t, "I-10",
+             lambda f: f["write_leaves"]["GAME.mineRun(uint32)"].update({
+                 "G.cursor": {"key": [], "value": ["G.tmp"], "control": []},
+                 "G.tmp": {"key": [], "value": ["SV:msg.sender"], "control": []}})),
+            ("the open-crank proof on a write whose condition reads the crank's caller is withheld", lambda t: t, "I-10",
+             lambda f: f["write_leaves"]["GAME.mineRun(uint32)"]["G.cursor"].update(control=["SV:msg.sender"])),
+            ("the open-crank proof on a write taking the crank's msg.value is withheld", lambda t: t, "I-10",
+             lambda f: f["write_leaves"]["GAME.mineRun(uint32)"]["G.cursor"].update(value=["SV:msg.value"])),
+            ("the open-crank proof without control leaves is withheld", lambda t: t, "I-10",
+             lambda f: f["write_leaves"]["GAME.mineRun(uint32)"]["G.cursor"].pop("control")),
+            ("the open-crank proof on a write copying a player-written variable the decision does not list is withheld",
+             lambda t: t, "I-10",
+             lambda f: (f["write_leaves"]["GAME.mineRun(uint32)"]["G.cursor"].update(value=["G.cap"]),
+                        f["decisions"][0].update(inputs=["G.queue", "G.cursor"]))),
+            ("the open-crank proof on a write copying a player-written variable the decision lists passes",
+             lambda t: t, None,
+             lambda f: f["write_leaves"]["GAME.mineRun(uint32)"]["G.cursor"].update(value=["G.queue"])),
             ("the open-crank proof with unknown write facts is withheld", lambda t: t, "I-10",
              lambda f: f["write_leaves"]["GAME.mineRun(uint32)"].update({"G.cursor": "unknown"})),
             ("an open-crank line on the crank's own calldata is refused",
@@ -5044,8 +5149,8 @@ def self_test():
         # AMOUNT-RULED on a word branch: credited only from reviewed comparison and control facts
         saved = CREDIT_FIELDS
         rid, sid, xid = "a.sol::F.roll()::branch::r < s", "a.sol::F.roll()::store::pay = x", "a.sol::F.roll()::index::q[k]"
-        word_side = {"const": False, "inputs": [], "mixed": [], "level": "W", "word_data": True}
-        free_side = {"const": False, "inputs": ["G.stake"], "mixed": [], "level": None, "word_data": False}
+        word_side = {"const": False, "inputs": [], "mixed": [], "level": "W", "word_data": True, "word_free": False}
+        free_side = {"const": False, "inputs": ["G.stake"], "mixed": [], "level": None, "word_data": False, "word_free": True}
         amt_text = (base + f"D\t{rid}\tW\tG.stake\t-\t\t=\nD\t{sid}\tW\t\t-\t\t-\nD\t{xid}\tW\tG.stake*\t-\t\t=\n"
                     f"R\tAMOUNT-RULED\t{rid}\tG.stake\tCOINFLIP.deposit(uint256)\t\tsizes the payout\n"
                     f"R\tAMOUNT-RULED\t{xid}\tG.stake\tCOINFLIP.deposit(uint256)\t\tsizes\n")
@@ -5059,21 +5164,32 @@ def self_test():
                                                                                 "left": word_side, "right": free_side},
                  "controls": ctl if ctl is not None else [sid], "controls_writes": cw if cw is not None else ["G.pay"]},
                 {"id": sid, "level": "W", "kind": "store", "function": "F.roll()", "inputs": [], "sides": {}, "windows": [""],
-                 "reads_word": True, "selector_inputs": []},
+                 "reads_word": True, "selector_inputs": [], "outcome_dependent": {rid: False}},
                 dict({"id": xid, "level": "W", "kind": "index", "function": "F.roll()", "inputs": ["G.stake"], "sides": {},
                       "windows": [""], "mixed_inputs": ["G.stake"], "selector_inputs": []}, **(xkey or {}))]
             if extra:
                 extra(f)
             return f
-        allf = frozenset({"controls", "controls_writes", "operands_cmp", "key_inputs", "key_mixed", "write_leaves"})
+        allf = frozenset({"controls", "controls_writes", "operands_cmp", "key_inputs", "key_mixed", "write_leaves",
+                          "outcome_dependent", "amount_sink"})
         amt_cases = [
             ("amount on a word branch fails while the comparison facts are not reviewed", frozenset(), amt_facts(), rid),
             ("amount on a word-free side of a word branch controlling only amounts passes", allf, amt_facts(), None),
             ("amount mixed with the word on one side (`(word ^ stake) & 1`) fails", allf,
              amt_facts(ops={"op": "!=", "negated": False, "left": dict(word_side, inputs=["G.stake"], mixed=["G.stake"]),
                             "right": {"const": True, "inputs": [], "mixed": [], "level": None, "word_data": False}}), rid),
-            ("amount on a side whose level is set fails (word-free needs level null)", allf,
-             amt_facts(ops={"op": "<", "negated": False, "left": word_side, "right": dict(free_side, level="S")}), rid),
+            ("amount on a side the facts do not mark word-free fails", allf,
+             amt_facts(ops={"op": "<", "negated": False, "left": word_side, "right": dict(free_side, word_free=False)}), rid),
+            ("amount on a branch gating a win flag (`roll < odds` controls `won[p] = true`) fails", allf,
+             amt_facts(extra=lambda f: f["decisions"][6].update(outcome_dependent={rid: True})), rid),
+            ("amount on a branch gating an outcome-dependent amount sink passes", allf,
+             amt_facts(extra=lambda f: f["decisions"][6].update(outcome_dependent={rid: True}, amount_sink=True)), None),
+            ("amount on a branch gating a store with no outcome facts fails (no store exemption)", allf,
+             amt_facts(extra=lambda f: f["decisions"][6].pop("outcome_dependent")), rid),
+            ("amount on a branch with unknown outcome facts fails", allf,
+             amt_facts(extra=lambda f: f["decisions"][6].update(outcome_dependent="unknown")), rid),
+            ("amount on a branch whose controls are positions in the decisions list passes", allf,
+             amt_facts(ctl=[6], extra=lambda f: f["decisions"][6].update(outcome_dependent={"5": False})), None),
             ("amount on a branch that is no single comparison fails", allf, amt_facts(ops="unknown"), rid),
             ("amount on a branch whose controls are empty fails", allf, amt_facts(ctl=[]), rid),
             ("amount on a branch controlling a word index fails", allf, amt_facts(ctl=[sid, xid]), rid),
@@ -5090,7 +5206,7 @@ def self_test():
             adopt_pins(fx, mf)
             fails, _ = check(fx, mf, root, quiet=True)
             CREDIT_FIELDS = saved
-            if bad is None and label.startswith("amount on a word-free"):
+            if bad is None and "index" not in label:
                 hit = not any(f["d"] == rid for f in fails)
             elif bad is None:
                 hit = not any(f["d"] == xid for f in fails)
@@ -5101,11 +5217,28 @@ def self_test():
                 print("   ", [f["code"] + " " + f["text"][:140] for f in fails[:4]])
             ok = ok and hit
         # checks that credit reviewed key, value and control facts (item 8)
-        allf8 = allf | {"value_mixed", "key_inputs", "window_requests", "value_inputs", "amount_sink", "amount_arg"}
+        allf8 = allf | {"value_mixed", "key_inputs", "window_requests", "value_inputs", "amount_sink", "amount_arg",
+                        "swallow_arm", "chunk_break_inputs"}
         cflag = lambda ctl, cw: (lambda f: (f["decisions"][3].update(crank_reach=True, controls=ctl, controls_writes=cw),
                                             f["write_kinds"]["GAME.setFlag(uint8)"]["G.flags"].update(mask="1ff")))
         chunk = lambda test: (lambda t: t + "R\tRULED-CHUNK-SPLIT\ta.sol::F.flag()::branch::f & 1\tG.flags\tGAME.setFlag(uint8)\t"
                               f"test:test/t.t.sol::{test}\tprogress\n")
+        chunk2 = lambda test: (lambda t: t + "R\tRULED-CHUNK-SPLIT\ta.sol::F.flag()::branch::f & 1\tG.flags\tGAME.setFlag(uint8)\t"
+                               f"test:test/fuzz/MineFlipDeterminism.t.sol::{test}\tprogress\n")
+        site = lambda n: f"contracts/modules/GameMiner.sol:{n}:GameMiner._mineFlip(uint32):(ok,result) = target.call(callData)"
+
+        def cfx(cbi=None, arm214="break-only", eff213=None, evidence=True, stops=("0x1", "0x2"), crank=True):
+            def fx_(f):
+                f["swallow_sites"] = {site(213): {}, site(214): {}, "contracts/X.sol:9:X.f():y.call()": {}}
+                f["swallow_arm"] = {site(213): {"arm": "break-only", "effects": eff213 or ["bounty:a.sol:1"]},
+                                    site(214): {"arm": arm214, "effects": ["bounty:a.sol:2"]}}
+                f["decisions"][3].update(crank_reach=crank, chunk_break_inputs=["G.flags"] if cbi is None else cbi)
+                f["write_kinds"]["GAME.setFlag(uint8)"]["G.flags"].update(mask="1ff")
+                CHUNK_EVIDENCE.clear()
+                if evidence:
+                    CHUNK_EVIDENCE["test/fuzz/MineFlipDeterminism.t.sol::test_det"] = {
+                        "variants": [{"stopped_at": x} for x in stops]}
+            return fx_
         sid8 = "a.sol::F.flag()::store::cur = 1"
         addq = lambda f: f["decisions"].append({"id": sid8, "level": "Q", "kind": "store", "function": "F.flag()",
                                                  "inputs": [], "sides": {}, "windows": [""], "mixed_inputs": []})
@@ -5136,20 +5269,21 @@ def self_test():
                                                  mixed_inputs=["SV:msg.sender"], selector_inputs=["SV:msg.sender"],
                                                  key_mixed=["SV:msg.sender"]),
                         f["inputs"].update({"SV:msg.sender": {"player": ["ANY.caller"]}}))),
-            ("chunk-split on a crank-progress branch controlling only crank bookkeeping passes",
-             lambda t: chunk("test_chunks")(t) + f"D\t{sid8}\tQ\t\t-\t\t-\n", None,
-             lambda f: (cflag([sid8], ["G.cursor"])(f), addq(f))),
-            ("chunk-split on a progress branch controlling a write players make outside the crank fails",
-             lambda t: chunk("test_chunks")(t) + f"D\t{sid8}\tQ\t\t-\t\t-\n", "I-05",
-             lambda f: (cflag([sid8], ["G.cap"])(f), addq(f))),
-            ("chunk-split on a progress branch controlling a word index fails",
-             lambda t: chunk("test_chunks")(t), "I-05", cflag(["a.sol::F.pick()::index::q[i]"], ["G.cursor"])),
-            ("chunk-split on a progress branch whose witness never runs the crank fails",
-             lambda t: chunk("test_nocrank")(t) + f"D\t{sid8}\tQ\t\t-\t\t-\n", "I-05",
-             lambda f: (cflag([sid8], ["G.cursor"])(f), addq(f))),
-            ("chunk-split on a branch outside the crank fails",
-             lambda t: chunk("test_chunks")(t) + f"D\t{sid8}\tQ\t\t-\t\t-\n", "I-05",
-             lambda f: (cflag([sid8], ["G.cursor"])(f), addq(f), f["decisions"][3].update(crank_reach=False))),
+            ("chunk-split progress form with break-only sites, the input in chunk_break_inputs, the witness and its evidence passes",
+             chunk2("test_det"), None, cfx()),
+            ("chunk-split progress form with an input outside chunk_break_inputs fails", chunk2("test_det"), "I-05",
+             cfx(cbi=[])),
+            ("chunk-split progress form with unknown chunk_break_inputs fails", chunk2("test_det"), "I-05", cfx(cbi="unknown")),
+            ("chunk-split progress form with a miner swallow site that is not break-only fails, naming the site",
+             chunk2("test_det"), "SITE:GameMiner.sol:214", cfx(arm214="unknown")),
+            ("chunk-split progress form with a non-bounty effect at a swallow site fails", chunk2("test_det"),
+             "SITE:GameMiner.sol:213", cfx(eff213=["store:GAME.x"])),
+            ("chunk-split progress form naming another witness fails", chunk("test_chunks"), "I-05", cfx()),
+            ("chunk-split progress form whose witness never runs the crank fails", chunk2("test_nocrank"), "I-05", cfx()),
+            ("chunk-split progress form without trace evidence fails", chunk2("test_det"), "I-05", cfx(evidence=False)),
+            ("chunk-split progress form whose variants all stopped at one worker fails", chunk2("test_det"), "I-05",
+             cfx(stops=["0x1", "0x1"])),
+            ("chunk-split progress form outside the crank fails", chunk2("test_det"), "I-05", cfx(crank=False)),
         ]
         ksm = lambda wit: (lambda t: t + "Q\tR.mid()\tfresh\tmid\nR\tKEY-SEPARATED\ta.sol::F.pay()::branch::win\tG.stake\t"
                            f"COINFLIP.deposit(uint256)\t{wit}\tx\n")
@@ -5252,7 +5386,11 @@ def self_test():
             adopt_pins(fx, mf)
             fails, _ = check(fx, mf, root, quiet=True)
             CREDIT_FIELDS = saved
-            hit = (not fails) if code is None else any(f["code"] == code for f in fails)
+            CHUNK_EVIDENCE.clear()
+            if code and code.startswith("SITE:"):
+                hit = any(f["code"] == "I-05" and code[5:] in f["d"] and code[5:] in f["v"] for f in fails)
+            else:
+                hit = (not fails) if code is None else any(f["code"] == code for f in fails)
             print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: {label}")
             if not hit:
                 print("   ", [f["code"] + " " + f["text"][:140] for f in fails[:4]])
