@@ -38,6 +38,9 @@ Manifest lines (scripts/rng-input-manifest.tsv):
      list of them (exact decisions, resolved through the D lines; an unknown or ambiguous
      reference fails, I-14), and an R writer column a `|` list of writers. Both forms classify
      every row alike (`--compact OUT`, `--expand OUT` convert; a self-test checks the round trip).
+  N  <input>  <reason>
+     an input no entry writes (constructor-only or unrooted): it yields no rows, so the line names
+     why it cannot move a selection; a writerless input without one fails (I-15).
   Q  <request function>  fresh|reissue  <reason>
      every function that reaches the coordinator request; a new one is drift. A re-issue must
      be guarded to run only while a request session is open (SESSION_ON at the request).
@@ -189,8 +192,9 @@ I-07 a D line whose inputs differ from the live slice, I-08 a D line whose level
 automatic line offered as a settlement, I-10 an UNSURE row, I-11 a source, entropy or storage
 list that differs from the facts, I-12 a buffer whose seal does not dominate a request or a
 request function without a Q line, I-13 a word or stored-selection decision whose slice is empty
-and does not reach the fresh word, without a NO-INPUT D line, I-14 a compact-form reference (`@key`
-or `d:<hash>`) that is unknown or ambiguous.
+and does not reach the fresh word, without a NO-INPUT D line (a control decision too, unless its
+condition is a parameter every call passes a literal for), I-14 a compact-form reference (`@key`
+or `d:<hash>`) that is unknown or ambiguous, I-15 a decision input with no writer and no N line.
 
 Usage:
   scripts/check-rng-inputs.py <forge-out> | --facts f.json   [--json-out f] [--unsure-out f]
@@ -348,7 +352,7 @@ def parse(path: Path):
     `|` lists of writers; each R line expands to one pattern per (decision, writer) and keeps its
     line number. A reference that is unknown or ambiguous is recorded in m["errors"] (I-14)."""
     m = {"D": {}, "R": [], "B": {}, "Q": {}, "S": set(), "O": set(), "E": set(), "L": set(), "lines": {},
-         "T": {}, "errors": [], "raw_R": []}
+         "T": {}, "errors": [], "raw_R": [], "N": {}}
     text = path.read_text().splitlines()
     for n, line in enumerate(text, 1):
         if line.startswith("T\t"):
@@ -391,6 +395,9 @@ def parse(path: Path):
             m["O"].add("\t".join(c[1:6]))
         elif k in ("E", "L"):
             m[k].add(c[1])
+        elif k == "N":
+            c += [""] * (3 - len(c))
+            m["N"][c[1]] = txt(c[2], n)
     refs = defaultdict(list)
     if any(c[2].startswith("d:") for _, c in rlines):
         for did in m["D"]:
@@ -749,11 +756,23 @@ def check(facts, manifest: Path, root=ROOT, quiet=False):
         if stray:
             fail("I-07", f"reviewed inputs of {did} not in the slice: {sorted(stray)}", d=did)
         # a word or stored-selection decision that reads nothing is a lost slice unless reviewed
-        if d["level"] in ("W", "S") and d["kind"] != "control" and not d["inputs"] and not d.get("reads_word") \
-                and d.get("windows") != ["UNROOTED"] and dl["class"] != "NO-INPUT":
-            fail("I-13", f"{d['level']}-level decision with an empty slice: {did}", d=did)
+        if d["level"] in ("W", "S") and not d["inputs"] and not d.get("reads_word") \
+                and d.get("windows") != ["UNROOTED"] and dl["class"] != "NO-INPUT" \
+                and not (d["kind"] == "control" and literal_bound(root, d)):
+            fail("I-13", f"{d['level']}-level {d['kind']} decision with an empty slice: {did}", d=did)
     for did in sorted(set(m["D"]) - set(live_d)):
         fail("I-02", f"stale D line: {did}", d=did)
+    # an input with no writer at all (a constructor-only or unrooted variable) yields no rows; it
+    # needs an N line naming why
+    used = {v for d in facts["decisions"] for v in d["inputs"]}
+    writerless = {v for v in used if not facts["inputs"].get(v, {}).get("all") and not facts["inputs"].get(v, {}).get("player")}
+    for v in sorted(writerless - set(m["N"])):
+        fail("I-15", f"input with no writer and no N line naming why: {v}", v=v)
+    for v, reason in sorted(m["N"].items()):
+        if v not in writerless:
+            fail("I-02", f"stale N line: {v} has writers or is no decision's input", v=v)
+        elif not reason.strip() or reason.startswith("auto:"):
+            fail("I-09", f"N line for {v} gives no reviewed reason", v=v)
     for r in m["R"]:
         if not _class_ok(r["class"]):
             fail("I-03", f"unknown class {r['class']} (line {r['line']})")
@@ -2764,6 +2783,21 @@ def _call_sites_of(root, f):
     return out
 
 
+def literal_bound(root, dd):
+    """A control decision whose condition is a bare parameter (or its negation) of its function
+    and every call passes a literal for it (call sites complete: _sites_complete)."""
+    t = re.sub(r"^!\s*", "", dd.get("text", "").strip())
+    f = resolve_fn(root, dd.get("function", ""))
+    if not re.fullmatch(r"\w+", t) or f is None:
+        return False
+    names = [x.split()[-1] if x.split() else "" for x in f.params]
+    if t not in names or _sites_complete(root, f):
+        return False
+    sites = call_sites(root, f.spec)
+    i = names.index(t)
+    return bool(sites) and all(i < len(a) and LITERAL.fullmatch(a[i].strip()) for _l, a in sites)
+
+
 def _sites_complete(root, f):
     """None when call_sites can be the whole set of f's calls: f is internal or private (or external
     behind a revert unless msg.sender is a protocol contract), and no
@@ -3050,7 +3084,7 @@ def write(facts, manifest: Path):
     keep, table = [], []
     if manifest.is_file():
         for line in manifest.read_text().splitlines():
-            if line.startswith(("R\t", "B\t", "Q\t")):
+            if line.startswith(("R\t", "B\t", "Q\t", "N\t")):
                 keep.append(line)
             elif line.startswith("T\t"):
                 table.append(line)
@@ -3081,7 +3115,7 @@ def write(facts, manifest: Path):
 
 def parse_empty():
     return {"D": {}, "R": [], "B": {}, "Q": {}, "S": set(), "O": set(), "E": set(), "L": set(), "lines": {},
-            "T": {}, "errors": [], "raw_R": []}
+            "T": {}, "errors": [], "raw_R": [], "N": {}}
 
 
 def convert(src: Path, dst: Path, compact: bool):
@@ -3092,7 +3126,7 @@ def convert(src: Path, dst: Path, compact: bool):
     m = parse(src)
     if m["errors"]:
         raise SystemExit("cannot convert a manifest with reference errors: " + "; ".join(m["errors"][:5]))
-    other = [ln for ln in src.read_text().splitlines() if ln.startswith(("B\t", "Q\t", "S\t", "O\t", "E\t", "L\t"))]
+    other = [ln for ln in src.read_text().splitlines() if ln.startswith(("B\t", "Q\t", "S\t", "O\t", "E\t", "L\t", "N\t"))]
     rows = [(r["class"], r["d"], r["v"], r["w"], r["witness"], r["reason"]) for r in m["R"]]
     out = [HEADER.rstrip("\n")]
     if not compact:
@@ -3501,7 +3535,8 @@ def self_test():
              lambda f: f["decisions"][1].update(reads_word=False)),
             ("lock proof on a word decision reading the session word passes",
              lambda t: t.replace("\tW\tG.stake\t-", "\tW\tG.stake GAME.rngWordCurrent\t-"), None,
-             lambda f: f["decisions"][1].update(reads_word=False, inputs=["G.stake", "GAME.rngWordCurrent"])),
+             lambda f: (f["decisions"][1].update(reads_word=False, inputs=["G.stake", "GAME.rngWordCurrent"]),
+                        f["inputs"].update({"GAME.rngWordCurrent": {"all": ["GAME.cb(uint256)"], "player": []}}))),
             ("the non-VRF hash ruling on a decision in the ruled roll passes",
              lambda t: t + "D\ta.sol::DegenerusAffiliate._purchaseWinner(bytes32)::branch::r\tW\tSV:block.timestamp\t-\t\t=\n"
              "R\tRULED-NON-VRF-HASH\ta.sol::DegenerusAffiliate._purchaseWinner(bytes32)::branch::r\tSV:block.timestamp\t"
@@ -3605,6 +3640,23 @@ def self_test():
              lambda t: t.replace("\tQ\tG.cap\tAMOUNT-RULED\tquantity\t=", "\tQ\tG.cap SV:tx.origin\tAMOUNT-RULED\tquantity\t="),
              "I-05", lambda f: (f["decisions"][2].update(inputs=["G.cap", "SV:tx.origin"]),
                                 f["inputs"].update({"SV:tx.origin": {"player": ["ANY.caller"]}}))),
+            ("an input no entry writes fails without an N line", lambda t: t.replace("\tW\tG.flags\t-", "\tW\tG.ctor G.flags\t-"),
+             "I-15", lambda f: (f["decisions"][3].update(inputs=["G.flags", "G.ctor"]), f["inputs"].update({"G.ctor": {"all": [], "player": []}}))),
+            ("an input no entry writes passes with an N line naming why",
+             lambda t: t.replace("\tW\tG.flags\t-", "\tW\tG.ctor G.flags\t-") + "N\tG.ctor\tset once in the constructor\n",
+             None, lambda f: (f["decisions"][3].update(inputs=["G.flags", "G.ctor"]), f["inputs"].update({"G.ctor": {"all": [], "player": []}}))),
+            ("an N line for an input that has a writer is stale", lambda t: t + "N\tG.flags\tconstructor\n", "I-02"),
+            ("a control decision with an empty slice fails without NO-INPUT",
+             lambda t: t.replace("\tW\tG.stake\t-\t\t=", "\tW\t\t-\t\t="), "I-13",
+             lambda f: f["decisions"][1].update(inputs=[], reads_word=False, kind="control", text="ok")),
+            ("a control decision on a parameter every call passes a literal for passes",
+             lambda t: t + "D\ta.sol::C._helper(uint256,bool)::control::isTerminal\tW\t\t-\t\t=\n", None,
+             lambda f: f["decisions"].append(dict(helper, id="a.sol::C._helper(uint256,bool)::control::isTerminal",
+                                                  kind="control", inputs=[], text="isTerminal"))),
+            ("a control decision on a parameter some call passes a variable for fails",
+             lambda t: t + "D\ta.sol::C._helper(uint256,bool)::control::a\tW\t\t-\t\t=\n", "I-13",
+             lambda f: f["decisions"].append(dict(helper, id="a.sol::C._helper(uint256,bool)::control::a",
+                                                  kind="control", inputs=[], text="!a"))),
             ("crank-only proof by the absence of a write is refused", lambda t: t, "I-10",
              lambda f: (f["nocrank_writes"].update({"GAME.setFlag(uint8)": []}),
                         f["write_kinds"].pop("GAME.setFlag(uint8)"))),
