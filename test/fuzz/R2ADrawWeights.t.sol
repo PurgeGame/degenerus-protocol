@@ -2,6 +2,8 @@
 pragma solidity 0.8.38;
 
 import {RngTags} from "../../contracts/libraries/RngTags.sol";
+import {BitPackingLib} from "../../contracts/libraries/BitPackingLib.sol";
+import {GameSlotKeys} from "../helpers/GameSlots.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
@@ -108,10 +110,22 @@ contract R2ADrawWeightsTest is DeployProtocol {
     }
 
     /// A third party refreshes each entrant's cached activity score after the request and after the
-    /// word: the cache read equals the owner's own view, and the draw equals the twin without it.
+    /// word, through both cache doors (by address and by ID). Each entrant's cache is stale before
+    /// every call, each call writes the cached level, and the cached read equals the live score.
+    /// The draw equals the twin without the refreshes.
     function test_ActivityCacheRefreshAfterRequest() public {
         _twinWith(ACT_CACHE);
+        // Both doors wrote for every entrant in both windows (after the request, after the word).
+        for (uint256 w; w < 2; ++w) {
+            assertEq(cacheWrites[w][0], COHORT, "playerActivityScoreCached(address) refreshed every entrant");
+            assertEq(cacheWrites[w][1], COHORT, "playerActivityScoreCachedById refreshed every entrant");
+        }
     }
+
+    /// @dev Cache writes by window (0 = after the request, 1 = after the word) and door (0 =
+    ///      by address, 1 = by ID).
+    uint256[2][2] private cacheWrites;
+    uint256 private cacheWindow;
 
     function _twinWith(uint8 action) private {
         uint24 day = game.currentDayView_g542950();
@@ -140,9 +154,11 @@ contract R2ADrawWeightsTest is DeployProtocol {
         assertTrue(quiet.prize && quiet.big, "BIG prize day");
 
         assertTrue(vm.revertToState(snap));
+        cacheWindow = 0;
         _act(action);
         assertEq(_dayState(day), placed, "the stored entry weights did not move");
         _deliver(word);
+        cacheWindow = 1;
         _act(action);
         _finishDay();
         Outcome memory acted = _readAndClaim(day);
@@ -161,11 +177,39 @@ contract R2ADrawWeightsTest is DeployProtocol {
                 assertGt(cured, before, "the cure raised the live activity score");
             } else {
                 address stranger = address(uint160(0x57A7 + i));
+                // By address: the stale cache is rewritten and the returned score is the live one.
+                _staleCache(cohort[i]);
+                assertTrue(_cachedLevel(id) != game.currentLvl(), "the cache is stale before the call");
                 vm.prank(stranger);
-                uint256 cached = game.playerActivityScoreCachedById_g975(id);
-                assertEq(cached, before, "the cached value is the owner's own score");
+                (uint256 byAddr, uint32 gotId) = game.playerActivityScoreCached(cohort[i]);
+                assertEq(gotId, id, "the address door resolves the entrant's ID");
+                assertEq(byAddr, before, "the cached value is the owner's own score");
+                assertEq(_cachedLevel(id), game.currentLvl(), "the address door wrote the cached level");
+                ++cacheWrites[cacheWindow][0];
+                // By ID: the same, from a stale cache again.
+                _staleCache(cohort[i]);
+                assertTrue(_cachedLevel(id) != game.currentLvl(), "the cache is stale before the call");
+                vm.prank(stranger);
+                uint256 byId = game.playerActivityScoreCachedById_g975(id);
+                assertEq(byId, before, "the cached value is the owner's own score");
+                assertEq(_cachedLevel(id), game.currentLvl(), "the ID door wrote the cached level");
+                ++cacheWrites[cacheWindow][1];
+                (uint256 after_,) = game.playerActivityScore(cohort[i]);
+                assertEq(after_, before, "the live score did not move");
             }
         }
+    }
+
+    /// @dev Points the entrant's cached affiliate level at a level the game is not on.
+    function _staleCache(address who) private {
+        bytes32 slot = GameSlotKeys.mintPacked(who);
+        uint256 word = uint256(vm.load(address(game), slot));
+        uint256 levelMask = BitPackingLib.MASK_24 << BitPackingLib.AFFILIATE_BONUS_LEVEL_SHIFT;
+        vm.store(address(game), slot, bytes32((word & ~levelMask) | (uint256(77) << BitPackingLib.AFFILIATE_BONUS_LEVEL_SHIFT)));
+    }
+
+    function _cachedLevel(uint32 id) private view returns (uint24) {
+        return uint24((game.mintPackedOfId_g5372(id) >> BitPackingLib.AFFILIATE_BONUS_LEVEL_SHIFT) & BitPackingLib.MASK_24);
     }
 
     // ---- helpers (the WWXRP draw twin harness) ----
