@@ -1330,6 +1330,7 @@ def _harness_calls(root, ref, writer, name, wtypes):
         return False
     mdl, M = _test_model(root), _model(root)
     for c0, body in _THARN.get((str(root), ref), []):
+        body = re.sub(r'"(?:[^"\\\n]|\\.)*"', lambda m_: '"' + " " * (len(m_.group(0)) - 2) + '"', body)
         tchain = _test_chain(root, c0)
         cchain = []
         for b_ in [b_ for c in tchain for b_ in mdl[c][0] if b_ not in mdl]:
@@ -2812,7 +2813,8 @@ def self_test():
             "contract Other {\n    function act() external { game.setCap(2); }\n}\n"
             "contract Harness is Prod {\n"
             "    function play(uint32 chips, uint16 m) external returns (uint256) { return play(0, chips, m); }\n"
-            "    function noop(uint32 chips, uint16 m) external returns (uint256) { return 0; }\n}\n"
+            "    function noop(uint32 chips, uint16 m) external returns (uint256) { return 0; }\n"
+            "    function sx() external { string memory t = \"play(0, 1, 2)\"; }\n}\n"
             "contract Fake {\n"
             "    function play(uint32 chips, uint16 m) external returns (uint256) { return play(0, chips, m); }\n"
             "    function play(uint32 a, uint32 b, uint16 c) public returns (uint256) { return 0; }\n}\n"
@@ -2829,6 +2831,7 @@ def self_test():
             "contract HT {\n    Harness hh;\n    Fake ff;\n    Harness2 h2;\n    Harness3 h3;\n"
             "    function test_harness() public { hh.play(1, 2); }\n"
             "    function test_hnoop2() public { hh.noop(1, 2); }\n"
+            "    function test_hstr() public { hh.sx(); }\n"
             "    function test_fake() public { ff.play(1, 2); }\n"
             "    function test_h2() public { h2.go(1, 2); }\n"
             "    function test_h3() public { h3.go(1); }\n"
@@ -3390,6 +3393,8 @@ def self_test():
              "test_harness", "PROD.play(uint32,uint32,uint16)", None),
             ("witness through a harness function that never calls the writer fails",
              "test_hnoop2", "PROD.play(uint32,uint32,uint16)", "I-05"),
+            ("witness through a harness call written only inside a string fails",
+             "test_hstr", "PROD.play(uint32,uint32,uint16)", "I-05"),
             ("witness through a harness that does not inherit the writer's contract fails",
              "test_fake", "PROD.play(uint32,uint32,uint16)", "I-05"),
             ("witness through a harness overload of another argument count fails",
