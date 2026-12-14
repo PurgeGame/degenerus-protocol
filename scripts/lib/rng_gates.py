@@ -6,9 +6,11 @@ in the build directory by source digest, so both gates share one analysis run.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import sys
+from collections import defaultdict
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -174,3 +176,382 @@ def test_exists(root: Path, ref: str) -> bool:
         return False
     rel, fn = ref.split("::", 1)
     return fn in file_functions(root / rel)
+
+
+# ---- execution evidence of the witness tests -----------------------------------------------------
+# scripts/run-rng-witness-tests.py --evidence-dir writes one JSON per witness test, read from the
+# Foundry traces of that run (forge test --json -vvvv; nothing in the test records anything):
+#   {"format": EVIDENCE_FORMAT, "test": "path::name", "passed": bool, "sources_sha256": hex,
+#    "addresses": {key: address}, "created": [address],
+#    "calls":  [{"seq", "end", "phase", "depth", "to", "keys", "from", "from_keys", "sel", "ok", "kept",
+#                "revert", "request_id"?, "word"?}],
+#    "events": [{"seq", "event", "word", "kept", "emitter_keys"}],
+#    "cheats": [{"seq", "cheat", "target", "data4"?, "id"?}]}
+# seq orders every frame of the Deployment, Setup and Execution traces (pre-order); end is the
+# last seq inside the frame; ok is the frame's own success, kept that the frame and every frame
+# around it succeeded (its writes persisted); revert the first four bytes a failed frame returned.
+# Only CALL frames to or from a deployed address, coordinator requests and cheatcode calls that
+# mock, etch or roll back state are kept.
+EVIDENCE_FORMAT = "rng-witness-evidence/1"
+CHEATCODE = "0x7109709ecfa91a80626ff3989d68f67f5b1dd12d"
+REQUEST_SIG = "requestRandomWords((bytes32,uint256,uint16,uint32,uint32,bytes))"
+FULFIL_SIG = "rawFulfillRandomWords(uint256,uint256[])"
+# events a word application emits (the word is the second data word)
+APPLIED_EVENTS = ("DailyRngApplied(uint24,uint256,uint256)", "LootboxRngApplied(uint48,uint256,uint256)")
+MOCK_CHEATS = {  # signature -> index of the target's calldata argument (None: no calldata filter)
+    "mockCall(address,bytes,bytes)": 1, "mockCall(address,uint256,bytes,bytes)": 2,
+    "mockCall(address,bytes4,bytes)": 1, "mockCall(address,uint256,bytes4,bytes)": 2,
+    "mockCalls(address,bytes,bytes[])": 1, "mockCalls(address,uint256,bytes,bytes[])": 2,
+    "mockCallRevert(address,bytes,bytes)": 1, "mockCallRevert(address,uint256,bytes,bytes)": 2,
+    "mockCallRevert(address,bytes4,bytes)": 1, "mockCallRevert(address,uint256,bytes4,bytes)": 2,
+    "mockFunction(address,address,bytes)": 2, "etch(address,bytes)": None}
+CLEAR_CHEATS = ("clearMockedCalls()",)
+SNAPSHOT_CHEATS = ("snapshot()", "snapshotState()")
+ROLLBACK_CHEATS = ("revertTo(uint256)", "revertToState(uint256)", "revertToAndDelete(uint256)",
+                   "revertToStateAndDelete(uint256)")
+
+
+def keccak(data: bytes) -> bytes:
+    try:
+        from Crypto.Hash import keccak as _k
+        h = _k.new(digest_bits=256)
+        h.update(data)
+        return h.digest()
+    except ImportError:
+        from eth_hash.auto import keccak as _k2
+        return _k2(data)
+
+
+def selector(sig: str) -> str:
+    """`0x` and the first four bytes of keccak256(signature)."""
+    return "0x" + keccak(sig.encode()).hex()[:8]
+
+
+def abi_signature(writer: str, enums=frozenset()) -> tuple[str, str] | None:
+    """(deployment key, ABI signature) of a writer `KEY.name(types)`: an enum (by its last name
+    component, possibly an array) reads as uint8; None for an ambient writer or a malformed one."""
+    m = re.fullmatch(r"([A-Z][A-Z0-9_]*)\.(\w+)\((.*)\)", writer)
+    if not m or m[1] == "ANY":
+        return None
+    types = []
+    depth, cur = 0, ""
+    for ch in m[3]:
+        if ch == "," and depth == 0:
+            types.append(cur)
+            cur = ""
+            continue
+        depth += (ch == "(") - (ch == ")")
+        cur += ch
+    if cur.strip():
+        types.append(cur)
+    out = []
+    for t in types:
+        t = t.strip().replace(" ", "")
+        tm = re.fullmatch(r"([\w.]+)((?:\[\d*\])*)", t)
+        out.append("uint8" + tm[2] if tm and tm[1].split(".")[-1] in enums else t)
+    return m[1], f"{m[2]}({','.join(out)})"
+
+
+_DIGESTS: dict[str, str] = {}
+
+
+def sources_digest(root: Path) -> str:
+    """sha256 over the paths and bytes of every .sol file under contracts/ and test/ (the sources
+    a witness run executes); cached per root."""
+    key = str(Path(root).resolve())
+    if key not in _DIGESTS:
+        h = hashlib.sha256()
+        for sub in ("contracts", "test"):
+            base = Path(root) / sub
+            for p in sorted(base.rglob("*.sol")) if base.is_dir() else []:
+                h.update(str(p.relative_to(root)).encode() + b"\0" + p.read_bytes() + b"\0")
+        _DIGESTS[key] = h.hexdigest()
+    return _DIGESTS[key]
+
+
+def load_evidence(path: Path) -> dict:
+    """{path::name: evidence} from a directory of per-test evidence files or one file (a single
+    evidence object or a list of them); a file of another format is ignored."""
+    path = Path(path)
+    files = sorted(path.glob("*.json")) if path.is_dir() else [path] if path.is_file() else []
+    out = {}
+    for f in files:
+        try:
+            x = json.loads(f.read_text())
+        except (OSError, ValueError):
+            continue
+        for ev in x if isinstance(x, list) else [x]:
+            if isinstance(ev, dict) and ev.get("format") == EVIDENCE_FORMAT and isinstance(ev.get("test"), str):
+                out[ev["test"]] = ev
+    return out
+
+
+def _word(data: str, i: int) -> str:
+    """The i-th 32-byte word of hex data (no 0x), or ''."""
+    return data[64 * i:64 * (i + 1)]
+
+
+def _cheat_args(sig: str, data: str):
+    """(target address, first four bytes of the mocked calldata or None) of a cheatcode call."""
+    target = "0x" + _word(data, 0)[24:] if len(_word(data, 0)) == 64 else None
+    idx = MOCK_CHEATS.get(sig)
+    if idx is None:
+        return target, None
+    w = _word(data, idx)
+    if "bytes4" in sig.split(",")[idx]:
+        return target, "0x" + w[:8] if w else None
+    try:
+        off = int(w, 16) * 2
+        n = int(data[off:off + 64], 16)
+    except ValueError:
+        return target, ""
+    return target, "0x" + data[off + 64:off + 64 + 2 * min(n, 4)]
+
+
+def extract_evidence(traces, addresses: dict) -> dict:
+    """{"calls", "events", "cheats", "created"} of a test's Foundry trace arenas
+    ([[kind, {"arena": [...]}], ...], in phase order) with addresses {key: address}."""
+    by_addr = defaultdict(list)
+    for k, a in addresses.items():
+        by_addr[a.lower()].append(k)
+    req, ful = selector(REQUEST_SIG), selector(FULFIL_SIG)
+    applied = {"0x" + keccak(s.encode()).hex(): s.split("(")[0] for s in APPLIED_EVENTS}
+    cheats = {selector(s): s for s in list(MOCK_CHEATS) + list(CLEAR_CHEATS) + list(SNAPSHOT_CHEATS)
+              + list(ROLLBACK_CHEATS)}
+    calls, events, cheat_rows, created = [], [], [], []
+    seq = 0
+    for phase, body in traces or []:
+        arena = (body or {}).get("arena") or []
+        base = seq
+        ctx, kept, ends = {}, {}, {}
+        for n in arena:
+            t = n["trace"]
+            p = n.get("parent")
+            kind = t.get("kind", "")
+            addr = (t.get("address") or "").lower()
+            ctx[n["idx"]] = ctx.get(p, addr) if kind in ("DELEGATECALL", "CALLCODE") and p is not None else addr
+            kept[n["idx"]] = bool(t.get("success")) and (p is None or kept.get(p, False))
+        # the last pre-order index inside each frame
+        for n in reversed(arena):
+            i = n["idx"]
+            ends[i] = max([i] + [ends[c] for c in n.get("children", [])])
+        for n in arena:
+            i, t = n["idx"], n["trace"]
+            s = base + i
+            seq = max(seq, s + 1)
+            kind = t.get("kind", "")
+            to = (t.get("address") or "").lower()
+            data = (t.get("data") or "0x")[2:]
+            sel = "0x" + data[:8]
+            out = (t.get("output") or "0x")[2:]
+            if kind in ("CREATE", "CREATE2") and kept[i]:
+                created.append(to)
+            for lg in n.get("logs", []):
+                raw = lg.get("raw_log") or {}
+                topics = raw.get("topics") or []
+                if topics and topics[0].lower() in applied:
+                    w = _word((raw.get("data") or "0x")[2:], 1)
+                    events.append({"seq": s, "event": applied[topics[0].lower()],
+                                   "word": "0x" + w if len(w) == 64 else None, "kept": kept[i],
+                                   "emitter_keys": sorted(by_addr.get(ctx[i], []))})
+            if kind != "CALL":
+                continue
+            frm = (t.get("caller") or "").lower()
+            if to == CHEATCODE:
+                sig = cheats.get(sel)
+                if sig:
+                    target, data4 = _cheat_args(sig, data[8:])
+                    row = {"seq": s, "cheat": sig.split("(")[0], "sig": sig, "target": target}
+                    if sig in MOCK_CHEATS and MOCK_CHEATS[sig] is not None:
+                        row["data4"] = data4
+                    if sig in SNAPSHOT_CHEATS and len(out) >= 64:
+                        row["id"] = int(out[:64], 16)
+                    if sig in ROLLBACK_CHEATS and len(data) >= 72:
+                        row["id"] = int(data[8:72], 16)
+                    cheat_rows.append(row)
+                continue
+            if to not in by_addr and frm not in by_addr and sel != req:
+                continue
+            row = {"seq": s, "end": base + ends[i], "phase": phase, "depth": t.get("depth"), "to": to,
+                   "keys": sorted(by_addr.get(to, [])), "from": frm, "from_keys": sorted(by_addr.get(frm, [])),
+                   "sel": sel, "ok": bool(t.get("success")), "kept": kept[i],
+                   "revert": None if t.get("success") else ("0x" + out[:8] if len(out) >= 8 else "0x")}
+            if sel == req and t.get("success") and len(out) >= 64:
+                row["request_id"] = int(out[:64], 16)
+            if sel == ful and len(data) >= 8 + 64 * 4:
+                row["request_id"] = int(_word(data[8:], 0), 16)
+                w = _word(data[8:], 3)
+                row["word"] = "0x" + w if len(w) == 64 else None
+            calls.append(row)
+    return {"calls": calls, "events": events, "cheats": cheat_rows, "created": sorted(set(created))}
+
+
+def window_problem(ev: dict, key: str, sel: str, crank, mode: str = "call", revert: str | None = None,
+                   window: str = "consume") -> str | None:
+    """None when the evidence shows the writer `key`/`sel` executing inside a request window.
+
+    A request is a kept call with the coordinator request selector made by a deployed contract
+    (its returned id); its fulfilment the first kept call back to that contract with the
+    fulfilment selector and that id; its consumption the first kept crank call (crank: [(key,
+    selector)]) after the fulfilment inside which a deployed contract emits a word-application
+    event carrying the fulfilled word. A writer call goes to the writer's deployed address (CREATEd
+    by the test) with its selector, from outside the deployed contracts, with no mock or etch of
+    that address before it (a mock whose calldata cannot match the selector excepted; clearMockedCalls
+    ends mocks). mode "call": the call and every frame around it succeed, no state rollback to a
+    snapshot taken before it runs before the window ends, and it lies after a request and before
+    that request's consumption (window "pre-fulfil": before its fulfilment). mode "refused": the
+    call itself reverts with the selector `revert`, after a request and before its consumption (if
+    any). The test must have passed."""
+    if not ev.get("passed"):
+        return "the witness test did not pass in the evidence run"
+    addr = (ev.get("addresses") or {}).get(key)
+    if not addr:
+        return f"the evidence maps no deployed address to {key}"
+    addr = addr.lower()
+    if addr not in set(ev.get("created") or []):
+        return f"the test never deployed {key} at {addr}"
+    calls = ev.get("calls") or []
+    req, ful = selector(REQUEST_SIG), selector(FULFIL_SIG)
+    reqs = [c for c in calls if c["sel"] == req and c["kept"] and c["from_keys"] and "request_id" in c]
+    if not reqs:
+        return "no coordinator request runs in the test"
+    crank_calls = [c for c in calls if c["kept"] and any(k in c["keys"] and c["sel"] == s for k, s in crank)]
+    events = [e for e in ev.get("events") or [] if e["kept"] and e["emitter_keys"]]
+    wins = []
+    for r in reqs:
+        f = next((c for c in calls if c["seq"] > r["seq"] and c["sel"] == ful and c["kept"] and c["to"] == r["from"]
+                  and c.get("request_id") == r["request_id"]), None)
+        cons = None
+        if f is not None:
+            cons = next((c for c in crank_calls if c["seq"] > f["seq"] and f.get("word") and any(
+                c["seq"] <= e["seq"] <= c["end"] and e["word"] and int(e["word"], 16) == int(f["word"], 16)
+                for e in events)), None)
+        wins.append((r, f, cons))
+    cheats = ev.get("cheats") or []
+
+    def mocked(c):
+        live = False
+        for x in cheats:
+            if x["seq"] >= c["seq"]:
+                break
+            if x["cheat"] == "clearMockedCalls":
+                live = False
+            elif x.get("sig") in MOCK_CHEATS and (x.get("target") or "").lower() == addr:
+                if x["cheat"] == "etch":
+                    return True          # the code at the address is replaced for good
+                d4 = x.get("data4")
+                if d4 is None or len(d4) < 10 or d4.lower() == sel.lower():
+                    live = True
+        return live
+
+    def rolled_back(c, end):
+        snaps = {x.get("id"): x["seq"] for x in cheats if x["cheat"] in ("snapshot", "snapshotState")}
+        for x in cheats:
+            if x["cheat"].startswith("revertTo") and c["seq"] < x["seq"] < end:
+                s = snaps.get(x.get("id"))
+                if s is None or s < c["seq"]:
+                    return True
+        return False
+
+    seen = False
+    for c in calls:
+        if addr != c["to"] or c["sel"] != sel or c["from_keys"]:
+            continue
+        seen = True
+        if mocked(c):
+            continue
+        if mode == "refused":
+            if c["ok"] or (c.get("revert") or "").lower() != (revert or "").lower():
+                continue
+            if any(r["seq"] < c["seq"] and (cons is None or c["seq"] < cons["seq"]) for r, _f, cons in wins):
+                return None
+            continue
+        if not c["kept"]:
+            continue
+        for r, f, cons in wins:
+            end = f if window == "pre-fulfil" else cons
+            if end is not None and r["seq"] < c["seq"] < end["seq"] and not rolled_back(c, end["seq"]):
+                return None
+    mine = [c for c in calls if addr == c["to"] and c["sel"] == sel and not c["from_keys"]]
+    seen_ = (f"{len(reqs)} requests, {sum(1 for _r, f, _c in wins if f)} fulfilled, "
+             f"{sum(1 for _r, _f, c in wins if c)} applied by the crank; {len(mine)} writer calls, "
+             f"{sum(1 for c in mine if c['kept'])} kept, {sum(1 for c in mine if mocked(c))} mocked")
+    if not seen:
+        return f"no call to {key} {sel} from outside the protocol runs in the test ({seen_})"
+    if mode == "refused":
+        return f"no call to {key} {sel} reverts with {revert} inside a request window ({seen_})"
+    return (f"no kept, unmocked call to {key} {sel} lies after a coordinator request and before "
+            + ("its fulfilment" if window == "pre-fulfil" else "a crank call that applies its word") + f" ({seen_})")
+
+
+# ---- synthetic traces (self-tests) ---------------------------------------------------------------
+TEST_CONTRACT = "0x7fa9385be102ac3eac297483dd6233d62b3e1496"
+
+
+def synth_address(key: str) -> str:
+    return "0x" + hashlib.sha256(key.encode()).hexdigest()[:40]
+
+
+def calldata(sig: str, *words: int) -> str:
+    """Hex calldata: a signature's selector (or raw `0x` hex) and 32-byte words."""
+    head = sig if sig.startswith("0x") else selector(sig)
+    return head + "".join(f"{x:064x}" for x in words)
+
+
+def synth_traces(addresses: dict, frames: list, created=None) -> list:
+    """Foundry-shaped trace arenas ([[phase, {"arena": [...]}]]) for self-tests: a Setup phase that
+    CREATEs `created` (default every address) and an Execution phase whose test call makes
+    `frames`. A frame: {"to": key or address, "data": hex, "ok": bool, "out": hex, "kind": "CALL",
+    "frm": key or None (the test contract), "logs": [(event signature, [words])], "sub": [frames]}."""
+    def addr(x):
+        return addresses.get(x, x) if x else TEST_CONTRACT
+
+    def arena_of(top_kind, top_frames):
+        arena = []
+
+        def add(f, parent, depth, caller):
+            i = len(arena)
+            node = {"parent": parent, "children": [], "idx": i,
+                    "trace": {"depth": depth, "success": f.get("ok", True), "caller": caller,
+                              "address": addr(f.get("to")), "kind": f.get("kind", "CALL"), "data": f.get("data", "0x"),
+                              "output": f.get("out", "0x")},
+                    "logs": [{"raw_log": {"topics": ["0x" + keccak(e.encode()).hex()],
+                                          "data": "0x" + "".join(f"{x:064x}" for x in ws)}} for e, ws in f.get("logs", [])]}
+            arena.append(node)
+            if parent is not None:
+                arena[parent]["children"].append(i)
+            for sub in f.get("sub", []):
+                add(sub, i, depth + 1, addr(f.get("to")) if f.get("kind", "CALL") != "DELEGATECALL" else caller)
+            return i
+        add({"to": TEST_CONTRACT, "data": "0x0a9254e4" if top_kind == "Setup" else "0x2b483bc0",
+             "sub": top_frames}, None, 0, "0x1804c8ab1f12e6bbf3894d4083f33e07309d1f38")
+        return {"arena": arena}
+    made = [{"to": a, "kind": "CREATE", "data": "0x60806040"} for a in (created if created is not None
+                                                                         else sorted(set(addresses.values())))]
+    return [["Setup", arena_of("Setup", made)], ["Execution", arena_of("Execution", frames)]]
+
+
+def synth_window(writer_frames, word=12345, rid=1, crank=("GAME", "mineRun(uint32)")) -> list:
+    """Frames of one request window: the Game requests, the writer frames run, the coordinator
+    fulfils and the crank applies the word."""
+    return ([{"to": "GAME", "data": calldata("0x12345678"), "sub": [
+                {"to": "VRF_COORDINATOR", "data": calldata(REQUEST_SIG), "out": f"0x{rid:064x}"}]}]
+            + list(writer_frames)
+            + [{"to": "VRF_COORDINATOR", "data": calldata("fulfillRandomWords(uint256,uint256)", rid, word), "sub": [
+                {"to": "GAME", "data": calldata(FULFIL_SIG, rid, 64, 1, word)}]},
+               {"to": crank[0], "data": calldata(crank[1], 0), "logs": [(APPLIED_EVENTS[0], [1, word, 0])]}])
+
+
+def synthetic_evidence(root: Path, refs, writers, enums=frozenset()) -> dict:
+    """{ref: evidence} where every test in refs runs every writer inside one request window
+    (self-tests of the static binding: the evidence rules have their own cases)."""
+    sigs = [x for x in (abi_signature(w, enums) for w in sorted(set(writers))) if x]
+    keys = sorted({k for k, _ in sigs} | {"GAME", "SDGNRS", "VRF_COORDINATOR"})
+    addresses = {k: synth_address(k) for k in keys}
+    frames = synth_window([{"to": k, "data": calldata(s)} for k, s in sigs])
+    out = {}
+    for ref in refs:
+        ev = extract_evidence(synth_traces(addresses, frames), addresses)
+        out[ref] = {"format": EVIDENCE_FORMAT, "test": ref, "passed": True, "sources_sha256": sources_digest(root),
+                    "addresses": addresses, **ev}
+    return out

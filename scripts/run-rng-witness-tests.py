@@ -10,10 +10,21 @@ named functions, then requires every one of them to have passed in this run, mat
 run writes its logs to a fresh directory and reads only those). It fails on a named test that
 did not run.
 
-  scripts/run-rng-witness-tests.py [--list] [--root TREE] [--manifest M] [--json-out F] [--self-test]
+  scripts/run-rng-witness-tests.py [--list] [--root TREE] [--manifest M] [--json-out F]
+                                   [--evidence-dir DIR] [--self-test]
 
 `--root` runs the witnesses against another tree (a seeded-bug tree of the witness campaign,
 `scripts/check-rng-inputs.py --witness-campaign`); `--json-out` writes {path::name: passed}.
+
+`--evidence-dir DIR` runs the same tests with Foundry's own tracing (`forge test --json -vvvv`;
+the tests record nothing themselves, so no cheatcode warms an account or turns on mapping
+recording) and writes one execution-evidence JSON per witness test into DIR (format in
+scripts/lib/rng_gates.py): every external call to or from a deployed protocol address with its
+selector, order, depth and outcome, the coordinator requests and fulfilments, the word-application
+events and the cheatcode calls that mock, etch or roll back state. Addresses map to their
+ContractAddresses keys through the Foundry deployment the runner patches in
+(scripts/lib/patchForFoundry.js). The gate reads DIR with `--witness-evidence DIR`; pass and fail
+then come from the JSON results.
 """
 
 from __future__ import annotations
@@ -27,6 +38,8 @@ import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+import rng_gates  # noqa: E402
 
 
 def witnesses(manifest=None):
@@ -60,8 +73,156 @@ def results(log_dir: Path):
     return out
 
 
+def address_map(root: Path) -> dict:
+    """{ContractAddresses key: address} of the Foundry deployment test-foundry-groups.py patches in:
+    the protocol at CREATE(test contract, PROTOCOL_START_NONCE..) and the two mocks before it."""
+    js = ("import {predictAddresses} from './scripts/lib/predictAddresses.js';"
+          "import {FOUNDRY_TEST_CONTRACT, PROTOCOL_START_NONCE} from './scripts/lib/patchForFoundry.js';"
+          "import {ethers} from 'ethers';"
+          "const p = Object.fromEntries(predictAddresses(FOUNDRY_TEST_CONTRACT, PROTOCOL_START_NONCE));"
+          "p.VRF_COORDINATOR = ethers.getCreateAddress({from: FOUNDRY_TEST_CONTRACT, nonce: 1});"
+          "p.STETH_TOKEN = ethers.getCreateAddress({from: FOUNDRY_TEST_CONTRACT, nonce: 2});"
+          "console.log(JSON.stringify(p));")
+    r = subprocess.run(["node", "--input-type=module", "-e", js], cwd=root, capture_output=True, text=True, check=True)
+    return {k: v.lower() for k, v in json.loads(r.stdout).items()}
+
+
+def json_results(log_dir: Path):
+    """Yield (path, name, result) for every test of the `forge test --json` objects in the logs
+    under log_dir (a log line starting with `{`; other lines are compiler or runner output)."""
+    for p in sorted(log_dir.rglob("*.log")):
+        with p.open(errors="replace") as fh:
+            for line in fh:
+                if not line.startswith("{"):
+                    continue
+                try:
+                    obj = json.loads(line)
+                except ValueError:
+                    continue
+                for suite, body in obj.items():
+                    if not isinstance(body, dict) or "test_results" not in body:
+                        continue
+                    path = suite.rsplit(":", 1)[0]
+                    for name, res in body["test_results"].items():
+                        yield path, name.split("(")[0], res
+                del obj
+
+
+def evidence_of(ref: str, res: dict, addresses: dict, digest: str) -> dict:
+    ev = rng_gates.extract_evidence(res.get("traces"), addresses)
+    return {"format": rng_gates.EVIDENCE_FORMAT, "test": ref, "passed": res.get("status") == "Success",
+            "status": res.get("status"), "reason": res.get("reason"), "kind": res.get("kind"),
+            "sources_sha256": digest, "addresses": addresses, **ev}
+
+
+def _evidence_cases():
+    """(label, passes) for the evidence rules on synthetic Foundry-shaped traces, each read through
+    extract_evidence (the runner's reader) and judged by window_problem (the gate's rule)."""
+    g = rng_gates
+    keys = ("GAME", "SDGNRS", "COINFLIP", "VRF_COORDINATOR", "OTHER")
+    ad = {k: g.synth_address(k) for k in keys}
+    W = g.calldata("deposit(uint256)", 1)
+    sel = g.selector("deposit(uint256)")
+    crank = [("GAME", g.selector("mineRun(uint32)")), ("GAME", g.selector("minerAction()")),
+             ("SDGNRS", g.selector("gameAdvance(uint32)"))]
+    wcall = {"to": "COINFLIP", "data": W}
+    bad = "0x" + g.selector("RngLocked()")[2:] + "00" * 4
+
+    def enc_bytes_call(sig, a, *blobs):
+        """ABI calldata for (address, bytes...)."""
+        head, tail = [int(a, 16)], ""
+        off = 32 * (1 + len(blobs))
+        for b in blobs:
+            head.append(off)
+            raw = bytes.fromhex(b[2:])
+            seg = f"{len(raw):064x}" + raw.hex() + "00" * ((32 - len(raw) % 32) % 32)
+            tail += seg
+            off += len(seg) // 2
+        return g.calldata(sig, *head) + tail
+
+    def mock(data4):
+        return {"to": g.CHEATCODE, "data": enc_bytes_call("mockCall(address,bytes,bytes)", ad["COINFLIP"], data4, "0x")}
+
+    def ev(frames, passed=True, created=None):
+        x = g.extract_evidence(g.synth_traces(ad, frames, created), ad)
+        return {"format": g.EVIDENCE_FORMAT, "test": "t::x", "passed": passed, "addresses": ad, **x}
+
+    def judge(e, mode="call", revert=None, window="consume", key="COINFLIP", s_=sel):
+        return g.window_problem(e, key, s_, crank, mode, revert, window)
+    req = lambda rid=1: {"to": "GAME", "data": g.calldata("0x12345678"), "sub": [
+        {"to": "VRF_COORDINATOR", "data": g.calldata(g.REQUEST_SIG), "out": f"0x{rid:064x}"}]}
+    ful = lambda rid=1, word=12345: {"to": "VRF_COORDINATOR", "data": g.calldata("0x11111111"), "sub": [
+        {"to": "GAME", "data": g.calldata(g.FULFIL_SIG, rid, 64, 1, word)}]}
+    crk = lambda word=12345, ok=True, via="GAME", sig="mineRun(uint32)": {
+        "to": via, "data": g.calldata(sig, 0), "ok": ok, "logs": [(g.APPLIED_EVENTS[0], [1, word, 0])]}
+    snap = {"to": g.CHEATCODE, "data": g.calldata("snapshotState()"), "out": f"0x{7:064x}"}
+    roll = {"to": g.CHEATCODE, "data": g.calldata("revertToState(uint256)", 7), "out": f"0x{1:064x}"}
+    win = g.synth_window
+    cases = [
+        ("a kept writer call after the request and before the applying crank passes", judge(ev(win([wcall]))) is None),
+        ("the writer call after the fulfilment, before the crank, passes",
+         judge(ev([req(), ful(), wcall, crk()])) is None),
+        ("a writer call before the request fails", judge(ev([wcall] + win([]))) is not None),
+        ("a writer call after the crank applied the word fails", judge(ev(win([]) + [wcall])) is not None),
+        ("a reverted writer call (a swallowed try/catch or low-level call) fails",
+         judge(ev(win([dict(wcall, ok=False, out=bad)]))) is not None),
+        ("a writer call inside a frame that later reverts fails",
+         judge(ev(win([{"to": "0x" + "ab" * 20, "data": g.calldata("0x22222222"), "ok": False, "sub": [wcall]}]))) is not None),
+        ("a writer call through a test helper contract passes",
+         judge(ev(win([{"to": "0x" + "ab" * 20, "data": g.calldata("0x22222222"), "sub": [wcall]}]))) is None),
+        ("a mocked writer selector fails", judge(ev(win([mock(sel), wcall]))) is not None),
+        ("a mock with empty calldata on the writer's address fails", judge(ev(win([mock("0x"), wcall]))) is not None),
+        ("a mock of another selector on the writer's address does not block",
+         judge(ev(win([mock(g.selector("other()")), wcall]))) is None),
+        ("a mock cleared before the call does not block",
+         judge(ev(win([mock(sel), {"to": g.CHEATCODE, "data": g.calldata("clearMockedCalls()")}, wcall]))) is None),
+        ("an etched writer address fails",
+         judge(ev(win([{"to": g.CHEATCODE, "data": enc_bytes_call("etch(address,bytes)", ad["COINFLIP"], "0x00")}, wcall]))) is not None),
+        ("the writer's selector at another address (another contract) fails",
+         judge(ev(win([dict(wcall, to="OTHER")]))) is not None),
+        ("the writer's selector called by a protocol contract (not a player call) fails",
+         judge(ev(win([{"to": "GAME", "data": g.calldata("0x33333333"), "sub": [wcall]}]))) is not None),
+        ("a writer address the test never deployed fails",
+         judge(ev(win([wcall]), created=[ad[k] for k in keys if k != "COINFLIP"])) is not None),
+        ("a window whose request is never fulfilled fails", judge(ev([req(), wcall, crk()])) is not None),
+        ("a crank applying another word does not close the window (fails)",
+         judge(ev([req(), wcall, ful(word=5), crk(word=6)])) is not None),
+        ("a fulfilment of another request id does not count (fails)",
+         judge(ev([req(1), wcall, ful(rid=2), crk()])) is not None),
+        ("a reverted crank call does not consume the word (fails)",
+         judge(ev([req(), wcall, ful(), crk(ok=False)])) is not None),
+        ("the sDGNRS crank entry consumes the word (passes)",
+         judge(ev([req(), wcall, ful(), crk(via="SDGNRS", sig="gameAdvance(uint32)")])) is None),
+        ("a word applied inside a delegatecall of the crank counts (passes)",
+         judge(ev([req(), wcall, ful(), {"to": "GAME", "data": g.calldata("mineRun(uint32)", 0), "sub": [
+             {"to": "OTHER", "kind": "DELEGATECALL", "data": g.calldata("0x44444444"),
+              "logs": [(g.APPLIED_EVENTS[1], [3, 12345, 1])]}]}])) is None),
+        ("a request the test sends to the coordinator itself does not open a window (fails)",
+         judge(ev([{"to": "VRF_COORDINATOR", "data": g.calldata(g.REQUEST_SIG), "out": f"0x{1:064x}"}, wcall, ful(),
+                   crk()])) is not None),
+        ("a state rollback to a snapshot taken before the call fails",
+         judge(ev([req(), snap, wcall, roll, ful(), crk()])) is not None),
+        ("a rollback to a snapshot taken after the call does not block",
+         judge(ev([req(), wcall, snap, roll, ful(), crk()])) is None),
+        ("a failed test fails", judge(ev(win([wcall]), passed=False)) is not None),
+        ("pre-fulfil window: a call before the fulfilment passes",
+         judge(ev([req(), wcall, ful()]), window="pre-fulfil") is None),
+        ("pre-fulfil window: a call after the fulfilment fails",
+         judge(ev([req(), ful(), wcall, crk()]), window="pre-fulfil") is not None),
+        ("refused mode: the call reverting with the named selector inside the window passes",
+         judge(ev(win([dict(wcall, ok=False, out=bad)])), "refused", bad[:10]) is None),
+        ("refused mode: a revert with another selector fails",
+         judge(ev(win([dict(wcall, ok=False, out="0x08c379a0")])), "refused", bad[:10]) is not None),
+        ("refused mode: a call that lands fails", judge(ev(win([wcall])), "refused", bad[:10]) is not None),
+        ("refused mode: a revert before any request fails",
+         judge(ev([dict(wcall, ok=False, out=bad)] + win([])), "refused", bad[:10]) is not None),
+    ]
+    return cases
+
+
 def self_test():
     import tempfile
+    ok = True
     with tempfile.TemporaryDirectory() as d:
         run = Path(d) / "run-a"
         run.mkdir()
@@ -74,7 +235,24 @@ def self_test():
                  ("a log outside this run's directory is not read", ("test/b.t.sol", "test_x") in got
                   and got[("test/b.t.sol", "test_x")] is False),
                  ("a test that did not run is absent", ("test/a.t.sol", "test_z") not in got)]
-    ok = True
+        # JSON logs: compiler noise lines are skipped; suites map to their files; fuzz names lose
+        # their parameter list; evidence files round-trip through the gate's loader
+        jrun = Path(d) / "run-j"
+        jrun.mkdir()
+        res = {"status": "Success", "kind": {"Unit": {"gas": 1}}, "traces": []}
+        (jrun / "b.log").write_text("Compiling 3 files\n" + json.dumps(
+            {"test/a.t.sol:A": {"test_results": {"test_x()": res, "testFuzz_y(uint256)": dict(res, status="Failure")}}}) + "\n")
+        jr = {(p_, n_): r_["status"] for p_, n_, r_ in json_results(jrun)}
+        cases += [("JSON results map suites to files and names without parameters",
+                   jr == {("test/a.t.sol", "test_x"): "Success", ("test/a.t.sol", "testFuzz_y"): "Failure"})]
+        edir = Path(d) / "ev"
+        edir.mkdir()
+        (edir / "a.json").write_text(json.dumps(evidence_of("test/a.t.sol::test_x", res, {"GAME": "0x01"}, "ab")))
+        (edir / "junk.json").write_text(json.dumps({"format": "other", "test": "test/a.t.sol::test_y"}))
+        le = rng_gates.load_evidence(edir)
+        cases += [("the gate's loader reads the runner's evidence files and ignores other formats",
+                   set(le) == {"test/a.t.sol::test_x"} and le["test/a.t.sol::test_x"]["passed"] is True)]
+    cases += _evidence_cases()
     for label, hit in cases:
         print(f"{'PASS' if hit else 'FAIL'} self-test: {label}")
         ok = ok and hit
@@ -88,6 +266,7 @@ def main():
     ap.add_argument("--root", help="tree to run the witnesses in (default: this checkout)")
     ap.add_argument("--manifest", help="manifest naming the witnesses (default: the root's)")
     ap.add_argument("--json-out")
+    ap.add_argument("--evidence-dir", help="write per-test execution evidence (traced run) here")
     ap.add_argument("--self-test", action="store_true")
     args = ap.parse_args()
     if args.self_test:
@@ -115,6 +294,8 @@ def main():
     for f in files:
         cmd += ["--file", f]
     cmd += ["--match-test", "^(?:" + "|".join(re.escape(n) for n in names) + r")\b"]
+    if args.evidence_dir:
+        return evidence_run(root, cmd, log_dir, tests, Path(args.evidence_dir), args.json_out)
     print("running:", " ".join(cmd), flush=True)
     rc = subprocess.run(cmd, cwd=root).returncode
     got = results(log_dir)
@@ -128,6 +309,49 @@ def main():
         return 1
     print(f"PASS all {len(tests)} randomness witness tests passed")
     return 0
+
+
+def evidence_run(root, cmd, log_dir, tests, out_dir: Path, json_out):
+    """The witness run with Foundry tracing; results and evidence come from the JSON logs (the
+    group runner's text totals are absent in JSON mode, so its exit code is not the verdict)."""
+    addresses = address_map(root)
+    digest = rng_gates.sources_digest(root)        # before the run patches ContractAddresses.sol
+    cmd = cmd + ["--json", "-vvvv"]
+    print("running:", " ".join(cmd), flush=True)
+    with (log_dir / "runner.out").open("w") as fh:
+        rc = subprocess.run(cmd, cwd=root, stdout=fh, stderr=subprocess.STDOUT).returncode
+    rng_gates._DIGESTS.pop(str(Path(root).resolve()), None)
+    if rng_gates.sources_digest(root) != digest:
+        print("FAIL the sources changed during the evidence run (or were not restored); no evidence written")
+        return 1
+    want = {f"{p}::{f}" for p, f in tests}
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for old in out_dir.glob("*.json"):
+        old.unlink()                               # only this run's evidence
+    got, files = {}, {}
+    for path, name, res in json_results(log_dir):
+        ref = f"{path}::{name}"
+        if ref not in want:
+            continue
+        ev = evidence_of(ref, res, addresses, digest)
+        if ref in got:
+            # a suite run twice (an imported helper suite): both runs must pass; keep the first trace
+            if got[ref] and not ev["passed"]:
+                first = json.loads(files[ref].read_text())
+                first["passed"] = False
+                files[ref].write_text(json.dumps(first))
+            got[ref] = got[ref] and ev["passed"]
+            continue
+        got[ref] = ev["passed"]
+        files[ref] = out_dir / (re.sub(r"[^\w.-]+", "_", ref) + ".json")
+        files[ref].write_text(json.dumps(ev))
+    bad = sorted(want - {r for r, ok in got.items() if ok})
+    for n in bad:
+        print(f"FAIL witness test did not pass: {n}")
+    if json_out:
+        Path(json_out).write_text(json.dumps({r: got.get(r, False) for r in sorted(want)}, indent=1))
+    print(f"evidence for {len(got)} of {len(want)} witness tests in {out_dir} (group runner exit {rc})")
+    return 1 if bad else 0
 
 
 if __name__ == "__main__":
