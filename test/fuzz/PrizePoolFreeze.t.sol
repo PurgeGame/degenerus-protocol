@@ -597,9 +597,10 @@ contract FrozenPassPurchasesTest is DeployProtocol {
 
 
 
-    /// The Vault plays passes through its owner door (the route `directAction` reaches): a whale pass and
-    /// a lazy pass under the daily lock book their cover boxes in the write buffer and the read-buffer boxes
-    /// open as in a run without them; a deity pass is refused under the lock.
+    /// The Vault plays passes through its owner door (the route `directAction` reaches): a whale pass under
+    /// the daily lock books its cover box in the write buffer and the read-buffer boxes open as in a run
+    /// without it; a lazy pass is refused with DeityPassConflict (the Vault holds a deity pass) and a new
+    /// deity pass is refused under the lock.
     function test_VaultPassPurchaseAfterRequestTwin() public {
         bytes32 code = bytes32("PASSVLT");
         address codeOwner = address(0xC0DE);
@@ -625,31 +626,43 @@ contract FrozenPassPurchasesTest is DeployProtocol {
         bytes32[2] memory affBefore = _affiliateBoard();
         uint256 readBoxesBefore = _readBufferBoxWord();
         vm.recordLogs();
-        vm.prank(ContractAddresses.OWNER_GOVERNANCE);
-        vault.playerAction(address(game), abi.encodeCall(IDegenerusGame.purchaseWhalePass, (0, 1, code)), 100 ether);
-        vm.prank(ContractAddresses.OWNER_GOVERNANCE);
-        (bool lazyOk,) = address(vault).call(abi.encodeCall(
-            vault.playerAction, (address(game), abi.encodeCall(IDegenerusGame.purchaseLazyPass, (0, code)), 10 ether)));
+        {
+            // The Vault holds a deity pass, so a lazy pass is refused by its own cap.
+            (bool lazyOk, bytes memory lazyErr) =
+                _vaultTry(abi.encodeCall(IDegenerusGame.purchaseLazyPass, (0, code)), 10 ether);
+            assertFalse(lazyOk, "the Vault lazy pass is refused");
+            assertEq(bytes4(lazyErr), bytes4(keccak256("DeityPassConflict()")), "refused by the deity pass cap");
+            (bool wholeOk, bytes memory wholeErr) =
+                _vaultTry(abi.encodeCall(IDegenerusGame.purchaseWhalePass, (0, 1, code)), 100 ether);
+            assertTrue(wholeOk, string.concat("the Vault whale pass lands: ", vm.toString(bytes4(wholeErr))));
+        }
         vm.prank(ContractAddresses.OWNER_GOVERNANCE);
         (bool deityOk, bytes memory deityErr) = address(vault).call(abi.encodeCall(
             vault.playerAction, (address(game), abi.encodeCall(IDegenerusGame.purchaseDeityPass, (0, 9, code)), 100 ether)));
         assertFalse(deityOk, "a deity pass is refused under the daily lock");
         assertEq(bytes4(deityErr), bytes4(keccak256("RngLocked()")), "refused by the lock");
         Vm.Log[] memory bought = vm.getRecordedLogs();
-        emit log_named_uint("vault lazy pass landed", lazyOk ? 1 : 0);
         _assertAffiliateBoard(affBefore, "the Vault's pass purchases");
-        uint256 covers;
-        for (uint256 i; i < bought.length; ++i) {
-            if (bought[i].topics.length > 2 && bought[i].topics[0] == BOX_BUY) {
-                assertEq(uint256(bought[i].topics[2]), write, "the cover box sits in the write buffer");
-                ++covers;
-            }
-        }
-        assertGt(covers, 0, "the Vault's pass purchase booked a cover box");
+        assertGt(_coverBoxes(bought, write), 0, "the Vault's whale pass booked a cover box");
         assertEq(_readBufferBoxWord(), readBoxesBefore, "the read buffer's box count is unchanged");
         (bytes32 acted, uint256 actedOpened,) = _deliverAndDigest(0xB0C6);
         assertEq(actedOpened, quietOpened, "the same boxes open");
         assertEq(acted, quiet, "the read-buffer boxes open exactly as without the Vault's purchases");
+    }
+
+    /// @dev The cover boxes among `logs`; each sits in the write buffer.
+    function _coverBoxes(Vm.Log[] memory logs, uint256 write) internal returns (uint256 covers) {
+        for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].topics.length > 2 && logs[i].topics[0] == BOX_BUY) {
+                assertEq(uint256(logs[i].topics[2]), write, "the cover box sits in the write buffer");
+                ++covers;
+            }
+        }
+    }
+
+    function _vaultTry(bytes memory call_, uint256 value) internal returns (bool ok, bytes memory err) {
+        vm.prank(ContractAddresses.OWNER_GOVERNANCE);
+        (ok, err) = address(vault).call(abi.encodeCall(vault.playerAction, (address(game), call_, value)));
     }
 
     /// @dev The affiliate board a pass purchase can touch, per level: the leader, the total, and the code
