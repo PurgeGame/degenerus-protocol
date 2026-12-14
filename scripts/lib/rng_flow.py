@@ -17,7 +17,9 @@ Stages (see docs/TESTING.md, "Randomness completeness gates"):
 3. taint: three levels (word, stored selection, quantity), each crossing storage; parameter taint
    with per-position return summaries; cross-contract and delegate binding; inline assembly with
    slot resolution, transient slots and memory shared with Solidity objects; implicit flow through
-   control dependence, including the storage a callee writes under a word branch. Values that cross
+   control dependence, including the storage a callee writes under a word branch and a stored value
+   chosen by the conditions the definitions of the locals it passes run under (`x = c ? 1 : 2;
+   S = x;`: those conditions enter S as control edges; an amount's do not). Values that cross
    a call boundary other than by a plain return: a tuple written whole (abi.decode) reaches each
    element read from it; an assembly `return` in a helper (or a helper's helper) is the frame's
    result at every call that runs it; what a callee leaves in a memory array or struct argument
@@ -25,7 +27,9 @@ Stages (see docs/TESTING.md, "Randomness completeness gates"):
    calldatacopy, msg.data's length or slices) see the frame's whole calldata, a player entry's
    being the input `CALLDATA:<entry>##raw`. Whether a call reverts: every value its callee closure
    reads (dispatch helpers resolved per calling site), with the gas left and outside state; a
-   `try` is a branch on that outcome whose clauses depend on it, and the success flag of a
+   `try` is a branch on that outcome whose clauses depend on it (and, when a clause returns,
+   breaks, continues or always reverts, so does everything the statement after the `try` reaches;
+   a modifier that can exit without running `_` is an error), and the success flag of a
    low-level or assembly call and a `send` result carry it. Where every failure arm first calls
    MineFlipGas.rethrowGasFailure on the revert data (out-of-gas and the work-bound refusals are
    re-raised), the outcome carries only the callee's explicit revert summary instead: the
@@ -38,8 +42,9 @@ Stages (see docs/TESTING.md, "Randomness completeness gates"):
    writes no storage, emits nothing, makes no outside or effectful call, ends every path that does
    not revert in a loop break, the flag reaches nothing but the failure branch, and the values the
    arm sets reach no effect but the miner's bounty (each listed in `effects` as
-   `bounty:<file>:<line>`); else "unknown" with the reasons in `why`. Such a failure only moves where
-   the miner's chunk ends or reverts the whole transaction;
+   `bounty:<file>:<line>`: by data only its amount argument, and no word data the arm brings reaches
+   its arguments); else "unknown" with the reasons in `why`. Such a
+   failure only moves where the miner's chunk ends or reverts the whole transaction;
 4. decisions: branches, indexes, raw slots, call targets, outside-call arguments and stores that a
    tainted value reaches, and untainted branches that control a word-derived definition, store,
    return or call; each with its windows (the guard facts on every path to it) and its identity
@@ -64,14 +69,20 @@ Stages (see docs/TESTING.md, "Randomness completeness gates"):
      the pointer (the key it was taken at) as key;
    - `chunk_break_inputs`: the identity inputs that reach the decision only through the chunk
      conditions (the failure branch and the branches inside the arm of every break-only swallow
-     site, less any condition an "unknown" site shares): the inputs of a second slice over the
-     graph with those conditions removed are subtracted. An input with any path that avoids them
-     stays out;
+     site of GameMiner._mineFlip, less any condition another site shares) as conditions: the
+     inputs of a second slice over the graph with the control edges out of those conditions cut
+     (a value defined, or a call made, under one; their data uses stay) are subtracted. An input
+     with any path that avoids those edges stays out; a decision on a chunk condition itself
+     reaches all its inputs through it;
    - `amount_sink` (store): true when every write is an accumulation, or a product or quotient of
      live amounts, whose other leaves are only the destination's old value, into an integer, and
      every value on the amounts' data slice is an integer not named as an id, key, index, owner,
      flag, slot or cursor (the key of a mapping read is not part of the value read); false when
-     not; "unknown" when a type is not known, the slice is too large or the roles are unknown.
+     not, and for a counter or cursor (every change adds a constant: `++pos` and stores of it);
+     "unknown" when a type is not known, the slice is too large, the roles are unknown, a
+     condition chose the value (a definition on its way, or an added operand, runs under a branch
+     or loop condition), or a word or stored-selection decision reads the stored variable (other
+     than an accumulation into it).
      `amount_arg` (outside-call-arg): the same test on every word-carrying argument;
    - `window_requests`: the request functions (keys of `requests`) whose word the decision may
      consume or under whose window it may run. Every request's word is stored in the one slot
@@ -2303,12 +2314,58 @@ class Flow:
                         own -= reach[o]
                 for n in own:
                     ctrl[n].add(a)
+            # A clause that does not fall through to the statement after the `try` (it returns,
+            # breaks, continues, or always reverts) leaves that continuation running only on the
+            # other outcomes: every node the continuation reaches depends on the TRY too.
+            if any(self._clause_exits_early(reach[s]) for s in sons if s.type == NodeType.CATCH):
+                seen, stack = set(), [s for s in sons if s.type != NodeType.CATCH]
+                while stack:
+                    n = stack.pop()
+                    if n in seen or n is a or n in anchors:
+                        continue
+                    seen.add(n)
+                    stack.extend(n.sons)
+                for n in seen:
+                    ctrl[n].add(a)
         fi.ctrl = ctrl
         cond_of = {}
         for (node, v, op, kind) in fi.conds:
             if kind in ("branch", "try", "split") and v is not None:
                 cond_of.setdefault(node, set()).add(v)
         fi.cond_of = cond_of
+
+    def _clause_exits_early(self, region):
+        """A `try` clause (its nodes) that does not fall through: it returns, breaks or continues
+        on some path, or every path through it reverts."""
+        if not region:
+            return False
+        if any(n.type in (NodeType.RETURN, NodeType.BREAK, NodeType.CONTINUE) for n in region):
+            return True
+        ends = [n for n in region if not n.sons or self._aborts(n, True)]
+        return bool(ends) and all(self._aborts(n, True) for n in ends)
+
+    def _modifier_tripwire(self):
+        """A modifier whose `_` an early return can skip makes the function body depend on the
+        modifier's conditions, which the per-function control dependence does not see: an error
+        (fails the gates) for any modifier with a path from its entry to an exit that does not run
+        `_`, other than a revert."""
+        seen = set()
+        for fi in self.flist:
+            c = fi.f.contract
+            for m in getattr(fi.f, "modifiers", None) or []:
+                if id(m) in seen or getattr(m, "entry_point", None) is None:
+                    continue
+                seen.add(id(m))
+                stack, visited = [m.entry_point], set()
+                while stack:
+                    n = stack.pop()
+                    if n in visited or n.type == NodeType.PLACEHOLDER or self._aborts(n, True):
+                        continue
+                    visited.add(n)
+                    if not n.sons or n.type == NodeType.RETURN:
+                        self.errors.append(f"modifier {c.name}.{m.name} can exit without running its body")
+                        break
+                    stack.extend(n.sons)
 
     def _ctrl_vids(self, fi, node):
         out = set()
@@ -2342,6 +2399,19 @@ class Flow:
                 if w[4] is node and w[0] in ("var", "raw"):
                     for s in self._winfo[id(w)]["targets"]:
                         fi.cdeps[s] |= cv
+        # a stored value chosen by conditions through the locals it passes (`x = c ? 1 : 2;
+        # S = x;`, `if (c) x = a; else x = b; S = x;`): the write's own node may run under none of
+        # them, so the conditions of those definitions enter the variable as control edges
+        for w in fi.writes:
+            if w[0] not in ("var", "raw"):
+                continue
+            info = self._winfo[id(w)]
+            cv = set()
+            for dn in info.get("def_nodes", ()):
+                cv |= self._ctrl_vids(fi, dn)
+            if cv:
+                for s in info["targets"]:
+                    fi.cdeps[s] |= cv
 
     # -- summaries and the global flow graph --------------------------------------------------
     def _param_vids(self, gi):
@@ -2687,8 +2757,10 @@ class Flow:
         return info
 
     # -- swallow arms and chunk conditions ------------------------------------------------------
-    # The miner's post-loop bounty: the only sinks a local the failure arm sets may reach.
-    BOUNTY_SINKS = {"creditFlip_g317", "MinerBounty", "MinerWork"}
+    # The miner's post-loop bounty: the only sinks a local the failure arm sets may reach, each
+    # with the positions of its bounty-amount arguments (the arm's values may reach no other
+    # argument by data; whether the bounty is paid at all is the bounty too)
+    BOUNTY_SINKS = {"creditFlip_g317": (1,), "MinerBounty": (2,), "MinerWork": (2, 3)}
     EFFECT_SOLCALLS = ("log0", "log1", "log2", "log3", "log4", "selfdestruct", "suicide")
 
     def _node_effects(self, fi, n):
@@ -2852,15 +2924,6 @@ class Flow:
             if c.outs:
                 keep = set() if self._aborts(c.node, True) else self._written_outs(c)
                 dead |= {o for _i, o in c.outs if o not in keep}
-        rev = defaultdict(set)
-        for M in (fi.deps, fi.cdeps):
-            for dst, srcs in M.items():
-                if dst in dead:
-                    continue
-                for x in srcs:
-                    rev[x].add(dst)
-        reached = set()
-        pending = list(seeds)
         free = {}
 
         def effect_free(c):
@@ -2868,31 +2931,64 @@ class Flow:
                 free[id(c)] = (c.kind in ("internal", "library") and not self._is_outside(c) and bool(c.callees)
                                and not any(self._closure_effects(g.fid) for g in c.callees))
             return free[id(c)]
-        while True:
-            while pending:
-                x = pending.pop()
-                if x in reached:
-                    continue
-                reached.add(x)
-                if self.Vk[x][0] in ("S", "RS"):
-                    continue            # a storage target: its write is a sink below
-                pending.extend(y for y in rev.get(x, ()) if y not in reached)
-            grew = False
-            for c in fi.calls:
-                if c.node in region or not effect_free(c):
-                    continue
-                ins = {y for a in c.args for y in a} | set(c.target_vids) | set(c.value_vid)
-                if ins & reached:
-                    outs = (set(c.lvals) | self._written_outs(c)) - {None} - reached
-                    if outs:
-                        pending.extend(outs)
-                        grew = True
-            if not grew:
-                break
-        ctl_nodes = set()
-        for n in fi.nodes:
-            if n not in region and any(fi.cond_of.get(c, set()) & reached for c in fi.ctrl.get(n, ())):
-                ctl_nodes.add(n)
+
+        def closure(starts, maps):
+            rev = defaultdict(set)
+            for M in maps:
+                for dst, srcs in M.items():
+                    if dst in dead:
+                        continue
+                    for x in srcs:
+                        rev[x].add(dst)
+            reached = set()
+            pending = list(starts)
+            while True:
+                while pending:
+                    x = pending.pop()
+                    if x in reached:
+                        continue
+                    reached.add(x)
+                    if self.Vk[x][0] in ("S", "RS"):
+                        continue            # a storage target: its write is a sink below
+                    pending.extend(y for y in rev.get(x, ()) if y not in reached)
+                grew = False
+                for c in fi.calls:
+                    if c.node in region or not effect_free(c):
+                        continue
+                    ins = {y for a in c.args for y in a} | set(c.target_vids) | set(c.value_vid)
+                    if ins & reached:
+                        outs = (set(c.lvals) | self._written_outs(c)) - {None} - reached
+                        if outs:
+                            pending.extend(outs)
+                            grew = True
+                if not grew:
+                    break
+            return reached
+
+        def controlled(reached):
+            return {n for n in fi.nodes if n not in region
+                    and any(fi.cond_of.get(c, set()) & reached for c in fi.ctrl.get(n, ()))}
+        reached = closure(seeds, (fi.deps, fi.cdeps))
+        ctl_nodes = controlled(reached)
+        # for the bounty sinks: the arm's values by data alone (an argument they reach other than
+        # the bounty amount is not bounty-only), and word data the arm brings (none may reach a
+        # bounty sink's arguments; the arm's tests of the worker's revert data only choose where
+        # the chunk ends, which the bounty measures by design)
+        data_reached = closure(seeds, (fi.deps,))
+        wseeds = {x for x in seeds if x in getattr(self, "data_tainted", ())}
+        wreached = closure(wseeds, (fi.deps,)) if wseeds else set()
+
+        def bounty_problem(name, n, args):
+            amount = self.BOUNTY_SINKS.get(name)
+            if amount is None or fi.decl.split("(")[0] != "GameMiner._mineFlip":
+                return None
+            if any(set(a) & wreached for a in args):
+                return f"word data from the arm reaches the bounty sink {name}"
+            bad = [i for i, a in enumerate(args) if i not in amount and set(a) & data_reached]
+            if bad:
+                return f"arm value reaches argument {bad[0]} of {name}, which is not the bounty amount"
+            return None
+        self._bounty_why = {}
         sinks = []
         for w in fi.writes:
             if w[4] in region:
@@ -2909,6 +3005,9 @@ class Flow:
                     args = {self.val(fi, a) for a in op.arguments} - {None}
                     if args & reached or n in ctl_nodes:
                         sinks.append((f"event:{op.name}", n))
+                        why_ = bounty_problem(op.name, n, [{self.val(fi, a)} - {None} for a in op.arguments])
+                        if why_:
+                            self._bounty_why[(f"event:{op.name}", n)] = why_
                 elif isinstance(op, SolidityCall) and op.function.name.split("(")[0] in self.EFFECT_SOLCALLS \
                         and n in ctl_nodes:
                     sinks.append(("log", n))
@@ -2921,6 +3020,9 @@ class Flow:
             if ins & reached or c.node in ctl_nodes:
                 fn = getattr(getattr(c.op, "function", None), "name", None) or c.kind
                 sinks.append((f"call:{fn}", c.node))
+                why_ = bounty_problem(fn, c.node, list(c.args) + [set(c.target_vids) | set(c.value_vid)])
+                if why_:
+                    self._bounty_why[(f"call:{fn}", c.node)] = why_
         rets = {self.ret_vid(fi)} | {self.ret_vid(fi, i) for i in range(len(fi.f.returns))}
         if rets & reached:
             sinks.append(("return", None))
@@ -2929,7 +3031,8 @@ class Flow:
     def _swallow_arm_facts(self):
         """{swallow site: {"arm": "break-only" | "unknown", "effects", "why"}}, and the chunk
         conditions (self._chunk_C): the failure branch and every branch inside the arm of each
-        break-only site, minus any condition an "unknown" site shares. Break-only: every failure
+        break-only site of GameMiner._mineFlip (the sites the gate checks), minus any condition
+        another site shares. Break-only: every failure
         arm (the catch clauses, or the arm `if (!ok)` / `if (ok)` takes on failure) runs no write,
         event, log, outside or effectful call, ends every path that does not revert in a loop
         break, the success flag reaches nothing but the failure branch, and the values the arm
@@ -2972,7 +3075,10 @@ class Flow:
                                 why.append(f"{g.f.name} has {','.join(sorted(eff))}")
                     for eff, n in self._arm_sinks(fi, region):
                         name = eff.split(":", 1)[1] if ":" in eff else None
-                        if n is not None and fi.f.name == "_mineFlip" and name in self.BOUNTY_SINKS:
+                        bw = self._bounty_why.get((eff, n))
+                        if bw:
+                            why.append(bw + (f" at line {Site(fi, n).line}" if n is not None else ""))
+                        elif n is not None and fi.f.name == "_mineFlip" and name in self.BOUNTY_SINKS:
                             st = Site(fi, n)
                             effects.add(f"bounty:{st.file}:{st.line}")
                         else:
@@ -2980,8 +3086,13 @@ class Flow:
             arm_ = "unknown" if why else "break-only"
             out[key] = {"arm": arm_, "effects": sorted(effects) if arm_ == "break-only" else [],
                         "why": sorted(set(why))[:20], "conditions": len(conds)}
-            (chunk if arm_ == "break-only" else other).update(conds)
+            # chunk conditions come only from the miner's dispatch (the sites the gate checks);
+            # a break-only site elsewhere keeps its conditions, and shares none it could cut
+            miner = all(fi_.decl.split("(")[0] == "GameMiner._mineFlip" for fi_, _c, _p in lst)
+            (chunk if arm_ == "break-only" and miner else other).update(conds)
         self._chunk_C = chunk - other
+        # only the control edges out of a chunk condition are cut; its data uses stay
+        self._chunk_cut = {(x, c) for (x, c) in getattr(self, "_chunk_ctl_pairs", set()) if c in self._chunk_C}
         self._rc_memo = {}
         self._reach_memo_nc = {}
         return out
@@ -3039,20 +3150,22 @@ class Flow:
         return memo[start]
 
     def _slice_bits_nc(self, start):
-        """Leaves backward-reachable from start in the identity graph with every chunk condition
-        removed as a node (bits aligned with _slice_bits)."""
+        """Leaves backward-reachable from start in the identity graph with the control edges out
+        of every chunk condition cut (a chunk condition's data uses stay; bits aligned with
+        _slice_bits)."""
         C = self._chunk_C
         if start in C:
-            return 0
+            return 0                  # the decision is a chunk condition itself
         if not C or not self._reaches_chunk(start):
             return self._slice_bits(start)
         memo = self._reach_memo_nc
         if start in memo:
             return memo[start]
         bwd = self.bwd
+        cut = self._chunk_cut
 
         def succ(x):
-            return iter(()) if self._is_leaf(x) else iter([w for w in bwd.get(x, ()) if w not in C])
+            return iter(()) if self._is_leaf(x) else iter([w for w in bwd.get(x, ()) if (x, w) not in cut])
         index, low, onstack, st = {start: 0}, {start: 0}, {start}, [start]
         counter = 1
         acc = {start: 0}
@@ -3278,11 +3391,16 @@ class Flow:
             info = self._winfo.get(id(w))
             if info is None or w[0] != "var":
                 return "unknown"
-            if not info["amount_top"] or info["targets"] & self._key_vars():
-                return False
+            if not info["amount_top"] or info["targets"] & self._key_vars() or info.get("counter"):
+                return False          # a counter or cursor (`++pos`, stores of it) is no amount
             lv = getattr(w[5], "lvalue", None)
             if self._type_class(getattr(lv, "type", None)) != "num":
                 return False
+            # a value a condition chose (a definition on its way runs under a branch or a loop
+            # condition, or an added operand is defined under one) is an outcome, not a size
+            if any(self._ctrl_vids(fi, n) for n in info.get("def_nodes", frozenset()) | info.get("amount_def_nodes", frozenset())) \
+                    or any(fi.cdeps.get(x) for x in info["amounts"]):
+                res = "unknown"
             r = self._amount_value(info["amounts"])
             if r is False:
                 return False
@@ -3883,6 +4001,7 @@ class Flow:
         self._stage("build")
         self._write_edges()
         self._noreturn()
+        self._modifier_tripwire()
         for fi in self.flist:
             self._control_dependence(fi)
             self._add_ctrl_edges(fi)
@@ -4008,6 +4127,10 @@ class Flow:
                 targets = {self.svid(fi.domain, tgt)} if kind == "var" else set(tgt)
                 tops = self._value_roots(op)
                 leaves, amounts, accum = set(), set(), False
+                # the definitions of the locals the stored value passes through: the conditions
+                # they run under chose the value (`x = c ? 1 : 2; S = x;`); pass-through ones enter
+                # the variable as control edges (_add_ctrl_edges), amount ones only mark the value
+                self._defs_pass, self._defs_amount = set(), set()
                 for v in tops:
                     l2, a2, acc2 = self._descend(fi, v, targets, op, 0, set())
                     leaves |= l2
@@ -4016,7 +4139,9 @@ class Flow:
                 if isinstance(op, Binary) and op.type in (BinaryType.ADDITION, BinaryType.SUBTRACTION):
                     accum = True
                 info = {"targets": targets, "leaves": leaves, "amounts": amounts,
-                        "accum": accum, "amount_top": (accum or amounts) and not leaves - self._old_reads(fi, targets, leaves)}
+                        "accum": accum, "amount_top": (accum or amounts) and not leaves - self._old_reads(fi, targets, leaves),
+                        "def_nodes": frozenset(self._defs_pass), "amount_def_nodes": frozenset(self._defs_amount),
+                        "counter": self._counter_only(fi, tops, targets)}
                 self._winfo[id(w)] = info
                 for sv in targets:
                     fi.deps[sv] |= leaves | set(keys) | amounts
@@ -4073,10 +4198,60 @@ class Flow:
                 l2, a2, c2 = self._descend_op(fi, d, targets, depth + 1, seen)
             else:
                 l2, a2, c2 = {x}, set(), False
+            dn = getattr(d, "node", None)
+            if dn is not None:
+                (self._defs_amount if (a2 or c2) else self._defs_pass).add(dn)
             L |= l2
             A |= a2
             acc = acc or c2
         return L, A, acc
+
+    def _counter_only(self, fi, tops, targets):
+        """The stored value is a counter or cursor: every definition on its way that changes it
+        adds or subtracts a constant (`++pos`, `pos += 1`), the others copy the destination's old
+        value or a constant. Not an amount."""
+        seen, stack, steps = set(), list(tops), 0
+        while stack:
+            v = stack.pop()
+            if isinstance(v, Constant):
+                continue
+            if isinstance(v, Binary):
+                ops_ = [v]
+            else:
+                name = getattr(v, "name", None)
+                x = self.val(fi, v)
+                if x is None:
+                    continue
+                if x in targets:
+                    continue
+                if self.Vk[x][0] != "L" or isinstance(v, StateVariable):
+                    return False
+                if (fi.fid, name) in seen:
+                    continue
+                seen.add((fi.fid, name))
+                ops_ = fi.defs.get(name, [])
+                if not ops_:
+                    return False
+            for d in ops_:
+                if isinstance(d, Assignment):
+                    stack.append(d.rvalue)
+                elif isinstance(d, TypeConversion):
+                    stack.append(d.variable)
+                elif isinstance(d, Binary) and d.type in (BinaryType.ADDITION, BinaryType.SUBTRACTION):
+                    if isinstance(d.variable_right, Constant):
+                        steps += 1
+                        stack.append(d.variable_left)
+                    elif isinstance(d.variable_left, Constant) and d.type == BinaryType.ADDITION:
+                        steps += 1
+                        stack.append(d.variable_right)
+                    else:
+                        return False
+                else:
+                    r = getattr(d, "rvalue", None)
+                    xr = self.val(fi, r) if r is not None else None
+                    if xr is None or xr not in targets:
+                        return False
+        return steps > 0
 
     def _descend_op(self, fi, b, targets, depth, seen):
         lv = self.val(fi, b.lvalue)
@@ -5023,41 +5198,60 @@ class Flow:
         """Backward slice edges; `key` builds the key-selection graph."""
         T = self.tainted
         bwd = defaultdict(set)
+        # the miner's dispatch conditions (candidates for chunk conditions): which identity edges
+        # into them are control edges only (a value defined, or a call made, under the condition)
+        # and which are data uses, so a chunk condition is cut as control and kept as data
+        miner = {fi.fid for fi in self.flist if fi.decl.split("(")[0] == "GameMiner._mineFlip"} if not key else set()
+        K = {v for fid in miner for vs in self.flist[fid].cond_of.values() for v in vs}
+        ctl_pairs, dat_pairs = set(), set()
         for fi in self.flist:
+            mf = fi.fid in miner
             for dst, srcs in fi.deps.items():
                 for x in srcs:
                     if x is not None and x != dst:
                         bwd[dst].add(x)
+                        if mf and x in K:
+                            dat_pairs.add((dst, x))
             for x, cs_ in fi.cdeps.items():
                 if key == "data":
                     continue
                 if key:
                     if self._multi_def(fi, x):
                         bwd[x] |= cs_
-                elif self.slice_ctrl == "all":
-                    bwd[x] |= cs_
-                else:
-                    bwd[x] |= self._slice_conds(fi, x, self._lval_site)
+                    continue
+                add_ = cs_ if self.slice_ctrl == "all" else self._slice_conds(fi, x, self._lval_site)
+                bwd[x] |= add_
+                if mf:
+                    ctl_pairs |= {(x, c) for c in add_ & K}
             for cs in fi.calls:
                 for pos, lv in list(enumerate(cs.lvals)) + [(("out", i), o) for i, o in cs.outs]:
                     D = set()
                     srcs = self._site_srcs(cs, pos, D)
                     bwd[lv] |= {y for y in srcs | D if y is not None}
+                    if mf:
+                        dat_pairs |= {(lv, y) for y in (srcs | D) & K}
                 cv = self._ctrl_vids(fi, cs.node) if self.slice_ctrl != "untainted" and not key else set()
                 for (gi, i, var) in cs.bindings:
                     pv = self._param_vids(gi)[i]
                     if cv and T.get(pv):
                         # a parameter that carries the word only through the conditions its call
                         # runs under takes those conditions into the slice
-                        bwd[pv] |= cv if pv not in self.data_tainted else {c for c in cv if not T.get(c)}
+                        add_ = cv if pv not in self.data_tainted else {c for c in cv if not T.get(c)}
+                        bwd[pv] |= add_
+                        if mf:
+                            ctl_pairs |= {(pv, c) for c in add_ & K}
                     if var is None:
                         for a in cs.args:
                             bwd[pv] |= a
+                            if mf:
+                                dat_pairs |= {(pv, y) for y in set(a) & K}
                         continue
                     x = self.val(cs.fi, var)
                     if x is None:
                         continue
                     bwd[pv].add(cs.fi.whole.get(x, x))
+                    if mf and cs.fi.whole.get(x, x) in K:
+                        dat_pairs.add((pv, cs.fi.whole.get(x, x)))
                     if cs.kind in ("internal", "library"):
                         p_ = gi.f.parameters[i]
                         if getattr(p_, "location", None) == "memory" and not str(p_.type).startswith(
@@ -5082,6 +5276,13 @@ class Flow:
                     x = self.val(efi, var)
                     if x is not None:
                         bwd[self._param_vids(gi)[i]].add(efi.whole.get(x, x))
+                        if mf and efi.whole.get(x, x) in K:
+                            dat_pairs.add((self._param_vids(gi)[i], efi.whole.get(x, x)))
+        if not key:
+            # control-only edges into the miner's conditions (raw calldata, memory aliases and
+            # struct fields add data edges only between frames, buffers and references, never
+            # into a condition value)
+            self._chunk_ctl_pairs = ctl_pairs - dat_pairs
         names = {fi.fid: f"{k}.{fi.f.full_name}" for k, fi, c in self.entry_list if c == "PLAYER"}
         for fid, ename in names.items():
             fi = self.flist[fid]
@@ -7728,6 +7929,7 @@ class Flow:
             extra = {}
             if d["kind"] == "store":
                 extra["amount_sink"] = self._amount_sink(d)
+                extra["_cont"] = cont
             elif d["kind"] == "outside-call-arg":
                 extra["amount_arg"] = self._amount_arg(d)
             decisions.append({"id": did, "function": d["function"], "file": d["file"], "line": d["line"],
@@ -7752,6 +7954,16 @@ class Flow:
                               "window_requests": list(req_keys),
                               **extra,
                               "_ctl": index_of[id(d)]})
+        # a container a word-level decision reads (other than an accumulation into it) is a selector
+        # input, not an amount
+        conts = {j: e.pop("_cont", set()) for j, e in enumerate(decisions)}
+        wread = set()
+        for j, e in enumerate(decisions):
+            if e["level"] in ("W", "S"):
+                wread |= set(e["inputs"]) - conts[j]
+        for j, e in enumerate(decisions):
+            if e["kind"] == "store" and e.get("amount_sink") is True and conts[j] & wread:
+                e["amount_sink"] = "unknown"
         for e in decisions:
             i = e.pop("_ctl")
             c = ctl.get(i)

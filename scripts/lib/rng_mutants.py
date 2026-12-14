@@ -337,6 +337,50 @@ MUTANTS = [
        "        if (rngLockedFlag) revert RngLocked();\n        if (_rngRequestActive()) revert RngLocked();\n"
        "        // A nudge adds one")],
      ["reverseFlip"]),
+    # -- seeded bugs for the fifth analysis round (review5 fail-opens) ----------------------------
+    # W1: an AMOUNT-RULED line on this row must not settle it (red at the gate with the comparison
+    # and control facts credited; the row is new, so the campaign also sees it unsettled)
+    ("W1", "a player-moved win threshold the word is measured against (`roll < thr`, thr a local copy of live storage)",
+     [(CF, WIN, WIN + " { uint256 thr = mutantThr; if (uint16(rngWord >> 16) < thr) mutantPaid += 1; }"),
+      cf_decl("    uint256 internal mutantThr;\n    uint256 internal mutantPaid;\n"
+              "    function mutantSetThr(uint256 v) external { mutantThr = v; }\n")], ["mutantThr"]),
+    ("W2", "a crank loop of low-level calls outside the miner breaks on failure and the break picks a word store's index",
+     [(CF, WIN, WIN + " { uint256 mi; for (; mi < 4; ++mi) { (bool mok, ) = address(this).call("
+                      "abi.encodeWithSignature(\"mutantLoopPeek(uint256)\", mi)); if (!mok) break; } "
+                      "mutantSlots[mi] = rngWord; }"),
+      cf_decl("    uint256 internal mutantLoopSrc;\n    uint256[5] internal mutantSlots;\n"
+              "    function mutantSetLoop(uint256 v) external { mutantLoopSrc = v; }\n"
+              "    function mutantLoopPeek(uint256 i) external view { if (i >= mutantLoopSrc) revert(); }\n")],
+     ["mutantLoopSrc"]),
+    ("W3", "a named local the miner's failure arm tests (`if (late) break;`) also mixes the block time into the redemption word",
+     [(GM, "        uint256 rewardStart = gasleft();\n",
+       "        uint256 rewardStart = gasleft();\n        bool mutantLate = block.timestamp > gasMultiplierBps;\n"),
+      (GM, "            if (!ok) {\n                unpaidAttemptGas = MineFlipGas.consumed(beforeCall, gasleft());\n",
+       "            if (!ok) {\n                unpaidAttemptGas = MineFlipGas.consumed(beforeCall, gasleft());\n"
+       "                if (mutantLate) break;\n"),
+      (GM, "IsDGNRS.runRedemptionWork.selector, _lootboxWord(_rngReadBuffer()), allowance",
+       "IsDGNRS.runRedemptionWork.selector, _lootboxWord(_rngReadBuffer()) ^ uint256(keccak256(abi.encode(mutantLate))), "
+       "allowance")], ["SV:block.timestamp", "block.timestamp"]),
+    ("W4", "a try whose catch returns decides whether the coin result is stored (the store runs only on the try's success)",
+     [(CF, WIN, WIN + " try IMutantRet(address(this)).mutantRetPeek() {} catch { return; }"),
+      (CF, "abstract contract CoinflipCore {",
+       "interface IMutantRet { function mutantRetPeek() external view; }\nabstract contract CoinflipCore {"),
+      cf_decl("    uint256 internal mutantRetSrc;\n"
+              "    function mutantSetRet(uint256 v) external { mutantRetSrc = v; }\n"
+              "    function mutantRetPeek() external view { if (mutantRetSrc > 5) revert(); }\n")], ["mutantRetSrc"]),
+    ("W6", "a cursor (`++pos`, stored) that a word branch compares with, passed off as an amount sink",
+     [(CF, WIN, WIN + " { uint256 mpos = mutantCursor; if (win) { unchecked { ++mpos; } } mutantCursor = uint32(mpos); "
+                      "if (uint16(rngWord >> 24) == mutantCursor) mutantHit = rngWord; }"),
+      cf_decl("    uint32 internal mutantCursor;\n    uint256 internal mutantHit;\n")], ["mutantCursor"]),
+    ("W7", "a word-chosen constant stored through a local (`x = c ? 1 : 2; S = x;`) and read by a later branch",
+     [(CF, WIN, WIN + " { uint256 mx = (rngWord >> 40) & 1 == 1 ? 1 : 2; mutantPick = mx; }"),
+      cf_decl("    uint256 internal mutantPick;\n    mapping(uint256 => uint256) internal mutantOut;\n"
+              "    function mutantUsePick(uint256 a) external { if (mutantPick == 1) mutantOut[a] = 1; }\n")],
+     ["mutantPick"]),
+    ("W8", "the miner's failure arm folds word data into the unpaid gas the bounty is sized from",
+     [(GM, "            if (!ok) {\n                unpaidAttemptGas = MineFlipGas.consumed(beforeCall, gasleft());\n",
+       "            if (!ok) {\n                unpaidAttemptGas = MineFlipGas.consumed(beforeCall, gasleft()) "
+       "^ (_lootboxWord(_rngReadBuffer()) & 1);\n")], ["GameMiner.sol:213", "GameMiner.sol:214"]),
 ]
 
 # the gates run from the tree's own scripts/ (manifests, gate scripts, deployment profiles, gas pins)
