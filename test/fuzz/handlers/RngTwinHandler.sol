@@ -474,6 +474,10 @@ contract RngTwinHandler is AnyInputHandler {
     uint256 public lateGainedEvents;
     mapping(uint256 => uint256) public landedD1;
     mapping(uint256 => uint256) public landedD2;
+    /// @dev The same counts for a scripted window only (`scriptWindow`), so a self-test reads the
+    ///      phase its own doors landed in, not a later window's.
+    mapping(uint256 => uint256) public scriptedD1;
+    mapping(uint256 => uint256) public scriptedD2;
     mapping(uint256 => uint256) public landedLate;
     /// @dev Per draw family (rows 1-24 of the inventory): windows whose A(W) or B(W) record holds
     ///      one of its kinds; of those, windows where the family's A events differ between the two
@@ -1386,6 +1390,8 @@ contract RngTwinHandler is AnyInputHandler {
                 if (phase == 1) ++landedD1[aid];
                 else if (phase == 2) ++landedD2[aid];
                 else ++landedLate[aid];
+                if (_scripted && phase == 1) ++scriptedD1[aid];
+                else if (_scripted && phase == 2) ++scriptedD2[aid];
             }
             if (_trace.length < 160) _trace.push(uint32(phase * 10_000 + aid * 2 + (landed ? 1 : 0)));
             if (vrf.lastRequestId() != id) {
