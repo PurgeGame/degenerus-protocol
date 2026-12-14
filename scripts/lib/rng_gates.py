@@ -211,6 +211,22 @@ ROLLBACK_CHEATS = ("revertTo(uint256)", "revertToState(uint256)", "revertToAndDe
                    "revertToStateAndDelete(uint256)")
 
 
+# workers the miner runs by an outside call (not a delegatecall): their frames are worker rows too
+EXTERNAL_WORKER_SIGS = ("runGrowthWork(uint256)", "runRedemptionWork(uint256,uint256)",
+                        "runCrapsReadWork(uint48,uint256)", "runCrapsMaintenance_g10712(uint256)")
+
+
+def _result_flags(out: str):
+    """(progressed, done) of a worker frame's returned MineFlipGas.Result (three words, the first
+    two booleans), else (None, None)."""
+    if len(out) != 192:
+        return None, None
+    a, b = _word(out, 0), _word(out, 1)
+    if a.lstrip("0") not in ("", "1") or b.lstrip("0") not in ("", "1"):
+        return None, None
+    return a.endswith("1"), b.endswith("1")
+
+
 # a test marks the start of each chunking variant with forge-std's
 # `emit log_named_uint("rng-chunk-variant", k)` (from the test contract, outside the protocol)
 MARKER_KEY = "rng-chunk-variant"
@@ -344,6 +360,7 @@ def extract_evidence(traces, addresses: dict) -> dict:
     cheats = {selector(s): s for s in list(MOCK_CHEATS) + list(CLEAR_CHEATS) + list(SNAPSHOT_CHEATS)
               + list(ROLLBACK_CHEATS)}
     calls, events, cheat_rows, created, workers, markers = [], [], [], [], [], []
+    ext_sels = {selector(x) for x in EXTERNAL_WORKER_SIGS}
     code_sha = {}
     seq = 0
     for phase, body in traces or []:
@@ -381,10 +398,15 @@ def extract_evidence(traces, addresses: dict) -> dict:
                     events.append({"seq": s, "event": applied[topics[0].lower()],
                                    "word": "0x" + w if len(w) == 64 else None, "kept": kept[i],
                                    "emitter_keys": sorted(by_addr.get(ctx[i], []))})
-            if kind == "DELEGATECALL" and to in by_addr:
-                # a module (worker) run in a deployed contract's context: the crank's stop points
-                workers.append({"seq": s, "to": to, "keys": sorted(by_addr[to]), "sel": sel, "ok": bool(t.get("success")),
-                                "kept": kept[i], "data_sha": hashlib.sha256(bytes.fromhex(data[:len(data) // 2 * 2])).hexdigest()[:16]})
+            if to in by_addr and (kind == "DELEGATECALL" or kind == "CALL" and sel in ext_sels):
+                # a module (worker) run in a deployed contract's context, or a worker the miner calls
+                # outside: the crank's stop points; its returned Result says whether it progressed
+                # and finished
+                prog, done = _result_flags(out) if t.get("success") else (None, None)
+                workers.append({"seq": s, "end": base + ends[i], "to": to, "keys": sorted(by_addr[to]), "sel": sel,
+                                "ok": bool(t.get("success")), "kept": kept[i], "kind": kind,
+                                "progressed": prog, "done": done,
+                                "data_sha": hashlib.sha256(bytes.fromhex(data[:len(data) // 2 * 2])).hexdigest()[:16]})
             for lg in n.get("logs", []) if not by_addr.get(ctx[i]) else []:
                 raw = lg.get("raw_log") or {}
                 topics = raw.get("topics") or []
@@ -437,14 +459,19 @@ def extract_evidence(traces, addresses: dict) -> dict:
 
 def chunk_variants(ev: dict, crank) -> list:
     """The crank's stop points per marked variant of a test's evidence: [{"variant": k,
-    "stopped_at": "<stop>|<stop>|..", "stops": [...], "failed_calls": n, "calls": [{"stop": <worker
-    selector or ->, "broke": bool, "ran": [worker selectors]}]}], one stop per crank call
+    "stopped_at": "<stop>|<stop>|..", "stops": [...], "failed_calls": n, "matched": true, "calls":
+    [{"stop": <worker selector or ->, "broke": bool, "ran": [worker selectors], "resumed": [worker
+    selectors]}]}], one stop per crank call
     (crank: [(key, selector)], outermost calls only) that succeeded and was not rolled back inside
     the variant (a probe: a rollback, before the next marker, to a snapshot taken after the
     variant's marker and before the call). A stop is `KEY.selector:calldata-digest` of the worker
     delegatecall the call broke at (the first that failed inside it), else of the last one that
-    succeeded; `-` when no worker ran. Calls before the first marker belong to no variant. Empty
-    when the test marks no variant (MARKER_KEY) or did not pass."""
+    succeeded; `-` when no worker ran. `resumed`: the outermost worker frames of the call that
+    progressed while a previous call of the variant had left that worker unfinished (its frame was
+    that call's stop and broke or returned done false): the worker continued its own list. Calls
+    before the first marker belong to no variant. `matched`: the variant's results equalled the
+    reference (the test passed: the determinism test asserts each variant against it). Empty when
+    the test marks no variant (MARKER_KEY) or did not pass."""
     if not ev.get("passed"):
         return []
     marks = sorted((m for m in ev.get("markers") or [] if m.get("kept")), key=lambda m: m["seq"])
@@ -460,6 +487,7 @@ def chunk_variants(ev: dict, crank) -> list:
     for j, m in enumerate(marks):
         hi = marks[j + 1]["seq"] if j + 1 < len(marks) else float("inf")
         stops, failed, calls = [], 0, []
+        unfinished = {}             # worker selector -> a previous call stopped inside it unfinished
         for c in outer:
             if not m["seq"] < c["seq"] < hi:
                 continue
@@ -475,10 +503,19 @@ def chunk_variants(ev: dict, crank) -> list:
             stops.append("-" if w is None else f"{w['keys'][0]}.{w['sel']}:{w['data_sha']}" + ("!" if broke else ""))
             # per call: the worker it stopped at and every worker it ran (function-level, from the
             # call trace), so a gate can ask whether a stop on a row's path precedes a run of the row
+            outer_w = [x for x in inner if not any(o is not x and o["seq"] < x["seq"] <= o.get("end", o["seq"])
+                                                   for o in inner)]
+            resumed = [x["sel"] for x in outer_w if x["ok"] and x.get("progressed") is True and unfinished.get(x["sel"])]
+            for x in outer_w:
+                if x["ok"] and x.get("done") is True:
+                    unfinished[x["sel"]] = False
+            if w is not None:
+                top = next((o for o in outer_w if o["seq"] <= w["seq"] <= o.get("end", o["seq"])), w)
+                unfinished[top["sel"]] = bool(broke) or (top["ok"] and top.get("done") is False)
             calls.append({"stop": "-" if w is None else w["sel"], "broke": bool(broke),
-                          "ran": [x["sel"] for x in inner if x["ok"]]})
+                          "ran": [x["sel"] for x in inner if x["ok"]], "resumed": resumed})
         out.append({"variant": m["variant"], "stopped_at": "|".join(stops), "stops": stops, "failed_calls": failed,
-                    "calls": calls})
+                    "matched": True, "calls": calls})
     return out
 
 

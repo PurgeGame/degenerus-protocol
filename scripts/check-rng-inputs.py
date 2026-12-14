@@ -1377,9 +1377,10 @@ def chunk_progress_problem(facts, g, r, dd, v):
     effects are `bounty:` sinks; (3) the line names the differential determinism witness
     (test:test/fuzz/MineFlipDeterminism.t.sol::<test*|invariant*> of MineFlipDeterminism) and it calls
     a crank entry; (4) that witness has trace evidence of crank calls stopping at different workers
-    across its variants; (5) no chunk-local value reaches the decision by data (chunk_local_reach);
-    (6) per row: a variant stops at a worker holding a chunk condition the decision's slice crosses
-    and a later call of that variant runs the decision's function (chunk_row_evidence_problem).
+    across its variants; (5) no chunk-local value reaches the decision by data (chunk_local_reach),
+    unless the evidence shows each such value's worker resuming (chunk_resume_problem); (6) per
+    row: a variant stops at a worker holding a chunk condition the decision's slice crosses and a
+    later call of that variant runs the decision's function (chunk_row_evidence_problem).
     Absent or "unknown" facts fail closed. Returns ("SITE", tokens, why) when
     only a swallow site that is not break-only stands in the way."""
     if not dd.get("crank_reach"):
@@ -1417,8 +1418,56 @@ def chunk_progress_problem(facts, g, r, dd, v):
     if not isinstance(cl, list):
         return f"no chunk-local facts for {dd['id']} (fails closed)"
     if cl:
-        return f"a chunk-local value ({cl[0]}) reaches {dd['id']} by data: where the chunk stops reaches the selection"
+        why = chunk_resume_problem(facts, ev, dd, ref, cl)
+        if why:
+            return (f"a chunk-local value ({cl[0]}) reaches {dd['id']} by data: where the chunk stops reaches the "
+                    f"selection, and {why}")
     return chunk_row_evidence_problem(ev, dd, ref)
+
+
+def chunk_resume_problem(facts, ev, dd, ref, cl):
+    """None when, for every chunk-local value reaching the decision (cl), the witness evidence has a
+    variant whose results matched the reference (`matched`) in which one crank call stopped inside
+    the value's worker (chunk_head_workers: the worker entries whose closure holds the value's
+    function) and a later call of that variant resumed the same worker (`resumed`: it progressed
+    from where the earlier call left it unfinished) and ran the decision's function
+    (chunk_run_workers). A value no worker holds (the miner's own) never passes. Fails closed."""
+    hw = facts.get("chunk_head_workers")
+    rw = dd.get("chunk_run_workers")
+    if not isinstance(hw, dict):
+        return "no chunk_head_workers facts (fails closed)"
+    if not isinstance(rw, list) or not rw:
+        return f"no chunk_run_workers for {dd['id']} (fails closed)"
+    want_run = {_sel(x) for x in rw}
+    for lab in cl:
+        ws = hw.get(lab)
+        if not isinstance(ws, list) or not ws:
+            return f"no worker holds {lab} (no resumption can show it)"
+        want = {_sel(x) for x in ws}
+        found = False
+        for var in (ev or {}).get("variants", []):
+            if not isinstance(var, dict) or var.get("matched") is not True:
+                continue
+            calls = var.get("calls")
+            if not isinstance(calls, list):
+                continue
+            for i, c in enumerate(calls):
+                st = _sel(c.get("stop"))
+                if not st or st == "-" or st not in want:
+                    continue
+                for later in calls[i + 1:]:
+                    if st in {_sel(x) for x in (later.get("resumed") or [])} and \
+                            want_run & {_sel(x) for x in (later.get("ran") or [])}:
+                        found = True
+                        break
+                if found:
+                    break
+            if found:
+                break
+        if not found:
+            return (f"no variant of {ref} stops inside {lab}'s worker ({sorted(ws)[:2]}) and resumes it in a later "
+                    f"call that runs {dd['id']}'s function")
+    return None
 
 
 def _sel(x):
@@ -5517,10 +5566,12 @@ def self_test():
         full_calls = [{"stop": "0xaaaaaaaa", "ran": ["0xaaaaaaaa"]}, {"stop": "-", "ran": ["0xbbbbbbbb"]}]
 
         def cfx(cbi=None, arm214="break-only", eff213=None, evidence=True, stops=("0x1", "0x2"), crank=True,
-                local=(), calls=None):
+                local=(), calls=None, head_workers=None):
             local = list(local)
             calls = full_calls if calls is None else calls
             def fx_(f):
+                if head_workers is not None:
+                    f["chunk_head_workers"] = head_workers
                 f["swallow_sites"] = {site(213): {}, site(214): {}, "contracts/X.sol:9:X.f():y.call()": {}}
                 f["swallow_arm"] = {site(213): {"arm": "break-only", "effects": eff213 or ["bounty:a.sol:1"]},
                                     site(214): {"arm": arm214, "effects": ["bounty:a.sol:2"]}}
@@ -5531,7 +5582,7 @@ def self_test():
                 CHUNK_EVIDENCE.clear()
                 if evidence:
                     CHUNK_EVIDENCE["test/fuzz/MineFlipDeterminism.t.sol::test_det"] = {
-                        "variants": [{"stopped_at": x, "calls": calls} for x in stops]}
+                        "variants": [{"stopped_at": x, "calls": calls, "matched": True} for x in stops]}
             return fx_
         gasrow = lambda t: (chunk2("test_det")(t).replace("\tW\tG.flags\t-\t\t=", "\tW\tG.flags SV:gasleft\t-\t\t=") +
                             "R\tRULED-CHUNK-SPLIT\ta.sol::F.flag()::branch::f & 1\tSV:gasleft\tANY.caller-gas\t"
@@ -5606,6 +5657,14 @@ def self_test():
              "I-05", cfx(calls=[{"stop": "-", "ran": ["0xbbbbbbbb"]}, {"stop": "0xaaaaaaaa", "ran": ["0xaaaaaaaa"]}])),
             ("chunk-split progress form on a decision a chunk-local value reaches by data fails", chunk2("test_det"),
              "I-05", cfx(local=["W._work:processed"])),
+            ("chunk-split progress form on a decision a chunk-local value reaches passes with its worker's resumption",
+             chunk2("test_det"), None, cfx(local=["W._work:i"], head_workers={"W._work:i": ["0xaaaaaaaa"]},
+                                           calls=[{"stop": "0xaaaaaaaa", "ran": ["0xaaaaaaaa"]},
+                                                  {"stop": "-", "ran": ["0xaaaaaaaa", "0xbbbbbbbb"],
+                                                   "resumed": ["0xaaaaaaaa"]}])),
+            ("chunk-split progress form on a decision a chunk-local value reaches fails when its worker stops but "
+             "never resumes", chunk2("test_det"), "I-05",
+             cfx(local=["W._work:i"], head_workers={"W._work:i": ["0xaaaaaaaa"]})),
             ("the open-crank proof with the crank's gas only among chunk-only leaves passes under break-only miner sites",
              lambda t: t, None,
              lambda f: (arms()(f), f["write_leaves"]["GAME.mineRun(uint32)"]["G.cursor"].update(
@@ -5785,6 +5844,60 @@ def self_test():
             ("trace evidence without crossing facts fails", {"id": "d"}, False)]:
             hit = (chunk_row_evidence_problem(varx, dd_, "t") is None) == want
             print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: {label}")
+            ok = ok and hit
+        # resumption evidence for a decision a chunk-local value reaches (chunk_resume_problem): a
+        # worker frame's returned Result says whether it finished; a later call that progresses in
+        # a worker an earlier call left unfinished resumed it
+        def evr(done_first, second_sel="0xaaaaaaaa", prog2=True):
+            return {"passed": True, "markers": [{"seq": 0, "kept": True, "variant": "a"}], "cheats": [],
+                    "calls": [{"seq": 1, "end": 5, "keys": ["GAME"], "sel": sel_, "ok": True},
+                              {"seq": 6, "end": 12, "keys": ["GAME"], "sel": sel_, "ok": True}],
+                    "workers": [{"seq": 2, "end": 3, "ok": True, "keys": ["GAME_X"], "sel": "0xaaaaaaaa",
+                                 "data_sha": "d", "progressed": True, "done": done_first},
+                                {"seq": 7, "end": 8, "ok": True, "keys": ["GAME_X"], "sel": second_sel,
+                                 "data_sha": "d", "progressed": prog2, "done": True},
+                                {"seq": 9, "end": 10, "ok": True, "keys": ["GAME_Y"], "sel": "0xbbbbbbbb",
+                                 "data_sha": "e", "progressed": True, "done": True}]}
+        facts_hw = {"chunk_head_workers": {"F.work:i": ["0xaaaaaaaa"], "GameMiner._mineFlip:x": []}}
+        deg_sel = rng_gates.selector("runDegenesisWork_g1860(uint256)")
+        dd_r = {"id": "d", "chunk_stop_workers": ["0xaaaaaaaa"], "chunk_run_workers": ["0xaaaaaaaa"],
+                "chunk_local_reach": ["F.work:i"]}
+        for label, ev_, facts_, dd_, want in [
+            ("resumption: a worker stopped unfinished and resumed by a later call that runs the function passes",
+             {"variants": rng_gates.chunk_variants(evr(False), [("GAME", sel_)])}, facts_hw, dd_r, True),
+            ("resumption: a stop whose worker had finished (no resumption) fails",
+             {"variants": rng_gates.chunk_variants(evr(True), [("GAME", sel_)])}, facts_hw, dd_r, False),
+            ("resumption: a later call that runs another worker only fails",
+             {"variants": rng_gates.chunk_variants(evr(False, "0xcccccccc"), [("GAME", sel_)])}, facts_hw, dd_r, False),
+            ("resumption: a later call in the worker that makes no progress fails",
+             {"variants": rng_gates.chunk_variants(evr(False, prog2=False), [("GAME", sel_)])}, facts_hw, dd_r, False),
+            ("resumption: evidence without worker results (progressed, done) fails",
+             {"variants": rng_gates.chunk_variants({**evr(False), "workers": [
+                 {k: v for k, v in w.items() if k not in ("progressed", "done")} for w in evr(False)["workers"]]},
+                 [("GAME", sel_)])}, facts_hw, dd_r, False),
+            ("resumption: a variant not marked matched fails",
+             {"variants": [dict(v, matched=False) for v in rng_gates.chunk_variants(evr(False), [("GAME", sel_)])]},
+             facts_hw, dd_r, False),
+            ("resumption: a value no worker holds (the miner's own) fails",
+             {"variants": rng_gates.chunk_variants(evr(False), [("GAME", sel_)])}, facts_hw,
+             dict(dd_r, chunk_local_reach=["GameMiner._mineFlip:x"]), False),
+            ("resumption: no chunk_head_workers facts fails closed",
+             {"variants": rng_gates.chunk_variants(evr(False), [("GAME", sel_)])}, {}, dd_r, False),
+            ("resumption: the Degenesis orders cache (zero start, reloaded on a group start) passes once its worker "
+             "stops unfinished and a later call resumes it",
+             {"variants": rng_gates.chunk_variants({**evr(False), "workers": [
+                 dict(w, sel=deg_sel if w["sel"] == "0xaaaaaaaa" else w["sel"]) for w in evr(False, deg_sel)["workers"]]},
+                 [("GAME", sel_)])},
+             {"chunk_head_workers": {"DegenerusGameDegenesisModule.runDegenesisWork_g1860:orders": [deg_sel]}},
+             {"id": "d", "chunk_stop_workers": [deg_sel], "chunk_run_workers": [deg_sel],
+              "chunk_local_reach": ["DegenerusGameDegenesisModule.runDegenesisWork_g1860:orders"]}, True),
+            ("resumption: the decision's function runs in no resuming call fails",
+             {"variants": rng_gates.chunk_variants(evr(False), [("GAME", sel_)])}, facts_hw,
+             dict(dd_r, chunk_run_workers=["0xdddddddd"]), False)]:
+            hit = (chunk_resume_problem(facts_, ev_, dd_, "t", dd_["chunk_local_reach"]) is None) == want
+            print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: {label}")
+            if not hit:
+                print("   ", chunk_resume_problem(facts_, ev_, dd_, "t", dd_["chunk_local_reach"]))
             ok = ok and hit
         # the coordinator swap's stall guard, enforced in the source (variants of the Admin)
         for label, old_, new_, want in [
