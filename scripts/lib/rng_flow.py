@@ -3607,7 +3607,9 @@ class Flow:
         name = getattr(var, "name", None)
         if k[0] != "L" or name is None or name in seen or name in fi.params:
             return False
-        defs = fi.defs.get(name, [])
+        # the local's value where it is read on entry to a loop: its definitions outside every loop
+        cyc = self._cycle_nodes(fi)
+        defs = [d for d in fi.defs.get(name, []) if getattr(d, "node", None) not in cyc]
         if not defs:
             return False
         for d in defs:
@@ -3669,7 +3671,10 @@ class Flow:
                     if not entry:
                         continue            # defined fresh in each iteration: not carried
                     resume = all(not isinstance(getattr(d, "rvalue", None), Constant)
-                                 and self._storage_rooted(fi, getattr(d, "lvalue", None), ws) for d in entry)
+                                 and not isinstance(d, (InternalCall, LibraryCall, HighLevelCall, LowLevelCall))
+                                 and all(self._storage_rooted(fi, r, ws, frozenset({name}))
+                                         for r in (getattr(d, "read", None) or []))
+                                 and bool(getattr(d, "read", None)) for d in entry)
                     label = f"{fi.decl.split('(')[0]}:{name}"
                     cls[label] = "resume-anchored (carries the stop after the loop)" if resume else "per-call (carries the stop)"
                     where = after if resume else (L | after)
