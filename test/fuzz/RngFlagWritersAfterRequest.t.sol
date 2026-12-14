@@ -197,6 +197,7 @@ contract RngFlagWritersAfterRequest is DeployProtocol {
         delete _heads;
         delete _datas;
         delete _emitters;
+        delete _t1s;
         uint48 index = JackpotBattle(address(crapsBattle)).closeBattle(slotA);
         assertEq(index, write, "the battle arms the write buffer");
         _assertOnlyWriteBitMoved(atRequest, _obs(), write);
