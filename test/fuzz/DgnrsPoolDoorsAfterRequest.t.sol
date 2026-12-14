@@ -25,9 +25,10 @@ contract DegenSpinSearch is DegenerusGameDegeneretteModule {
 /// @notice A 10-spin ETH Degenerette bet is placed before a daily request. The fulfilment word is hard-coded
 ///         so that spin 9 of symbol 0 scores 7 (`DegenSpinSearch` re-derives it in the test). The bet's
 ///         settlement under that word draws the Reward pool through `_awardDegeneretteDgnrs`; the test
-///         asserts the pool dropped in both twins. Twin B runs doors after the request and before the
-///         word is consumed: a ticket and box order, a second Degenerette bet, a FLIP stake, and a whale
-///         pass top-up. Each is asserted to have landed. The identity records of both twins match, with
+///         asserts the pool dropped in both twins. Twin B runs doors after the request, either before the
+///         word arrives or after it and before it is consumed: a ticket and box order, a second
+///         Degenerette bet, a FLIP stake, and a whale pass top-up. Each is asserted to have landed, and
+///         every run drains its session to completion. The identity records of both twins match, with
 ///         the amount words of the daily snapshot, the ETH win amounts, and the capped spin's ETH share,
 ///         box amount and credit masked.
 contract DgnrsPoolDoorsAfterRequest is DeployProtocol {
@@ -85,8 +86,12 @@ contract DgnrsPoolDoorsAfterRequest is DeployProtocol {
     ///      cohort the doors fed, under a word unknown at the doors, and is not part of the comparison.
     function _finish(uint256 knownReq) private returns (bytes32 digest, uint256 count) {
         delete _heads;
+        bool finished;
         for (uint256 i; i < 300; ++i) {
-            if (game.rngComplete() && !game.advanceDue() && !game.rngLocked()) break;
+            if (game.rngComplete() && !game.advanceDue() && !game.rngLocked()) {
+                finished = true;
+                break;
+            }
             uint256 id = mockVRF.lastRequestId();
             (,, bool fulfilled) = mockVRF.pendingRequests(id);
             if (!fulfilled && !game.rngLocked()) mockVRF.fulfillRandomWords(id, uint256(keccak256(abi.encode(id, "later"))) | 2);
@@ -103,6 +108,7 @@ contract DgnrsPoolDoorsAfterRequest is DeployProtocol {
             }
             if (!ok) break;
         }
+        assertTrue(finished || (game.rngComplete() && !game.advanceDue() && !game.rngLocked()), "the session completed");
     }
 
     function _doors() private returns (uint256 landed) {
@@ -132,6 +138,14 @@ contract DgnrsPoolDoorsAfterRequest is DeployProtocol {
     }
 
     function test_DegeneretteDgnrsAwardRunsInBothTwinsAndDoorsKeepIdentities() public {
+        _witness(false);
+    }
+
+    function test_DoorsBeforeTheWordKeepTheAwardAndIdentities() public {
+        _witness(true);
+    }
+
+    function _witness(bool beforeWord) private {
         DegenSpinSearch search = new DegenSpinSearch();
         assertGe(search.score(WORD, SYMBOL, WIN_SPIN), 7, "the hard-coded word gives spin 9 a 7-match");
         vm.prank(bettor);
@@ -149,10 +163,11 @@ contract DgnrsPoolDoorsAfterRequest is DeployProtocol {
         }
         assertTrue(game.rngLocked(), "the daily request is out");
         uint256 knownReq = mockVRF.lastRequestId();
-        mockVRF.fulfillRandomWords(knownReq, WORD);
+        if (!beforeWord) mockVRF.fulfillRandomWords(knownReq, WORD);
         uint256 rewardBefore = sdgnrs.poolBalance(sDGNRS.Pool.Reward);
         uint256 snap = vm.snapshotState();
 
+        if (beforeWord) mockVRF.fulfillRandomWords(knownReq, WORD);
         (bytes32 quiet, uint256 quietLogs) = _finish(knownReq);
         bytes32[] memory quietHeads = _heads;
         uint256 dropA = rewardBefore - sdgnrs.poolBalance(sDGNRS.Pool.Reward);
@@ -162,6 +177,7 @@ contract DgnrsPoolDoorsAfterRequest is DeployProtocol {
         uint256 landed = _doors();
         emit log_named_uint("doors landed in twin B (of 4)", landed);
         assertEq(landed, 4, "every door landed: order, bet, FLIP stake, whale top-up");
+        if (beforeWord) mockVRF.fulfillRandomWords(knownReq, WORD);
         (bytes32 acted, uint256 actedLogs) = _finish(knownReq);
         uint256 dropB = rewardBefore - sdgnrs.poolBalance(sDGNRS.Pool.Reward);
         assertGt(dropB, 0, "twin B: the Degenerette DGNRS award drew the Reward pool");

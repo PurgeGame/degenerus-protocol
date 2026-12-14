@@ -13,10 +13,15 @@ import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 ///         a closed batch pays its roll (the ending's flat 100) as a direct push, with no lootbox leg.
 ///         Both runs below end the game on the real wiring with three accounts holding claims. A twin
 ///         makes the claims and a control makes none. The claim is read three ways:
-///           - each claim leaves every watched word of the Game as it was (storage reads of the pool
-///             words, the claimants' pending, far-future and EV-cap words, and every ticket queue header);
-///           - the crank's draw and drain logs after the claim equal the control's, amount words aside;
-///           - the watched words at the end equal the control's.
+///           - each claim leaves every watched word of the Game as it was: the two pool words, the
+///             claimants' pending, far-future and EV-cap words, and the ticket queue headers of the
+///             live level and the two after it (both parities) and of the first 100 far-future levels;
+///           - the ending's logs up to game over equal the control's, amount words aside, and the
+///             daily lock at game over is the control's; no mining call succeeds after game over in
+///             either run (asserted), so the claims after it are read by the watched words alone;
+///           - the watched words at the end equal the control's;
+///           - the last claim of each run calls none of the live legs (no lootbox resolution, no
+///             direct credit, no FLIP credit).
 contract SdgnrsClaimRedemptionScope is MiddaySwapHarness {
     address internal holderA = address(0xC1A1);
     address internal holderB = address(0xC1A2);
@@ -176,7 +181,12 @@ contract SdgnrsClaimRedemptionScope is MiddaySwapHarness {
             if (!_crank()) break;
             ++postGoCranks;
         }
-        if (claims) _claim(holderB, batchOpen, 1);
+        if (claims) {
+            vm.expectCall(address(game), abi.encodeWithSelector(game.resolveRedemptionLootbox.selector), 0);
+            vm.expectCall(address(game), abi.encodeWithSelector(game.creditRedemptionDirect.selector), 0);
+            vm.expectCall(address(coinflip), abi.encodeWithSelector(coinflip.creditFlip_g317.selector), 0);
+            _claim(holderB, batchOpen, 1);
+        }
         delete endWatched;
         bytes32[] memory end_ = _read(_watched());
         for (uint256 i; i < end_.length; ++i) endWatched.push(end_[i]);
@@ -188,9 +198,13 @@ contract SdgnrsClaimRedemptionScope is MiddaySwapHarness {
         bytes32 controlDigest = digest;
         uint256 controlLogs = logCount;
         bytes32[] memory controlEnd = endWatched;
+        bool controlLocked = lockedAtGameOver;
         assertGt(controlLogs, 0, "the ending logged its work");
+        assertEq(postGoCranks, 0, "no mining call succeeds after game over (control)");
         assertTrue(vm.revertToState(snap));
         _drive(true, dead);
+        assertEq(postGoCranks, 0, "no mining call succeeds after game over (claims)");
+        assertEq(lockedAtGameOver, controlLocked, "the daily lock at game over is the control's");
         assertEq(claimsMade, dead ? 3 : 2, "every claim was made");
         assertEq(logCount, controlLogs, "the ending logs the same events after the claims");
         assertEq(digest, controlDigest, "the terminal drain and draw equal the no-claim run (amount words excepted)");
