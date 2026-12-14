@@ -301,6 +301,11 @@ COSMETIC_SEAT_INPUTS = {"AFKING_SUB_TOKEN.nextSerial", "AFKING_SUB_TOKEN._owners
 # RULED-GIFT: the gift entries and the parameters a gift may carry (the account and its amounts)
 GIFT_ENTRIES = {"GAME.betDegenerette(uint32,uint8,uint128,uint8,uint8)": {"id", "amountPerSpin", "spinCount"},
                 "COINFLIP.playCoinflip(uint32,uint256)": {"id", "amount"}}
+# RULED-GIFT's donate form (USER 12-14, coordinator 12-13): anyone may buy GNRUS tickets with fresh
+# ETH; the buyer id of these entries reaches GamePurchase._purchase, whose `buyerId == GNRUS_WALLET_ID`
+# arm keeps the GNRUS id (a gift) and whose other arm authorizes it
+GNRUS_GIFT_FN = ("GamePurchase._purchase", "GNRUS_WALLET_ID")
+GNRUS_GIFT_ENTRIES = {"GAME.purchaseOrderFor(uint32,uint256,uint256,bytes32,MintPaymentKind,bool)": ("id", 0)}
 DEITY_MENU_FNS = {"GameBoonActions._deityBoonForSlot", "GameBoonActions._issueDeityBoon"}
 DEITY_MENU_WRITER = "GAME.giveBoon(uint32,uint32,uint8)"
 SWAP_WRITERS = {"ADMIN.propose(address,bytes32,uint32)", "ADMIN.vote(uint256,bool)"}
@@ -1098,6 +1103,10 @@ def _witness(facts, r, row, g):
         return None
     if c == "ACCOUNT-KEY":
         return account_key_problem(g, r, d, v, w)
+    if c == "RULED-GIFT" and parts.get("form") == "gnrus":
+        if r["d"] == "*" or r["d"].startswith("fn:"):
+            return "RULED-GIFT needs exact decisions"
+        return gnrus_gift_problem(facts, g, parts, d, v, w)
     if c == "RULED-GIFT":
         if r["d"] == "*" or r["d"].startswith("fn:"):
             return "RULED-GIFT needs exact decisions"
@@ -2045,7 +2054,58 @@ def _statements(body):
 _BASE_RESOLVERS = {"resolveAccount_g7029": (0, 1), "_account": (0, 1)}
 # resolvers that return (key, payee) without a flag: authorization is `if (payee != msg.sender) revert`
 _PAYEE_RESOLVERS = {"_accountKeys": 0}
+# a bare resolver call counts only when it resolves to the protocol's own resolver (never a
+# same-named function of another contract); a receiver call only for the Game's external resolver
+_RESOLVER_HOMES = {"_account": "DegenerusGameStorage._account(uint32,address)",
+                   "resolveAccount_g7029": "GameFacade.resolveAccount_g7029(uint32,address)",
+                   "_accountKeys": "DegenerusGameStorage._accountKeys(uint32)"}
 _AUTH: dict = {}
+# the deployment the authorization walk follows: a profile name and the contract deployed where
+# the walked function runs (internal calls and virtual overrides resolve in that contract), and
+# whether the pinned GNRUS donate branch counts (only for its RULED-GIFT form)
+_AK = {"profile": None, "ctx": None, "gnrus": False}
+
+
+def _rfn(root, f, name):
+    """`name` resolved as an internal call of f: in the deployed contract the walk runs in when f
+    belongs to its chain (so an override there wins), else in f's own chain."""
+    c = _AK["ctx"] if _AK["ctx"] and f.contract in _chain(root, _AK["ctx"]) else f.contract
+    return resolve_fn(root, f"{c}.{name}")
+
+
+_PROFILES: dict = {}
+# generated contracts whose base the profile selects (scripts/lib/selectProfile.js)
+_PROFILE_BASES = {"DegenerusGame": "Game", "CrapsBattle": "Craps", "Coinflip": "Coinflip"}
+
+
+def _profiles(root):
+    """{profile: {address key or alias: deployed contract}} from scripts/lib/deploymentProfiles.js,
+    with the generated contracts (DegenerusGame, CrapsBattle, Coinflip) read as the base the profile
+    selects (Eip170Game, GlamsterdamGame, ...)."""
+    key = str(root)
+    if key not in _PROFILES:
+        out = {}
+        pf = Path(root) / "scripts/lib/deploymentProfiles.js"
+        text = pf.read_text() if pf.is_file() else ""
+        i = text.find("PROFILES = ")
+        try:
+            obj = json.JSONDecoder().raw_decode(text[i + len("PROFILES = "):])[0] if i >= 0 else {}
+        except ValueError:
+            obj = {}
+        names = _model(root)["contracts"]
+        for prof, rows in obj.items():
+            prefix = "Eip170" if prof == "eip170" else prof[:1].upper() + prof[1:]
+            amap = {}
+            for row in rows:
+                c = row.get("contract", "")
+                gen = _PROFILE_BASES.get(c)
+                if gen and f"{prefix}{gen}" in names:
+                    c = f"{prefix}{gen}"
+                for a_ in set(row.get("aliases", [])) | {row.get("key")}:
+                    amap[a_] = c
+            out[prof] = amap
+        _PROFILES[key] = out
+    return _PROFILES[key]
 
 
 def _own_wallet_branch(stmt, pname):
@@ -2102,9 +2162,15 @@ def _resolver_at(root, f, call, pname, recv=None):
     args = [a_.strip() for a_ in args]
     if name in _BASE_RESOLVERS:
         ia, ic = _BASE_RESOLVERS[name]
-        return len(args) > max(ia, ic) and args[ia] == pname and args[ic] == "msg.sender" \
-            and _game_receiver(root, f, recv)
-    h = resolve_fn(root, f"{f.contract}.{name}")
+        if not (len(args) > max(ia, ic) and args[ia] == pname and args[ic] == "msg.sender"):
+            return False
+        if recv is None:
+            h0 = _rfn(root, f, f"{name}({','.join(['uint32', 'address'])})")
+            return h0 is not None and h0.spec == _RESOLVER_HOMES.get(name)
+        return name == "resolveAccount_g7029" and _game_receiver(root, f, recv)
+    if recv is not None:
+        return False                 # another contract's (or this., an external self-call's) function
+    h = _rfn(root, f, name)
     if h is None or pname not in args:
         return False
     j = args.index(pname)
@@ -2143,7 +2209,7 @@ def authorizes(root, f, pidx, depth=0, lits=frozenset()):
     next statement is `if (!authorized) revert`, or calls a function of f's contract chain that
     authorizes p at the position p is forwarded to. `lits` holds (parameter, literal) pairs the
     call site being followed passes to f (`_literal_ternary`)."""
-    key = (id(f), pidx, lits)
+    key = (id(f), pidx, lits, _AK["profile"], _AK["ctx"], _AK["gnrus"])
     if key in _AUTH:
         return _AUTH[key]
     _AUTH[key] = False
@@ -2192,7 +2258,7 @@ def _literal_ternary(root, f, st, p_, depth, lits):
             continue
         if _writes_of(f.body, flag) or re.search(r"\bassembly\b", f.body):
             continue
-        r_ = resolve_fn(root, f"{f.contract}.{m_.group(2)}")
+        r_ = _rfn(root, f, m_.group(2))
         if r_ is not None and r_.vis in ("internal", "private") and authorizes(root, r_, 0, depth + 1):
             return True
     return False
@@ -2227,9 +2293,10 @@ def _authorizes_stmts(root, f, stmts, p_, depth, lits=frozenset()):
     if eb and re.fullmatch(rf"{re.escape(p_)}\s*==\s*0", eb[0]) and "msg.sender" in eb[1]:
         # if (p == 0) { own wallet } else { authorize p }
         return _authorizes_stmts(root, f, [st for st, _o in _statements(eb[2])], p_, depth + 1, lits)
-    if eb and re.fullmatch(rf"{re.escape(p_)}\s*==\s*[A-Z][A-Z0-9_]*", eb[0]) \
-            and not re.search(rf"\b{re.escape(p_)}\s*(?:[-+*/|&^]?=)(?!=)", eb[1]):
-        # if (p == PROTOCOL_ACCOUNT) { p stays that constant } else { authorize p }
+    if eb and _AK["gnrus"] and _gnrus_branch(root, f, p_, eb):
+        # RULED-GIFT's donate form only: if (buyerId == GNRUS_WALLET_ID) { buyerId stays } else
+        # { authorize buyerId } in GamePurchase._purchase (an ALL_CAPS constant branch is never
+        # an ACCOUNT-KEY authorization)
         return _authorizes_stmts(root, f, [st for st, _o in _statements(eb[2])], p_, depth + 1, lits)
     if eb and not re.search(rf"\b{re.escape(p_)}\b", eb[0]):
         # if (c) {forward p} else {forward p}: every arm authorizes p
@@ -2244,7 +2311,7 @@ def _authorizes_stmts(root, f, stmts, p_, depth, lits=frozenset()):
     if m_ and not eb:
         # if (p != 0) { authorize p }: p = 0 names no account
         return _authorizes_stmts(root, f, [st for st, _o in _statements(m_.group(1))], p_, depth + 1, lits)
-    if k < len(stmts) and not re.match(r"(?:if|for|while|do|unchecked|else)\b|\{", stmts[k]):
+    if k < len(stmts) and not re.match(r"(?:if|for|while|do|unchecked|else|try|assembly)\b|\{", stmts[k]):
         # a plain statement; a block statement authorizes only through the forms above
         st = stmts[k]
         if re.search(r"&&|\|\||\?", st):
@@ -2264,12 +2331,13 @@ def _authorizes_stmts(root, f, stmts, p_, depth, lits=frozenset()):
         if name and third == "authorized" and _resolver_at(root, f, (name, args), p_, _receiver(st, name)):
             nxt = stmts[k + 1] if k + 1 < len(stmts) else ""
             ok = bool(re.fullmatch(r"if\s*\(\s*!\s*authorized\s*\)\s*revert\b[^;]*;", nxt))
-        elif name in _PAYEE_RESOLVERS and second and args is not None \
+        elif name in _PAYEE_RESOLVERS and second and args is not None and _receiver(st, name) is None \
+                and getattr(_rfn(root, f, f"{name}(uint32)"), "spec", None) == _RESOLVER_HOMES.get(name) \
                 and [a_.strip() for a_ in args][_PAYEE_RESOLVERS[name]:_PAYEE_RESOLVERS[name] + 1] == [p_]:
             nxt = stmts[k + 1] if k + 1 < len(stmts) else ""
             ok = bool(re.fullmatch(rf"if\s*\(\s*{re.escape(second)}\s*!=\s*msg\.sender\s*\)\s*revert\b[^;]*;", nxt))
-        elif name and args is not None and p_ in [a_.strip() for a_ in args]:
-            h = resolve_fn(root, f"{f.contract}.{name}")
+        elif name and args is not None and p_ in [a_.strip() for a_ in args] and _receiver(st, name) is None:
+            h = _rfn(root, f, name)
             if h is not None:
                 ok = authorizes(root, h, [a_.strip() for a_ in args].index(p_), depth + 1,
                                 _site_lits(h, args) if h.vis in ("internal", "private") else frozenset())
@@ -2298,17 +2366,35 @@ def _module_map(root):
     return _MODMAP[key]
 
 
+_ASM_REVERT = re.compile(r'assembly\s*(?:\(\s*"[^"]*"\s*\)\s*)?\{(?:\s*let\s+\w+\s*:=[^{}]*?;?)*\s*revert\s*\([^{}]*\)\s*\}',
+                         re.S)
+
+
+def _reverts_block(text):
+    """Every path of a block reverts unconditionally: its top-level statements are `if (..) revert
+    ..;` lines then a final `revert ..;` or an assembly block that is a bare `revert(..)` (no
+    if, switch or loop inside the assembly)."""
+    inner = [x for x, _o in _statements(text)]
+    if not inner:
+        return False
+    for x in inner[:-1]:
+        if not re.fullmatch(r"if\s*\([^;{}]*\)\s*revert\b[^;{}]*;", x, re.S):
+            return False
+    return bool(re.fullmatch(r"revert\b[^;{}]*;", inner[-1], re.S) or _ASM_REVERT.fullmatch(inner[-1]))
+
+
 def _always_reverts(root, f, text):
-    """`revert ...;`, a block whose every top-level path reverts, or a call of f's chain whose
-    body has a revert and no return."""
+    """`revert ...;`, a block whose every path reverts unconditionally, or a bare internal call of
+    f's chain whose body is such a block (a helper that reverts only on some condition, or reverts
+    inside an assembly `if`, does not count)."""
     t = text.strip()
     if t.startswith("{"):
-        t = t[1:t.rfind("}")].strip()
-    if re.match(r"revert\b", t):
+        return _reverts_block(t)
+    if re.fullmatch(r"revert\b[^;{}]*;", t, re.S):
         return True
     m_ = re.fullmatch(r"(\w+)\s*\([^;]*\)\s*;", t, flags=re.S)
-    h = resolve_fn(root, f"{f.contract}.{m_.group(1)}") if m_ else None
-    return h is not None and "revert" in h.body and not re.search(r"\breturn\b", h.body)
+    h = _rfn(root, f, m_.group(1)) if m_ else None
+    return h is not None and _reverts_block(h.body)
 
 
 def _flag_checked(root, f, flag, after):
@@ -2319,11 +2405,7 @@ def _flag_checked(root, f, flag, after):
     rest = after[m_.end():]
     if rest.lstrip().startswith("{"):
         ob = rest.index("{")
-        body = rest[ob:_balanced(rest, ob, "{", "}")]
-        # every path of the block reverts: an inner `if (..) revert ..;` then a final revert
-        inner = [x for x, _o in _statements(body)]
-        return bool(inner) and all(re.match(r"(?:if\s*\([^)]*\)\s*)?revert\b|assembly\b[^{]*\{[^}]*\brevert\s*\(", x) for x in inner) \
-            and re.match(r"revert\b|assembly\b", inner[-1]) is not None
+        return _reverts_block(rest[ob:_balanced(rest, ob, "{", "}")])
     stmt = rest[:rest.find(";") + 1] if ";" in rest else rest
     return _always_reverts(root, f, stmt)
 
@@ -2355,14 +2437,22 @@ def _delegate_forward(root, f, st, p_, depth, nxt=""):
     else:
         # a helper (module, data) whose body delegatecalls exactly that
         name, hargs = _first_call(st)
-        h = resolve_fn(root, f"{f.contract}.{name}") if name else None
+        h = _rfn(root, f, name) if name and _receiver(st, name) is None else None
         if h is None or len(h.params) != 2 or not hargs or re.sub(r"\s+", "", hargs[0]) != f"ContractAddresses.{const}":
             return False
         hp = [x.split()[-1] for x in h.params]
         dm = re.search(rf"\(\s*(?:bool\s+)?(\w+)\s*,[^()]*\)\s*=\s*{hp[0]}\s*\.\s*delegatecall\s*\(\s*{hp[1]}\s*\)\s*;", h.body)
         if not dm or not _flag_checked(root, h, dm.group(1), h.body[dm.end():]):
             return False
-    contracts = _module_map(root).get(const)
+    if _AK["profile"]:
+        # the contract this profile deploys at the constant; a constant the profile aliases to the
+        # contract the walk runs in is a delegatecall into itself, never a module's authorization
+        one = _profiles(root).get(_AK["profile"], {}).get(const)
+        if not one or one == _AK["ctx"]:
+            return False
+        contracts = {one}
+    else:
+        contracts = _module_map(root).get(const)
     if not contracts:
         return False
     mdl, texts, reached = _model(root), _sources(root), 0
@@ -2379,7 +2469,13 @@ def _delegate_forward(root, f, st, p_, depth, nxt=""):
             if named or fb or contract not in mdl["contracts"]:
                 return False
             continue
-        if len(target.params) != len(fargs) or not authorizes(root, target, fargs.index(p_), depth + 1):
+        saved = _AK["ctx"]
+        _AK["ctx"] = contract if _AK["profile"] else None
+        try:
+            ok_t = len(target.params) == len(fargs) and authorizes(root, target, fargs.index(p_), depth + 1)
+        finally:
+            _AK["ctx"] = saved
+        if not ok_t:
             return False
         reached += 1
     return reached > 0
@@ -2393,11 +2489,13 @@ def _nested_resolver(root, f, st, p_, depth):
     rhs = re.sub(rf"^\s*{re.escape(p_)}\s*=(?!=)", "", st)
     if len(re.findall(rf"(?<![\w.]){re.escape(p_)}\b", rhs)) != 1:
         return False
-    for m_ in re.finditer(r"(\w+)\s*\(", rhs):
+    for m_ in re.finditer(r"(?<![\w.])(\w+)\s*\(", rhs):
         at = rhs.index("(", m_.start(1))
         args = [a_.strip() for a_ in _split_args(rhs[at + 1:_balanced(rhs, at) - 1])]
         if p_ in args:
-            h = resolve_fn(root, f"{f.contract}.{m_.group(1)}")
+            if re.search(r"\.\s*$", rhs[:m_.start(1)]):
+                return False         # a member call: another contract's function
+            h = _rfn(root, f, m_.group(1))
             if h is None or not authorizes(root, h, args.index(p_), depth + 1):
                 return False
             if not reassign:
@@ -2405,7 +2503,7 @@ def _nested_resolver(root, f, st, p_, depth):
             # p takes the outer call's result: every return of the outer call is the argument the
             # resolver's result was passed at, or the caller's own id
             oname, oargs = _first_call(rhs)
-            o = resolve_fn(root, f"{f.contract}.{oname}") if oname else None
+            o = _rfn(root, f, oname) if oname else None
             j = next((i for i, a_ in enumerate(oargs or []) if re.search(rf"(?<![\w.]){re.escape(p_)}\b", a_)), None)
             return o is not None and j is not None and _returns_forwarded_or_caller(o, j)
     return False
@@ -2437,12 +2535,153 @@ def _returns_forwarded_or_caller(h, j):
     return True
 
 
+def _gnrus_branch(root, f, p_, eb):
+    """The pinned donate branch: f is GNRUS_GIFT_FN, the condition is `p == GNRUS_GIFT_CONST` with
+    that constant declared in f's contract chain, and the then-arm never writes p."""
+    fn, const = GNRUS_GIFT_FN
+    if f.spec.split("(")[0] != fn or not re.fullmatch(rf"{re.escape(p_)}\s*==\s*{const}", eb[0]):
+        return False
+    if _writes_of(eb[1], p_) or re.search(r"\bassembly\b", eb[1]):
+        return False
+    mdl, texts = _model(root), _sources(root)
+    for c in _chain(root, f.contract):
+        info = mdl["contracts"].get(c)
+        if info and re.search(rf"\bconstant\s+{const}\s*=\s*\d+\s*;", texts[info["rel"]][info["start"]:info["end"]]):
+            return True
+    return False
+
+
+_WHOLE_DELEGATE = re.compile(r"\(\s*bool\s+(\w+)\s*,\s*bytes\s+memory\s+\w+\s*\)\s*=\s*ContractAddresses\.(\w+)\s*\.\s*"
+                             r"delegatecall\s*\(\s*msg\.data\s*\)\s*;")
+_ASM_FORWARD = re.compile(r"\{\s*address\s+(\w+)\s*=\s*ContractAddresses\.(\w+)\s*;\s*assembly\s*(?:\(\s*\"[^\"]*\"\s*\)\s*)?\{"
+                          r"\s*let\s+(\w+)\s*:=\s*mload\(\s*0x40\s*\)\s*calldatacopy\(\s*\3\s*,\s*0\s*,\s*calldatasize\(\)\s*\)"
+                          r"\s*let\s+(\w+)\s*:=\s*delegatecall\(\s*gas\(\)\s*,\s*\1\s*,\s*\3\s*,\s*calldatasize\(\)\s*,\s*0\s*,\s*0\s*\)"
+                          r"\s*returndatacopy\(\s*\3\s*,\s*0\s*,\s*returndatasize\(\)\s*\)"
+                          r"\s*if\s+iszero\(\s*\4\s*\)\s*\{\s*revert\(\s*\3\s*,\s*returndatasize\(\)\s*\)\s*\}"
+                          r"\s*return\(\s*\3\s*,\s*returndatasize\(\)\s*\)\s*\}\s*\}", re.S)
+
+
+def whole_forward(root, h, depth=0):
+    """The ContractAddresses key K when h's body is one whole-calldata forward with a checked flag:
+    `(bool ok, bytes memory data) = ContractAddresses.K.delegatecall(msg.data); if (!ok) <reverts>`,
+    a call of an internal helper (no arguments) whose body is the assembly calldatacopy /
+    delegatecall / `if iszero(ok) { revert }` / return to ContractAddresses.K, or
+    `_componentDelegate(ContractAddresses.K, msg.data)` whose helper reverts on a failed flag; also
+    a single bare internal call (resolved in the deployed contract) whose body is one of these.
+    Else None."""
+    stmts = [st for st, _o in _statements(h.body)]
+    if len(stmts) == 2:
+        m_ = _WHOLE_DELEGATE.fullmatch(stmts[0])
+        if m_ and _flag_checked(root, h, m_.group(1), stmts[1]):
+            return m_.group(2)
+        return None
+    if len(stmts) != 1:
+        return None
+    st = stmts[0]
+    m_ = re.fullmatch(r"(\w+)\s*\(\s*\)\s*;", st)
+    if m_:
+        hh = _rfn(root, h, m_.group(1))
+        if hh is not None and hh.vis in ("internal", "private") and not hh.params:
+            mm = _ASM_FORWARD.fullmatch(hh.body)
+            if mm:
+                return mm.group(2)
+        return None
+    m_ = re.fullmatch(r"(\w+)\s*\(\s*ContractAddresses\.(\w+)\s*,\s*msg\.data\s*\)\s*;", st)
+    if m_:
+        hh = _rfn(root, h, m_.group(1))
+        if hh is None or len(hh.params) != 2:
+            return None
+        hp = [x.split()[-1] for x in hh.params]
+        dm = re.search(rf"\(\s*(?:bool\s+)?(\w+)\s*,[^()]*\)\s*=\s*{hp[0]}\s*\.\s*delegatecall\s*\(\s*{hp[1]}\s*\)\s*;", hh.body)
+        if dm and _flag_checked(root, hh, dm.group(1), hh.body[dm.end():]) and \
+                not re.search(rf"\b(?:{hp[0]}|{hp[1]})\s*=(?!=)", hh.body[:dm.start()]):
+            return m_.group(2)
+        return None
+    m_ = re.fullmatch(r"(\w+)\s*\(([^;]*)\)\s*;", st, re.S)
+    if m_ and depth == 0:
+        hh = _rfn(root, h, m_.group(1))
+        if hh is not None and hh.vis in ("internal", "private"):
+            return whole_forward(root, hh, 1)
+    return None
+
+
+def _account_path(root, g, entry, idx, prof, amap):
+    """(function receiving the account on this profile's path, why not) for the entry
+    `KEY.name(types)` and its account parameter position: the home function at KEY authorizes it,
+    or the home is a whole-calldata forward to one key K (a different contract) whose function of
+    the entry's signature authorizes it; resolution in the deployed contracts of the profile."""
+    key, sig = entry.split(".", 1)
+    home_c = amap.get(key)
+    if not home_c:
+        return None, f"no contract is deployed at {key} under profile {prof}"
+    h = resolve_fn(root, f"{home_c}.{sig}")
+    if h is None:
+        return None, f"{home_c} (profile {prof}) has no single {sig}"
+    _AK.update(profile=prof, ctx=home_c)
+    try:
+        if idx < len(h.params) and authorizes(root, h, idx):
+            return h, None
+        k_ = whole_forward(root, h)
+        if k_ is None:
+            return None, f"{h.spec} (home at {key}, profile {prof}) neither authorizes the account nor forwards the whole calldata to one module with a checked flag"
+        tc = amap.get(k_)
+        if not tc or tc == home_c:
+            return None, f"{h.spec} forwards to {k_}, which profile {prof} deploys {'nowhere' if not tc else 'as the home contract itself'}"
+        t = resolve_fn(root, f"{tc}.{sig}")
+        if t is None:
+            return None, f"{tc} (at {k_}, profile {prof}) has no single {sig}"
+        _AK.update(ctx=tc)
+        if idx < len(t.params) and authorizes(root, t, idx):
+            return t, None
+        return None, f"{t.spec} (at {k_}, profile {prof}) does not authorize the account against msg.sender"
+    finally:
+        _AK.update(profile=None, ctx=None)
+
+
+def gnrus_gift_problem(facts, g, parts, d, v, w):
+    """RULED-GIFT's donate form (form:gnrus): the input is the buyer id of a pinned purchase entry
+    (GNRUS_GIFT_ENTRIES), written by that entry; under every profile the id reaches
+    GamePurchase._purchase unchanged, whose first use of it is `if (buyerId == GNRUS_WALLET_ID)
+    { the GNRUS id stays } else { authorize it }` (the walk accepts that one constant branch and
+    no other); the decision lies in _purchase or a function it runs (the donate arm continues
+    into them); and the line's witness test exists and calls the entry."""
+    pin = GNRUS_GIFT_ENTRIES.get(w)
+    if pin is None or v not in (f"CALLDATA:{w}#{pin[0]}", f"CALLDATA:{w}##p{pin[1]}"):
+        return f"{v} by {w} is not the buyer id of a pinned GNRUS donate entry ({sorted(GNRUS_GIFT_ENTRIES)})"
+    profs = _profiles(g.root)
+    if not profs:
+        return "no deployment profiles (scripts/lib/deploymentProfiles.js)"
+    _AK["gnrus"] = True
+    try:
+        for prof, amap in sorted(profs.items()):
+            _got, why = _account_path(g.root, g, w, pin[1], prof, amap)
+            if why:
+                return f"the buyer id does not reach the pinned donate branch unchanged: {why}"
+    finally:
+        _AK["gnrus"] = False
+    fn = g.dec[d]["function"].split("(")[0]
+    pf = [x for (c_, n_), xs in _model(g.root)["fns"].items() if c_ == GNRUS_GIFT_FN[0].split(".")[0]
+          and n_ == GNRUS_GIFT_FN[0].split(".")[1] for x in xs]
+    if len(pf) != 1:
+        return f"{GNRUS_GIFT_FN[0]} is missing or overloaded"
+    if fn != GNRUS_GIFT_FN[0] and fn.split(".")[-1] not in fn_closure(g.root, pf[0].spec):
+        return f"{d} is neither in {GNRUS_GIFT_FN[0]} nor in a function it runs (not on the donate arm)"
+    ref = parts.get("test")
+    if not ref or not test_exists(g.root, ref) or not _TEST_NAME.fullmatch(ref.split("::", 1)[1]):
+        return f"witness test missing or not a test* or invariant* function ({ref})"
+    return _binding_problem(facts, g, ref, d, v, w)
+
+
 def account_key_problem(g, r, d, v, w):
     """ACCOUNT-KEY: v is an entry's account parameter (`fn:<Contract.function>;param:<name>` names
-    the function that receives it; an unnamed facade parameter `##pN` maps to position N) and fn
-    authorizes it against msg.sender before any other use (`authorizes`); in an index, slot,
-    store, target or outside-call decision it is only in the key slice. That a hash or modulo
-    never takes it rests on review (the analysis lists only ambient values there)."""
+    the function that receives it; an unnamed facade parameter `##pN` maps to position N). Under
+    every deployment profile, the home function the entry's address runs (resolved in the deployed
+    contract, virtual overrides included) authorizes it against msg.sender before any other use
+    (`authorizes`), or is one whole-calldata forward with a checked flag to one module key whose
+    deployed function of the entry's signature authorizes it; the named function is that home or
+    that module function on every profile. In an index, slot, store, target or outside-call
+    decision it is only in the key slice. That a hash or modulo never takes it rests on review
+    (the analysis lists only ambient values there)."""
     parts = _parts(r["witness"])
     fn, pname = parts.get("fn", ""), parts.get("param", "")
     if not v.startswith("CALLDATA:") or "." not in fn or \
@@ -2451,19 +2690,28 @@ def account_key_problem(g, r, d, v, w):
     f = resolve_fn(g.root, fn)
     if f is None:
         return f"function {fn} not found in contracts/, or overloaded without a signature"
-    why = _entry_owns(g.root, v[len("CALLDATA:"):].split(".")[0], f)
-    if why:
-        return why
-    names = [x.split()[-1] if x.split() else "" for x in f.params]
+    if w != v[len("CALLDATA:"):].split("#", 1)[0]:
+        return f"{v} is the calldata of another entry than the writer {w}"
+    names = [x.split()[-1] if len(x.split()) > 1 else "" for x in f.params]
     m_ = re.search(r"##p(\d+)$", v)
     if m_:
-        i = int(m_.group(1))
-        if i >= len(names) or names[i] != pname:
-            return f"parameter {i} of {fn} is not {pname}"
+        idx = int(m_.group(1))
+        if idx >= len(names) or names[idx] != pname:
+            return f"parameter {idx} of {fn} is not {pname}"
     elif not v.endswith(f"#{pname}") or pname not in names:
         return f"{v} is not the parameter {pname} of {fn}"
-    if not authorizes(g.root, f, names.index(pname)):
-        return f"{fn} does not authorize {pname} against msg.sender before using it"
+    else:
+        idx = names.index(pname)
+    entry = v[len("CALLDATA:"):].split("#", 1)[0]
+    profs = _profiles(g.root)
+    if not profs:
+        return "no deployment profiles (scripts/lib/deploymentProfiles.js)"
+    for prof, amap in sorted(profs.items()):
+        got, why = _account_path(g.root, g, entry, idx, prof, amap)
+        if why:
+            return why
+        if got is not f:
+            return f"under profile {prof} the account reaches {got.spec}, not the named {f.spec}"
     dd = g.dec[d]
     # a guard only (not in the decision's data or key-choice slice) decides whether the access runs
     if dd["kind"] in ("index", "slot", "target") and v in dd.get("data_inputs", [v]) \
@@ -2477,26 +2725,6 @@ def account_key_problem(g, r, d, v, w):
     if dd["kind"] not in ("store", "outside-call-arg"):
         return mix_problem(dd, v)
     return None
-
-
-def _entry_owns(root, key, f):
-    """None when f belongs to the entry's contract: f's contract is in the chain of a contract a
-    deployment profile deploys at the entry's address key, or of a contract deployed at a module
-    key (ContractAddresses.K) that one of those contracts names (its delegate modules); a
-    same-named function of an unrelated contract fails."""
-    mods, mdl, texts = _module_map(root), _model(root), _sources(root)
-    home = sorted(mods.get(key, ()))
-    if any(f.contract in _chain(root, c) for c in home):
-        return None
-    ks = set()
-    for c in home:
-        for cc in _chain(root, c):
-            info = mdl["contracts"].get(cc)
-            if info:
-                ks |= set(re.findall(r"ContractAddresses\.(\w+)", texts[info["rel"]][info["start"]:info["end"]]))
-    if any(f.contract in _chain(root, c) for k_ in ks for c in mods.get(k_, ())):
-        return None
-    return f"{f.spec} is not in a contract deployed at {key} nor in one of its delegate modules"
 
 
 _STORE_LHS = r"[\w.()]+(?:\[[^\[\]]*\])+"
@@ -3399,7 +3627,7 @@ def self_test():
         root = Path(d)
         (root / "contracts").mkdir()
         (root / "contracts/C.sol").write_text(
-            "contract C {\n    function _swap() internal { slot ^= 1; }\n"
+            "contract C is E {\n    function _swap() internal { slot ^= 1; }\n"
             "    function _helper(uint256 a, bool isTerminal) internal { if (isTerminal) a = 1; }\n"
             "    function f1() external { _helper(1, true); }\n"
             "    function f2(uint256 x) external { this.g(); _helper(x, true); }\n"
@@ -3547,9 +3775,13 @@ def self_test():
                     lambda f: (f["decisions"].append(dict(helper, id=did, kind=kind, inputs=[v], **kw)),
                                f["inputs"].update({v: {"player": [w]}})))
         (root / "contracts/D.sol").write_text('contract D {\n    function _al(uint256 payerId, uint256 a) internal {\n        bool payInCoin = payerId == 0;\n        if (!payInCoin) {\n            a = 1;\n        }\n        a = 2;\n    }\n    function al1() external { _al(0, 5); }\n    function _al2(uint256 payerId, uint256 a) internal {\n        bool payInCoin = payerId == 0;\n        payInCoin = true;\n        if (!payInCoin) {\n            a = 1;\n        }\n    }\n    function al2() external { _al2(0, 5); }\n    function _al3(uint256 payerId, uint256 a, uint256 k) internal {\n        bool payInCoin = payerId == k;\n        if (!payInCoin) {\n            a = 1;\n        }\n    }\n    function al3() external { _al3(0, 5, 0); }\n    function _al4(uint256 payerId, uint256 a) internal {\n        bool payInCoin = payerId == 0;\n        payerId = 7;\n        if (!payInCoin) {\n            a = 1;\n        }\n    }\n    function al4() external { _al4(0, 5); }\n    function _al5(uint256 payerId, uint256 a) internal {\n        bool payInCoin = payerId == 0;\n        uint256 x;\n        (payInCoin, x) = _pair();\n        if (!payInCoin) {\n            a = 1;\n        }\n    }\n    function al5() external { _al5(0, 5); }\n    function _al6(uint256 payerId, uint256 a) internal {\n        bool payInCoin = payerId == 0;\n        assembly { a := 7 }\n        if (!payInCoin) {\n            a = 1;\n        }\n    }\n    function al6() external { _al6(0, 5); }\n}\ncontract Other2 {\n    function act(uint32 id, uint256 amt) external { id = _resolveAccountId(id); amt = amt + id; }\n    function _resolveAccountId(uint32 id) internal view returns (uint32) {\n        if (id == 0) return _walletIdOf(msg.sender);\n        (, , bool authorized) = _account(id, msg.sender);\n        if (!authorized) revert NotApproved();\n        return id;\n    }\n}\n')
-        (root / "contracts/E.sol").write_text('contract ModX {\n    function buy(uint32 id, uint256 q) external { _buyCore(id, q); }\n    function _buyCore(uint32 id, uint256 q) internal { id = _reg(_resolveAccountId(id), q); }\n    function _reg(uint32 id, uint256 q) internal returns (uint32) {\n        if (id != 0) return id;\n        (id, ) = _registerWallet(msg.sender, q);\n        return id;\n    }\n    function _resolveAccountId(uint32 id) internal view returns (uint32) {\n        if (id == 0) return _walletIdOf(msg.sender);\n        (, , bool authorized) = _account(id, msg.sender);\n        if (!authorized) revert NotApproved();\n        return id;\n    }\n    function free(uint32 id, uint256 q) external { q = id; }\n}\ncontract E {\n    function fwd(uint32 id, uint256 q, bool f) external {\n        if (f) {\n            (bool ok, bytes memory data) = ContractAddresses.GAME_X_MODULE.delegatecall(abi.encodeWithSelector(IX.buy.selector, id, q));\n            if (!ok) revert Err();\n        } else {\n            _local(id, q);\n        }\n    }\n    function _local(uint32 id, uint256 q) internal { _componentDelegate(ContractAddresses.GAME_X_MODULE, abi.encodeWithSelector(IX.buy.selector, id, q)); }\n    function _componentDelegate(address module, bytes memory data) private { (bool ok, ) = module.delegatecall(data); if (!ok) revert Err(); }\n    function skip(uint32 id, uint256 q, bool f) external {\n        if (f) {\n            (bool ok, bytes memory data) = ContractAddresses.GAME_X_MODULE.delegatecall(abi.encodeWithSelector(IX.buy.selector, id, q));\n        } else {\n            (bool ok, bytes memory data) = ContractAddresses.GAME_X_MODULE.delegatecall(abi.encodeWithSelector(IX.free.selector, id, q));\n        }\n    }\n    function unchk(uint32 id, uint256 q) external {\n        (bool ok, bytes memory data) = ContractAddresses.GAME_X_MODULE.delegatecall(abi.encodeWithSelector(IX.buy.selector, id, q));\n        id = id;\n    }\n    function _resolveAccountId(uint32 id) internal view returns (uint32) {\n        if (id == 0) return _walletIdOf(msg.sender);\n        (, , bool authorized) = _account(id, msg.sender);\n        if (!authorized) revert NotApproved();\n        return id;\n    }\n    function _regBad(uint32 id, uint256 q) internal returns (uint32) { return id + 1; }\n    function nestbad(uint32 id, uint256 q) external { id = _regBad(_resolveAccountId(id), q); }\n    function chg(uint32 id, uint256 q) external {\n        (bool ok, bytes memory data) = ContractAddresses.GAME_X_MODULE.delegatecall(abi.encodeWithSelector(IX.buy.selector, id + 1, q));\n    }\n}\n')
+        (root / "contracts/S.sol").write_text(
+            "contract DegenerusGameStorage {\n"
+            "    function _account(uint32 id, address caller) internal view returns (address k, address p, bool a) { }\n"
+            "    function _accountKeys(uint32 id) internal view returns (address k, address p) { }\n}\n")
+        (root / "contracts/E.sol").write_text('contract ModX is DegenerusGameStorage {\n    function buy(uint32 id, uint256 q) external { _buyCore(id, q); }\n    function _buyCore(uint32 id, uint256 q) internal { id = _reg(_resolveAccountId(id), q); }\n    function _reg(uint32 id, uint256 q) internal returns (uint32) {\n        if (id != 0) return id;\n        (id, ) = _registerWallet(msg.sender, q);\n        return id;\n    }\n    function _resolveAccountId(uint32 id) internal view returns (uint32) {\n        if (id == 0) return _walletIdOf(msg.sender);\n        (, , bool authorized) = _account(id, msg.sender);\n        if (!authorized) revert NotApproved();\n        return id;\n    }\n    function free(uint32 id, uint256 q) external { q = id; }\n}\ncontract E is DegenerusGameStorage {\n    function fwd(uint32 id, uint256 q, bool f) external {\n        if (f) {\n            (bool ok, bytes memory data) = ContractAddresses.GAME_X_MODULE.delegatecall(abi.encodeWithSelector(IX.buy.selector, id, q));\n            if (!ok) revert Err();\n        } else {\n            _local(id, q);\n        }\n    }\n    function _local(uint32 id, uint256 q) internal { _componentDelegate(ContractAddresses.GAME_X_MODULE, abi.encodeWithSelector(IX.buy.selector, id, q)); }\n    function _componentDelegate(address module, bytes memory data) private { (bool ok, ) = module.delegatecall(data); if (!ok) revert Err(); }\n    function skip(uint32 id, uint256 q, bool f) external {\n        if (f) {\n            (bool ok, bytes memory data) = ContractAddresses.GAME_X_MODULE.delegatecall(abi.encodeWithSelector(IX.buy.selector, id, q));\n        } else {\n            (bool ok, bytes memory data) = ContractAddresses.GAME_X_MODULE.delegatecall(abi.encodeWithSelector(IX.free.selector, id, q));\n        }\n    }\n    function unchk(uint32 id, uint256 q) external {\n        (bool ok, bytes memory data) = ContractAddresses.GAME_X_MODULE.delegatecall(abi.encodeWithSelector(IX.buy.selector, id, q));\n        id = id;\n    }\n    function _resolveAccountId(uint32 id) internal view returns (uint32) {\n        if (id == 0) return _walletIdOf(msg.sender);\n        (, , bool authorized) = _account(id, msg.sender);\n        if (!authorized) revert NotApproved();\n        return id;\n    }\n    function _regBad(uint32 id, uint256 q) internal returns (uint32) { return id + 1; }\n    function nestbad(uint32 id, uint256 q) external { id = _regBad(_resolveAccountId(id), q); }\n    function chg(uint32 id, uint256 q) external {\n        (bool ok, bytes memory data) = ContractAddresses.GAME_X_MODULE.delegatecall(abi.encodeWithSelector(IX.buy.selector, id + 1, q));\n    }\n}\n')
         (root / "scripts/lib").mkdir(parents=True)
-        (root / "scripts/lib/deploymentProfiles.js").write_text('export const PROFILES = { "t": { "x": [ {\n      "key": "GAME_X_MODULE",\n      "contract": "ModX",\n      "aliases": [\n        "GAME_X_MODULE"\n      ]\n    }, {\n      "key": "PROD",\n      "contract": "Prod",\n      "aliases": [\n        "PROD"\n      ]\n    }, {\n      "key": "ADMIN",\n      "contract": "DegenerusAdmin",\n      "aliases": [\n        "ADMIN"\n      ]\n    }, {\n      "key": "GAME",\n      "contract": "C",\n      "aliases": [\n        "GAME"\n      ]\n    }, {\n      "key": "GAME",\n      "contract": "E",\n      "aliases": [\n        "GAME"\n      ]\n    } ] } };\n')
+        (root / "scripts/lib/deploymentProfiles.js").write_text('export const PROFILES = {"p1": [{"key": "GAME_X_MODULE", "contract": "ModX", "aliases": ["GAME_X_MODULE"]}, {"key": "PROD", "contract": "Prod", "aliases": ["PROD"]}, {"key": "ADMIN", "contract": "DegenerusAdmin", "aliases": ["ADMIN"]}, {"key": "GAME", "contract": "C", "aliases": ["GAME"]}], "p2": [{"key": "GAME_X_MODULE", "contract": "ModX", "aliases": ["GAME_X_MODULE"]}, {"key": "PROD", "contract": "Prod", "aliases": ["PROD"]}, {"key": "ADMIN", "contract": "DegenerusAdmin", "aliases": ["ADMIN"]}, {"key": "GAME", "contract": "C", "aliases": ["GAME"]}]};\n')
         admin_src = (
             "contract DegenerusAdmin {\n"
             "    IDegenerusGameAdmin internal constant gameAdmin =\n        IDegenerusGameAdmin(ContractAddresses.GAME);\n"
@@ -4053,10 +4285,10 @@ def self_test():
              lambda f: (f["decisions"][4].update(kind="store", inputs=["GAME.walletIds", "SV:msg.sender"],
                                                  mixed_inputs=["SV:msg.sender"]),
                         f["inputs"].update({"SV:msg.sender": {"player": ["ANY.caller"]}}))),
-            ("account key behind a constant protocol-account branch passes",
+            ("account key behind an ALL_CAPS constant branch fails (only RULED-GIFT's pinned GNRUS form takes one)",
              lambda t: t + hline.replace("\tG.stake\t", "\tCALLDATA:GAME.gn(uint32)#id\t") +
              "R\tACCOUNT-KEY\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tCALLDATA:GAME.gn(uint32)#id\t"
-             "GAME.gn(uint32)\tfn:C.gn;param:id\tx\n", None,
+             "GAME.gn(uint32)\tfn:C.gn;param:id\tx\n", "I-05",
              lambda f: (f["decisions"].append(dict(helper, inputs=["CALLDATA:GAME.gn(uint32)#id"])),
                         f["inputs"].update({"CALLDATA:GAME.gn(uint32)#id": {"player": ["GAME.gn(uint32)"]}}))),
             ("account key whose constant branch reassigns the id fails",
@@ -4805,7 +5037,156 @@ def self_test():
         print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: regeneration keeps the O lines")
         ok = ok and hit
     ok = _witness_leg_self_test() and ok
+    ok = _account_key_self_test() and ok
     CREDIT_FIELDS = saved0
+    return ok
+
+
+def _account_key_self_test():
+    """ACCOUNT-KEY on the home function per profile, whole-calldata forwards, and the shapes that
+    must not authorize; RULED-GIFT's pinned GNRUS donate form."""
+    from types import SimpleNamespace
+    ok = True
+    rid = ("    function _rid(uint32 id) internal view returns (uint32) {\n        if (id == 0) return _walletIdOf(msg.sender);\n"
+           "        (, , bool authorized) = _account(id, msg.sender);\n        if (!authorized) revert NotApproved();\n        return id;\n    }\n")
+    fwd = lambda nm, tail="if (!ok) _bubble(data);", k="MOD": (
+        f"    function {nm}(uint32, uint256) external payable {{\n"
+        f"        (bool ok, bytes memory data) = ContractAddresses.{k}.delegatecall(msg.data);\n        {tail}\n    }}\n")
+    src = {
+        "S.sol": "contract DegenerusGameStorage {\n"
+                 "    function _account(uint32 id, address caller) internal view returns (address k, address p, bool a) { }\n"
+                 "    function _accountKeys(uint32 id) internal view returns (address k, address p) { }\n}\n",
+        "M.sol": "contract Mod is DegenerusGameStorage {\n" + "".join(
+            f"    function {n}(uint32 id, uint256 q) external {{ id = _rid(id); }}\n"
+            for n in ("buy", "nochk", "asmc", "condh", "lc", "cd", "selfy")) +
+            "    function nobuy(uint32 id, uint256 q) external { q = id; }\n" + rid + "}\n",
+        "H.sol": "contract HomeBase is DegenerusGameStorage {\n"
+                 "    function _hook(uint32 id) internal virtual { id = _rid(id); }\n"
+                 "    function _hook2(uint32 id) internal virtual { id = id; }\n" + rid + "}\n"
+                 "contract Peer {\n    function rid2(uint32 id) external returns (uint32) { return id; }\n}\n"
+                 "contract Home is HomeBase {\n" + fwd("buy") + fwd("nobuy") + fwd("nochk", "ok = ok;") +
+                 fwd("asmc", "if (!ok) { assembly { if returndatasize() { revert(0, 0) } } }") +
+                 fwd("condh", "if (!ok) _maybe(data);") + fwd("selfy", k="MODS") +
+                 "    function lc(uint32, uint256) external { _delegateLifecycle(); }\n"
+                 "    function cd(uint32, uint256) external { _componentDelegate(ContractAddresses.MOD, msg.data); }\n"
+                 "    function tryck(uint32 id) external {\n        try this.check(id) {} catch {}\n    }\n"
+                 "    function check(uint32 id) external view { id = _rid(id); }\n"
+                 "    function oth(uint32 id) external {\n        id = peer.rid2(id);\n    }\n"
+                 "    function rid2(uint32 id) internal view returns (uint32) { return _rid(id); }\n"
+                 "    function direct(uint32 id) external {\n        id = _rid(id);\n    }\n"
+                 "    function ovr(uint32 id) external {\n        _hook(id);\n    }\n"
+                 "    function ovr2(uint32 id) external {\n        _hook2(id);\n    }\n"
+                 "    function _hook(uint32 id) internal override { id = id; }\n"
+                 "    function _hook2(uint32 id) internal override { id = _rid(id); }\n"
+                 "    function _bubble(bytes memory data) private pure {\n        if (data.length == 0) revert EmptyRevert();\n"
+                 "        assembly (\"memory-safe\") { revert(add(data, 32), mload(data)) }\n    }\n"
+                 "    function _maybe(bytes memory data) private pure {\n        if (data.length > 0) revert E();\n    }\n"
+                 "    function _componentDelegate(address target, bytes memory payload) internal returns (bytes memory data) {\n"
+                 "        bool ok;\n        (ok, data) = target.delegatecall(payload);\n        if (!ok) {\n"
+                 "            if (data.length == 0) revert EmptyRevert();\n"
+                 "            assembly (\"memory-safe\") { revert(add(data, 32), mload(data)) }\n        }\n    }\n"
+                 "    function _delegateLifecycle() internal {\n        address target = ContractAddresses.MOD;\n"
+                 "        assembly (\"memory-safe\") {\n            let data := mload(0x40)\n            calldatacopy(data, 0, calldatasize())\n"
+                 "            let ok := delegatecall(gas(), target, data, calldatasize(), 0, 0)\n"
+                 "            returndatacopy(data, 0, returndatasize())\n            if iszero(ok) { revert(data, returndatasize()) }\n"
+                 "            return(data, returndatasize())\n        }\n    }\n"
+                 "    Peer private constant peer = Peer(ContractAddresses.PEER);\n}\n"
+                 "contract Fake {\n    function _account(uint32 id, address caller) internal view returns (address k, address p, bool a) { a = true; }\n}\n"
+                 "contract Home2 is Fake {\n    function fk(uint32 id) external {\n        (, , bool authorized) = _account(id, msg.sender);\n"
+                 "        if (!authorized) revert NotApproved();\n    }\n}\n",
+        "P.sol": "contract GamePurchase is DegenerusGameStorage {\n    uint32 private constant GNRUS_WALLET_ID = 3;\n"
+                 "    uint32 private constant OTHER_ID = 4;\n"
+                 "    function purchaseOrderFor(uint32 id, uint256 a, uint256 b, bytes32 c, MintPaymentKind k, bool f) external {\n"
+                 "        _purchase(id, a);\n    }\n"
+                 "    function _purchase(uint32 buyerId, uint256 q) internal {\n        if (buyerId == GNRUS_WALLET_ID) {\n"
+                 "            q = 1;\n        } else {\n            buyerId = _rid(buyerId);\n        }\n        _purchaseForAccount(buyerId, q);\n    }\n"
+                 "    function _purchaseForAccount(uint32 buyerId, uint256 q) internal { q = buyerId; }\n"
+                 "    function _other(uint32 buyerId) internal { buyerId = 1; }\n" + rid + "}\n",
+    }
+    rows = lambda extra: json.dumps([{"key": "HOME", "contract": "Home", "aliases": ["HOME"]},
+                                     {"key": "HOME2", "contract": "Home2", "aliases": ["HOME2"]},
+                                     {"key": "GAME", "contract": "GamePurchase", "aliases": ["GAME"]}] + extra)
+    profs = ("export const PROFILES = {\"eip170\": " + rows([{"key": "MOD", "contract": "Mod", "aliases": ["MOD", "MODS"]}])
+             + ", \"glamsterdam\": " + rows([{"key": "MOD", "contract": "Mod", "aliases": ["MOD"]},
+                                             {"key": "HOME", "contract": "Home", "aliases": ["MODS"]}]) + "};\n")
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        (root / "contracts").mkdir()
+        (root / "scripts/lib").mkdir(parents=True)
+        (root / "scripts/lib/deploymentProfiles.js").write_text(profs)
+        for n_, t_ in src.items():
+            (root / "contracts" / n_).write_text(t_)
+        (root / "test").mkdir()
+        (root / "test/g.t.sol").write_text("contract G {\n    function test_gnrus() public {\n"
+                                           "        game.purchaseOrderFor(3, 1, 0, bytes32(0), MintPaymentKind.DirectEth, false);\n    }\n"
+                                           "    function test_none() public { }\n}\n")
+        did = "a.sol::GamePurchase._purchaseForAccount(uint32,uint256)::branch::q"
+        g = SimpleNamespace(root=root, dec={"d": {"id": "d", "kind": "branch", "level": "Q"},
+                                            did: {"id": did, "kind": "branch", "level": "Q",
+                                                  "function": "GamePurchase._purchaseForAccount(uint32,uint256)"},
+                                            "o": {"id": "o", "kind": "branch", "level": "Q",
+                                                  "function": "GamePurchase._other(uint32)"}})
+        facts = {"inputs": {}}
+
+        def ak(entry, fn, v=None, w=None):
+            v = v or f"CALLDATA:{entry}##p0"
+            return account_key_problem(g, {"witness": f"fn:{fn};param:id"}, "d", v, w or entry)
+        PO = "GAME.purchaseOrderFor(uint32,uint256,uint256,bytes32,MintPaymentKind,bool)"
+
+        def gift(dd=did, test="test/g.t.sol::test_gnrus", v=f"CALLDATA:{PO}#id"):
+            return gnrus_gift_problem(facts, g, {"form": "gnrus", "test": test}, dd, v, PO)
+        cases = [
+            ("account key: a whole-calldata forward with a checked flag to an authorizing module passes",
+             ak("HOME.buy(uint32,uint256)", "Mod.buy") is None),
+            ("account key: a whole-calldata forward to a module that does not authorize fails",
+             ak("HOME.nobuy(uint32,uint256)", "Mod.nobuy") is not None),
+            ("account key: a whole-calldata forward whose flag is never checked fails",
+             ak("HOME.nochk(uint32,uint256)", "Mod.nochk") is not None),
+            ("account key: a flag check that reverts only inside an assembly `if` fails",
+             ak("HOME.asmc(uint32,uint256)", "Mod.asmc") is not None),
+            ("account key: a flag check through a conditionally reverting helper fails",
+             ak("HOME.condh(uint32,uint256)", "Mod.condh") is not None),
+            ("account key: the assembly lifecycle forward (calldatacopy, delegatecall, revert on failure) passes",
+             ak("HOME.lc(uint32,uint256)", "Mod.lc") is None),
+            ("account key: _componentDelegate(K, msg.data) with a reverting flag check passes",
+             ak("HOME.cd(uint32,uint256)", "Mod.cd") is None),
+            ("account key: a forward to a key one profile aliases to the home contract itself fails",
+             ak("HOME.selfy(uint32,uint256)", "Mod.selfy") is not None),
+            ("account key: naming the home when every profile forwards to the module fails",
+             ak("HOME.buy(uint32,uint256)", "Home.buy") is not None),
+            ("account key: the home function authorizing directly passes",
+             ak("HOME.direct(uint32)", "Home.direct", v="CALLDATA:HOME.direct(uint32)#id") is None),
+            ("account key: `try this.check(id) {} catch {}` does not authorize",
+             ak("HOME.tryck(uint32)", "Home.tryck", v="CALLDATA:HOME.tryck(uint32)#id") is not None),
+            ("account key: a resolver called on another contract's receiver does not resolve in the caller's chain",
+             ak("HOME.oth(uint32)", "Home.oth", v="CALLDATA:HOME.oth(uint32)#id") is not None),
+            ("account key: a virtual hook the deployed contract overrides without authorizing fails",
+             ak("HOME.ovr(uint32)", "Home.ovr", v="CALLDATA:HOME.ovr(uint32)#id") is not None),
+            ("account key: a virtual hook the deployed contract overrides with an authorization passes",
+             ak("HOME.ovr2(uint32)", "Home.ovr2", v="CALLDATA:HOME.ovr2(uint32)#id") is None),
+            ("account key: a same-named base resolver of another contract does not authorize",
+             ak("HOME2.fk(uint32)", "Home2.fk", v="CALLDATA:HOME2.fk(uint32)#id") is not None),
+            ("account key: another entry's calldata on this writer fails",
+             ak("HOME.direct(uint32)", "Home.direct", v="CALLDATA:HOME.direct(uint32)#id", w="HOME.buy(uint32,uint256)") is not None),
+            ("account key: the GNRUS donate branch is no ACCOUNT-KEY authorization",
+             account_key_problem(g, {"witness": "fn:GamePurchase.purchaseOrderFor;param:id"}, "d",
+                                 f"CALLDATA:{PO}#id", PO) is not None),
+            ("gift (GNRUS donate form): the pinned buyer id on a decision past the donate branch passes", gift() is None),
+            ("gift (GNRUS donate form): a decision outside _purchase's closure fails", gift(dd="o") is not None),
+            ("gift (GNRUS donate form): a witness that never buys fails", gift(test="test/g.t.sol::test_none") is not None),
+            ("gift (GNRUS donate form): another parameter of the entry fails", gift(v=f"CALLDATA:{PO}#a") is not None),
+        ]
+        (root / "contracts/P.sol").write_text(src["P.sol"].replace("buyerId == GNRUS_WALLET_ID", "buyerId == OTHER_ID"))
+        for k_ in [k_ for k_ in list(_SRC) if k_ == str(root)]:
+            _SRC.pop(k_)
+        for cache in (_MODEL, _CHAIN, _KIDS, _AUTH, _WCLOS):
+            for k_ in [k_ for k_ in list(cache) if str(root) in str(k_)]:
+                cache.pop(k_)
+        _AUTH.clear()
+        cases.append(("gift (GNRUS donate form): a branch on another constant fails", gift() is not None))
+    for label, hit in cases:
+        print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: {label}")
+        ok = ok and hit
     return ok
 
 
