@@ -3562,10 +3562,187 @@ class Flow:
         for i, d in enumerate(D):
             for fid in d["fids"]:
                 runs[i] |= in_worker.get(fid, set())
+        roles = self._miner_head_roles(D, reach, homes, miner)
         # the worker entries whose call closure holds each head's function: where a stop leaves it
         # and a later call must resume it (the gate's resumption evidence)
         hw = {lab_: sorted(in_worker.get(fid, set())) for lab_, fid in homes.items()}
-        return {"heads": dict(sorted(cls.items())), "reach": reach, "stops": stops, "runs": runs, "head_workers": hw}
+        return {"heads": dict(sorted(cls.items())), "reach": reach, "stops": stops, "runs": runs, "head_workers": hw,
+                "miner_roles": roles}
+
+    def _miner_head_roles(self, D, reach, homes, miner):
+        """{D index: {label: role}} for the values the miner itself carries across its dispatch
+        (no worker resumes them), per decision they reach:
+        - "bounty": every effect the value reaches in the miner, by data or through the branches
+          it decides (through effect-free internal calls), is the miner's bounty (its credit and
+          the MinerBounty and MinerWork events), and by data only their amount arguments: the
+          check swallow_arm makes of a failure arm's values (_arm_sinks);
+        - "loop-bound": the decision is the head test of the miner's loop, comparing the value (a
+          counter: declared without a value, only incremented) with a constant;
+        - "stop-control": the decision is a miner branch whose arms (to their join) write nothing,
+          emit nothing and call only the meter library or view functions; they end in a break, a
+          return or a revert, or set locals read only by chunk conditions;
+        - "other": anything else (it may choose what the work does)."""
+        C = self._chunk_C
+        mfid = next(iter(miner), None) if miner else None
+        if mfid is None:
+            return {}
+        fi = self.flist[mfid]
+        mlib = {g.fid for g in self.flist if g.decl.startswith(("MineFlipGas.", "BoundedCall."))}
+        prefix = fi.decl.split("(")[0] + ":"
+        out = defaultdict(dict)
+        for i, labs in reach.items():
+            for lab in labs:
+                if not lab.startswith(prefix) or homes.get(lab) not in miner:
+                    continue
+                name = lab[len(prefix):]
+                out[i][lab] = self._miner_role(fi, D[i], name, mlib, C)
+        return out
+
+    def _miner_role(self, fi, d, name, mlib, C):
+        defs = fi.defs.get(name, [])
+        decl = next((n for n in fi.nodes if getattr(getattr(n, "variable_declaration", None), "name", None) == name), None)
+        real = [x for x in defs if not (getattr(x, "node", None) is decl and isinstance(x, Assignment)
+                                        and isinstance(x.rvalue, Constant))]
+        if real:
+            # every effect the value reaches in the miner (by data or by the branches it decides)
+            # is the miner's bounty, and by data only its amount (the swallow arms' own check)
+            saved = getattr(self, "_bounty_why", {})
+            sinks = self._arm_sinks(fi, {getattr(x, "node", None) for x in real} - {None})
+            bw, self._bounty_why = self._bounty_why, saved
+            if sinks and all(e.split(":", 1)[-1] in self.BOUNTY_SINKS and (e, n) not in bw for e, n in sinks):
+                return "bounty"
+        sites = [n for (fid, n) in d["sites"] if fid == fi.fid]
+        if not sites or d["kind"] != "branch":
+            return "other"
+        x = self.V.get(("L", fi.fid, name))
+        for n in sites:
+            if n.type == NodeType.IFLOOP:
+                # a counter: declared without a value (or zero), only incremented
+                if all(isinstance(z, Binary) and z.type == BinaryType.ADDITION and any(
+                        getattr(r, "name", None) == name for r in z.read) and any(
+                        isinstance(r, Constant) for r in z.read) for z in real):
+                    ops = [op for op in n.irs if isinstance(op, Binary)]
+                    if ops and all({getattr(r, "name", None) for r in op.read if not isinstance(r, Constant)}
+                                   <= {name} for op in ops):
+                        continue
+                return "other"
+            if n.type != NodeType.IF or len(n.sons) != 2:
+                return "other"
+            for arm in n.sons:
+                if not self._control_arm(fi, n, arm, mlib, C):
+                    return "other"
+        return "stop-control" if all(n.type == NodeType.IF for n in sites) else "loop-bound"
+
+    def _control_arm(self, fi, ifnode, arm, mlib, C, depth=0):
+        """The arm of ifnode (to the join of both arms) writes nothing, emits nothing, calls only the
+        meter library or view functions, and defines only locals every use of which is a chunk
+        condition operand or another such local."""
+        other = [s_ for s_ in ifnode.sons if s_ is not arm][0]
+        # (neither walk passes the branch itself: a loop's back edge would bring one arm into the
+        # other's reach)
+        reach_other, st = set(), [other]
+        while st:
+            x = st.pop()
+            if x not in reach_other and x is not ifnode:
+                reach_other.add(x)
+                st.extend(x.sons)
+        region, st = set(), [arm]
+        while st:
+            x = st.pop()
+            if x in region or x in reach_other or x is ifnode:
+                continue                # the join and what follows it belong to both arms
+            region.add(x)
+            if x.type in (NodeType.BREAK, NodeType.CONTINUE, NodeType.RETURN, NodeType.THROW):
+                continue
+            st.extend(x.sons)
+        for x in region:
+            # the miner's bounty (its credit and events) is the one effect an arm may have
+            if [e for e in self._node_effects(fi, x) if e.split(":", 1)[-1] not in self.BOUNTY_SINKS]:
+                return False
+            for op in x.irs:
+                if isinstance(op, (InternalCall, LibraryCall)):
+                    g = self.finfo.get(id(op.function))
+                    if g is None or not (g.fid in mlib or getattr(g.f, "view", False) or getattr(g.f, "pure", False)):
+                        return False
+                elif isinstance(op, HighLevelCall):
+                    f_ = getattr(op, "function", None)
+                    if not (getattr(f_, "view", False) or getattr(f_, "pure", False)
+                            or getattr(f_, "name", None) in self.BOUNTY_SINKS):
+                        return False
+                elif isinstance(op, (LowLevelCall, InternalDynamicCall)):
+                    return False
+                elif isinstance(op, EventCall) and op.name not in self.BOUNTY_SINKS:
+                    return False
+                lv = getattr(op, "lvalue", None)
+                if lv is None or isinstance(op, (InternalCall, LibraryCall, HighLevelCall, Member, Index, Length)):
+                    continue                # a call checked above, or a reference read (`Lib.CONST`)
+                nm = getattr(lv, "name", None)
+                if isinstance(lv, (StateVariable, ReferenceVariable)) or not nm:
+                    return False
+                if nm.startswith("TUPLE_"):
+                    continue
+                # a temporary too: a ternary's arms set the value its join assigns
+                if not self._chunk_only_local(fi, nm, C, set(), depth + 1):
+                    return False
+        return True
+
+    def _chunk_only_local(self, fi, name, C, seen, depth=0):
+        """Every use of the local is a chunk condition operand, a meter-library call whose result
+        is one, the condition of a branch whose arms are control arms (_control_arm), or defines
+        another such local."""
+        if name in seen:
+            return True
+        if depth > 6:
+            return False                # too deep to follow: not shown chunk-only
+        seen = seen | {name}
+        mlib = {g.fid for g in self.flist if g.decl.startswith(("MineFlipGas.", "BoundedCall."))}
+        for n in fi.nodes:
+            for op in n.irs:
+                if not any(getattr(r, "name", None) == name for r in (getattr(op, "read", None) or [])):
+                    continue
+                lv = getattr(op, "lvalue", None)
+                y = self.val(fi, lv) if lv is not None else None
+                if y is not None and y in C:
+                    continue
+                if isinstance(op, Condition):
+                    if n.type == NodeType.IF and len(n.sons) == 2 and \
+                            all(self._control_arm(fi, n, a_, mlib, C, depth + 1) for a_ in n.sons):
+                        continue
+                    return False
+                if isinstance(op, HighLevelCall) and (getattr(op.function, "view", False) or getattr(op.function, "pure", False)):
+                    # a view call on it (`IsDGNRS(x).state()`): what the call returns must be control too
+                    tup = getattr(lv, "name", None)
+                    outs = [getattr(u.lvalue, "name", None) for m in fi.nodes for u in m.irs
+                            if isinstance(u, Unpack) and u.tuple is lv] if tup and tup.startswith("TUPLE_") else [tup]
+                    if all(o is None or self._chunk_only_local(fi, o, C, seen, depth + 1) for o in outs):
+                        continue
+                    return False
+                if isinstance(op, (LibraryCall, InternalCall, HighLevelCall, LowLevelCall, InternalDynamicCall,
+                                   SolidityCall, Return)):
+                    # a call takes it (an outside or effectful one, a dispatch target or calldata):
+                    # only a meter-library call whose result is a chunk condition is control
+                    g = self.finfo.get(id(getattr(op, "function", None))) if isinstance(op, (LibraryCall, InternalCall)) else None
+                    if g is not None and g.decl.startswith("MineFlipGas.") and y is not None and self._feeds_chunk(fi, y, C):
+                        continue
+                    return False
+                nm = getattr(lv, "name", None)
+                if nm and not isinstance(lv, (StateVariable, ReferenceVariable)) and \
+                        self._chunk_only_local(fi, nm, C, seen, depth + 1):
+                    continue
+                return False
+        return True
+
+    def _feeds_chunk(self, fi, y, C):
+        """y is a chunk condition or is negated into one at its own node."""
+        if y in C:
+            return True
+        for n in fi.nodes:
+            for op in n.irs:
+                if isinstance(op, Unary) and any(self.val(fi, r) == y for r in op.read):
+                    z = self.val(fi, op.lvalue)
+                    if z in C:
+                        return True
+        return False
 
     def _loops(self, fi):
         """The loops of fi: strongly connected components of its CFG with a cycle."""
@@ -10184,6 +10361,7 @@ class Flow:
         for i, e in enumerate(D):
             pe = decisions[id_of[i]]
             pe["chunk_local_reach"] = sorted(clocal["reach"].get(i, ()))
+            pe["chunk_miner_roles"] = dict(sorted(clocal["miner_roles"].get(i, {}).items()))
             pe["chunk_stop_workers"] = sorted(clocal["stops"].get(i, ()))
             pe["chunk_run_workers"] = sorted(clocal["runs"].get(i, ()))
         for e in decisions:

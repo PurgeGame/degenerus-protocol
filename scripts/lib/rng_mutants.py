@@ -493,6 +493,13 @@ MUTANTS = [
       ("contracts/modules/DegenerusGameDegeneretteModule.sol", "            ++c.pos;\n",
        "            ++c.pos;\n            mutantPicked7 = uint256(keccak256(abi.encode(c.rngWord, c.pos - c.startPos)));\n")],
      ["mutantPicked7"]),
+    ("Mt", "the miner keys a stored word value by its own per-call progress flag (`moved`)",
+     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
+       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantPicked8;\n"),
+      (GM, "        // The only remaining zero-progress exit is a failed engine admission check.\n",
+       "        mutantPicked8 = uint256(keccak256(abi.encode(_lootboxWord(_rngReadBuffer()), moved)));\n"
+       "        // The only remaining zero-progress exit is a failed engine admission check.\n")],
+     ["mutantPicked8"]),
     ("W8", "the miner's failure arm folds word data into the unpaid gas the bounty is sized from",
      [(GM, "            if (!ok) {\n                unpaidAttemptGas = MineFlipGas.consumed(beforeCall, gasleft());\n",
        "            if (!ok) {\n                unpaidAttemptGas = MineFlipGas.consumed(beforeCall, gasleft()) "
