@@ -36,12 +36,16 @@ contract RewardDoorSpinCheck is DegenerusGameDegeneretteModule {
 ///         write `sDGNRS.poolBalances` run: both overloads of `claimAffiliateDgnrs` and the Vault's own
 ///         claim through the owner's direct action (daily window, at the request that opens level 1),
 ///         and `purchaseDeityPass`, `claimFoilMatch` and `claimFoilMatchMany` (mid-day window; the
-///         foil claims are closed under the daily lock). Each door is asserted to have landed and moved
-///         the pool it writes; the award runs in both twins, and the identity records of the pending
-///         word match between the twins. Masked are the amount words that follow live pool reads at
-///         settlement: the daily snapshot, the ETH win amounts, the box and credit amounts set by the
-///         ETH win cap on the future pool, and the cap record itself; the award amount reads the live
-///         Reward pool, so a door that draws that pool changes it and the mid-day test reports both.
+///         foil claims are closed under the daily lock, asserted with their refusal). Each door is
+///         asserted to have landed and moved the pool it writes; the award runs in both twins, and
+///         the identity records every protocol contract emits under the pending word match between
+///         the twins. Masked are the amount words that follow live pool reads at settlement: the
+///         daily snapshot, the ETH win amounts, the box and credit amounts set by the ETH win cap on
+///         the future pool, the coinflip stake updates' credit and running total, and the sDGNRS
+///         transfer amounts. Whether an ETH win meets the cap reads the future pool, so the cap
+///         record is kept out of the ordered comparison and each one must name a player whose
+///         resolution is in the session. The award amount reads the live Reward pool, so a door
+///         that draws that pool changes it and the mid-day test reports both.
 contract DgnrsRewardPoolDoorsAfterRequest is DeployProtocol {
     uint256 private constant WORD = 110886797286410236826923094634442968356882812948796104763735715001506240525673;
     uint8 private constant SYMBOL = 0;
@@ -128,14 +132,16 @@ contract DgnrsRewardPoolDoorsAfterRequest is DeployProtocol {
 
         mockVRF.fulfillRandomWords(knownReq, WORD);
         (bytes32 quiet, uint256 quietLogs, uint256 awardA) = _finish(knownReq);
+        assertGt(quietLogs, 0, "twin A: the pending word's session has records");
         bytes32[] memory quietHeads = _heads;
         bytes[] memory quietRecords = _records;
-        uint256 dropA = rewardBefore - sdgnrs.poolBalance(sDGNRS.Pool.Reward);
+        uint256 dropA = rewardBefore - _rewardAfterKnown;
         assertGt(awardA, 0, "twin A: the Degenerette DGNRS award paid the bettor");
         assertGt(dropA, 0, "twin A: the award drew the Reward pool");
 
         assertTrue(vm.revertToState(snap));
         _quietRecords = quietRecords;
+        _assertFoilClaimsLocked();
         // Before the word: bob's own claim (single overload).
         _affiliateDoor(bob, abi.encodeCall(IVaultAffiliateClaim.claimAffiliateDgnrs, (uint32(0))), bobId, bob, "single");
         mockVRF.fulfillRandomWords(knownReq, WORD);
@@ -145,12 +151,32 @@ contract DgnrsRewardPoolDoorsAfterRequest is DeployProtocol {
         ids[0] = carolId;
         _affiliateDoor(claimer, abi.encodeCall(IVaultBatchAffiliateClaim.claimAffiliateDgnrs, (ids)), carolId, carol, "batch");
         _vaultAffiliateDoor();
+        _assertFoilClaimsLocked();
         (bytes32 acted, uint256 actedLogs, uint256 awardB) = _finish(knownReq);
-        uint256 dropB = rewardBefore - sdgnrs.poolBalance(sDGNRS.Pool.Reward);
+        uint256 dropB = rewardBefore - _rewardAfterKnown;
         assertGt(awardB, 0, "twin B: the Degenerette DGNRS award paid the bettor");
         assertEq(awardB, awardA, "both twins pay the same award");
         assertEq(dropB, dropA, "the Reward pool moves the same in both twins");
         _compare(quietHeads, quietLogs, quiet, actedLogs, acted);
+    }
+
+    /// @dev Both foil claim doors are refused under the daily lock.
+    function _assertFoilClaimsLocked() private {
+        uint32 id = game.walletIdOf_g3120(bettor);
+        uint24 today = game.currentDayView_g542950();
+        vm.prank(claimer);
+        (bool ok, bytes memory err) = address(game).call(abi.encodeCall(game.claimFoilMatch, (id, uint256(today), 0)));
+        assertFalse(ok, "the single foil claim is refused under the daily lock");
+        assertEq(bytes4(err), bytes4(keccak256("RngLocked()")), "the single foil claim is refused with RngLocked");
+        uint32[] memory ids = new uint32[](1);
+        uint24[] memory days_ = new uint24[](1);
+        uint8[] memory tis = new uint8[](1);
+        ids[0] = id;
+        days_[0] = today;
+        vm.prank(claimer);
+        (ok, err) = address(game).call(abi.encodeCall(game.claimFoilMatchMany, (ids, days_, tis)));
+        assertFalse(ok, "the batch foil claim is refused under the daily lock");
+        assertEq(bytes4(err), bytes4(keccak256("RngLocked()")), "the batch foil claim is refused with RngLocked");
     }
 
     function _affiliateDoor(address caller, bytes memory data, uint32 id, address payee, string memory what) private {
@@ -277,11 +303,12 @@ contract DgnrsRewardPoolDoorsAfterRequest is DeployProtocol {
 
         mockVRF.fulfillRandomWords(knownReq, WORD);
         (bytes32 quiet, uint256 quietLogs, uint256 awardA) = _finish(knownReq);
+        assertGt(quietLogs, 0, "twin A: the pending word's session has records");
         bytes32[] memory quietHeads = _heads;
         bytes[] memory quietRecords = _records;
         emit log_named_uint("ETH wins split at the pool cap in twin A", _capped);
         assertGt(awardA, 0, "twin A: the Degenerette DGNRS award paid the bettor");
-        assertGt(rewardBefore - sdgnrs.poolBalance(sDGNRS.Pool.Reward), 0, "twin A: the award drew the Reward pool");
+        assertGt(rewardBefore - _rewardAfterKnown, 0, "twin A: the award drew the Reward pool");
 
         // Each door alone, then all three together: the deity pass and the single foil claim before the
         // word arrives, the batch foil claim after it.
@@ -503,10 +530,12 @@ contract DgnrsRewardPoolDoorsAfterRequest is DeployProtocol {
     bytes[] private _quietRecords;
     uint256 private _capped;
 
-    function _identity(bytes32 topic0, bytes memory data) private pure returns (bytes memory kept) {
+    function _identity(address emitter, bytes32 topic0, bytes memory data) private view returns (bytes memory kept) {
         kept = bytes.concat(data);
         uint256 mask;
-        if (topic0 == keccak256("PrizePoolDailySnapshot(uint256,uint256,uint256,uint256,uint256,uint256,uint24)")) mask = 0x3f;
+        if (emitter != address(game)) {
+            mask = _otherAmountMask(emitter, topic0);
+        } else if (topic0 == keccak256("PrizePoolDailySnapshot(uint256,uint256,uint256,uint256,uint256,uint256,uint24)")) mask = 0x3f;
         else if (topic0 == keccak256("JackpotEthWin(uint32,uint24,uint16,uint256,uint256)")) mask = 0x1;
         // Box and credit amounts follow the ETH win cap, a live read of the future pool at settlement
         // that the doors' payments move: the box's ETH amount, the reward's box amount, the credit.
@@ -519,13 +548,16 @@ contract DgnrsRewardPoolDoorsAfterRequest is DeployProtocol {
         }
     }
 
-    /// @dev Logs are folded only while the known request is the live one. Returns the sDGNRS the bettor
-    ///      received while the known word was consumed: the Degenerette award.
+    /// @dev Logs of every protocol contract are folded only while the known request is the live
+    ///      one. Returns the sDGNRS the bettor received in those mining calls: the Degenerette award.
+    ///      The Reward pool after the last of them is kept.
     function _finish(uint256 knownReq) private returns (bytes32 digest, uint256 count, uint256 award) {
         delete _heads;
         delete _records;
+        delete _cappedIds;
+        delete _resolvedIds;
         _capped = 0;
-        uint256 balBefore = sdgnrs.balanceOf(bettor);
+        _rewardAfterKnown = sdgnrs.poolBalance(sDGNRS.Pool.Reward);
         bool done;
         for (uint256 i; i < 300; ++i) {
             if (game.rngComplete() && !game.advanceDue() && !game.rngLocked()) {
@@ -536,27 +568,84 @@ contract DgnrsRewardPoolDoorsAfterRequest is DeployProtocol {
             (,, bool fulfilled) = mockVRF.pendingRequests(id);
             if (!fulfilled && !game.rngLocked()) mockVRF.fulfillRandomWords(id, uint256(keccak256(abi.encode(id, "later"))) | 2);
             bool known = mockVRF.lastRequestId() <= knownReq;
+            uint256 balBefore = sdgnrs.balanceOf(bettor);
             vm.recordLogs();
             (bool ok,) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
             Vm.Log[] memory logs = vm.getRecordedLogs();
-            for (uint256 j; j < logs.length; ++j) {
-                if (logs[j].emitter != address(game) || logs[j].topics.length == 0) continue;
-                if (logs[j].topics[0] == MINER_WORK_SIG || !known) continue;
-                // The cap record reports only how an ETH win split against the live pool cap.
-                if (logs[j].topics[0] == PAYOUT_CAPPED_SIG) {
+            if (known) {
+                award += sdgnrs.balanceOf(bettor) - balBefore;
+                _rewardAfterKnown = sdgnrs.poolBalance(sDGNRS.Pool.Reward);
+            }
+            for (uint256 j; j < logs.length && known; ++j) {
+                Vm.Log memory l = logs[j];
+                if (!_isProtocol(l.emitter) || l.topics.length == 0) continue;
+                if (l.emitter == address(game) && l.topics[0] == MINER_WORK_SIG) continue;
+                if (l.emitter == address(game) && l.topics[0] == PAYOUT_CAPPED_SIG) {
+                    // Whether an ETH win meets the cap is a live read of the future pool, so the
+                    // record's presence is an amount; its player must be one whose resolution
+                    // (compared below) is in the session.
                     ++_capped;
+                    _cappedIds.push(l.topics[1]);
                     continue;
                 }
-                bytes memory kept = _identity(logs[j].topics[0], logs[j].data);
-                digest = keccak256(abi.encode(digest, logs[j].topics, kept));
-                _heads.push(keccak256(abi.encode(logs[j].topics, kept)));
-                _records.push(abi.encode(logs[j].topics, logs[j].data));
+                if (l.emitter == address(game) && l.topics[0] == RESOLVED_SIG) _resolvedIds.push(l.topics[1]);
+                bytes32 h = keccak256(abi.encode(l.emitter, l.topics, _identity(l.emitter, l.topics[0], l.data)));
+                digest = keccak256(abi.encode(digest, h));
+                _heads.push(h);
+                _records.push(abi.encode(l.emitter, l.topics, l.data));
                 ++count;
             }
             if (!ok) break;
         }
         assertTrue(done, "the window's work completes");
-        award = sdgnrs.balanceOf(bettor) - balBefore;
+        _assertCappedAreResolved();
+    }
+
+    uint256 private _rewardAfterKnown;
+    bytes32[] private _cappedIds;
+    bytes32[] private _resolvedIds;
+    bytes32 private constant RESOLVED_SIG = keccak256("DegeneretteResolved(uint32,uint32,uint64,uint256,uint32,bytes)");
+
+    function _assertCappedAreResolved() private view {
+        for (uint256 i; i < _cappedIds.length; ++i) {
+            bool found;
+            for (uint256 j; j < _resolvedIds.length && !found; ++j) found = _resolvedIds[j] == _cappedIds[i];
+            require(found, "a cap record names a player with no resolution in the session");
+        }
+    }
+
+    /// @dev Amount words of other contracts' records, keyed by emitter and event: a coinflip stake
+    ///      update's credit and running total, and an sDGNRS transfer's amount. Their topics (the
+    ///      account, the day, the pool) are compared.
+    function _otherAmountMask(address emitter, bytes32 topic0) private pure returns (uint256) {
+        if (emitter == ContractAddresses.COINFLIP && topic0 == keccak256("CoinflipStakeUpdated(uint32,uint24,uint256,uint256)")) return 0x3;
+        if (emitter == ContractAddresses.SDGNRS && topic0 == keccak256("Transfer(address,address,uint256)")) return 0x1;
+        if (emitter == ContractAddresses.SDGNRS && topic0 == keccak256("PoolTransfer(uint8,address,uint256)")) return 0x1;
+        return 0;
+    }
+
+
+    function _isProtocol(address a) private pure returns (bool) {
+        address[41] memory set = [
+            ContractAddresses.CRAPS_LIFECYCLE_MODULE, ContractAddresses.GAME_ACTIONS_MODULE,
+            ContractAddresses.GAME_PURCHASE_MODULE, ContractAddresses.ICONS_32, ContractAddresses.GAME_MINT_MODULE,
+            ContractAddresses.GAME_ADVANCE_MODULE, ContractAddresses.GAME_WHALE_MODULE,
+            ContractAddresses.GAME_JACKPOT_MODULE, ContractAddresses.GAME_DECIMATOR_MODULE,
+            ContractAddresses.GAME_GAMEOVER_MODULE, ContractAddresses.GAME_LOOTBOX_MODULE,
+            ContractAddresses.GAME_BOON_MODULE, ContractAddresses.GAME_DEGENERETTE_MODULE,
+            ContractAddresses.GAME_BINGO_MODULE, ContractAddresses.GAME_AFKING_MODULE, ContractAddresses.COIN,
+            ContractAddresses.COINFLIP, ContractAddresses.VAULT, ContractAddresses.AFFILIATE,
+            ContractAddresses.JACKPOTS, ContractAddresses.QUESTS, ContractAddresses.GAME, ContractAddresses.SDGNRS,
+            ContractAddresses.DGNRS, ContractAddresses.ADMIN, ContractAddresses.DEITY_PASS, ContractAddresses.WWXRP,
+            ContractAddresses.GNRUS, ContractAddresses.GAME_FOILPACK_MODULE, ContractAddresses.AFKING_SUB_TOKEN,
+            ContractAddresses.PARIMUTUEL, ContractAddresses.RECORD_BOUNTY, ContractAddresses.CRAPS,
+            ContractAddresses.CRAPS_ENGINE, ContractAddresses.JACKPOT_BATTLE, ContractAddresses.GAME_TICKET_MODULE,
+            ContractAddresses.GAME_MINER_MODULE, ContractAddresses.GAME_RNG_MODULE,
+            ContractAddresses.GAME_JACKPOT_DRAW_MODULE, ContractAddresses.GAME_DEGENESIS_MODULE,
+            ContractAddresses.OWNER_GOVERNANCE
+        ];
+        for (uint256 i; i < set.length; ++i) if (set[i] == a) return true;
+        return false;
     }
 
     /// @dev Like `_compare`, without stopping: reports the records of both twins when they differ.
@@ -596,7 +685,7 @@ contract DgnrsRewardPoolDoorsAfterRequest is DeployProtocol {
             for (uint256 i; i < _quietRecords.length; ++i) emit log_named_bytes("quiet record", _quietRecords[i]);
             for (uint256 i; i < _records.length; ++i) emit log_named_bytes("acted record", _records[i]);
         }
-        assertEq(actedLogs, quietLogs, "the same number of Game records under the pending word");
+        assertEq(actedLogs, quietLogs, "the same number of protocol records under the pending word");
         assertEq(acted, quiet, "the identity records of the pending word match with amount words masked");
     }
 
