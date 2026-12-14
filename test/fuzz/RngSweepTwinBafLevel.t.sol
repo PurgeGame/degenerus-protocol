@@ -42,6 +42,7 @@ contract RngSweepTwinBafLevel is RngSweepTwin {
         point;
         bytes4[DOOR_COUNT] memory e = _standingGuards();
         _dailyGuards(e, game.rngLocked(), twinDailyApplied);
+        _levelGuards(e);
         _growthGuard(e);
         _whaleGuard(e);
         bytes4 spent = _err("BonusPeriodSpent()");

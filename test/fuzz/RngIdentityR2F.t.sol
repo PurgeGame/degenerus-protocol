@@ -67,7 +67,9 @@ contract RngIdentityR2F is DeployProtocol {
         vm.recordLogs();
         _driveToTheLevelRequest();
         assertEq(game.currentLvl(), 1, "the request moved the game level");
-        assertTrue(game.rngLocked(), "the word is still outstanding");
+        assertTrue(game.rngLocked(), "the daily lock is held");
+        (,, bool delivered) = mockVRF.pendingRequests(mockVRF.lastRequestId());
+        assertFalse(delivered, "the request's word is not delivered");
 
         // The request resolved the vote in its own transaction.
         (uint256 resolved, uint256 skipped, address recipient, uint8 slot, uint256 paid) = _readResolution(level);

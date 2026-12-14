@@ -7,8 +7,9 @@ import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 
 /// @title RngDoorSweepSelfCheck -- the door sweep's arguments are valid
 /// @notice Outside any lock every door lands or is refused only by its own documented guard. In the
-///         daily-request window and in the mid-day window each door's outcome is recorded and
-///         pinned: landed, or refused by the window's lock with the lock's selector.
+///         daily-request window, the mid-day window and after the ending each door's outcome is
+///         recorded and pinned: landed with its effect, landed as a no-op, or refused with the
+///         guard's selector. Every state here is a level-0 game.
 contract RngDoorSweepSelfCheck is RngDoorSweep {
     address internal constant BUYER = address(0xB0E5);
     address internal constant MINER = address(0x3E11);
@@ -152,6 +153,14 @@ contract RngDoorSweepSelfCheck is RngDoorSweep {
         e[D_SDGNRS_CLAIM_REDEMPTION] = _err("NotGameOver()"); // redemption claims settle after the ending
         e[D_WWXRP_WITHDRAW_ACQUIRED] = _err("NotApproved()"); // no acquired account exists
         e[D_WWXRP_CLAIM] = _err("NoPrize()"); // the located draw day pays no prize
+        // Doors that land and change nothing in this fixture.
+        e[D_AFF_CLAIM] = DOOR_NOOP; // SWEEP_A's subscription holds no affiliate base to drain
+        e[D_CF_CLAIM] = DOOR_NOOP; // SWEEP_A rolls on auto-rebuy: nothing is stored to claim
+        e[D_CF_CLAIM_CARRY] = DOOR_NOOP; // SWEEP_A's carry holds nothing withdrawable
+        e[D_GAME_CLAIM_AFKING_FLIP] = DOOR_NOOP; // SWEEP_A's subscription holds no AFKing FLIP
+        e[D_GAME_AFF_DGNRS_MANY] = DOOR_NOOP; // the batch skips an account with nothing to claim
+        e[D_GAME_ACTIVITY_CACHE] = DOOR_NOOP; // SWEEP_B's cache already holds this level
+        e[D_GAME_ACTIVITY_CACHE_ID] = DOOR_NOOP; // SWEEP_A's cache already holds this level
     }
 
     /// @dev The daily request is out and its word is not delivered.
@@ -180,6 +189,8 @@ contract RngDoorSweepSelfCheck is RngDoorSweep {
         e[D_GAME_CLAIM_BINGO] = bytes4(0);
         // The prepared proposal ran in the open window.
         e[D_OG_EXECUTE] = _err("InactiveProposal()");
+        // The day's purchases gave SWEEP_A's subscription an affiliate base to drain.
+        e[D_AFF_CLAIM] = bytes4(0);
     }
 
     /// @dev A mid-day request is out; the daily lock is clear.
@@ -217,6 +228,7 @@ contract RngDoorSweepSelfCheck is RngDoorSweep {
         e[D_GAME_BORROW] = closed;
         e[D_GAME_CLEAR_DEBT] = closed;
         e[D_GAME_PURCHASE] = closed;
+        e[D_GAME_PURCHASE_FOIL] = over;
         e[D_GAME_REVERSE_FLIP] = closed;
         e[D_OG_DIRECT_ACTION] = closed; // the Vault's forwarded purchase meets the closed purchase door
         e[D_OG_EXECUTE] = _err("InactiveProposal()"); // the prepared proposal ran in the first sweep
@@ -232,24 +244,11 @@ contract RngDoorSweepSelfCheck is RngDoorSweep {
         e[D_CRAPS_UPGRADE_RESERVED] = _err("DayNotReservable()");
     }
 
-    /// @dev Records every door whose outcome differs from `e`, then fails if any did.
+    /// @dev Pins every door to its entry of `e`: landed with its effect, landed as a no-op, or
+    ///      refused with the selector; logs every mismatch, then fails if any.
     function _check(string memory window, bytes4[DOOR_COUNT] memory e) internal {
         _logDoors(window);
-        uint256 landedMask;
-        uint256 bad;
-        for (uint256 d; d < DOOR_COUNT; ++d) {
-            if (e[d] == bytes4(0)) landedMask |= uint256(1) << d;
-            bool ok = e[d] == bytes4(0) ? _doorLanded(d) : (!_doorLanded(d) && doorSelector[d] == e[d]);
-            if (!ok) {
-                ++bad;
-                emit log_named_bytes32(string.concat("MISMATCH ", window, " ", _doorName(d)), bytes32(doorSelector[d]));
-            }
-        }
-        assertEq(bad, 0, string.concat("door outcomes differ from the pinned table: ", window));
-        _assertDoorsLanded(landedMask);
-        for (uint256 d; d < DOOR_COUNT; ++d) {
-            if (e[d] != bytes4(0)) _assertDoorsRefused(uint256(1) << d, e[d]);
-        }
+        _pinDoorTable(window, e, 0);
     }
 
     /// The sweep's arguments are valid: outside any lock each door lands or meets its documented

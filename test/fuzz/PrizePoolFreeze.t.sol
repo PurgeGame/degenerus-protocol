@@ -10,6 +10,7 @@ import {GameSlots, GameSlotKeys} from "../helpers/GameSlots.sol";
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
 import {MintPaymentKind, IDegenerusGame} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
+import {TwinLogMask} from "../helpers/RngSweepTwin.sol";
 
 /// @title FreezeHarness -- Exposes freeze-related internal helpers for testing.
 contract FreezeHarness is DegenerusGameAdvanceModule, WalletSeed {
@@ -477,6 +478,16 @@ contract FrozenPassPurchasesTest is DeployProtocol {
         future = (raw >> 128) & (LOW128 >> 1);
     }
 
+    /// @dev The lazy holder's freeze ends seven levels on: the early renewal window a holder
+    ///      reaches a few levels after buying (WhaleModule admits a renewal with at most seven
+    ///      levels left). Only the freeze level moves; the far-future lanes stay as bought.
+    function _toRenewalWindow(address holder) private {
+        bytes32 packed = GameSlotKeys.mintPacked(game.walletIdOf_g3120(holder));
+        uint256 word = uint256(vm.load(address(game), packed));
+        uint256 until = uint256(game.currentLvl()) + 7;
+        vm.store(address(game), packed, bytes32((word & ~(uint256(0xffffff) << 120)) | (until << 120)));
+    }
+
     function _requestInFlight() private {
         for (uint256 i; i < 200 && !game.rngLocked(); ++i) {
             (bool ok,) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
@@ -487,15 +498,12 @@ contract FrozenPassPurchasesTest is DeployProtocol {
 
     function testFrozenPassPurchasesRoutePending() public {
         // Each buyer holds a pass before the request, so its far-future lanes exist and a second pass
-        // under the lock only tops them up (a new far lane reverts under the lock). The lazy buyer's
-        // freeze marker is cleared so the renewal is admitted.
+        // under the lock only tops them up (a new far lane reverts under the lock).
         vm.prank(whale);
         game.purchaseWhalePass{value: 100 ether}(0, 1, bytes32(0));
         vm.prank(lazy);
         game.purchaseLazyPass{value: 10 ether}(0, bytes32(0));
-        bytes32 lazyPacked = GameSlotKeys.mintPacked(game.walletIdOf_g3120(lazy));
-        vm.store(address(game), lazyPacked,
-            bytes32(uint256(vm.load(address(game), lazyPacked)) & ~(uint256(0xffffff) << 120)));
+        _toRenewalWindow(lazy);
 
         _requestInFlight();
         assertTrue(game.rngLocked(), "the daily lock is held");
@@ -539,8 +547,9 @@ contract FrozenPassPurchasesTest is DeployProtocol {
     bytes32 private constant BOX_BUY = keccak256("LootBoxBuy(uint32,uint48,uint32,uint256)");
 
     /// A whale top-up and a lazy renewal through an affiliate code after a daily request book their
-    /// cover boxes in the write buffer; the boxes of the read buffer open exactly as in a run
-    /// without the purchases.
+    /// cover boxes in the write buffer; every record the word's mining calls emit (box openings,
+    /// rewards, spins, the day's draws), amounts aside, is the same as in a run without the
+    /// purchases.
     function test_PassPurchaseAfterRequestTwin() public {
         bytes32 code = bytes32("PASSTWIN");
         address codeOwner = address(0xC0DE);
@@ -554,9 +563,7 @@ contract FrozenPassPurchasesTest is DeployProtocol {
         game.purchaseWhalePass{value: 100 ether}(0, 1, code);
         vm.prank(lazy);
         game.purchaseLazyPass{value: 10 ether}(0, code);
-        bytes32 lazyPacked = GameSlotKeys.mintPacked(game.walletIdOf_g3120(lazy));
-        vm.store(address(game), lazyPacked,
-            bytes32(uint256(vm.load(address(game), lazyPacked)) & ~(uint256(0xffffff) << 120)));
+        _toRenewalWindow(lazy);
         // A pending box in the cohort the request will seal.
         vm.prank(boxer);
         game.purchaseOrderFor{value: 1.01 ether}(
@@ -592,14 +599,14 @@ contract FrozenPassPurchasesTest is DeployProtocol {
         assertEq(_readBufferBoxWord(), readBoxesBefore, "the read buffer's box count is unchanged");
         (bytes32 acted, uint256 actedOpened,) = _deliverAndDigest(0xB0C5);
         assertEq(actedOpened, quietOpened, "the same boxes open");
-        assertEq(acted, quiet, "the read-buffer boxes open exactly as without the purchases");
+        assertEq(acted, quiet, "the word's records match the run without the purchases");
     }
 
 
 
     /// The Vault plays passes through its owner door (the route `directAction` reaches): a whale pass under
-    /// the daily lock books its cover box in the write buffer and the read-buffer boxes open as in a run
-    /// without it; a lazy pass is refused with DeityPassConflict (the Vault holds a deity pass) and a new
+    /// the daily lock books its cover box in the write buffer and the word's records, amounts aside, are
+    /// those of a run without it; a lazy pass is refused with DeityPassConflict (the Vault holds a deity pass) and a new
     /// deity pass is refused under the lock.
     function test_VaultPassPurchaseAfterRequestTwin() public {
         bytes32 code = bytes32("PASSVLT");
@@ -647,7 +654,7 @@ contract FrozenPassPurchasesTest is DeployProtocol {
         assertEq(_readBufferBoxWord(), readBoxesBefore, "the read buffer's box count is unchanged");
         (bytes32 acted, uint256 actedOpened,) = _deliverAndDigest(0xB0C6);
         assertEq(actedOpened, quietOpened, "the same boxes open");
-        assertEq(acted, quiet, "the read-buffer boxes open exactly as without the Vault's purchases");
+        assertEq(acted, quiet, "the word's records match the run without the Vault's purchases");
     }
 
     /// @dev The cover boxes among `logs`; each sits in the write buffer.
@@ -691,21 +698,41 @@ contract FrozenPassPurchasesTest is DeployProtocol {
         assertEq(after_[0], before_[0], "the current level's affiliate board is unchanged");
     }
 
+    /// @dev Delivers `word` and mines until the day completes. Digests every record the mining
+    ///      calls emit, in order, from every emitter, up to the point where the crank first waits
+    ///      for a later request's word (the boxes booked after the request belong to that word):
+    ///      the Game's per-call miner record is left out and the amount words of TwinLogMask are
+    ///      zeroed (live balances at settlement; only identities count). The later word is
+    ///      derived from `word` in both runs. Returns the box openings among the digested records
+    ///      and the digested record count.
     function _deliverAndDigest(uint256 word) private returns (bytes32 digest, uint256 opened, uint256 total) {
-        mockVRF.fulfillRandomWords(mockVRF.lastRequestId(), word);
+        uint256 dailyReq = mockVRF.lastRequestId();
+        mockVRF.fulfillRandomWords(dailyReq, word);
+        bool digesting = true;
         for (uint256 i; i < 300; ++i) {
             if (game.rngComplete() && !game.advanceDue() && !game.rngLocked()) break;
             vm.recordLogs();
-            (bool ok,) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
+            (bool ok, bytes memory err) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
             Vm.Log[] memory logs = vm.getRecordedLogs();
-            for (uint256 j; j < logs.length; ++j) {
-                if (logs[j].emitter != address(game) || logs[j].topics.length == 0) continue;
-                ++total;
-                if (logs[j].topics[0] != OPENED) continue;
-                ++opened;
-                digest = keccak256(abi.encode(digest, logs[j].topics, logs[j].data));
+            if (!ok) {
+                assertEq(bytes4(err), bytes4(keccak256("RngNotReady()")), "a mining call reverted");
+                uint256 reqId = mockVRF.lastRequestId();
+                (,, bool delivered) = mockVRF.pendingRequests(reqId);
+                assertTrue(reqId != dailyReq && !delivered, "the crank waits only for a later request");
+                digesting = false;
+                mockVRF.fulfillRandomWords(reqId, uint256(keccak256(abi.encode(word, reqId))));
+                continue;
             }
-            if (!ok) break;
+            if (!digesting) continue;
+            for (uint256 j; j < logs.length; ++j) {
+                if (TwinLogMask.isMinerRecord(logs[j])) continue;
+                Vm.Log memory m = TwinLogMask.masked(logs[j]);
+                ++total;
+                digest = keccak256(abi.encode(digest, m.emitter, m.topics, m.data));
+                if (m.emitter == address(game) && m.topics.length != 0 && m.topics[0] == OPENED) ++opened;
+            }
         }
+        assertTrue(game.rngComplete() && !game.rngLocked(), "the day's word was consumed and the lock released");
+        assertGt(total, opened, "the digest holds records beyond the box openings");
     }
 }
