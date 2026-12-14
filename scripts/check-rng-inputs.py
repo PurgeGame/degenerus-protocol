@@ -155,7 +155,8 @@ Reviewed classes (lines only; a line whose reason starts with `auto:` never sett
                     calldata or storage. RULED-CHUNK-SPLIT: only SV:gasleft, the crank's
                     gasMultiplierBps and directAction's forwarded data on a crank decision, every gas
                     read pinned by scripts/lib/check_gas_meter.py. A ruling with no machine check
-                    must name its input and pin its writers, and is never a D-line class).
+                    must name its input, its decisions (never `*`) and pin its writers, is never a
+                    D-line class, and never settles an input that chooses the decision's key).
   UNSURE            not settled; fails (I-10) with its reason.
   FINDING           fails (I-04).
 
@@ -714,6 +715,8 @@ def check(facts, manifest: Path, root=ROOT, quiet=False):
             fail("I-05", f"line {r['line']}: a decision-function pattern is only for ANALYSIS-ARTIFACT")
         if r["class"] in UNCHECKED_RULINGS and r["v"] == "*":
             fail("I-05", f"line {r['line']}: {r['class']} has no machine check; it must name its input")
+        if r["class"] in UNCHECKED_RULINGS and (r["d"] == "*" or r["d"].startswith("fn:")):
+            fail("I-05", f"line {r['line']}: {r['class']} has no machine check; it must name its decisions")
         if r["class"] == "ANALYSIS-ARTIFACT" and r["d"] == "*":
             fail("I-05", f"line {r['line']}: ANALYSIS-ARTIFACT needs an exact decision or a fn: decision pattern")
     # buffers and request functions
@@ -819,6 +822,13 @@ def _witness(facts, r, row, g):
     d, v, w = row
     c = r["class"]
     parts = _parts(r["witness"])
+    if c in UNCHECKED_RULINGS:
+        # a ruling without a check settles only rows it names exactly, and never a key choice
+        if r["d"] == "*" or r["d"].startswith("fn:"):
+            return f"{c} needs exact decisions"
+        if v in g.dec[d].get("selector_inputs", []):
+            return f"{v} chooses the key, slot or target of {d}; {c} has no check that covers a key choice"
+        return None
     if c in ("KEY-SEPARATED", "SEALED-BEFORE"):
         if "test" not in parts or not test_exists(g.root, parts["test"]):
             return f"witness test missing ({parts.get('test')})"
@@ -3127,6 +3137,13 @@ def self_test():
             ("lock proof on a word decision reading the session word passes",
              lambda t: t.replace("\tW\tG.stake\t-", "\tW\tG.stake GAME.rngWordCurrent\t-"), None,
              lambda f: f["decisions"][1].update(reads_word=False, inputs=["G.stake", "GAME.rngWordCurrent"])),
+            ("an unchecked ruling on an exact decision passes",
+             lambda t: t + "R\tRULED-CLAIMANT-TIMING\ta.sol::F.amt()::branch::x > cap\tG.cap\tGAME.setCap(uint256)\t\tx\n", None),
+            ("an unchecked ruling on every decision (`*`) fails",
+             lambda t: t + "R\tRULED-CLAIMANT-TIMING\t*\tG.cap\tGAME.setCap(uint256)\t\tx\n", "I-05"),
+            ("an unchecked ruling on an input that chooses the decision's key fails",
+             lambda t: t + "R\tRULED-CLAIMANT-TIMING\ta.sol::F.amt()::branch::x > cap\tG.cap\tGAME.setCap(uint256)\t\tx\n", "I-05",
+             lambda f: f["decisions"][2].update(selector_inputs=["G.cap"])),
             ("crank-only proof by the absence of a write is refused", lambda t: t, "I-10",
              lambda f: (f["nocrank_writes"].update({"GAME.setFlag(uint8)": []}),
                         f["write_kinds"].pop("GAME.setFlag(uint8)"))),
