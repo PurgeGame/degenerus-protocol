@@ -288,20 +288,16 @@ MUTANTS = [
      [("contracts/DegenerusAdmin.sol", "        if (ownerPath) {\n            if (stall < ADMIN_STALL_THRESHOLD) revert NotStalled();",
        "        if (newCallbackGasLimit != type(uint32).max) if (ownerPath) {\n            if (stall < ADMIN_STALL_THRESHOLD) revert NotStalled();")],
      ["ownerPath guards"]),
-    ("U7", "the lazy-pass facade forward no longer checks its delegatecall's flag",
+    ("U7", "the facade's delegate revert helper returns on a short revert reason (its flag checks no longer always revert)",
      [("contracts/modules/GameFacade.sol",
-       "    function purchaseLazyPass(uint32, bytes32) external payable {\n"
-       "        (bool ok, bytes memory data) = ContractAddresses.GAME_WHALE_MODULE.delegatecall(msg.data);\n"
-       "        if (!ok) _revertGameDelegate(data);\n",
-       "    function purchaseLazyPass(uint32, bytes32) external payable {\n"
-       "        (bool ok, bytes memory data) = ContractAddresses.GAME_WHALE_MODULE.delegatecall(msg.data);\n"
-       "        if (!ok && data.length > 4) _revertGameDelegate(data);\n")],
-     ["purchaseLazyPass"]),
-    ("U8", "the affiliate winner gets a compound definition outside its constant arm (`%=`)",
+       "        assembly (\"memory-safe\") { revert(add(reason, 32), mload(reason)) }\n    }\n}\n",
+       "        assembly (\"memory-safe\") { if gt(mload(reason), 4) { revert(add(reason, 32), mload(reason)) } }\n    }\n}\n")],
+     ["purchaseLazyPass", "purchaseDeityPass"]),
+    ("U8", "the affiliate winner gets a compound definition outside its constant arm (`<<=`)",
      [("contracts/DegenerusAffiliate.sol",
        "            (winnerId, earningsWord) = _purchaseWinner(routeCode, ownerId, senderId, noReferrer, earningsWord);\n        }\n",
        "            (winnerId, earningsWord) = _purchaseWinner(routeCode, ownerId, senderId, noReferrer, earningsWord);\n        }\n"
-       "        winnerId %= type(uint32).max;\n")],
+       "        winnerId <<= 0;\n")],
      ["_settleShare"]),
     ("U9", "the referral target's wallet-table length check compares with `<` (the length read is no longer the pinned use)",
      [("contracts/DegenerusAffiliate.sol",
