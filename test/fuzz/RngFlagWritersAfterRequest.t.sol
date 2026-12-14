@@ -23,6 +23,23 @@ contract RngFlagWritersAfterRequest is DeployProtocol {
     uint256 private constant PRIZE_POOLS_SLOT = GameSlots.PRIZE_POOLS_PACKED;
     uint256 private constant CRAPS_PENDING_SHIFT = 250;
 
+    error NoWork();
+    error RngNotReady();
+    error E();
+
+    uint8 private constant DOOR_NUDGE = 0;
+    uint8 private constant DOOR_REDEEM = 1;
+    uint8 private constant WIN_BEFORE_WORD = 0;
+    uint8 private constant WIN_AFTER_WORD = 1;
+    uint8 private constant WIN_BETWEEN = 2;
+    uint8 private constant IDLE_ACTION = 0;
+    uint8 private constant WAIT_ACTION = 2;
+
+    /// @dev Calls tried, calls landed and the first refusal selector, by door and window.
+    uint256[3][2] private triedBy;
+    uint256[3][2] private landedBy;
+    bytes4[3][2] private refusedBy;
+
     address private constant KEEPER = address(0xC0FFEE);
     address private constant ALICE = address(0xA11CE);
     address private constant BOB = address(0xB0B);
@@ -147,13 +164,16 @@ contract RngFlagWritersAfterRequest is DeployProtocol {
         uint256 snap = vm.snapshotState();
 
         // Twin A: nothing is closed.
+        vm.recordLogs();
         _deliver(0xD1CE);
         _finishDay();
+        bytes32 quietDigest = _fold(bytes32(0), vm.getRecordedLogs());
         Obs memory quiet = _obs();
 
         // Twin B: one battle closes with the word outstanding, one after it is delivered and before
         // any mining call.
         assertTrue(vm.revertToState(snap));
+        vm.recordLogs();
         uint48 index = JackpotBattle(address(crapsBattle)).closeBattle(slotA);
         assertEq(index, write, "the battle arms the write buffer");
         _assertOnlyWriteBitMoved(atRequest, _obs(), write);
@@ -164,7 +184,9 @@ contract RngFlagWritersAfterRequest is DeployProtocol {
         assertEq(second, write, "the second battle also arms the write buffer");
         _assertOnlyWriteBitMoved(delivered, _obs(), write);
         _finishDay();
+        bytes32 closedDigest = _fold(bytes32(0), vm.getRecordedLogs());
         Obs memory closed = _obs();
+        assertEq(closedDigest, quietDigest, "every Game log of the day equals the twin's");
         assertEq(closed.flags & ~uint16(0x1000), quiet.flags & ~uint16(0x1000), "the flag word ends as the twin's");
         assertEq(closed.dailyComplete, quiet.dailyComplete, "dailyComplete ends as the twin's");
         assertEq(closed.completedAt, quiet.completedAt, "the certificate time is the twin's");
@@ -194,8 +216,8 @@ contract RngFlagWritersAfterRequest is DeployProtocol {
     /// move only their own bits; the mid-day and daily sessions resolve exactly as in a run
     /// without them.
     function testNudgeAndRedeemWindowAfterRequestLeaveSelectionsUnchanged() public pricedBlock {
-        _fund(ALICE, 100_000 ether);
-        _fund(BOB, 100_000 ether);
+        _fund(ALICE, 10_000_000 ether);
+        _fund(BOB, 10_000_000 ether);
 
         // Leg A: the daily lock refuses both writers, before and after the word.
         vm.warp(block.timestamp + 1 days);
@@ -222,15 +244,22 @@ contract RngFlagWritersAfterRequest is DeployProtocol {
 
         (bytes32 digestA, bytes32 flagsA) = _mineThrough(false, 0xCAFE);
         assertTrue(vm.revertToState(snap));
-        (bytes32 digestB, bytes32 flagsB, uint256 landed) = _mineThroughWriting(0xCAFE);
-        assertGt(landed, 0, "the writers landed after the request");
+        _resetRecord();
+        (bytes32 digestB, bytes32 flagsB) = _crank(true, 0xCAFE);
+        _logRecord("leg B");
+        // Each door landed in each window (the word outstanding, the word delivered before any
+        // mining call, between mining calls).
+        for (uint8 w; w < 3; ++w) {
+            assertGt(landedBy[DOOR_NUDGE][w], 0, "the nudge landed in the window");
+            assertGt(landedBy[DOOR_REDEEM][w], 0, "the redemption landed in the window");
+        }
         assertEq(digestB, digestA, "boxes, bets and Craps resolve the same with and without the writers");
         assertEq(flagsB, flagsA, "the flag bits other than the writers' own match at every step");
 
         // Leg C: between the daily unlock and the end of the read consumers. The redemption here is
         // small enough that it opens no mid-day session of its own (a larger one queues a new
         // cohort whose own word and drain would add events to the day).
-        redeemQty = 40;
+        redeemQty = 200;
         vm.warp(vm.getBlockTimestamp() + 1 days);
         _mineToDailyRequest();
         snap = vm.snapshotState();
@@ -239,30 +268,54 @@ contract RngFlagWritersAfterRequest is DeployProtocol {
         bytes32[] memory quietHeads = _heads;
         // Twin B: first the nudge alone, then the redemption alone, then both.
         assertTrue(vm.revertToState(snap));
+        _resetRecord();
         (bytes32 dailyN,) = _dailyThrough(1);
-        emit log_named_uint("nudge alone: equal (1 = yes)", dailyN == dailyA ? 1 : 0);
+        _logRecord("leg C nudge alone");
+        _traceDiff("nudge alone", quietTrail, quietHeads);
+        uint256[2] memory aloneN = [landedBy[DOOR_NUDGE][WIN_BETWEEN], landedBy[DOOR_REDEEM][WIN_BETWEEN]];
         assertTrue(vm.revertToState(snap));
+        _resetRecord();
         (bytes32 dailyR,) = _dailyThrough(2);
-        emit log_named_uint("redeem alone: equal (1 = yes)", dailyR == dailyA ? 1 : 0);
+        _logRecord("leg C redeem alone");
+        _traceDiff("redeem alone", quietTrail, quietHeads);
+        uint256[2] memory aloneR = [landedBy[DOOR_NUDGE][WIN_BETWEEN], landedBy[DOOR_REDEEM][WIN_BETWEEN]];
         assertTrue(vm.revertToState(snap));
+        _resetRecord();
         (bytes32 dailyB, bytes32 dailyFlagsB) = _dailyThrough(3);
-        for (uint256 i; i < quietTrail.length && i < _trail.length; ++i) {
-            if (quietTrail[i] != _trail[i]) {
-                emit log_named_uint("first differing log", i);
-                emit log_named_bytes32("quiet topic", quietHeads[i]);
-                emit log_named_bytes32("written topic", _heads[i]);
-                for (uint256 k = i; k < _trail.length && k < i + 8; ++k) {
-                    emit log_named_bytes32("written log head", _heads[k]);
-                    emit log_named_bytes("written log data", _datas[k]);
-                }
-                for (uint256 k = i; k < quietHeads.length && k < i + 3; ++k) emit log_named_bytes32("quiet log head", quietHeads[k]);
-                break;
-            }
-        }
-        emit log_named_uint("logs: quiet", quietTrail.length);
-        emit log_named_uint("logs: written", _trail.length);
+        _logRecord("leg C both");
+        _traceDiff("both", quietTrail, quietHeads);
+        assertGt(aloneN[DOOR_NUDGE], 0, "the nudge landed alone in the read window");
+        assertEq(aloneN[DOOR_REDEEM], 0, "no redemption in the nudge-alone twin");
+        assertGt(aloneR[DOOR_REDEEM], 0, "the redemption landed alone in the read window");
+        assertEq(aloneR[DOOR_NUDGE], 0, "no nudge in the redemption-alone twin");
+        assertGt(landedBy[DOOR_NUDGE][WIN_BETWEEN], 0, "the nudge landed in the read window");
+        assertGt(landedBy[DOOR_REDEEM][WIN_BETWEEN], 0, "the redemption landed in the read window");
+        assertEq(dailyN, dailyA, "the nudge alone leaves the daily read consumers unchanged");
+        assertEq(dailyR, dailyA, "the redemption alone leaves the daily read consumers unchanged");
         assertEq(dailyB, dailyA, "the daily read consumers resolve the same");
         assertEq(dailyFlagsB, dailyFlagsA, "the flag bits other than the writers' own match at every step");
+    }
+
+    /// @dev The first Game log of the written twin that differs from the quiet twin's, with the
+    ///      logs that follow it.
+    function _traceDiff(string memory label, bytes32[] memory quietTrail, bytes32[] memory quietHeads) private {
+        emit log_string(label);
+        emit log_named_uint("logs: quiet", quietTrail.length);
+        emit log_named_uint("logs: written", _trail.length);
+        for (uint256 i; i < quietTrail.length && i < _trail.length; ++i) {
+            if (quietTrail[i] == _trail[i]) continue;
+            emit log_named_uint("first differing log", i);
+            emit log_named_bytes32("quiet topic", quietHeads[i]);
+            emit log_named_bytes32("written topic", _heads[i]);
+            emit log_named_bytes("written log data", _datas[i]);
+            for (uint256 k = i + 1; k < _trail.length && k < i + 6; ++k) {
+                emit log_named_bytes32("written log head", _heads[k]);
+            }
+            for (uint256 k = i + 1; k < quietHeads.length && k < i + 6; ++k) {
+                emit log_named_bytes32("quiet log head", quietHeads[k]);
+            }
+            return;
+        }
     }
 
     function _expectRefused() private {
@@ -270,8 +323,8 @@ contract RngFlagWritersAfterRequest is DeployProtocol {
         vm.expectRevert(abi.encodeWithSignature("RngLocked()"));
         game.reverseFlip(_nudgeCost());
         vm.prank(ALICE);
-        (bool ok,) = address(game).call(abi.encodeWithSignature("redeemFlip(uint32,uint256)", uint32(0), uint256(4000)));
-        assertFalse(ok, "redeemFlip is refused under the lock");
+        vm.expectRevert(E.selector);
+        game.redeemFlip(0, 4000);
     }
 
     /// @dev The quoted whole-FLIP cost of the next nudge: 100, then 1.5x per queued nudge.
@@ -280,56 +333,115 @@ contract RngFlagWritersAfterRequest is DeployProtocol {
         for (uint256 n = RecyclingState.nudgeCount(address(game)); n != 0; --n) cost = (cost * 15) / 10;
     }
 
-    /// @dev One nudge and one redemption by different players; true when a write landed.
-    function _writers() private returns (uint256 landed) {
-        return _writers(3);
+    function _resetRecord() private {
+        delete triedBy;
+        delete landedBy;
+        delete refusedBy;
     }
 
-    /// @dev `mode` bit 0 nudges, bit 1 redeems.
-    function _writers(uint8 mode) private returns (uint256 landed) {
-        uint16 flags = _obs().flags;
-        bool nudged;
-        bool redeemed;
+    function _logRecord(string memory label) private {
+        emit log_string(label);
+        for (uint8 d; d < 2; ++d) {
+            for (uint8 w; w < 3; ++w) {
+                emit log_named_uint(d == 0 ? "nudge tried" : "redeem tried", triedBy[d][w]);
+                emit log_named_uint(d == 0 ? "nudge landed" : "redeem landed", landedBy[d][w]);
+                emit log_named_bytes32(d == 0 ? "nudge refusal" : "redeem refusal", bytes32(refusedBy[d][w]));
+            }
+        }
+    }
+
+    /// @dev `mode` bit 0 nudges (ALICE), bit 1 redeems (BOB). A nudge lands when the nudge count
+    ///      moves; a redemption lands when it burns FLIP from the redeemer. Every call is counted
+    ///      under its door and window, and a refusal keeps its selector.
+    function _writers(uint8 mode, uint8 window) private {
         if (mode & 1 != 0) {
+            uint8 nudges = uint8(_obs().flags);
             vm.prank(ALICE);
-            (nudged,) = address(game).call(abi.encodeWithSignature("reverseFlip(uint256)", _nudgeCost()));
+            (bool ok, bytes memory err) = address(game).call(abi.encodeWithSignature("reverseFlip(uint256)", _nudgeCost()));
+            ++triedBy[DOOR_NUDGE][window];
+            if (ok && uint8(_obs().flags) != nudges) ++landedBy[DOOR_NUDGE][window];
+            else if (!ok) refusedBy[DOOR_NUDGE][window] = bytes4(err);
         }
         if (mode & 2 != 0) {
+            uint256 held = coin.balanceOf(BOB);
             vm.prank(BOB);
-            (redeemed,) = address(game).call(abi.encodeWithSignature("redeemFlip(uint32,uint256)", uint32(0), redeemQty));
+            (bool ok, bytes memory err) =
+                address(game).call(abi.encodeWithSignature("redeemFlip(uint32,uint256)", uint32(0), redeemQty));
+            ++triedBy[DOOR_REDEEM][window];
+            if (ok && coin.balanceOf(BOB) < held) ++landedBy[DOOR_REDEEM][window];
+            else if (!ok) refusedBy[DOOR_REDEEM][window] = bytes4(err);
         }
         vm.getRecordedLogs();
-        uint16 after_ = _obs().flags;
-        if (nudged && uint8(after_) != uint8(flags)) ++landed;
-        if (redeemed && (after_ & FLAG_BIT_REDEEM_OPEN) != (flags & FLAG_BIT_REDEEM_OPEN)) ++landed;
     }
 
     function _mineThrough(bool, uint256 word) private returns (bytes32 digest, bytes32 flags) {
-        (digest, flags,) = _crank(false, word);
+        return _crank(false, word);
     }
 
-    function _mineThroughWriting(uint256 word) private returns (bytes32 digest, bytes32 flags, uint256 landed) {
-        return _crank(true, word);
+    function _stuck() private {
+        uint256 id = mockVRF.lastRequestId();
+        (,, bool fulfilled) = mockVRF.pendingRequests(id);
+        emit log_named_uint("rngComplete", game.rngComplete() ? 1 : 0);
+        emit log_named_uint("advanceDue", game.advanceDue() ? 1 : 0);
+        emit log_named_uint("rngLocked", game.rngLocked() ? 1 : 0);
+        emit log_named_uint("nextMinerAction", game.nextMinerAction());
+        emit log_named_uint("isRngFulfilled", game.isRngFulfilled() ? 1 : 0);
+        emit log_named_uint("last request id", id);
+        emit log_named_uint("last request fulfilled", fulfilled ? 1 : 0);
+    }
+
+    /// @dev One engine checkpoint at a time: the smallest allowance that makes progress, so the
+    ///      certification of the daily read cohort is observable before any later request.
+    function _mineOneCheckpoint() private returns (bool ok, bytes memory err) {
+        for (uint256 g = 1_000_000; g <= 16_750_000; g += 250_000) {
+            (ok, err) = address(game).call{gas: g}(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
+            if (ok) return (true, "");
+            bytes4 sel = bytes4(err);
+            if (sel == NoWork.selector || sel == RngNotReady.selector) return (false, err);
+        }
+    }
+
+    /// @dev A mineRun refusal is only the no-work or not-ready answer.
+    function _assertIdleRefusal(bytes memory err) private {
+        bytes4 sel = bytes4(err);
+        assertTrue(sel == NoWork.selector || sel == RngNotReady.selector, "mineRun refused with an unexpected error");
     }
 
     /// @dev Deliver the word and crank to idle. With `write`, both writers act before the word,
     ///      after it and between mining calls. The flag digest masks the writers' own bits.
-    function _crank(bool write, uint256 word) private returns (bytes32 digest, bytes32 flags, uint256 landed) {
-        for (uint256 i; i < 300; ++i) {
-            if (write && i % 3 == 0) landed += _writers();
+    function _crank(bool write, uint256 word) private returns (bytes32 digest, bytes32 flags) {
+        bool done;
+        for (uint256 i; i < 300 && !done; ++i) {
             uint256 id = mockVRF.lastRequestId();
             (,, bool fulfilled) = mockVRF.pendingRequests(id);
-            if (id != 0 && !fulfilled) mockVRF.fulfillRandomWords(id, word ^ id);
+            bool pending = id != 0 && !fulfilled;
+            if (write && i == 0) {
+                assertTrue(pending, "the word is outstanding for the first writers");
+                _writers(3, WIN_BEFORE_WORD);
+            }
+            if (pending) {
+                mockVRF.fulfillRandomWords(id, word ^ id);
+                if (write && i == 0) _writers(3, WIN_AFTER_WORD);
+            } else if (write && i % 2 == 1) {
+                _writers(3, WIN_BETWEEN);
+            }
             vm.recordLogs();
-            (bool ok,) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
+            (bool ok, bytes memory err) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
             digest = _fold(digest, vm.getRecordedLogs());
             flags = keccak256(abi.encode(flags, _obs().flags & ~uint16(FLAG_NUDGES | FLAG_BIT_REDEEM_OPEN)));
-            if (!ok && game.rngComplete() && !game.advanceDue()) break;
+            if (!ok) {
+                _assertIdleRefusal(err);
+                done = game.rngComplete() && !game.advanceDue();
+            }
         }
+        if (!(game.rngComplete() && !game.advanceDue())) _stuck();
+        assertTrue(game.rngComplete() && !game.advanceDue(), "the session completed");
     }
 
     /// @dev The daily word is delivered at once; the writers act once the lock has cleared and
-    ///      read consumers still have work, then the day completes.
+    ///      read consumers still have work, until the day's read cohort is certified. The digest
+    ///      covers exactly that daily session: a redemption may queue a mid-day request of its
+    ///      own, whose word and drain are a later session.
     function _dailyThrough(uint8 mode) private returns (bytes32 digest, bytes32 flags) {
         _deliver(0xDA11);
         delete _trail;
@@ -337,20 +449,22 @@ contract RngFlagWritersAfterRequest is DeployProtocol {
         delete _datas;
         bool windowOpen;
         bool write = mode != 0;
-        for (uint256 i; i < 300; ++i) {
-            if (write && !game.rngLocked() && !game.rngComplete()) {
+        for (uint256 i; i < 300 && !game.rngComplete(); ++i) {
+            if (write && !game.rngLocked()) {
                 windowOpen = true;
-                _writers(mode);
+                _writers(mode, WIN_BETWEEN);
             }
-            uint256 id = mockVRF.lastRequestId();
-            (,, bool fulfilled) = mockVRF.pendingRequests(id);
-            if (id != 0 && !fulfilled) mockVRF.fulfillRandomWords(id, 0xDA11 ^ id);
             vm.recordLogs();
-            (bool ok,) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
+            (bool ok, bytes memory err) = _mineOneCheckpoint();
             digest = _fold(digest, vm.getRecordedLogs());
             flags = keccak256(abi.encode(flags, _obs().flags & ~uint16(FLAG_NUDGES | FLAG_BIT_REDEEM_OPEN)));
-            if (!ok && game.rngComplete() && !game.advanceDue()) break;
+            if (!ok) _assertIdleRefusal(err);
         }
+        if (!game.rngComplete()) _stuck();
+        assertTrue(game.rngComplete(), "the daily read cohort was certified");
+        (bool complete,,) = game.dailySessionState();
+        assertTrue(complete, "the daily session completed");
+        assertFalse(game.rngLocked(), "the daily lock is released");
         if (write) assertTrue(windowOpen, "the writers met the unlocked read-consumer window");
     }
 
@@ -433,12 +547,28 @@ contract RngFlagWritersAfterRequest is DeployProtocol {
         mockVRF.fulfillRandomWords(mockVRF.lastRequestId(), word);
     }
 
+    /// @dev Crank until mineRun has nothing left to do. The delivered word's session must be
+    ///      consumed: the day's certificate is set, the lock is released and the miner is idle or
+    ///      waits only on a later request than the delivered one.
     function _finishDay() private {
+        uint256 delivered = mockVRF.lastRequestId();
         for (uint256 i; i < 300; ++i) {
-            if (game.rngComplete() && !game.advanceDue() && !game.rngLocked()) return;
-            (bool ok,) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
-            if (!ok) return;
+            (bool ok, bytes memory err) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
+            if (ok) continue;
+            _assertIdleRefusal(err);
+            (bool complete,,) = game.dailySessionState();
+            if (!complete || game.rngLocked()) _stuck();
+            assertTrue(complete, "the day's certificate is set");
+            assertFalse(game.rngLocked(), "the daily lock is released");
+            uint8 action = game.nextMinerAction();
+            if (!(action == IDLE_ACTION || (action == WAIT_ACTION && mockVRF.lastRequestId() != delivered))) _stuck();
+            assertTrue(
+                action == IDLE_ACTION || (action == WAIT_ACTION && mockVRF.lastRequestId() != delivered),
+                "nothing is left to mine for the delivered word"
+            );
+            return;
         }
+        _stuck();
         revert("harness: the day did not finish");
     }
 }
