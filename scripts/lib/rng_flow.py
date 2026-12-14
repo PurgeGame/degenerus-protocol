@@ -4383,6 +4383,14 @@ class Flow:
                     if set(self._cand_vids(fi, n, cand)) & set(D[i]["operands"]):
                         direct[i].add(label)
 
+        # the exits a gas check decides: any meter admission or chunk condition, whether or not
+        # its arm counts as stop-only (an arm that writes something else is still a stop)
+        gas_vids = set(C) | {v for _f, v in self._admission_conds()}
+        gas_nodes = defaultdict(set)
+        for fi_ in self.flist:
+            for node_, vs_ in fi_.cond_of.items():
+                if vs_ & gas_vids:
+                    gas_nodes[fi_.fid].add(node_)
         for fid, cnodes in cond_nodes.items():
             fi = self.flist[fid]
             ws = set().union(*(wwrites.get(sel, set()) for sel in in_worker.get(fid, ()))) if in_worker.get(fid) \
@@ -4444,7 +4452,7 @@ class Flow:
                         # a struct parameter field every caller fills from a stored position
                         slots, why = self._cand_start(fi, cand, entry, decl, ws)
                         if slots is not None:
-                            ok, why = self._write_back(fi, L, after, cand, slots, entry, cnodes=cnodes)
+                            ok, why = self._write_back(fi, L, after, cand, slots, entry, cnodes=gas_nodes[fid])
                             if ok:
                                 mark(fi, lab, "resume-anchored (carries the stop after the loop): " + why,
                                      ex_after, cand)
@@ -4453,7 +4461,7 @@ class Flow:
                     if pspec is not None:
                         # a position the caller hands in: anchored when every exit hands it back
                         # and every caller writes back what it gets (resolved below)
-                        k, why = self._write_back(fi, L, after, cand, set(), [], cnodes=cnodes,
+                        k, why = self._write_back(fi, L, after, cand, set(), [], cnodes=gas_nodes[fid],
                                                   ret=True)
                         if k is not None:
                             pending.append((fi, lab, cand, pspec, k, ex_l, ex_after, L))
@@ -4462,7 +4470,7 @@ class Flow:
                         continue
                     slots, why = self._cand_start(fi, cand, entry, decl, ws)
                     if slots is not None:
-                        ok, why = self._write_back(fi, L, after, cand, slots, entry, cnodes=cnodes)
+                        ok, why = self._write_back(fi, L, after, cand, slots, entry, cnodes=gas_nodes[fid])
                         if ok:
                             mark(fi, lab, "resume-anchored (carries the stop after the loop): " + why, ex_after, cand)
                             defer_start(fi, L, entry, cand, lab, slots)
@@ -7350,15 +7358,19 @@ class Flow:
         return self.decision_list
 
     @staticmethod
-    def _write_roles(w):
-        """(key value ids, stored value ids) of a write, or None when they cannot be told apart:
-        an assembly store at a computed slot, or a whole struct written at once."""
+    def _write_roles(w, leaves=False):
+        """(key value ids, stored value ids) of a write, or None when they cannot be told apart for
+        a stored-value fact: an assembly store at a computed slot, or a whole struct written at
+        once. With `leaves` (the crank's write leaves), those two are split too: the slot's
+        sources (an index key, an assembly store's slot expression) are key leaves and every
+        stored value (each field of the struct) a value leaf."""
         op = w[5]
-        if w[0] == "raw" and len(w) == 6 and {x for x in w[3] if x is not None}:
-            return None
-        t = getattr(getattr(op, "lvalue", None), "type", None)
-        if type(getattr(t, "type", None)).__name__.startswith("Structure"):
-            return None
+        if not leaves:
+            if w[0] == "raw" and len(w) == 6 and {x for x in w[3] if x is not None}:
+                return None
+            t = getattr(getattr(op, "lvalue", None), "type", None)
+            if type(getattr(t, "type", None)).__name__.startswith("Structure"):
+                return None
         return {x for x in w[3] if x is not None}, {x for x in w[2] if x is not None}
 
     # -- writers ------------------------------------------------------------------------------
@@ -10717,7 +10729,7 @@ class Flow:
                         tnames &= input_names
                     if not tnames:
                         continue
-                    roles = self._write_roles(w)
+                    roles = self._write_roles(w, leaves=True)
                     if ctl_state is None:
                         ctl_state = self._write_controls(fi, chunk if crank else None)
                     abort_bits, path_bits, pointer, bits_of = ctl_state
