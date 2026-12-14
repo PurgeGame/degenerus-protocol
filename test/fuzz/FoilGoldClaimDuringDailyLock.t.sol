@@ -39,6 +39,8 @@ contract FoilGoldClaimDuringDailyLock is GoldenTicketFoilClaimFreezeTest {
                 ++count;
             }
         }
+        (bool done,,) = game.dailySessionState();
+        assertTrue(done && !game.rngLocked(), "the next day's chain completed");
     }
 
     function test_GoldTicketClaimDuringDailyLockLandsOnNextDay() public {

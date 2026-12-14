@@ -156,6 +156,9 @@ contract RngIdentityR2F is DeployProtocol {
             (bool ok,) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
             if (!ok) break;
         }
+        // The loop ends by completion: the day's chain is sealed, not stopped by an early revert.
+        (bool complete,,) = game.dailySessionState();
+        assertTrue(complete && !game.rngLocked(), "the day's chain completed after the word");
     }
 
     /// @dev Resolution events of `lvl` among the recorded logs (the log buffer is drained).
