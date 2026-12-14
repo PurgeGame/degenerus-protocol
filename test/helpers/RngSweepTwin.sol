@@ -433,13 +433,13 @@ abstract contract RngSweepTwin is RngDoorSweep {
 
         // Positive control, once per test: the same window under another word differs from A.
         if (!twinControlled) {
-            twinControlled = true;
             assertTrue(vm.revertToState(snap), "twin: revert");
             uint256 other = uint256(keccak256(abi.encode("twin-control", word)));
             World memory c = _world(other, reqId, POINT_NONE, 0);
             (uint256 cDiffs, bool cCounts) = _differences(a, c, "control", false);
             emit log_named_uint("twin control: records differing under another word", cDiffs);
-            assertTrue(cDiffs != 0 || cCounts, "twin: the comparison sees a changed word");
+            emit log_named_uint("twin control: record counts differ", cCounts ? 1 : 0);
+            assertGt(cDiffs, 0, "twin: the record comparison sees a changed word");
         }
 
         uint256[5] memory points =
@@ -454,6 +454,8 @@ abstract contract RngSweepTwin is RngDoorSweep {
             _compare(a, b, _label(uint8(points[p]), chunkAt[p]));
         }
         assertTrue(vm.revertToState(snap), "twin: revert");
+        // Set after the last rollback, so the control runs once per test.
+        twinControlled = true;
     }
 
     function _label(uint8 point, uint256 chunkAt) internal view returns (string memory) {
