@@ -1418,11 +1418,42 @@ def chunk_progress_problem(facts, g, r, dd, v):
     if not isinstance(cl, list):
         return f"no chunk-local facts for {dd['id']} (fails closed)"
     if cl:
+        # values the miner itself carries (no worker resumes them) pass only where the reviewed
+        # chunk_miner_roles show the bounty, the loop bound or stop control
+        hw = facts.get("chunk_head_workers")
+        held = [x for x in cl if isinstance(hw, dict) and not hw.get(x)]
+        if held:
+            why = miner_held_problem(dd, held)
+            if why:
+                return f"a chunk-local value ({held[0]}) reaches {dd['id']} by data, and {why}"
+            cl = [x for x in cl if x not in held]
+    if cl:
         why = chunk_resume_problem(facts, ev, dd, ref, cl)
         if why:
             return (f"a chunk-local value ({cl[0]}) reaches {dd['id']} by data: where the chunk stops reaches the "
                     f"selection, and {why}")
     return chunk_row_evidence_problem(ev, dd, ref)
+
+
+MINER_ROLES = ("bounty", "loop-bound", "stop-control")
+
+
+def miner_held_problem(dd, held):
+    """None when every value the miner itself carries across its dispatch (held: chunk-local values
+    no worker holds) has, on this decision, a role in the reviewed chunk_miner_roles fact that
+    makes it chunk timing: "bounty" (defined only in failure arms swallow_arm shows break-only with
+    bounty effects: the miner's credit amount and events), "loop-bound" (the miner loop's counter
+    against a constant at its head) or "stop-control" (a miner branch whose arms write, emit and
+    call nothing but the meter, view functions and the bounty, ending in a break, return or revert
+    or feeding chunk conditions). Missing or other roles fail closed."""
+    roles = trusted(dd, "chunk_miner_roles")
+    if not isinstance(roles, dict):
+        return f"no reviewed chunk_miner_roles for {dd['id']} (fails closed)"
+    for x in held:
+        r = roles.get(x)
+        if r not in MINER_ROLES:
+            return f"{x} has role {r or 'none'} on {dd['id']}: not the bounty, the loop bound or stop control"
+    return None
 
 
 def chunk_resume_problem(facts, ev, dd, ref, cl):
@@ -5554,7 +5585,7 @@ def self_test():
             ok = ok and hit
         # checks that credit reviewed key, value and control facts (item 8)
         allf8 = allf | {"value_mixed", "key_inputs", "window_requests", "value_inputs", "amount_sink", "amount_arg",
-                        "swallow_arm", "chunk_break_inputs", "meter_sinks"}
+                        "swallow_arm", "chunk_break_inputs", "meter_sinks", "chunk_miner_roles"}
         cflag = lambda ctl, cw: (lambda f: (f["decisions"][3].update(crank_reach=True, controls=ctl, controls_writes=cw),
                                             f["write_kinds"]["GAME.setFlag(uint8)"]["G.flags"].update(mask="1ff")))
         chunk = lambda test: (lambda t: t + "R\tRULED-CHUNK-SPLIT\ta.sol::F.flag()::branch::f & 1\tG.flags\tGAME.setFlag(uint8)\t"
@@ -5566,7 +5597,7 @@ def self_test():
         full_calls = [{"stop": "0xaaaaaaaa", "ran": ["0xaaaaaaaa"]}, {"stop": "-", "ran": ["0xbbbbbbbb"]}]
 
         def cfx(cbi=None, arm214="break-only", eff213=None, evidence=True, stops=("0x1", "0x2"), crank=True,
-                local=(), calls=None, head_workers=None):
+                local=(), calls=None, head_workers=None, roles=None):
             local = list(local)
             calls = full_calls if calls is None else calls
             def fx_(f):
@@ -5575,6 +5606,8 @@ def self_test():
                 f["swallow_sites"] = {site(213): {}, site(214): {}, "contracts/X.sol:9:X.f():y.call()": {}}
                 f["swallow_arm"] = {site(213): {"arm": "break-only", "effects": eff213 or ["bounty:a.sol:1"]},
                                     site(214): {"arm": arm214, "effects": ["bounty:a.sol:2"]}}
+                if roles is not None:
+                    f["decisions"][3]["chunk_miner_roles"] = roles
                 f["decisions"][3].update(crank_reach=crank, chunk_break_inputs=["G.flags"] if cbi is None else cbi,
                                          chunk_local_reach=local, chunk_stop_workers=["0xaaaaaaaa"],
                                          chunk_run_workers=["0xbbbbbbbb"])
@@ -5665,6 +5698,28 @@ def self_test():
             ("chunk-split progress form on a decision a chunk-local value reaches fails when its worker stops but "
              "never resumes", chunk2("test_det"), "I-05",
              cfx(local=["W._work:i"], head_workers={"W._work:i": ["0xaaaaaaaa"]})),
+            ("chunk-split progress form on a decision the miner's bounty value reaches passes with the reviewed role",
+             chunk2("test_det"), None, cfx(local=["GameMiner._mineFlip:unpaidAttemptGas"],
+                                           head_workers={"GameMiner._mineFlip:unpaidAttemptGas": []},
+                                           roles={"GameMiner._mineFlip:unpaidAttemptGas": "bounty"})),
+            ("chunk-split progress form on a decision the miner's loop counter bounds passes with the reviewed role",
+             chunk2("test_det"), None, cfx(local=["GameMiner._mineFlip:transitions"],
+                                           head_workers={"GameMiner._mineFlip:transitions": []},
+                                           roles={"GameMiner._mineFlip:transitions": "loop-bound"})),
+            ("chunk-split progress form on a decision a miner value picks (role other) fails", chunk2("test_det"), "I-05",
+             cfx(local=["GameMiner._mineFlip:transitions"], head_workers={"GameMiner._mineFlip:transitions": []},
+                 roles={"GameMiner._mineFlip:transitions": "other"})),
+            ("chunk-split progress form on a miner-held value without role facts fails closed", chunk2("test_det"), "I-05",
+             cfx(local=["GameMiner._mineFlip:moved"], head_workers={"GameMiner._mineFlip:moved": []})),
+            ("chunk-split progress form on a miner-held value whose roles are not credited fails closed",
+             chunk2("test_det"), "I-05:nominer",
+             cfx(local=["GameMiner._mineFlip:unpaidAttemptGas"], head_workers={"GameMiner._mineFlip:unpaidAttemptGas": []},
+                 roles={"GameMiner._mineFlip:unpaidAttemptGas": "bounty"})),
+            ("chunk-split progress form with a miner role and a worker head still needs the worker's resumption",
+             chunk2("test_det"), "I-05",
+             cfx(local=["GameMiner._mineFlip:moved", "W._work:i"],
+                 head_workers={"GameMiner._mineFlip:moved": [], "W._work:i": ["0xaaaaaaaa"]},
+                 roles={"GameMiner._mineFlip:moved": "stop-control"})),
             ("the open-crank proof with the crank's gas only among chunk-only leaves passes under break-only miner sites",
              lambda t: t, None,
              lambda f: (arms()(f), f["write_leaves"]["GAME.mineRun(uint32)"]["G.cursor"].update(
@@ -5787,8 +5842,9 @@ def self_test():
                               amr(), "I-05:novi", amf(data_inputs=["G.other"], value_inputs=["G.stake", "G.other"],
                                                        amount_sink=False, containers=["G.won"])))
         for label, mutate, code, fxm in trusted_cases:
-            CREDIT_FIELDS = allf8 - {"value_inputs"} if code == "I-05:novi" else allf8
-            code = "I-05" if code == "I-05:novi" else code
+            CREDIT_FIELDS = allf8 - {"value_inputs"} if code == "I-05:novi" else \
+                allf8 - {"chunk_miner_roles"} if code == "I-05:nominer" else allf8
+            code = "I-05" if code in ("I-05:novi", "I-05:nominer") else code
             fx = copy.deepcopy(facts)
             fxm(fx)
             mf = root / "m.tsv"
