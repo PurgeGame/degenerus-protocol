@@ -686,7 +686,7 @@ class Gate:
             readers = set(self.dec[d].get("length_readers", {}).get(v, ["?"]))
             if v != REGISTRY_TABLE or not readers <= REGISTRY_LENGTH_READERS or not registry_length_ok(self.root):
                 return f"{d} reads the length of {v} ({sorted(readers)}), which {w} appends to"
-            if REGISTRY_EXTSLOAD in readers and not registry_extsload_use_ok(self.root, self.dec[d]):
+            if REGISTRY_EXTSLOAD in readers and not registry_extsload_use_ok(self.root):
                 return (f"{d} reads the length of {v} through {REGISTRY_EXTSLOAD}, but is not one of the Affiliate's "
                         f"code checks that compares the table length (pinned by use)")
         if int(k["mask"], 16) & rm:
@@ -3356,23 +3356,34 @@ def registry_length_ok(root):
     return _REGLEN[key]
 
 
-def registry_extsload_use_ok(root, dd):
-    """A wallet-table length read through the Game's extsload is the Affiliate's code check: the
-    decision's function is in DegenerusAffiliate, and its every extsload of the Game reads
-    `bytes32(WalletTableLib.OWNERS_SLOT)` in a comparison `<= <value>` that exits."""
-    f = resolve_fn(root, dd.get("function", ""))
-    if f is None or f.contract != "DegenerusAffiliate":
-        return False
-    raw = _raw_body(root, f)
-    uses = []
-    for m_ in re.finditer(r"extsload_g2807007\s*\(", raw):
-        at = m_.end() - 1
-        end = _balanced(raw, at)
-        op = re.match(r"[\s)]*(<=|<|>=|>|==|!=)?", raw[end:]).group(1)
-        uses.append((raw[at + 1:end - 1], op))
-    if not uses:
-        return False
-    return all(re.fullmatch(r"\s*bytes32\s*\(\s*WalletTableLib\.OWNERS_SLOT\s*\)\s*", a_) and op == "<=" for a_, op in uses)
+_REGEXT: dict = {}
+
+
+def registry_extsload_use_ok(root, dd=None):
+    """The wallet table's length reaches the Game's extsload only as the Affiliate's code checks:
+    every extsload_g2807007 call in contracts/ whose slot names WalletTableLib.OWNERS_SLOT is in
+    DegenerusAffiliate, reads exactly `bytes32(WalletTableLib.OWNERS_SLOT)`, and is compared with
+    `<=` against the id it bounds (an exit when the id is not yet allocated); at least one exists.
+    (Element reads at OWNERS_BASE + id are no length read.)"""
+    key = str(root)
+    if key not in _REGEXT:
+        uses = []
+        for p_ in sorted((Path(root) / "contracts").rglob("*.sol")):
+            raw = _strip_comments(p_.read_text(errors="replace"))
+            for m_ in re.finditer(r"extsload_g2807007\s*\(", raw):
+                at = m_.end() - 1
+                end = _balanced(raw, at)
+                arg = raw[at + 1:end - 1]
+                if "OWNERS_SLOT" not in arg:
+                    continue
+                op = re.match(r"[\s)]*(<=|<|>=|>|==|!=)?", raw[end:]).group(1)
+                cm = [c for c, i in _model(root)["contracts"].items()
+                      if i["rel"] == str(p_.relative_to(Path(root) / "contracts")) and i["start"] <= at < i["end"]]
+                uses.append((cm[0] if cm else "?", arg, op))
+        _REGEXT[key] = bool(uses) and all(c == "DegenerusAffiliate" and op == "<=" and
+                                          re.fullmatch(r"\s*bytes32\s*\(\s*WalletTableLib\.OWNERS_SLOT\s*\)\s*", a_)
+                                          for c, a_, op in uses)
+    return _REGEXT[key]
 
 
 def _raw_body(root, f):
@@ -5698,12 +5709,21 @@ def _source_checks_self_test(admin_src):
              _sites_complete(root, resolve_fn(root, "K._lit")) is None),
             ("literal-arg: a call by a signature string makes the call sites incomplete",
              _sites_complete(root, resolve_fn(root, "K._lit2")) is not None),
-            ("registry: the Affiliate's code check reading the table length through extsload passes",
-             registry_extsload_use_ok(root, {"function": "DegenerusAffiliate.code(bytes32)"})),
-            ("registry: an Affiliate function using the extsload'd length otherwise fails",
-             not registry_extsload_use_ok(root, {"function": "DegenerusAffiliate.other(bytes32)"})),
-            ("registry: the same check in another contract fails",
-             not registry_extsload_use_ok(root, {"function": "Elsewhere.code(bytes32)"})),
+        ]
+        ext = lambda body: (lambda r_: ((r_ / "contracts").mkdir(parents=True), (r_ / "contracts/A.sol").write_text(body),
+                                        registry_extsload_use_ok(r_))[2])(root / f"ex{abs(hash(body)) % 10 ** 8}")
+        good = ("contract DegenerusAffiliate {\n    function code(bytes32 c) external view returns (uint256) {\n"
+                "        if (uint256(game.extsload_g2807007(bytes32(WalletTableLib.OWNERS_SLOT))) <= uint256(c)) return 0;\n"
+                "        return 1;\n    }\n}\n")
+        cases += [
+            ("registry: the Affiliate's `<=` code checks are the only extsload of the table length: passes", ext(good)),
+            ("registry: an Affiliate use of the extsload'd length other than `<=` fails",
+             not ext(good.replace("<= uint256(c)) return 0;", "<= uint256(c)) return 0;\n"
+                                  "        uint256 m = uint256(game.extsload_g2807007(bytes32(WalletTableLib.OWNERS_SLOT))) % 7;"))),
+            ("registry: the length read through extsload in another contract fails",
+             not ext(good + "contract Elsewhere {\n    function f(bytes32 c) external view returns (uint256) {\n"
+                     "        if (uint256(game.extsload_g2807007(bytes32(WalletTableLib.OWNERS_SLOT))) <= uint256(c)) return 0;\n    }\n}\n")),
+            ("registry: the Affiliate comparing the length with `<` fails", not ext(good.replace(") <= uint256(c)", ") < uint256(c)"))),
         ]
         for label, old_, new_, want in [
                 ("stall guard: the guards at the top level of propose and vote pass", "", "", True),
