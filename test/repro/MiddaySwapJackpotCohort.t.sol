@@ -1578,8 +1578,11 @@ contract MiddaySwapJackpotCohort is MiddaySwapHarness {
                 elsewhere[k] = r_ + w_ + f_;
             }
             _buyTicketsUnchecked();
-            // Bits by `who` index: the buyer always writes; the pass writers may meet the daily lock.
-            uint256 wrote = (_otherWritersAfterRequest(false, RNG_LOCKED) << 1) | 1;
+            // The pass writers are refused by the daily lock (refusal only here): only the Vault's
+            // purchase lands. Bits by `who` index; the buyer always writes.
+            uint256 landed = _otherWritersAfterRequest(false, RNG_LOCKED);
+            assertEq(landed, 8, "under the daily lock both pass writers are refused with RngLocked; the Vault lands");
+            uint256 wrote = (landed << 1) | 1;
             emit log_named_uint("writers that landed under the daily lock (bit per account)", wrote);
             assertEq(_queueLen(ffKey), ffLen, "no post-request writer adds to the far key the pending word drains");
             for (uint256 k; k < 5; ++k) {
