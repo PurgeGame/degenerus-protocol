@@ -118,6 +118,14 @@ Stages (see docs/TESTING.md, "Randomness completeness gates"):
    values computed in MineFlipGas) reaches through data alone (data edges and data-only callee
    summaries), stopping at chunk conditions; the
    gate refuses a gas or crank-calldata row as chunk timing on any decision listed there.
+   `chunk_heads`: {value: "chunk-local" | "resume-anchored"} for every value defined under a chunk
+   condition's control: resume-anchored when all its data comes, through locals, from storage the
+   worker running it writes (the cursor it resumes from), else chunk-local (a literal start outside
+   the loop, a fresh counter or accumulator, a parameter or a call result). Per decision,
+   `chunk_local_reach` lists the chunk-local values that reach it through data alone (not through
+   storage or another chunk condition; chunk conditions, the meter library and amount sinks are not
+   counted), `chunk_stop_workers` the miner's dispatch targets holding a chunk condition its slice
+   crosses (`*` for the miner's own), `chunk_run_workers` the dispatch targets that run it.
    `write_leaves`: {writer: {input: {"key": leaves, "value": leaves, "control": leaves}
    or "unknown"}}, the leaves of the key and value slices of every write of the input in the
    writer's call closure, and of the conditions deciding whether such a write happens (see
