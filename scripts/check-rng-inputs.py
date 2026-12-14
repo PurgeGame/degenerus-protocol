@@ -407,7 +407,8 @@ def parse(path: Path):
         wit, rea = txt(c[5], n), txt(c[6], n)
         for d in ds:
             for w in ws:
-                m["R"].append({"class": c[1], "d": d, "v": c[3], "w": w, "witness": wit, "reason": rea, "line": n})
+                m["R"].append({"class": c[1], "d": d, "v": c[3], "w": w, "witness": wit, "reason": rea, "line": n,
+                               "pid": len(m["R"])})
     return m
 
 
@@ -663,7 +664,7 @@ class Gate:
                     # D line marks reviewed: --write drops the mark when the input's mixing,
                     # sides or the decision's level change, so a drifted row is never laundered
                     if v not in rev:
-                        self.unreviewed[r["line"]] += 1
+                        self.unreviewed[r["pid"]] += 1
                         continue
                     if "w" not in spec and w not in _pinned(r):
                         continue
@@ -672,7 +673,7 @@ class Gate:
                 if line is not None:
                     break
             if line is not None:
-                self.matched[line["line"]] += 1
+                self.matched[line["pid"]] += 1
             if pr is not None and (line is None or line["class"] != "FINDING"):
                 out[row] = ("proof", pr, line)        # a proof settles the row; only a FINDING outranks it
                 continue
@@ -827,9 +828,11 @@ def check(facts, manifest: Path, root=ROOT, quiet=False):
         if c == "UNSURE":
             unsure[(v, w)].append((d, line["reason"]))
     for r in m["R"]:
-        if not g.matched.get(r["line"]):
+        # per expanded pattern: one (decision, writer) of a compact line that matches nothing is
+        # stale even when the line's other patterns match
+        if not g.matched.get(r["pid"]):
             why = ("matches only rows of inputs the D line does not mark reviewed: re-review them"
-                   if g.unreviewed.get(r["line"]) else "matches no live row")
+                   if g.unreviewed.get(r["pid"]) else "matches no live row")
             fail("I-02", f"stale pattern ({why}), line {r['line']}: {r['class']} {r['d']} | {r['v']} | {r['w']}")
     for (v, w), ds in sorted(unsure.items()):
         reasons = sorted({x[1] for x in ds})
@@ -3502,6 +3505,9 @@ def self_test():
              lambda t: t.replace("\tW\tG.stake\t-\t\t=", "\tW\tG.stake\tKEY-SEPARATED\tsep\t="), "I-05"),
             ("a proof class on a D line is refused",
              lambda t: t.replace("\tW\tG.stake\t-\t\t=", "\tW\tG.stake\tFROZEN-LOCK\tlock\t="), "I-05"),
+            ("a compact line one of whose decisions matches nothing is stale for that decision",
+             lambda t: t + "R\tAMOUNT-RULED\t" + dref("a.sol::F.amt()::branch::x > cap") + "|" + dref("a.sol::F.pay()::branch::win")
+             + "\tG.cap\tGAME.setCap(uint256)\t\tx\n", "I-02"),
             ("crank-only proof by the absence of a write is refused", lambda t: t, "I-10",
              lambda f: (f["nocrank_writes"].update({"GAME.setFlag(uint8)": []}),
                         f["write_kinds"].pop("GAME.setFlag(uint8)"))),
