@@ -368,6 +368,12 @@ MUTANTS = [
       cf_decl("    uint256 internal mutantRetSrc;\n"
               "    function mutantSetRet(uint256 v) external { mutantRetSrc = v; }\n"
               "    function mutantRetPeek() external view { if (mutantRetSrc > 5) revert(); }\n")], ["mutantRetSrc"]),
+    ("W5", "the crank stores its caller in one variable and copies it into another a draw reads (U2 with two hops)",
+     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
+       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantHop1;\n    uint256 internal mutantHop2;\n"),
+      (GM, "        uint256 rewardStart = gasleft();\n",
+       "        uint256 rewardStart = gasleft();\n        mutantHop1 = uint160(msg.sender);\n        mutantHop2 = mutantHop1 + 1;\n"),
+      (JD, WALK, "walk.position = ((entropy >> 128) + mutantHop2) % len;")], ["mutantHop2", "mutantHop1"]),
     ("W6", "a cursor (`++pos`, stored) that a word branch compares with, passed off as an amount sink",
      [(CF, WIN, WIN + " { uint256 mpos = mutantCursor; if (win) { unchecked { ++mpos; } } mutantCursor = uint32(mpos); "
                       "if (uint16(rngWord >> 24) == mutantCursor) mutantHit = rngWord; }"),
