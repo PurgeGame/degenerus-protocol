@@ -315,6 +315,33 @@ def _evidence_cases():
         cases += [("chunk evidence is read only from evidence of this tree's sources",
                    set(g.chunk_evidence({"t::a": fresh, "t::b": dict(fresh, test="t::b", sources_sha256="0")}, Path(d), cw))
                    == {"t::a"})]
+    # a token the protocol CREATEs (the Vault's DGVE share) resolves through its own key and address
+    ads = dict(ad, DGVE=g.synth_address("DGVE"))
+    dcall = {"to": "DGVE", "data": W}
+
+    def ev_s(frames, created=None):
+        x = g.extract_evidence(g.synth_traces(ads, frames, created), ads)
+        return {"format": g.EVIDENCE_FORMAT, "test": "t::s", "passed": True, "addresses": ads, **x}
+    cases += [
+        ("a writer on a protocol-created share token (DGVE) resolves to its address and passes when created",
+         g.window_problem(ev_s(win([dcall])), "DGVE", sel, crank, "call", None, "consume") is None),
+        ("a writer on a share token the trace never created fails",
+         g.window_problem(ev_s(win([dcall]), created=[ads[k] for k in ads if k != "DGVE"]), "DGVE", sel, crank,
+                          "call", None, "consume") is not None),
+        ("a call at the share token's address does not count for another key",
+         g.window_problem(ev_s(win([dcall])), "COINFLIP", sel, crank, "call", None, "consume") is not None)]
+    with tempfile.TemporaryDirectory() as d:
+        (Path(d) / "contracts").mkdir()
+        (Path(d) / "contracts" / "DegenerusVault.sol").write_text(
+            '// new DegenerusVaultShare("x", "XX", "y")\ncontract V {\n  function f() { a = new Other(1);\n'
+            '    b = new DegenerusVaultShare("Flip", "DGVF", "f");\n    /* new DegenerusVaultShare("z","ZZ","z") */\n'
+            '    c = new DegenerusVaultShare("Eth", "DGVE", "e"); } }\n')
+        cases += [("Vault share nonces count every `new` in source order and skip comments",
+                   vault_share_nonces(Path(d)) == {"DGVF": 2, "DGVE": 3})]
+    real = Path(__file__).resolve().parents[1]
+    if (real / "contracts" / "DegenerusVault.sol").is_file():
+        cases += [("the Vault's share tokens take CREATE nonces DGVF 1, DGVE 2 in this tree",
+                   vault_share_nonces(real) == {"DGVF": 1, "DGVE": 2})]
     return cases
 
 
