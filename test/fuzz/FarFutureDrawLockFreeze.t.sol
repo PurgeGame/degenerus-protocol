@@ -11,6 +11,8 @@ import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {MineFlipGasBounds as GasBounds} from "../../contracts/libraries/MineFlipGasBounds.sol";
 import {PurchaseDailySeeder} from "../gas/PurchaseDailyWorstCase.t.sol";
 import {PurchaseBattleStagesBase} from "./PurchaseBattleStages.t.sol";
+import {DegenerusVaultShare} from "../../contracts/DegenerusVault.sol";
+import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 
 /// @dev The production Game with the seams the far-lane attack needs: the lock bit, a half-pass
 ///      grant and a read of one far lane's owed word.
@@ -167,7 +169,7 @@ contract FarFutureBafLockFreeze is BafBracketFixture {
         (bool nearOk,) = address(game).call{value: 5 ether}(abi.encodeWithSignature(
             "purchaseOrderFor(uint32,uint256,uint256,bytes32,uint8,bool)",
             uint32(0), uint256(400), uint256(0), bytes32(0), uint8(0), false));
-        nearOk;
+        assertTrue(nearOk, "near tickets for a fresh account land under the lock");
         // A top-up on lanes the topper already holds.
         uint256 before = fhost.farLane(topperId, probe) & 0x3fffffff;
         vm.prank(topper);
@@ -244,7 +246,7 @@ contract FarFutureBattleLockFreeze is PurchaseBattleStagesBase {
         (bool nearOk,) = address(game).call{value: 5 ether}(abi.encodeWithSignature(
             "purchaseOrderFor(uint32,uint256,uint256,bytes32,uint8,bool)",
             uint32(0), uint256(400), uint256(0), bytes32(0), uint8(0), false));
-        nearOk;
+        assertTrue(nearOk, "near tickets for a fresh account land under the lock");
         vm.getRecordedLogs();
     }
 
@@ -268,32 +270,78 @@ contract WinningDaysSeeder is CoinflipStakeSetter {
         }
         _setFlipStake(latest + 1, id, 500);
     }
+
+    /// @dev `id` holds an auto-rebuy position started at `startDay` (roll everything).
+    function seedRebuy(uint32 id, uint24 startDay) external {
+        PlayerCoinflipState storage s = playerState[id];
+        s.autoRebuyEnabled = true;
+        s.autoRebuyUnlimited = true;
+        s.autoRebuyStop = 1;
+        s.autoRebuyStartDay = startDay;
+    }
+}
+
+/// @dev The BAF stage host with an owner-lane seam: an account held by a lender, as a loan
+///      seizure leaves it, so the sweep door has an acquired account to collect.
+contract F2BafHost is BafStageHost {
+    function seedAcquired(uint32 id, uint32 lender) external {
+        uint256 slot = _walletSlot(id);
+        uint256 element;
+        assembly ("memory-safe") { element := sload(slot) }
+        element = (element & ~(uint256(type(uint32).max) << 160)) | (uint256(lender) << 160);
+        assembly ("memory-safe") { sstore(slot, element) }
+    }
 }
 
 /// @title F2DoorsAfterBafRequest -- FLIP doors through the BAF award stage.
-/// @notice After the level-x0 request, claims, deposits, gifts, transfers, a Decimator burn, a FLIP
-///         redemption and a sweep credit FLIP stakes and settle winning days. Every credit they record
-///         lands in the next bracket; the closing bracket's board, its winners and its prizes equal the
-///         door-free run at every award chunk.
+/// @notice After the level-x0 request (the level is promoted and the lock is held), before the
+///         call that consumes the word and again between every award call, claims, deposits, a
+///         zero gift, transfers, a transferFrom that pulls winnings, a Decimator burn, a FLIP
+///         redemption, the auto-rebuy toggle, take-profit and carry claim, a sweep of an acquired
+///         account and the Vault's deposit through the owner's direct route credit FLIP stakes and
+///         settle winning days. Every credit they record lands in the next bracket; the closing
+///         bracket's board, its winners and its prizes equal the door-free run at every chunk.
+///         The word sits in storage from the start (the fixture seeds the session with it); none
+///         of the doors reads it.
 contract F2DoorsAfterBafRequest is BafBracketFixture {
     uint24 private constant LVL = 20;
     uint256 private word;
     bytes32 private constant CANDIDATES = keccak256("BafCandidates(uint24,uint16,uint32[])");
     bytes32 private constant RECORDED = keccak256("BafFlipRecorded(uint32,uint24,uint256,uint256)");
+    bytes32 private constant SWEPT = keccak256("AccountSwept(uint32,uint32,uint256,uint256)");
+    bytes32 private constant DIRECT = keccak256("DirectAction(address,bytes4,uint256)");
+    bytes32 private constant TRANSFER = keccak256("Transfer(address,address,uint256)");
+    bytes4 private constant NOT_DECIMATOR_WINDOW = bytes4(keccak256("NotDecimatorWindow()"));
     uint256 private constant ONE = GasBounds.BAF_AWARD_GROUP + GasBounds.BAF_AWARD_TAIL
         + GasBounds.DAILY_PHASE_TAIL + 150_000;
+    /// @dev Window kinds: after the request before the word is consumed; between award calls.
+    uint8 private constant W_PRE = 0;
+    uint8 private constant W_AWARD = 1;
+    uint8 private constant DOOR_COUNT = 12;
 
     address private actor = address(0xAC70F);
     address private victim = address(0x71C71);
+    address private spender = address(0x5BE4D);
+    address private toggler = address(0x7066E);
+    address private carrier = address(0xCA441);
+    address private held = address(0xACB01);
     uint32 private actorId;
     uint32 private victimId;
+    uint32 private togglerId;
+    uint32 private carrierId;
+    uint32 private heldId;
+
+    uint256[12][2] private _landed;
+    uint256[12][2] private _refused;
+    bytes4[12][2] private _refusal;
+    uint256 private _awardWindows;
+    bool private _rebuyOn;
 
     struct Run {
         bytes32 awardDigest;
         uint256 rounds;
         uint256 nextBracket;
         uint256 closingBracket;
-        uint256 landed;
     }
 
     function setUp() public {
@@ -302,7 +350,7 @@ contract F2DoorsAfterBafRequest is BafBracketFixture {
         _deployProtocol();
         vm.warp(block.timestamp + 40 days);
         TQ.retireCompleted(address(game), LVL + 1);
-        vm.etch(address(game), type(BafStageHost).runtimeCode);
+        vm.etch(address(game), type(F2BafHost).runtimeCode);
         host = BafStageHost(payable(address(game)));
         host.seedSession(LVL, word, false);
         _syncCoinflipFixtureDay(game.currentDayView_g542950());
@@ -313,23 +361,45 @@ contract F2DoorsAfterBafRequest is BafBracketFixture {
         vm.deal(address(game), address(game).balance + 2_000 ether);
         actorId = host.seedWallet(actor);
         victimId = host.seedWallet(victim);
-        // Both accounts hold unsettled winning days: the claim walk records them for the bracket.
+        togglerId = host.seedWallet(toggler);
+        carrierId = host.seedWallet(carrier);
+        heldId = host.seedWallet(held);
+        // Every door account holds unsettled winning days: the claim walks record them for the
+        // bracket. The carrier rolls on auto-rebuy; the held account belongs to sDGNRS.
         uint24 latest = game.currentDayView_g542950();
         bytes memory code = address(coinflip).code;
         vm.etch(address(coinflip), type(WinningDaysSeeder).runtimeCode);
         WinningDaysSeeder(address(coinflip)).seed(actorId, latest, 5);
         WinningDaysSeeder(address(coinflip)).seed(victimId, latest, 5);
+        WinningDaysSeeder(address(coinflip)).seed(togglerId, latest, 5);
+        WinningDaysSeeder(address(coinflip)).seed(carrierId, latest, 5);
+        WinningDaysSeeder(address(coinflip)).seed(heldId, latest, 5);
+        WinningDaysSeeder(address(coinflip)).seedRebuy(carrierId, latest - 5);
         vm.etch(address(coinflip), code);
-        vm.prank(address(game));
+        uint32 sdgnrsId = game.walletIdOf_g3120(address(sdgnrs));
+        assertGt(sdgnrsId, 0, "fixture: sDGNRS holds a wallet ID");
+        F2BafHost(payable(address(game))).seedAcquired(heldId, sdgnrsId);
+        assertEq(game.acquiredBuyer(heldId), sdgnrsId, "fixture: the held account belongs to sDGNRS");
+        vm.startPrank(address(game));
         coin.mintForGame_g152734(actor, 1_000_000);
+        coin.mintForGame_g152734(address(vault), 1_000_000);
+        vm.stopPrank();
         vm.deal(actor, 100 ether);
+        vm.prank(victim);
+        coin.approve(spender, type(uint256).max);
+        // The Vault owner's DGVE sits in governance from an earlier block.
+        address creator = ContractAddresses.CREATOR;
+        DegenerusVaultShare token = ownerGovernance.dgve();
+        uint256 shares = token.balanceOf(creator);
+        vm.startPrank(creator);
+        token.approve(address(ownerGovernance), shares);
+        ownerGovernance.deposit(shares, address(0));
+        vm.stopPrank();
+        vm.roll(vm.getBlockNumber() + 1);
     }
 
     function testF2DoorsAfterBafRequest() public {
         host.seedSession(LVL, word, false);
-        host.daily(9_500_000);
-        assertEq(host.workView().kind, 7, "the BAF award stage is armed");
-        (uint64 epoch0, uint8 top0, bool skipped0, uint256 board0) = _bracketBoard(LVL);
         uint256 armed = vm.snapshotState();
 
         Run memory base = _run(false);
@@ -338,7 +408,7 @@ contract F2DoorsAfterBafRequest is BafBracketFixture {
 
         assertTrue(vm.revertToStateAndDelete(armed));
         Run memory hit = _run(true);
-        assertGt(hit.landed, 0, "the doors landed during the award stage");
+        _doorTable();
         assertGt(hit.nextBracket, 0, "credits recorded after the request landed in the next bracket");
         assertEq(hit.closingBracket, 0, "no credit was recorded in the closing bracket");
         assertEq(hit.rounds, base.rounds, "same rounds");
@@ -348,75 +418,164 @@ contract F2DoorsAfterBafRequest is BafBracketFixture {
         assertEq(topB, topA);
         assertEq(skippedB, skippedA);
         assertEq(boardB, boardA, "the closing bracket's board is the door-free run's");
-        epoch0; top0; skipped0; board0;
-    }
-
-    function _run(bool doors) private returns (Run memory r) {
-        for (uint256 calls; host.workView().kind == 7; ++calls) {
-            assertLt(calls, 40, "BAF completes");
-            if (doors) _doors(r, calls);
-            vm.recordLogs();
-            host.daily(ONE);
-            Vm.Log[] memory logs = vm.getRecordedLogs();
-            for (uint256 j; j < logs.length; ++j) {
-                if (logs[j].emitter != address(game) || logs[j].topics.length == 0) continue;
-                r.awardDigest = keccak256(abi.encode(r.awardDigest, logs[j].topics, logs[j].data));
-                if (logs[j].topics[0] == CANDIDATES) ++r.rounds;
+        uint256 failures;
+        for (uint8 d; d < DOOR_COUNT; ++d) {
+            for (uint8 w; w < 2; ++w) {
+                if (d == 4) {
+                    // The Decimator window is open only through levels x4 (DegenerusGameAdvanceModule
+                    // opens it at x4 and closes it at x5): at the x0 award stage the burn is refused
+                    // by that gate in every window.
+                    if (_landed[w][d] == 0 && _refused[w][d] != 0 && _refusal[w][d] == NOT_DECIMATOR_WINDOW) continue;
+                    ++failures;
+                    emit log(string.concat("EXPECTED REFUSED NotDecimatorWindow: window ", vm.toString(uint256(w))));
+                    continue;
+                }
+                if (_landed[w][d] != 0) continue;
+                ++failures;
+                emit log(string.concat("EXPECTED LANDED: ", _doorName(d), " window ", vm.toString(uint256(w))));
             }
         }
+        assertEq(failures, 0, "every door landed (the burn refused by its window gate) before the word was consumed and between award calls");
     }
 
-    function _doors(Run memory r, uint256 round) private {
-        bool ok;
-        if (round == 0) {
-            emit log_named_uint("last BAF resolved day", jackpots.getLastBafResolvedDay());
-            emit log_named_uint("actor claimable preview", coinflip.previewClaimCoinflips(actor));
-            emit log_named_uint("flips claimable day", coinflip.requestedDailyIdx());
-            emit log_named_uint("game day", game.currentDayView_g542950());
-        }
+    /// @dev The call that consumes the word (consolidation, BAF reservation), then the award calls
+    ///      until the stage ends; with `doors`, the doors run before each of them.
+    function _run(bool doors) private returns (Run memory r) {
+        if (doors) _doors(r, W_PRE, 0);
         vm.recordLogs();
-        vm.prank(actor);
-        (ok,) = address(coinflip).call(abi.encodeWithSignature("playCoinflip(uint32,uint256)", uint32(0), uint256(100 + round)));
-        if (ok) ++r.landed;
-        vm.prank(actor);
-        (ok,) = address(coinflip).call(abi.encodeWithSignature("playCoinflip(uint32,uint256)", victimId, uint256(0)));
-        if (ok) ++r.landed;
-        vm.prank(actor);
-        (ok,) = address(coinflip).call(abi.encodeWithSignature("claimCoinflips(uint32,uint256)", uint32(0), type(uint256).max));
-        if (ok) ++r.landed;
-        vm.prank(actor);
-        (ok,) = address(coin).call(abi.encodeWithSignature("transfer(address,uint256)", victim, uint256(10)));
-        if (ok) ++r.landed;
-        vm.prank(actor);
-        (ok,) = address(coin).call(abi.encodeWithSignature("decimatorBurn(uint32,uint256,uint32)", uint32(0), uint256(100), uint32(0)));
-        if (ok) ++r.landed;
-        vm.prank(actor);
-        (ok,) = address(game).call(abi.encodeWithSignature("redeemFlip(uint32,uint256)", uint32(0), uint256(400)));
-        if (ok) ++r.landed;
-        Vm.Log[] memory logs = vm.getRecordedLogs();
+        host.daily(9_500_000);
+        _digest(r, vm.getRecordedLogs());
+        assertEq(host.workView().kind, 7, "the BAF award stage is armed");
+        for (uint256 calls; host.workView().kind == 7; ++calls) {
+            assertLt(calls, 40, "BAF completes");
+            if (doors) _doors(r, W_AWARD, calls + 1);
+            vm.recordLogs();
+            host.daily(ONE);
+            _digest(r, vm.getRecordedLogs());
+        }
+    }
+
+    function _digest(Run memory r, Vm.Log[] memory logs) private pure {
         for (uint256 j; j < logs.length; ++j) {
-            if (logs[j].emitter != address(jackpots) || logs[j].topics.length == 0 || logs[j].topics[0] != RECORDED) continue;
+            if (logs[j].emitter != ContractAddresses.GAME || logs[j].topics.length == 0) continue;
+            r.awardDigest = keccak256(abi.encode(r.awardDigest, logs[j].topics, logs[j].data));
+            if (logs[j].topics[0] == CANDIDATES) ++r.rounds;
+        }
+    }
+
+    function _door(Run memory r, uint8 w, uint8 d, address caller, address target, bytes memory data, bytes32 effect)
+        private
+        returns (bool landed)
+    {
+        vm.recordLogs();
+        vm.prank(caller);
+        (bool ok, bytes memory err) = target.call(data);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        landed = ok && effect == bytes32(0);
+        for (uint256 j; j < logs.length; ++j) {
+            if (logs[j].topics.length == 0) continue;
+            if (ok && logs[j].topics[0] == effect) landed = true;
+            if (logs[j].emitter != address(jackpots) || logs[j].topics[0] != RECORDED) continue;
             uint256 lvl = uint256(logs[j].topics[2]);
             if (lvl == LVL) ++r.closingBracket;
             else if (lvl == LVL + 10) ++r.nextBracket;
         }
+        if (landed) {
+            ++_landed[w][d];
+        } else {
+            ++_refused[w][d];
+            _refusal[w][d] = ok ? bytes4(0xffffffff) : bytes4(err);
+        }
+    }
+
+    function _doors(Run memory r, uint8 w, uint256 round) private {
+        if (w == W_AWARD) ++_awardWindows;
+        _door(r, w, 0, actor, address(coinflip),
+            abi.encodeWithSignature("playCoinflip(uint32,uint256)", uint32(0), uint256(100 + round)), 0);
+        _door(r, w, 1, actor, address(coinflip),
+            abi.encodeWithSignature("playCoinflip(uint32,uint256)", victimId, uint256(0)), 0);
+        _door(r, w, 2, actor, address(coinflip),
+            abi.encodeWithSignature("claimCoinflips(uint32,uint256)", uint32(0), type(uint256).max), 0);
+        _door(r, w, 3, actor, address(coin),
+            abi.encodeWithSignature("transfer(address,uint256)", victim, uint256(10)), 0);
+        _door(r, w, 4, actor, address(coin),
+            abi.encodeWithSignature("decimatorBurn(uint32,uint256,uint32)", uint32(0), uint256(2_000), uint32(0)), 0);
+        _door(r, w, 5, actor, address(game), abi.encodeWithSignature("redeemFlip(uint32,uint256)", uint32(0), uint256(400)), 0);
+        // The victim holds only the actor's small transfers: the pull settles its winning days.
+        _door(r, w, 6, spender, address(coin),
+            abi.encodeWithSignature("transferFrom(address,address,uint256)", victim, actor, uint256(50 + round)), TRANSFER);
+        bool enable = !_rebuyOn;
+        if (_door(r, w, 7, toggler, address(coinflip),
+            abi.encodeWithSignature("setCoinflipAutoRebuy(uint32,bool,uint256)", uint32(0), enable, uint256(0)), 0)) {
+            _rebuyOn = enable;
+        }
+        _door(r, w, 8, carrier, address(coinflip),
+            abi.encodeWithSignature("setCoinflipAutoRebuyTakeProfit(uint32,uint256)", uint32(0), uint256(1_000 + round)), 0);
+        _door(r, w, 9, carrier, address(coinflip),
+            abi.encodeWithSignature("claimCoinflipCarry(uint32,uint256)", uint32(0), uint256(100)), 0);
+        uint32[] memory swept = new uint32[](1);
+        swept[0] = heldId;
+        _door(r, w, 10, spender, address(game), abi.encodeWithSignature("sweepAccounts(uint32[])", swept), SWEPT);
+        bytes memory play = abi.encodeWithSignature("playCoinflip(uint32,uint256)", uint32(0), uint256(100));
+        address[] memory owners = new address[](1);
+        owners[0] = ContractAddresses.CREATOR;
+        _door(r, w, 11, ContractAddresses.CREATOR, address(ownerGovernance), abi.encodeCall(ownerGovernance.directAction,
+            (abi.encodeCall(vault.playerAction, (address(coinflip), play, 0)), owners)), DIRECT);
+        if (round == 0) {
+            emit log_named_uint("last BAF resolved day", jackpots.getLastBafResolvedDay());
+            emit log_named_uint("game day", game.currentDayView_g542950());
+        }
+    }
+
+    function _doorName(uint8 d) private pure returns (string memory) {
+        if (d == 0) return "playCoinflip self";
+        if (d == 1) return "playCoinflip zero gift";
+        if (d == 2) return "claimCoinflips";
+        if (d == 3) return "FLIP transfer";
+        if (d == 4) return "decimatorBurn";
+        if (d == 5) return "redeemFlip";
+        if (d == 6) return "FLIP transferFrom";
+        if (d == 7) return "setCoinflipAutoRebuy";
+        if (d == 8) return "setCoinflipAutoRebuyTakeProfit";
+        if (d == 9) return "claimCoinflipCarry";
+        if (d == 10) return "sweepAccounts";
+        return "OWNER_GOVERNANCE.directAction";
+    }
+
+    function _doorTable() private {
+        emit log_named_uint("award windows", _awardWindows);
+        for (uint8 d; d < DOOR_COUNT; ++d) {
+            for (uint8 w; w < 2; ++w) {
+                emit log(string.concat(_doorName(d), " | window ", vm.toString(uint256(w)), " | landed ",
+                    vm.toString(_landed[w][d]), " | refused ", vm.toString(_refused[w][d]), " | last refusal ",
+                    vm.toString(abi.encodePacked(_refusal[w][d]))));
+            }
+        }
     }
 }
 
-/// @title BafAwardIgnoresMidStageClaims -- claims between the award stage's calls do not reach the draw.
-/// @notice Between the calls of `runBafAwards`, a challenger claims its winning coinflip days, another
-///         account pulls a FLIP shortfall through a transfer, and a skipped bracket's consolation is
-///         claimed. The award stage's candidates, winners, prizes, head winners and board equal the
-///         claim-free run at every chunk; each credit the claims record lands in the next bracket, and
-///         the challenger sitting in the sampled slates keeps its closing-bracket score.
+/// @title BafAwardIgnoresMidStageClaims -- claims after the x0 request do not reach the draw.
+/// @notice After the x0 request (level promoted, lock held), before the call that consumes the word
+///         and between the calls of `runBafAwards`, a challenger claims its winning coinflip days,
+///         another account pulls a FLIP shortfall through a transfer, and a skipped bracket's
+///         consolation is claimed. The award stage's candidates, winners, prizes, head winners and
+///         board equal the claim-free run at every chunk; each credit the claims record lands in the
+///         next bracket, and the challenger sitting in the sampled slates keeps its closing-bracket
+///         score. The entries variant settles the winning days through paid entries instead: a FLIP
+///         Degenerette bet, a FLIP ticket redemption, an ETH purchase and a growth-market bet.
 contract BafAwardIgnoresMidStageClaims is BafBracketFixture {
     uint24 private constant LVL = 20;
     uint256 private word;
     bytes32 private constant CANDIDATES = keccak256("BafCandidates(uint24,uint16,uint32[])");
     bytes32 private constant RECORDED = keccak256("BafFlipRecorded(uint32,uint24,uint256,uint256)");
     bytes32 private constant CONSOLATION = keccak256("BafConsolationClaimed(uint32,uint24,uint256,uint256)");
+    bytes32 private constant BET_PLACED = keccak256("BetPlaced(uint32,uint24,bool,uint256)");
+    bytes4 private constant MARKET_CLOSED = bytes4(keccak256("MarketClosed()"));
     uint256 private constant ONE = GasBounds.BAF_AWARD_GROUP + GasBounds.BAF_AWARD_TAIL
         + GasBounds.DAILY_PHASE_TAIL + 150_000;
+    uint8 private constant W_PRE = 0;
+    uint8 private constant W_AWARD = 1;
+    uint8 private constant DOOR_COUNT = 7;
 
     address private actor = address(0xAC70F);
     address private victim = address(0x71C71);
@@ -426,7 +585,13 @@ contract BafAwardIgnoresMidStageClaims is BafBracketFixture {
     uint32 private bystanderId;
     address private drawer = address(0xD4A7);
     uint32 private drawerId;
+    address[2] private bettors = [address(0xBE7701), address(0xBE7702)];
     bool private throughEntries;
+
+    uint256[7][2] private _landed;
+    uint256[7][2] private _refused;
+    bytes4[7][2] private _refusal;
+    bool[2] private _windowSeen;
 
     struct Run {
         bytes32 awardDigest;
@@ -435,7 +600,6 @@ contract BafAwardIgnoresMidStageClaims is BafBracketFixture {
         uint256 nextBracket;
         uint256 closingBracket;
         uint256 consolations;
-        uint256 claimLanded;
     }
 
     function setUp() public {
@@ -457,9 +621,11 @@ contract BafAwardIgnoresMidStageClaims is BafBracketFixture {
         victimId = host.seedWallet(victim);
         bystanderId = host.seedWallet(bystander);
         drawerId = host.seedWallet(drawer);
+        uint32[2] memory bettorIds = [host.seedWallet(bettors[0]), host.seedWallet(bettors[1])];
 
         // The challenger holds a closing-bracket score and sits in every trait bucket of the stage's
-        // bands, so every sampled slate can name it; both challengers hold unclaimed winning days.
+        // bands, so every sampled slate can name it; the challengers, the drawer and the bettors
+        // hold unclaimed winning days and no FLIP.
         vm.startPrank(ContractAddresses.COINFLIP);
         jackpots.recordBafFlip(actorId, LVL, 500 ether);
         vm.stopPrank();
@@ -470,8 +636,12 @@ contract BafAwardIgnoresMidStageClaims is BafBracketFixture {
         WinningDaysSeeder(address(coinflip)).seed(actorId, latest, 5);
         WinningDaysSeeder(address(coinflip)).seed(victimId, latest, 5);
         WinningDaysSeeder(address(coinflip)).seed(drawerId, latest, 5);
+        WinningDaysSeeder(address(coinflip)).seed(bettorIds[0], latest, 5);
+        WinningDaysSeeder(address(coinflip)).seed(bettorIds[1], latest, 5);
         vm.etch(address(coinflip), code);
         vm.deal(drawer, 10 ether);
+        vm.deal(bettors[0], 10 ether);
+        vm.deal(bettors[1], 10 ether);
 
         // The bystander's only score is in bracket 0, which shares its word with bracket 20 and is
         // skipped: its consolation claim is open all through the stage.
@@ -494,8 +664,9 @@ contract BafAwardIgnoresMidStageClaims is BafBracketFixture {
         return uint168(w);
     }
 
-    /// The same stage with the winning days settled through entries only: a FLIP bet and a FLIP
-    /// ticket redemption by an account with no FLIP pull their shortfall from its winning days.
+    /// The same stage with the winning days settled through entries only: a FLIP Degenerette bet, a
+    /// FLIP ticket redemption and a growth-market bet by accounts with no FLIP pull their shortfall
+    /// from their winning days; an ETH purchase by the same accounts lands under the lock.
     function testBafCreditThroughEntriesAfterX0Request() public {
         throughEntries = true;
         testBafAwardIgnoresMidStageClaims();
@@ -503,25 +674,52 @@ contract BafAwardIgnoresMidStageClaims is BafBracketFixture {
 
     function testBafAwardIgnoresMidStageClaims() public {
         host.seedSession(LVL, word, false);
-        host.daily(9_500_000);
-        assertEq(host.workView().kind, 7, "the BAF award stage is armed");
         uint256 challenger = _score(actorId, LVL);
         assertGt(challenger, 0, "fixture: the challenger holds a closing-bracket score");
         assertEq(_score(bystanderId, LVL), 0, "fixture: the bystander holds no closing-bracket score");
-        uint32[3] memory heads = _heads();
         uint256 armed = vm.snapshotState();
 
         Run memory base = _run(false);
         assertEq(base.rounds, 48, "every scatter round logged its slate");
         uint32[3] memory headsAfterBase = _heads();
         uint256 challengerAfterBase = _score(actorId, LVL);
+        bytes32[] memory baseTrail = _trail;
+        bytes32[] memory baseHeads = _trailHeads;
+        bytes[] memory baseData = _trailData;
+        bytes32[] memory baseRaw = _rawTrail;
 
         assertTrue(vm.revertToStateAndDelete(armed));
+        delete _trail;
+        delete _rawTrail;
+        delete _trailHeads;
+        delete _trailData;
         Run memory hit = _run(true);
-        assertGt(hit.claimLanded, 0, "the claims landed during the award stage");
+        _doorTable();
+        emit log_named_uint("game logs: claim-free", baseTrail.length);
+        emit log_named_uint("game logs: with doors", _trail.length);
+        // Diagnostic: every event kind whose raw data differs between the runs.
+        bytes32[] memory kinds = new bytes32[](16);
+        uint256 kindCount;
+        for (uint256 i; i < baseRaw.length && i < _rawTrail.length; ++i) {
+            if (baseRaw[i] == _rawTrail[i] || baseHeads[i] != _trailHeads[i]) continue;
+            bool seen;
+            for (uint256 k; k < kindCount; ++k) if (kinds[k] == baseHeads[i]) seen = true;
+            if (seen || kindCount == kinds.length) continue;
+            kinds[kindCount++] = baseHeads[i];
+            emit log_named_bytes32("event kind whose raw data differs", baseHeads[i]);
+        }
+        for (uint256 i; i < baseTrail.length && i < _trail.length; ++i) {
+            if (baseTrail[i] == _trail[i]) continue;
+            emit log_named_uint("first differing game log", i);
+            emit log_named_bytes32("claim-free topic", baseHeads[i]);
+            emit log_named_bytes32("doors topic", _trailHeads[i]);
+            emit log_named_bytes("claim-free data", baseData[i]);
+            emit log_named_bytes("doors data", _trailData[i]);
+            break;
+        }
         assertGt(hit.nextBracket, 0, "credits recorded by the claims landed in the next bracket");
         assertEq(hit.closingBracket, 0, "no credit was recorded in the closing bracket");
-        if (!throughEntries) assertEq(hit.consolations, 1, "the skipped bracket's consolation was claimed mid-stage");
+        if (!throughEntries) assertEq(hit.consolations, 1, "the skipped bracket's consolation was claimed after the request");
         assertEq(_score(bystanderId, LVL), 0, "the bystander still reads zero in the closing bracket");
         assertEq(hit.rounds, base.rounds, "same rounds");
         assertEq(hit.awardDigest, base.awardDigest, "candidates, winners and awards equal the claim-free run");
@@ -532,75 +730,169 @@ contract BafAwardIgnoresMidStageClaims is BafBracketFixture {
         }
         assertEq(_score(actorId, LVL), challenger, "the challenger's closing-bracket score is constant");
         assertEq(challengerAfterBase, challenger, "and constant in the claim-free run");
-        heads;
+
+        uint256 failures;
+        if (throughEntries) {
+            for (uint8 w; w < 2; ++w) {
+                failures += _expectLanded(3, w) + _expectLanded(4, w) + _expectLanded(5, w);
+            }
+            // The growth market opens with the jackpot phase, which the call consuming the word
+            // starts: before it the bet is refused MarketClosed, after it the bet lands.
+            failures += _expectRefused(6, W_PRE, MARKET_CLOSED) + _expectLanded(6, W_AWARD);
+        } else {
+            for (uint8 w; w < 2; ++w) failures += _expectLanded(0, w) + _expectLanded(1, w);
+            failures += _expectLanded(2, W_PRE);
+        }
+        assertEq(failures, 0, "every door landed (or was refused by its stated gate) in each window");
     }
 
     function _heads() private view returns (uint32[3] memory h) {
         for (uint8 i; i < 3; ++i) h[i] = jackpots.bafHeadWinner(LVL, word, i);
     }
 
+    /// @dev The call that consumes the word, then the award calls until the stage ends; with
+    ///      `claims`, the doors run before each of them.
     function _run(bool claims) private returns (Run memory r) {
+        if (claims) _claims(r, W_PRE, 0);
+        vm.recordLogs();
+        host.daily(9_500_000);
+        _digest(r, vm.getRecordedLogs());
+        assertEq(host.workView().kind, 7, "the BAF award stage is armed");
         for (uint256 calls; host.workView().kind == 7; ++calls) {
             assertLt(calls, 40, "BAF completes");
-            if (claims) _claims(r, calls);
+            if (claims) _claims(r, W_AWARD, calls + 1);
             vm.recordLogs();
             host.daily(ONE);
-            Vm.Log[] memory logs = vm.getRecordedLogs();
-            for (uint256 j; j < logs.length; ++j) {
-                if (logs[j].emitter != address(game) || logs[j].topics.length == 0) continue;
-                r.awardDigest = keccak256(abi.encode(r.awardDigest, logs[j].topics, logs[j].data));
-                if (logs[j].topics[0] == CANDIDATES) ++r.rounds;
-            }
-            (uint64 epoch, uint8 topLen, bool skipped, uint256 topBits) = _bracketBoard(LVL);
-            r.boardDigest = keccak256(abi.encode(r.boardDigest, epoch, topLen, skipped, topBits));
+            _digest(r, vm.getRecordedLogs());
         }
     }
 
-    function _entries(Run memory r, uint256 round) private {
-        bool ok;
-        vm.recordLogs();
-        vm.prank(drawer);
-        (ok,) = address(game).call(abi.encodeWithSignature(
-            "betDegenerette(uint32,uint8,uint128,uint8,uint8)", uint32(0), uint8(1), uint128(100 + round), uint8(1), uint8(5)));
-        if (ok) ++r.claimLanded;
-        vm.prank(drawer);
-        (ok,) = address(game).call(abi.encodeWithSignature("redeemFlip(uint32,uint256)", uint32(0), uint256(400)));
-        if (ok) ++r.claimLanded;
-        Vm.Log[] memory logs = vm.getRecordedLogs();
-        for (uint256 j; j < logs.length; ++j) {
-            if (logs[j].emitter != address(jackpots) || logs[j].topics.length == 0 || logs[j].topics[0] != RECORDED) continue;
-            uint256 lvl = uint256(logs[j].topics[2]);
-            if (lvl == LVL) ++r.closingBracket;
-            else if (lvl == LVL + 10) ++r.nextBracket;
+    bytes32[] private _trail;
+    bytes32[] private _rawTrail;
+    bytes32[] private _trailHeads;
+    bytes[] private _trailData;
+
+    bytes32 private constant POOLS_SETTLED =
+        keccak256("PoolsSettled(uint24,uint24,uint24,uint256,uint256,uint256,uint256,uint256,uint256)");
+    bytes32 private constant POOL_SNAPSHOT =
+        keccak256("PrizePoolDailySnapshot(uint256,uint256,uint256,uint256,uint256,uint256,uint24)");
+
+    /// @dev In the entries variant the purchases pay ETH after the request, which moves pool and
+    ///      claimable balances by design: the balance words of PoolsSettled (next, future, current,
+    ///      yield, claimable pool, claimable delta; the level, day and purchase start stay) and of
+    ///      PrizePoolDailySnapshot (six balances; the day stays) are zeroed. Every other word of
+    ///      every Game log is compared, and the claims variant compares every word.
+    function _shown(Vm.Log memory log_) private view returns (bytes memory kept) {
+        kept = bytes.concat(log_.data);
+        if (!throughEntries) return kept;
+        uint256 mask;
+        if (log_.topics[0] == POOLS_SETTLED) mask = 0xf8;
+        else if (log_.topics[0] == POOL_SNAPSHOT) mask = 0x3f;
+        for (uint256 w; (w + 1) * 32 <= kept.length && w < 8; ++w) {
+            if (mask & (uint256(1) << w) == 0) continue;
+            assembly ("memory-safe") { mstore(add(add(kept, 32), mul(w, 32)), 0) }
         }
     }
 
-    function _claims(Run memory r, uint256 round) private {
-        if (throughEntries) return _entries(r, round);
-        bool ok;
-        if (round == 0) {
-            emit log_named_uint("last BAF resolved day", jackpots.getLastBafResolvedDay());
-            emit log_named_uint("actor claimable preview", coinflip.previewClaimCoinflips(actor));
-            emit log_named_uint("game level", game.currentLvl());
-        }
-        vm.recordLogs();
-        vm.prank(actor);
-        (ok,) = address(coinflip).call(abi.encodeWithSignature("claimCoinflips(uint32,uint256)", uint32(0), type(uint256).max));
-        if (ok) ++r.claimLanded;
-        // The victim holds no FLIP: the transfer pulls the shortfall from its winning days.
-        vm.prank(victim);
-        (ok,) = address(coin).call(abi.encodeWithSignature("transfer(address,uint256)", bystander, uint256(50 + round)));
-        if (ok) ++r.claimLanded;
-        vm.prank(bystander);
-        (ok,) = address(jackpots).call(abi.encodeWithSignature("claimBafConsolation(uint32,uint24)", bystanderId, uint24(0)));
-        Vm.Log[] memory logs = vm.getRecordedLogs();
+    function _digest(Run memory r, Vm.Log[] memory logs) private {
         for (uint256 j; j < logs.length; ++j) {
-            if (logs[j].emitter != address(jackpots) || logs[j].topics.length == 0) continue;
+            if (logs[j].emitter != ContractAddresses.GAME || logs[j].topics.length == 0) continue;
+            r.awardDigest = keccak256(abi.encode(r.awardDigest, logs[j].topics, _shown(logs[j])));
+            _rawTrail.push(keccak256(abi.encode(logs[j].topics, logs[j].data)));
+            _trail.push(keccak256(abi.encode(logs[j].topics, _shown(logs[j]))));
+            _trailHeads.push(logs[j].topics[0]);
+            _trailData.push(logs[j].data);
+            if (logs[j].topics[0] == CANDIDATES) ++r.rounds;
+        }
+        (uint64 epoch, uint8 topLen, bool skipped, uint256 topBits) = _bracketBoard(LVL);
+        r.boardDigest = keccak256(abi.encode(r.boardDigest, epoch, topLen, skipped, topBits));
+    }
+
+    function _door(Run memory r, uint8 w, uint8 d, address caller, address target, uint256 value, bytes memory data,
+        bytes32 effect) private
+    {
+        vm.recordLogs();
+        vm.prank(caller);
+        (bool ok, bytes memory err) = target.call{value: value}(data);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        bool landed = ok && effect == bytes32(0);
+        for (uint256 j; j < logs.length; ++j) {
+            if (logs[j].topics.length == 0) continue;
+            if (ok && logs[j].topics[0] == effect) landed = true;
+            if (logs[j].emitter != address(jackpots)) continue;
             if (logs[j].topics[0] == CONSOLATION) ++r.consolations;
             if (logs[j].topics[0] != RECORDED) continue;
             uint256 lvl = uint256(logs[j].topics[2]);
             if (lvl == LVL) ++r.closingBracket;
             else if (lvl == LVL + 10) ++r.nextBracket;
         }
+        if (landed) {
+            ++_landed[w][d];
+        } else {
+            ++_refused[w][d];
+            _refusal[w][d] = ok ? bytes4(0xffffffff) : bytes4(err);
+        }
+    }
+
+    function _entries(Run memory r, uint8 w, uint256 round) private {
+        bool first = !_windowSeen[w];
+        _windowSeen[w] = true;
+        _door(r, w, 3, drawer, address(game), 0, abi.encodeWithSignature(
+            "betDegenerette(uint32,uint8,uint128,uint8,uint8)", uint32(0), uint8(1), uint128(100 + round), uint8(1), uint8(5)), 0);
+        _door(r, w, 4, drawer, address(game), 0,
+            abi.encodeWithSignature("redeemFlip(uint32,uint256)", uint32(0), uint256(400)), 0);
+        _door(r, w, 5, drawer, address(game), 0.5 ether, abi.encodeCall(game.purchaseOrderFor,
+            (uint32(0), uint256(400), uint256(0), bytes32(0), MintPaymentKind.DirectEth, false)), 0);
+        if (first) {
+            // One growth bet per wallet per round: a fresh bettor per window kind, made eligible
+            // by its own purchase first.
+            address bettor = bettors[w];
+            _door(r, w, 5, bettor, address(game), 0.5 ether, abi.encodeCall(game.purchaseOrderFor,
+                (uint32(0), uint256(400), uint256(0), bytes32(0), MintPaymentKind.DirectEth, false)), 0);
+            _door(r, w, 6, bettor, address(parimutuel), 0, abi.encodeCall(parimutuel.placeBet, (uint32(0), true)), BET_PLACED);
+        }
+    }
+
+    function _claims(Run memory r, uint8 w, uint256 round) private {
+        if (throughEntries) return _entries(r, w, round);
+        _door(r, w, 0, actor, address(coinflip), 0,
+            abi.encodeWithSignature("claimCoinflips(uint32,uint256)", uint32(0), type(uint256).max), 0);
+        // The victim holds no FLIP: the transfer pulls the shortfall from its winning days.
+        _door(r, w, 1, victim, address(coin), 0,
+            abi.encodeWithSignature("transfer(address,uint256)", bystander, uint256(50 + round)), 0);
+        _door(r, w, 2, bystander, address(jackpots), 0,
+            abi.encodeWithSignature("claimBafConsolation(uint32,uint24)", bystanderId, uint24(0)), CONSOLATION);
+    }
+
+    function _doorName(uint8 d) private pure returns (string memory) {
+        if (d == 0) return "claimCoinflips";
+        if (d == 1) return "FLIP transfer";
+        if (d == 2) return "claimBafConsolation";
+        if (d == 3) return "betDegenerette";
+        if (d == 4) return "redeemFlip";
+        if (d == 5) return "purchaseOrderFor";
+        return "PARIMUTUEL.placeBet";
+    }
+
+    function _doorTable() private {
+        for (uint8 d; d < DOOR_COUNT; ++d) {
+            for (uint8 w; w < 2; ++w) {
+                emit log(string.concat(_doorName(d), " | window ", vm.toString(uint256(w)), " | landed ",
+                    vm.toString(_landed[w][d]), " | refused ", vm.toString(_refused[w][d]), " | last refusal ",
+                    vm.toString(abi.encodePacked(_refusal[w][d]))));
+            }
+        }
+    }
+
+    function _expectLanded(uint8 d, uint8 w) private returns (uint256) {
+        if (_landed[w][d] != 0) return 0;
+        emit log(string.concat("EXPECTED LANDED: ", _doorName(d), " window ", vm.toString(uint256(w))));
+        return 1;
+    }
+
+    function _expectRefused(uint8 d, uint8 w, bytes4 sel) private returns (uint256) {
+        if (_landed[w][d] == 0 && _refused[w][d] != 0 && _refusal[w][d] == sel) return 0;
+        emit log(string.concat("EXPECTED REFUSED: ", _doorName(d), " window ", vm.toString(uint256(w))));
+        return 1;
     }
 }
