@@ -284,6 +284,30 @@ MUTANTS = [
     ("U5", "the hero-wager seal no longer flips the side bit (it computes the next side and drops it)",
      [(ST, "        lootboxRngPacked = meta | day;\n    }\n", "        meta = meta | day;\n    }\n")],
      ["_sealHeroWagers"]),
+    ("U6", "the proposal's stall guards nested under another condition (no longer a top-level exit)",
+     [("contracts/DegenerusAdmin.sol", "        if (ownerPath) {\n            if (stall < ADMIN_STALL_THRESHOLD) revert NotStalled();",
+       "        if (newCallbackGasLimit != type(uint32).max) if (ownerPath) {\n            if (stall < ADMIN_STALL_THRESHOLD) revert NotStalled();")],
+     ["ownerPath guards"]),
+    ("U7", "the lazy-pass facade forward no longer checks its delegatecall's flag",
+     [("contracts/modules/GameFacade.sol",
+       "    function purchaseLazyPass(uint32, bytes32) external payable {\n"
+       "        (bool ok, bytes memory data) = ContractAddresses.GAME_WHALE_MODULE.delegatecall(msg.data);\n"
+       "        if (!ok) _revertGameDelegate(data);\n",
+       "    function purchaseLazyPass(uint32, bytes32) external payable {\n"
+       "        (bool ok, bytes memory data) = ContractAddresses.GAME_WHALE_MODULE.delegatecall(msg.data);\n"
+       "        if (!ok && data.length > 4) _revertGameDelegate(data);\n")],
+     ["purchaseLazyPass"]),
+    ("U8", "the affiliate winner gets a compound definition outside its constant arm (`%=`)",
+     [("contracts/DegenerusAffiliate.sol",
+       "            (winnerId, earningsWord) = _purchaseWinner(routeCode, ownerId, senderId, noReferrer, earningsWord);\n        }\n",
+       "            (winnerId, earningsWord) = _purchaseWinner(routeCode, ownerId, senderId, noReferrer, earningsWord);\n        }\n"
+       "        winnerId %= type(uint32).max;\n")],
+     ["_settleShare"]),
+    ("U9", "the referral target's wallet-table length check compares with `<` (the length read is no longer the pinned use)",
+     [("contracts/DegenerusAffiliate.sol",
+       "uint256(game.extsload_g2807007(bytes32(WalletTableLib.OWNERS_SLOT))) <= accountId) return (0, 0);",
+       "uint256(game.extsload_g2807007(bytes32(WalletTableLib.OWNERS_SLOT))) < accountId) return (0, 0);")],
+     ["pinned by use"]),
 ]
 
 # the gates run from the tree's own scripts/ (manifests, gate scripts, deployment profiles, gas pins)

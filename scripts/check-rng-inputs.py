@@ -2879,8 +2879,12 @@ def account_key_problem(g, r, d, v, w):
         got, why = _account_path(g.root, g, entry, idx, prof, amap)
         if why:
             return why
-        if got is not f:
-            return f"under profile {prof} the account reaches {got.spec}, not the named {f.spec}"
+        # the named function is the one that authorizes: the module target of a whole-calldata
+        # forward, or the home or a function the home runs (an internal or selector forward)
+        if got is not f and not (got.contract == amap.get(entry.split(".")[0]) or got.contract in
+                                 _chain(g.root, amap.get(entry.split(".")[0], ""))) or \
+                got is not f and f.name not in fn_closure(g.root, got.spec):
+            return f"under profile {prof} the account reaches {got.spec}, and the named {f.spec} is not on its path"
     dd = g.dec[d]
     # a guard only (not in the decision's data or key-choice slice) decides whether the access runs
     if dd["kind"] in ("index", "slot", "target") and v in dd.get("data_inputs", [v]) \
