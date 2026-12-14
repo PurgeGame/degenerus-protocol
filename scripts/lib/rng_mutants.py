@@ -383,6 +383,30 @@ MUTANTS = [
       cf_decl("    uint256 internal mutantPick;\n    mapping(uint256 => uint256) internal mutantOut;\n"
               "    function mutantUsePick(uint256 a) external { if (mutantPick == 1) mutantOut[a] = 1; }\n")],
      ["mutantPick"]),
+    ("W9", "a word-derived time compared with the block time (`uint48(word >> 64) < block.timestamp`): a threshold the word is measured against",
+     [(CF, WIN, WIN + " if (uint48(rngWord >> 64) < block.timestamp) mutantTimeHit = 1;"),
+      cf_decl("    uint256 internal mutantTimeHit;\n")], ["mutantTimeHit", "uint48(rngWord >> 64) < block.timestamp"]),
+    # -- seeded bugs for the sixth analysis round (meter values beyond chunk stops) --------------
+    ("Ma", "a worker's meter (its gas floor) is mixed into a stored word-derived value",
+     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
+       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantMeterPick;\n"),
+      ("contracts/modules/DegenerusGameDegenesisModule.sol",
+       "        g.word = degenesisWord;\n        uint256 active = degenesisActive;\n",
+       "        g.word = degenesisWord;\n        mutantMeterPick = uint256(keccak256(abi.encode(g.word, meter.floor)));\n"
+       "        uint256 active = degenesisActive;\n")], ["mutantMeterPick"]),
+    ("Mb", "a worker's admission failure arm stores word data before it stops the chunk",
+     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
+       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantStopWord;\n"),
+      ("contracts/modules/DegenerusGameDegenesisModule.sol",
+       "GasBounds.DEGENESIS_TAIL_GAS + credits * GasBounds.DEGENESIS_FLUSH_PER_CREDIT\n            )) break;\n",
+       "GasBounds.DEGENESIS_TAIL_GAS + credits * GasBounds.DEGENESIS_FLUSH_PER_CREDIT\n"
+       "            )) { mutantStopWord = g.word; break; }\n")], ["mutantStopWord"]),
+    ("Mc", "the miner's success-path break records which worker stopped first and a draw reads it",
+     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
+       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantFirstStop;\n"),
+      (GM, "                if (!done) break;\n",
+       "                if (!done) { if (mutantFirstStop == 0) mutantFirstStop = uint256(action) + 1; break; }\n"),
+      (JD, WALK, "walk.position = ((entropy >> 128) + mutantFirstStop) % len;")], ["mutantFirstStop"]),
     ("W8", "the miner's failure arm folds word data into the unpaid gas the bounty is sized from",
      [(GM, "            if (!ok) {\n                unpaidAttemptGas = MineFlipGas.consumed(beforeCall, gasleft());\n",
        "            if (!ok) {\n                unpaidAttemptGas = MineFlipGas.consumed(beforeCall, gasleft()) "
