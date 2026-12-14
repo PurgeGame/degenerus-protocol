@@ -9,11 +9,14 @@ player entries) and the entries that can write each input. Each (decision, input
 triple is a row. Every row must be settled; an UNSURE row fails the gate.
 
 Manifest lines (scripts/rng-input-manifest.tsv):
-  D  <decision>  <level>  <inputs>  <class or ->  <reason>  <reviewed>
+  D  <decision>  <level>  <inputs>  <class or ->  <reason>  <reviewed>  <pin>
      one per live decision. <inputs> (space separated) pins the slice, with the side labels of
      each buffered input's reads in braces, and <level> the taint level.
      <reviewed> lists the inputs whose rows a review has settled (`=` all of <inputs>, `-` none);
-     a class here covers the decision's rows of reviewed inputs. Only AMOUNT-RULED, NO-INPUT,
+     a class here covers the decision's rows of reviewed inputs. <pin> (pin:<12 hex>) digests the
+     decision's windows and the inputs that choose its key as reviewed: when they change, the
+     marks stop counting (I-07); --write writes `pin:unreviewed-<hex>` beside kept marks, and the
+     gate fails (I-07) until `--pin` adopts it after review. Only AMOUNT-RULED, NO-INPUT,
      UNSURE and FINDING may be D-line classes.
   R  <CLASS>  <decision or *>  <input or *>  <writer or *>  <witness>  <reason>
      a reviewed pattern; the most specific matching pattern classifies a row
@@ -339,6 +342,7 @@ LENB = 1 << 256
 REGISTRY_TABLE = "GAME.wallets"
 # the registry tables REGISTRY-PERMANENT may name: the wallet table and its reverse index
 REGISTRY_TABLES = {"GAME.wallets", "GAME.walletIds"}
+REGISTRY_EXTSLOAD = "GameFacade.extsload_g2807007(bytes32)"
 REGISTRY_LENGTH_READERS = {"DegenerusGameStorage._registerWallet(address,uint256)",
                            "DegenerusGameStorage._requireAllocated(uint32)",
                            "GameFacade.extsload_g2807007(bytes32)"}
@@ -400,9 +404,9 @@ def parse(path: Path):
         c = line.split("\t")
         k = c[0]
         if k == "D":
-            c += [""] * (7 - len(c))
+            c += [""] * (8 - len(c))
             m["D"][c[1]] = {"level": c[2], "inputs": c[3], "class": c[4], "reason": txt(c[5], n),
-                            "reason_raw": c[5], "reviewed": c[6], "line": n}
+                            "reason_raw": c[5], "reviewed": c[6], "pin": c[7], "line": n}
         elif k == "R":
             c += [""] * (7 - len(c))
             rlines.append((n, c))
@@ -465,6 +469,26 @@ def rendered_inputs(d):
 
 def _names(text):
     return {t.split("{")[0].rstrip("*") for t in text.split(" ")} - {""}
+
+
+def pin_of(d):
+    """The review pin of a live decision: a digest of its windows and of the inputs that choose its
+    key (selector_inputs). A review mark holds only while the pin it was reviewed under holds."""
+    key = json.dumps([sorted(d.get("windows", [])), sorted(set(d.get("selector_inputs", [])) & set(d["inputs"]))])
+    return "pin:" + hashlib.sha256(key.encode()).hexdigest()[:12]
+
+
+def pin_state(dl, d):
+    """"ok" (the D line's pin is the live one), "unreviewed" (absent, or written by --write and not
+    yet adopted by --pin after review: the gate fails, the marks still count) or "drift" (the
+    windows or key roles changed since the pin: the marks no longer count)."""
+    live = pin_of(d)
+    got = (dl or {}).get("pin", "")
+    if got == live:
+        return "ok"
+    if got in ("", "pin:unreviewed-" + live[4:]):
+        return "unreviewed"
+    return "drift"
 
 
 def reviewed_set(dl):
@@ -644,6 +668,9 @@ class Gate:
             readers = set(self.dec[d].get("length_readers", {}).get(v, ["?"]))
             if v != REGISTRY_TABLE or not readers <= REGISTRY_LENGTH_READERS or not registry_length_ok(self.root):
                 return f"{d} reads the length of {v} ({sorted(readers)}), which {w} appends to"
+            if REGISTRY_EXTSLOAD in readers and not registry_extsload_use_ok(self.root, self.dec[d]):
+                return (f"{d} reads the length of {v} through {REGISTRY_EXTSLOAD}, but is not one of the Affiliate's "
+                        f"code checks that compares the table length (pinned by use)")
         if int(k["mask"], 16) & rm:
             return f"{w} changes bits {int(k['mask'], 16) & rm:#x} of {v} that {d} reads"
         return None
@@ -694,7 +721,7 @@ class Gate:
             d, v, w = row
             pr = self.proof(d, v, w)
             dl = self.m["D"].get(d)
-            rev = reviewed_set(dl)
+            rev = reviewed_set(dl) if dl is None or pin_state(dl, self.dec[d]) != "drift" else set()
             vals = {"d": d, "v": v, "w": w, "f": _fn_of(self.dec[d])}
             line = None
             for spec in SPEC:
@@ -755,6 +782,13 @@ def check(facts, manifest: Path, root=ROOT, quiet=False):
                  v=" ".join(sorted(set(ins.split(" ")) ^ set(dl["inputs"].split(" ")))))
         if dl["level"] != d["level"]:
             fail("I-08", f"level of {did} changed: manifest {dl['level']} live {d['level']}", d=did)
+        ps = pin_state(dl, d)
+        if ps == "drift":
+            fail("I-07", f"windows or key-choosing inputs of {did} changed since its review pin: its reviewed marks no "
+                         f"longer count (re-review, then --pin)", d=did)
+        elif ps == "unreviewed" and reviewed_set(dl):
+            fail("I-07", f"the D line of {did} carries reviewed marks under no adopted pin of its windows and key "
+                         f"roles (review, then --pin)", d=did)
         if dl["class"] not in ("", "-"):
             if not _class_ok(dl["class"]):
                 fail("I-03", f"unknown class {dl['class']} on D line {did}", d=did)
@@ -848,6 +882,12 @@ def check(facts, manifest: Path, root=ROOT, quiet=False):
             continue
         cls[c] += 1
         if src == "proof":
+            dl_ = m["D"].get(d)
+            if (line is not None and line["class"] == "UNSURE") or \
+                    (line is None and dl_ and dl_["class"] == "UNSURE" and v in reviewed_set(dl_)):
+                # a review left the row UNSURE: a proof does not settle it silently
+                unsure[(v, w)].append((d, f"an UNSURE line conflicts with the proof {c}: resolve the review"))
+                continue
             if line is not None and line["class"] not in PROOFS and line["class"] != "UNSURE":
                 key = _wkey(line, row)
                 if key not in wit:
@@ -1112,6 +1152,8 @@ def _witness(facts, r, row, g):
             return "RULED-GIFT needs exact decisions"
         if w not in GIFT_ENTRIES or not any(v == f"CALLDATA:{w}#{p_}" for p_ in sorted(GIFT_ENTRIES[w])):
             return f"{v} by {w} is not a gift entry's account or amount (by that entry)"
+        if g.dec[d]["function"].split("(")[0].split(".")[-1] not in writer_closure(g.root, w):
+            return f"{d} is not on the gift entry {w}'s path (writer_closure)"
         ref = parts.get("test")
         if not ref or not test_exists(g.root, ref):
             return f"witness test missing ({ref})"
@@ -1847,7 +1889,11 @@ def const_arm_ok(root, fn, var):
         return f"function {fn} not found, or overloaded without a signature"
     body = f.body
     arms = 0
-    pat = rf"(?<![\w.])(?:{re.escape(var)}\s*([-+*/|&^]?=)(?!=)\s*([^;]*)|\(([^()]*\b{re.escape(var)}\b[^()]*)\)\s*=(?!=))"
+    q = re.escape(var)
+    if re.search(rf"(?<![\w.]){q}\s*:=", body):
+        return f"{var} is assigned in inline assembly in {fn}"
+    pat = (rf"(?<![\w.])(?:{q}\s*(<<=|>>=|[-+*/%|&^]?=)(?!=)\s*([^;]*)|\(([^()]*\b{q}\b[^()]*)\)\s*=(?!=)"
+           rf"|(?:\+\+|--)\s*{q}\b|{q}\s*(?:\+\+|--)|delete\s+{q}\b)")
     for m_ in re.finditer(pat, body):
         rhs = (m_.group(2) or "").strip()
         literal = m_.group(1) == "=" and bool(_LITERAL_RHS.fullmatch(rhs))
@@ -1975,7 +2021,7 @@ def dead_block_problem(root, f, pname, lit, line):
     decls = re.findall(rf"\bbool\s+(\w+)\s*=\s*{re.escape(pname)}\s*(==|!=)\s*([^;]+?)\s*;", body)
     if len(decls) == 1 and LITERAL.fullmatch(decls[0][2].strip()):
         v_, op_, x_ = decls[0]
-        vv = _eval_cond(f"{pname}{op_}{x_.strip()}", pname, lit)
+        vv = _eval_cond(f"{pname}{op_}{x_.strip()}", pname, lit, root)
         # the declaration is v's one write; p is never written (_writes_of: plain, compound,
         # ++/--, delete, tuple)
         if _writes_of(body, v_) == 1 and _writes_of(body, pname) == 0 and vv is not None \
@@ -1988,9 +2034,9 @@ def dead_block_problem(root, f, pname, lit, line):
         at = m_.end() - 1
         end = _balanced(body, at)
         cond = body[at + 1:end - 1].strip()
-        val = _eval_cond(cond, pname, lit)
+        val = _eval_cond(cond, pname, lit, root)
         if val is None and alias:
-            val = _eval_cond(cond, alias[0], alias[1])
+            val = _eval_cond(cond, alias[0], alias[1], root)
         if val is None:
             continue
         ob = body.find("{", end)
@@ -2004,15 +2050,48 @@ def dead_block_problem(root, f, pname, lit, line):
             if eb >= 0 and not body[cb:eb].strip()[4:].strip():
                 blocks.append((eb, _balanced(body, eb, "{", "}"), val is True))
         for b0, b1, dead in blocks:
-            l0 = text.count("\n", 0, base + b0) + 1
-            l1 = text.count("\n", 0, base + b1) + 1
-            if dead and l0 <= int(line) <= l1:
+            if not dead:
+                continue
+            # every character of code on the decision's line lies inside the dead block (a line
+            # that also holds the condition, a `} else {` or a live arm is not dead)
+            ls = 0
+            for _i in range(int(line) - 1):
+                ls = text.find("\n", ls) + 1
+            le = text.find("\n", ls)
+            le = len(text) if le < 0 else le
+            seg = text[ls:le]
+            lo, hi = ls + len(seg) - len(seg.lstrip()), ls + len(seg.rstrip())
+            if seg.strip() and base + b0 < lo and hi <= base + b1 - 1:
                 return None
     return f"line {line} is not in a block that {pname} = {lit} makes dead in {f.spec}"
 
 
-def _eval_cond(cond, pname, lit):
-    """True/False when `cond` is decided by the parameter alone at `lit`, else None."""
+_CONSTS: dict = {}
+
+
+def _const_value(root, name):
+    """The integer value of a constant `name` (a qualified name's last part) declared exactly once in
+    contracts/ as `constant NAME = <number>;`, else None."""
+    if root is None:
+        return None
+    key = str(root)
+    if key not in _CONSTS:
+        vals = defaultdict(set)
+        for text in _sources(root).values():
+            for m_ in re.finditer(r"\bconstant\s+([A-Za-z_]\w*)\s*=\s*(\d[\d_]*|0x[0-9a-fA-F_]+)\s*;", text):
+                vals[m_.group(1)].add(int(m_.group(2).replace("_", ""), 0))
+            for m_ in re.finditer(r"\bconstant\s+([A-Za-z_]\w*)\s*=", text):
+                vals[m_.group(1)].add(None)
+        _CONSTS[key] = vals
+    got = _CONSTS[key].get(name.split(".")[-1], set()) - {None}
+    decl = _CONSTS[key].get(name.split(".")[-1], set())
+    return next(iter(got)) if len(got) == 1 and len(decl) == 2 else None
+
+
+def _eval_cond(cond, pname, lit, root=None):
+    """True/False when `cond` is decided by the parameter alone at `lit`, else None. Names are
+    compared by their constant values (two names of one value are equal); a name whose value is
+    not a single numeric constant decides nothing."""
     cond = cond.replace(" ", "")
     if cond == pname:
         return {"true": True, "false": False}.get(lit)
@@ -2022,10 +2101,13 @@ def _eval_cond(cond, pname, lit):
     m_ = re.fullmatch(rf"{re.escape(pname)}(==|!=)(\w+(?:\.\w+)*)", cond)
     if m_:
         a, b = m_.group(2), lit.replace(" ", "")
-        num = lambda x: int(x.replace("_", ""), 0) if re.fullmatch(r"\d[\d_]*|0x[0-9a-fA-F_]+", x) else None
-        if (num(a) is None) != (num(b) is None):
-            return None            # a number against a name: not decided by the text
-        eq = num(a) == num(b) if num(a) is not None else a == b
+        num = lambda x: int(x.replace("_", ""), 0) if re.fullmatch(r"\d[\d_]*|0x[0-9a-fA-F_]+", x) else _const_value(root, x)
+        if num(a) is None or num(b) is None:
+            if a != b:
+                return None        # a name whose value is unknown: not decided by the text
+            eq = True
+        else:
+            eq = num(a) == num(b)
         return eq if m_.group(1) == "==" else not eq
     return None
 
@@ -3112,6 +3194,11 @@ def _sites_complete(root, f):
     for text in _sources(root).values():
         if re.search(rf"\.\s*{re.escape(f.name)}\s*\.\s*selector\b|encodeCall\s*\(\s*[\w.]*\.{re.escape(f.name)}\s*,", text):
             return f"{f.name} is dispatched by selector somewhere: its call sites are not all visible"
+    # a signature string (blanked in the source model) also dispatches it
+    for p_ in sorted((Path(root) / "contracts").rglob("*.sol")):
+        raw = p_.read_text(errors="replace")
+        if re.search(rf"(?:encodeWithSignature|keccak256|bytes4)\s*\(\s*(?:bytes\s*\(\s*)?\"{re.escape(f.name)}\(", raw):
+            return f"{f.name} is dispatched by a signature string somewhere: its call sites are not all visible"
     return None
 
 
@@ -3158,6 +3245,31 @@ def registry_length_ok(root):
         ok = ok and bool(hits) and all(h[1] in allowed for h in hits)
         _REGLEN[key] = ok
     return _REGLEN[key]
+
+
+def registry_extsload_use_ok(root, dd):
+    """A wallet-table length read through the Game's extsload is the Affiliate's code check: the
+    decision's function is in DegenerusAffiliate, and its every extsload of the Game reads
+    `bytes32(WalletTableLib.OWNERS_SLOT)` in a comparison `<= <value>` that exits."""
+    f = resolve_fn(root, dd.get("function", ""))
+    if f is None or f.contract != "DegenerusAffiliate":
+        return False
+    raw = _raw_body(root, f)
+    uses = []
+    for m_ in re.finditer(r"extsload_g2807007\s*\(", raw):
+        at = m_.end() - 1
+        end = _balanced(raw, at)
+        op = re.match(r"[\s)]*(<=|<|>=|>|==|!=)?", raw[end:]).group(1)
+        uses.append((raw[at + 1:end - 1], op))
+    if not uses:
+        return False
+    return all(re.fullmatch(r"\s*bytes32\s*\(\s*WalletTableLib\.OWNERS_SLOT\s*\)\s*", a_) and op == "<=" for a_, op in uses)
+
+
+def _raw_body(root, f):
+    """f's body as written (string literals kept, comments blanked by position)."""
+    raw = (Path(root) / "contracts" / f.rel).read_text()
+    return raw[f.start:f.start + len(f.body)]
 
 
 _GAS: dict = {}
@@ -3230,8 +3342,51 @@ def swap_stall_problem(root):
         if why is None and not (0 <= lv and km and lv < km.start() and re.search(r"\breturn ?;", km.group(1))
                                 and "_executeSwap" not in km.group(1) and km.end() < ex):
             why = "vote does not exit below the stall threshold before executing the swap"
+        if why is None:
+            why = _stall_structure_problem(prop, vote)
     _STALL[key] = why
     return why
+
+
+def _stall_structure_problem(prop, vote):
+    """The stall guards stand at the top level of propose and vote (never nested under another
+    condition), in order, and stall, lastVrf and ownerPath are written only by their declarations
+    (no reassignment, no inline assembly)."""
+    nrm = lambda x: re.sub(r"\s+", " ", x).strip()
+    for f, names in ((prop, ("stall", "lastVrf", "ownerPath")), (vote, ("lastVrf",))):
+        if re.search(r"\bassembly\b", f.body):
+            return f"{f.name} has inline assembly"
+        for nm in names:
+            if _writes_of(f.body, nm) != 1:
+                return f"{nm} is written {_writes_of(f.body, nm)} times in {f.name} (only its declaration may write it)"
+    tops = [nrm(st) for st, _o in _statements(prop.body)]
+    idx = lambda pred: next((i for i, t in enumerate(tops) if pred(t)), -1)
+    i1 = idx(lambda t: t == "uint48 lastVrf = gameAdmin.lastVrfProcessed();")
+    i2 = idx(lambda t: t == "uint256 stall = block.timestamp - uint256(lastVrf);")
+    i3 = idx(lambda t: t.startswith("if (ownerPath)"))
+    i4 = idx(lambda t: "++proposalCount" in t)
+    if not (0 <= i1 < i2 < i3 < i4):
+        return "propose: the stall read, the stall, the ownerPath guards and the proposal are not top-level statements in that order"
+    raw3 = next(st for st, _o in _statements(prop.body) if nrm(st).startswith("if (ownerPath)"))
+    eb = _else_block(raw3)
+    if not eb:
+        return "propose: the ownerPath guard has no else arm"
+    for arm, c in ((eb[1], "ADMIN_STALL_THRESHOLD"), (eb[2], "COMMUNITY_STALL_THRESHOLD")):
+        first = [nrm(x) for x, _o in _statements(arm)][:1]
+        if first != [f"if (stall < {c}) revert NotStalled();"]:
+            return f"propose: the {c} guard is not the first statement of its arm"
+    tops = [nrm(st) for st, _o in _statements(vote.body)]
+    j1 = idx(lambda t: t == "uint48 lastVrf = gameAdmin.lastVrfProcessed();")
+    j2 = idx(lambda t: re.match(r"if \( ?block\.timestamp - uint256\(lastVrf\) < ADMIN_STALL_THRESHOLD \|\|", t) is not None)
+    jx = idx(lambda t: "_executeSwap(" in t)
+    if not (0 <= j1 < j2 < jx):
+        return "vote: the stall read, the stall exit and the swap are not top-level statements in that order"
+    raw2 = next(st for st, _o in _statements(vote.body) if re.match(r"if \( ?block\.timestamp - uint256\(lastVrf\)", nrm(st)))
+    ob = raw2.find("{")
+    inner = [nrm(x) for x, _o in _statements(raw2[ob:_balanced(raw2, ob, "{", "}")])] if ob >= 0 else []
+    if not inner or inner[-1] != "return;" or raw2[_balanced(raw2, ob, "{", "}"):].strip():
+        return "vote: the stall exit does not end in an unconditional return"
+    return None
 
 
 def _seal_ok(root, name):
@@ -3478,8 +3633,13 @@ def write(facts, manifest: Path):
         rev = {v for v in reviewed_set(od) & set(d["inputs"]) if old_tok.get(v) == new_tok.get(v)}
         if od and od["level"] != d["level"]:
             rev = set()
+        ps = pin_state(od, d) if od else "drift"
+        if ps == "drift":
+            rev = set()
+        live = pin_of(d)
+        pin = live if ps == "ok" or not rev else "pin:unreviewed-" + live[4:]
         revs = "=" if rev and rev == set(d["inputs"]) else (" ".join(sorted(rev)) if rev else "-")
-        lines.append("\t".join(["D", d["id"], d["level"], ins, cls, reason, revs]))
+        lines.append("\t".join(["D", d["id"], d["level"], ins, cls, reason, revs, pin]))
     lines += keep
     lists = fact_lists(facts)
     # the other entropy-like values (an ambient value in a hash or modulo) are review: a new one
@@ -3489,6 +3649,26 @@ def write(facts, manifest: Path):
         for x in sorted(lists[k]):
             lines.append(f"{k}\t{x}")
     manifest.write_text("\n".join(lines) + "\n")
+
+
+def adopt_pins(facts, manifest: Path):
+    """Write each live decision's pin into its D line where the line has none or an unreviewed one
+    (an explicit review act: run it only after reviewing the marked rows); a drifted pin is left
+    for re-review."""
+    dec = {d["id"]: d for d in facts["decisions"]}
+    out, n = [], 0
+    for line in manifest.read_text().splitlines():
+        c = line.split("\t")
+        if c[0] == "D" and len(c) > 1 and c[1] in dec:
+            c += [""] * (8 - len(c))
+            d = dec[c[1]]
+            if pin_state({"pin": c[7]}, d) == "unreviewed":
+                c[7] = pin_of(d)
+                n += 1
+            line = "\t".join(c[:8])
+        out.append(line)
+    manifest.write_text("\n".join(out) + "\n")
+    return n
 
 
 def parse_empty():
@@ -3510,7 +3690,8 @@ def convert(src: Path, dst: Path, compact: bool):
     if not compact:
         for did in sorted(m["D"]):
             dl = m["D"][did]
-            out.append("\t".join(["D", did, dl["level"], dl["inputs"], dl["class"], dl["reason"], dl["reviewed"]]))
+            out.append("\t".join(["D", did, dl["level"], dl["inputs"], dl["class"], dl["reason"], dl["reviewed"]]
+                                  + ([dl["pin"]] if dl.get("pin") else [])))
         seen = set()
         for r in rows:
             if r not in seen:
@@ -3560,7 +3741,8 @@ def convert(src: Path, dst: Path, compact: bool):
     out += [f"T\t{k}\t{t}" for t, k in sorted(keys.items(), key=lambda kv: int(kv[1][1:], 16))]
     for did in sorted(m["D"]):
         dl = m["D"][did]
-        out.append("\t".join(["D", did, dl["level"], dl["inputs"], dl["class"], ref(dl["reason"]), dl["reviewed"]]))
+        out.append("\t".join(["D", did, dl["level"], dl["inputs"], dl["class"], ref(dl["reason"]), dl["reviewed"]]
+                              + ([dl["pin"]] if dl.get("pin") else [])))
     for cls, d, v, w, wit, rea in sorted(lines):
         out.append("\t".join(["R", cls, d, v, w, ref(wit), ref(rea)]))
     for ln in other:
@@ -3775,7 +3957,9 @@ def self_test():
             "    function c11() external { _mid6(1); }\n    function c12(uint32 x) external { _mid6(x); }\n"
             "    IGame private constant game = IGame(ContractAddresses.GAME);\n"
             "    function _peekSwap() internal view returns (uint256) { return slot; }\n"
-            "    function _swapOther() internal { other = 1; }\n}\n")
+            "    function _swapOther() internal { other = 1; }\n"
+            "    function betDegenerette(uint32 id, uint8 currency, uint128 amountPerSpin, uint8 spinCount, uint8 symbol)"
+            " external { flag(); }\n    function flag() internal { }\n}\n")
         cl_ = (root / "contracts/C.sol").read_text().splitlines()
         cline = lambda txt: next(i + 1 for i, x in enumerate(cl_) if txt in x)
 
@@ -4061,6 +4245,15 @@ def self_test():
              giftf("id", entry="GAME.other(uint32)")),
             ("a gift ruling whose witness never places the bet fails", gift("id", test="test_nocrank"), "I-05", giftf("id")),
             ("a gift ruling on every decision (`*`) fails", gift("id", dcol="*"), "I-05", giftf("id")),
+            ("a gift ruling on a decision off the gift entry's path fails",
+             lambda t: t.replace("\tW\tG.cursor G.queue{_readKey}\t", "\tW\tCALLDATA:" + GB + "#id G.cursor G.queue{_readKey}\t") +
+             f"R\tRULED-GIFT\ta.sol::F.pick()::index::q[i]\tCALLDATA:{GB}#id\t{GB}\ttest:test/t.t.sol::test_gift\tgift\n",
+             "I-05", lambda f: (f["decisions"][0].update(inputs=["G.queue", "G.cursor", f"CALLDATA:{GB}#id"]),
+                                f["inputs"].update({f"CALLDATA:{GB}#id": {"player": [GB]}}))),
+            ("an UNSURE line on a row a proof settles is reported, never silently overridden",
+             lambda t: t + "R\tUNSURE\ta.sol::F.pay()::branch::win\tG.stake\tCOINFLIP.deposit(uint256)\t\tunclear\n", "I-10"),
+            ("an UNSURE D line on a decision a proof settles is reported",
+             lambda t: t.replace("\tW\tG.stake\t-\t\t=", "\tW\tG.stake\tUNSURE\tunclear\t="), "I-10"),
             ("crank-only proof by the absence of a write is refused", lambda t: t, "I-10",
              lambda f: (f["nocrank_writes"].update({"GAME.setFlag(uint8)": []}),
                         f["write_kinds"].pop("GAME.setFlag(uint8)"))),
@@ -4785,6 +4978,7 @@ def self_test():
                 case[3](fx)
             mf = root / "m.tsv"
             mf.write_text(mutate(base))
+            adopt_pins(fx, mf)               # a reviewed fixture: its D lines carry adopted pins
             fails, _ = check(fx, mf, root, quiet=True)
             hit = (not fails) if code is None else any(f["code"] == code for f in fails)
             print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: {label}")
@@ -4800,6 +4994,7 @@ def self_test():
             "R\tUNSURE\ta.sol::F.reg()::index::w[id]\tGAME.walletIds\tGAME.setFlag(uint8)\t\tthe same long shared reason text\n"
         full, comp, back = root / "full.tsv", root / "comp.tsv", root / "back.tsv"
         full.write_text(rich)
+        adopt_pins(facts, full)
         convert(full, comp, True)
         convert(comp, back, False)
 
@@ -4835,6 +5030,7 @@ def self_test():
                 fx["writer_facts"]["COINFLIP.deposit(uint256)"]["G.stake"] = []     # no lock proof
             mf = root / "m.tsv"
             mf.write_text(base + extra)
+            adopt_pins(fx, mf)
             f0, _ = check(fx, mf, root, quiet=True)
             fxm(fx)
             write(fx, mf)
@@ -4891,6 +5087,7 @@ def self_test():
             CREDIT_FIELDS = cf
             mf = root / "m.tsv"
             mf.write_text(amt_text)
+            adopt_pins(fx, mf)
             fails, _ = check(fx, mf, root, quiet=True)
             CREDIT_FIELDS = saved
             if bad is None and label.startswith("amount on a word-free"):
@@ -5052,6 +5249,7 @@ def self_test():
             fxm(fx)
             mf = root / "m.tsv"
             mf.write_text(mutate(base))
+            adopt_pins(fx, mf)
             fails, _ = check(fx, mf, root, quiet=True)
             CREDIT_FIELDS = saved
             hit = (not fails) if code is None else any(f["code"] == code for f in fails)
@@ -5098,6 +5296,7 @@ def self_test():
         ok = ok and hit
     ok = _witness_leg_self_test() and ok
     ok = _account_key_self_test() and ok
+    ok = _source_checks_self_test(admin_src) and ok
     CREDIT_FIELDS = saved0
     return ok
 
@@ -5244,6 +5443,129 @@ def _account_key_self_test():
                 cache.pop(k_)
         _AUTH.clear()
         cases.append(("gift (GNRUS donate form): a branch on another constant fails", gift() is not None))
+    for label, hit in cases:
+        print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: {label}")
+        ok = ok and hit
+    return ok
+
+
+def _source_checks_self_test(admin_src):
+    """Dead-branch line containment and constants by value, const-arm writes, the wallet table's
+    extsload reader by use, the stall guard's nesting and reassignment, signature-string dispatch,
+    and the review pins of windows and key roles."""
+    from types import SimpleNamespace
+    ok = True
+    cases = []
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        (root / "contracts/libraries").mkdir(parents=True)
+        (root / "contracts/K.sol").write_text(
+            "contract K {\n    uint8 private constant MODE_A = 1;\n    uint8 private constant MODE_B = 1;\n"
+            "    uint8 private constant MODE_C = 2;\n"
+            "    function _one(uint256 a, bool p) internal {\n        if (p) { a = 1; } else { a = 2; }\n        a = 3;\n    }\n"
+            "    function one() external { _one(1, false); }\n"
+            "    function _md(uint256 a, uint8 m) internal {\n        if (m == MODE_B) {\n            a = 5;\n        }\n    }\n"
+            "    function md() external { _md(1, MODE_A); }\n"
+            "    function _mc(uint256 a, uint8 m) internal {\n        if (m == MODE_C) {\n            a = 6;\n        }\n    }\n"
+            "    function mc() external { _mc(1, MODE_A); }\n"
+            "    function _ca(uint256 s) private returns (uint32 w) {\n        if (s != 0) {\n            w = _pick(s);\n        }\n"
+            "        w %= 3;\n    }\n"
+            "    function _cb(uint256 s) private returns (uint32 w) {\n        if (s != 0) {\n            w = _pick(s);\n        }\n"
+            "        assembly { w := s }\n    }\n"
+            "    function _cc(uint256 s) private returns (uint32 w) {\n        if (s != 0) {\n            w = _pick(s);\n        }\n"
+            "        w++;\n    }\n"
+            "    function _cd(uint256 s) private returns (uint32 w) {\n        if (s != 0) {\n            w = _pick(s);\n        }\n"
+            "        w = 0;\n    }\n"
+            "    function _lit(uint256 a) internal { a = 1; }\n    function l1() external { _lit(1); }\n"
+            "    function _lit2(uint256 a) internal { a = 1; }\n    function l2() external { _lit2(1); }\n"
+            "    function l3() external { (bool ok, ) = address(this).call(abi.encodeWithSignature(\"_lit2(uint256)\", 7)); }\n}\n")
+        (root / "contracts/A.sol").write_text(
+            "contract DegenerusAffiliate {\n    function code(bytes32 c) external view returns (uint256) {\n"
+            "        if (uint256(game.extsload_g2807007(bytes32(WalletTableLib.OWNERS_SLOT))) <= uint256(c)) return 0;\n        return 1;\n    }\n"
+            "    function other(bytes32 c) external view returns (uint256) {\n"
+            "        return uint256(game.extsload_g2807007(bytes32(WalletTableLib.OWNERS_SLOT))) % uint256(c);\n    }\n}\n"
+            "contract Elsewhere {\n    function code(bytes32 c) external view returns (uint256) {\n"
+            "        if (uint256(game.extsload_g2807007(bytes32(WalletTableLib.OWNERS_SLOT))) <= uint256(c)) return 0;\n    }\n}\n")
+        k_ = (root / "contracts/K.sol").read_text().split("\n")
+        ln = lambda t: next(i + 1 for i, x in enumerate(k_) if t in x)
+        f1, fm, fc = resolve_fn(root, "K._one"), resolve_fn(root, "K._md"), resolve_fn(root, "K._mc")
+        cases += [
+            ("dead branch: a live arm on the same line as the dead arm is not dead",
+             dead_block_problem(root, f1, "p", "false", ln("if (p) { a = 1; }")) is not None),
+            ("dead branch: two constant names of one value compare equal (the block is live)",
+             dead_block_problem(root, fm, "m", "MODE_A", ln("a = 5;")) is not None),
+            ("dead branch: constants of different values make the block dead",
+             dead_block_problem(root, fc, "m", "MODE_A", ln("a = 6;")) is None),
+            ("dead branch: a name whose value is unknown decides nothing",
+             _eval_cond("m==MODE_X", "m", "MODE_Y", root) is None),
+            ("const-arm: a compound `%=` definition outside the arm fails", const_arm_ok(root, "K._ca", "w") is not None),
+            ("const-arm: an assembly `:=` definition fails", const_arm_ok(root, "K._cb", "w") is not None),
+            ("const-arm: an increment outside the arm fails", const_arm_ok(root, "K._cc", "w") is not None),
+            ("const-arm: one gated arm and a literal default passes", const_arm_ok(root, "K._cd", "w") is None),
+            ("literal-arg: a function never named in a signature string has complete call sites",
+             _sites_complete(root, resolve_fn(root, "K._lit")) is None),
+            ("literal-arg: a call by a signature string makes the call sites incomplete",
+             _sites_complete(root, resolve_fn(root, "K._lit2")) is not None),
+            ("registry: the Affiliate's code check reading the table length through extsload passes",
+             registry_extsload_use_ok(root, {"function": "DegenerusAffiliate.code(bytes32)"})),
+            ("registry: an Affiliate function using the extsload'd length otherwise fails",
+             not registry_extsload_use_ok(root, {"function": "DegenerusAffiliate.other(bytes32)"})),
+            ("registry: the same check in another contract fails",
+             not registry_extsload_use_ok(root, {"function": "Elsewhere.code(bytes32)"})),
+        ]
+        for label, old_, new_, want in [
+                ("stall guard: the guards at the top level of propose and vote pass", "", "", True),
+                ("stall guard: the propose guards nested under another condition fail",
+                 "        if (ownerPath) {", "        if (k != 0) {\n        if (ownerPath) {", False),
+                ("stall guard: the stall reassigned after the guards fail",
+                 "        proposalId = ++proposalCount;", "        stall = 0;\n        proposalId = ++proposalCount;", False),
+                ("stall guard: lastVrf reassigned in vote fails",
+                 "        _tally(proposalId);", "        lastVrf = 0;\n        _tally(proposalId);", False)]:
+            r2 = root / f"st{abs(hash(label)) % 10 ** 8}"
+            (r2 / "contracts").mkdir(parents=True)
+            src_ = admin_src.replace(old_, new_) if old_ else admin_src
+            if "nested" in label:
+                src_ = src_.replace("        proposalId = ++proposalCount;", "        }\n        proposalId = ++proposalCount;")
+            (r2 / "contracts/Admin.sol").write_text(src_)
+            cases.append((label, (swap_stall_problem(r2) is None) == want))
+    # review pins: windows and key roles
+    dd = {"id": "x", "level": "W", "kind": "index", "function": "F.x()", "inputs": ["G.a", "G.k"], "windows": ["LOCK_ON"],
+          "selector_inputs": ["G.k"], "mixed_inputs": []}
+    pinned = {"pin": pin_of(dd), "reviewed": "="}
+    cases += [
+        ("review pin: an unchanged decision keeps its marks", pin_state(pinned, dd) == "ok"),
+        ("review pin: a new window drifts the pin", pin_state(pinned, dict(dd, windows=["LOCK_ON", "LOCK_OFF"])) == "drift"),
+        ("review pin: an input that starts choosing the key drifts the pin",
+         pin_state(pinned, dict(dd, selector_inputs=["G.k", "G.a"])) == "drift"),
+        ("review pin: a pin --write left unreviewed is not adopted", pin_state({"pin": "pin:unreviewed-" + pin_of(dd)[4:]}, dd)
+         == "unreviewed"),
+    ]
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        facts = {"decisions": [dd], "inputs": {"G.a": {"player": ["GAME.w()"]}, "G.k": {"player": ["GAME.w()"]}},
+                 "sources": [], "other_entropy": [], "entropy_storage": [], "selection_storage": [], "entries": [],
+                 "writer_complete": {}, "requests": {}}
+        mf = root / "m.tsv"
+        mf.write_text(HEADER + f"D\tx\tW\tG.a G.k\t-\t\t=\t{pin_of(dd)}\nR\tUNSURE\tx\tG.a\tGAME.w()\t\tx\n")
+        f2 = dict(facts, decisions=[dict(dd, windows=["LOCK_OFF"])])
+        fails, _ = check(f2, mf, root, quiet=True)
+        cases.append(("review pin: a decision whose windows changed fails I-07 and its marks stop counting",
+                      any(f_["code"] == "I-07" and "windows" in f_["text"] for f_ in fails)
+                      and any(f_["code"] == "I-10" and "no class" in f_["text"] for f_ in fails)))
+        write(f2, mf)
+        got = parse(mf)["D"]["x"]
+        cases.append(("review pin: --write drops the marks of a drifted decision", got["reviewed"] == "-"))
+        mf.write_text(HEADER + "D\tx\tW\tG.a G.k\t-\t\t=\nR\tUNSURE\tx\tG.a\tGAME.w()\t\tx\n")
+        fails, _ = check(facts, mf, root, quiet=True)
+        cases.append(("review pin: marks without an adopted pin fail the gate (I-07)",
+                      any(f_["code"] == "I-07" and "no adopted pin" in f_["text"] for f_ in fails)))
+        write(facts, mf)
+        cases.append(("review pin: --write keeps the marks of an unpinned line under an unreviewed pin",
+                      parse(mf)["D"]["x"]["reviewed"] == "=" and parse(mf)["D"]["x"]["pin"].startswith("pin:unreviewed-")))
+        n_ = adopt_pins(facts, mf)
+        fails, _ = check(facts, mf, root, quiet=True)
+        cases.append(("review pin: --pin adopts the live pin after review",
+                      n_ == 1 and not any(f_["code"] == "I-07" for f_ in fails)))
     for label, hit in cases:
         print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: {label}")
         ok = ok and hit
@@ -5478,6 +5800,7 @@ def main():
     ap.add_argument("--facts")
     ap.add_argument("--manifest", default=str(MANIFEST))
     ap.add_argument("--write", action="store_true")
+    ap.add_argument("--pin", action="store_true", help="adopt the live review pins of D lines (after review)")
     ap.add_argument("--self-test", action="store_true")
     ap.add_argument("--mutants", metavar="WORKDIR")
     ap.add_argument("--only", help="mutant ids, comma separated")
@@ -5516,6 +5839,8 @@ def main():
         sys.exit(1)
     if args.write:
         write(facts, Path(args.manifest))
+    if args.pin:
+        print(f"adopted {adopt_pins(facts, Path(args.manifest))} review pins")
     fails, summary = check(facts, Path(args.manifest))
     if args.json_out:
         Path(args.json_out).write_text(json.dumps({"failures": fails, "summary": summary}))
