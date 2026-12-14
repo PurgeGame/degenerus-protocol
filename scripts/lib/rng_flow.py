@@ -3675,9 +3675,12 @@ class Flow:
                         resume_ok = False       # set only on an exit arm: the merge carries the stop
                     else:
                         resume_ok = True
-                    if not entry:
-                        continue            # defined fresh in each iteration: not carried
-                    resume = resume_ok and all(not isinstance(getattr(d, "rvalue", None), Constant)
+                    decl = next((n for n in fi.nodes if getattr(getattr(n, "variable_declaration", None), "name", None) == name),
+                                None)
+                    if not entry and (decl is None or decl in L):
+                        continue            # declared in the loop: fresh in each iteration, not carried
+                    # declared before the loop without a value: a zero start, per call
+                    resume = resume_ok and bool(entry) and all(not isinstance(getattr(d, "rvalue", None), Constant)
                                  and not isinstance(d, (InternalCall, LibraryCall, HighLevelCall, LowLevelCall))
                                  and all(self._storage_rooted(fi, r, ws, frozenset({name}))
                                          for r in (getattr(d, "read", None) or []))
