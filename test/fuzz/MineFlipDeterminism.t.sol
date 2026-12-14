@@ -175,6 +175,7 @@ contract MineFlipDeterminism is DeployProtocol {
     bytes32 private constant PASSES_CREDITED_SIG = keccak256("CrapsPassesCredited(uint32,bool,uint256)");
     bytes32 private constant DGNRS_BATCH_SIG = keccak256("LootBoxDgnrsBatch(uint32,uint256,uint256)");
     bytes32 private constant SESSION_COMPLETED_SIG = keccak256("DailySessionCompleted(uint24,uint48)");
+    bytes32 private constant JACKPOT_ETH_WIN_SIG = keccak256("JackpotEthWin(uint32,uint24,uint16,uint256,uint256)");
     bytes4 private constant NO_WORK = bytes4(keccak256("NoWork()"));
     bytes4 private constant RNG_NOT_READY = bytes4(keccak256("RngNotReady()"));
     bytes4 private constant INSUFFICIENT = bytes4(keccak256("InsufficientExecutionGas()"));
@@ -225,6 +226,7 @@ contract MineFlipDeterminism is DeployProtocol {
         uint256 swallowed;
         uint256 hooks;
         uint256 rawLogs;
+        uint256 maxEntry;
     }
 
     struct Outcome {
@@ -275,6 +277,7 @@ contract MineFlipDeterminism is DeployProtocol {
         uint256 stopKinds;
         uint256 doors;
         uint256 doorMined;
+        uint256 maxEntry;
         uint256 doorsPending;
         uint256 doorsWord;
         uint256 entriesOk;
@@ -809,6 +812,9 @@ contract MineFlipDeterminism is DeployProtocol {
                 o.first = first;
                 continue;
             }
+            if (l.emitter == address(game) && t0_ == JACKPOT_ETH_WIN_SIG && _w(l.data, 1) > o.maxEntry) {
+                o.maxEntry = _w(l.data, 1);
+            }
             if (l.emitter == address(game) && t0_ == ADVANCE_SIG) {
                 (uint8 stage, uint24 lvl) = abi.decode(l.data, (uint8, uint24));
                 o.advs[a++] = (uint256(stage) << 32) | lvl;
@@ -923,6 +929,7 @@ contract MineFlipDeterminism is DeployProtocol {
         records;
         if (st.first != 255) o.firsts |= uint256(1) << st.first;
         if (st.ambiguous) ++o.ambiguous;
+        if (st.maxEntry > o.maxEntry) o.maxEntry = st.maxEntry;
         o.swallowed += st.swallowed;
         o.hooks += st.hooks;
     }
@@ -1668,6 +1675,7 @@ contract MineFlipDeterminism is DeployProtocol {
         emit log_named_uint("  calls run at a dependency gas edge", o.edgeCalls);
         emit log_named_uint("  edge probes", o.edgeProbes);
         emit log_named_uint("  edge probes that committed with a swallowed failure", o.edgeSwallowed);
+        emit log_named_uint("  largest winning entry index of a jackpot ETH draw", o.maxEntry);
         emit log_named_uint("  first actions (bit per MinerAction)", o.firsts);
         emit log_named_uint("  next actions after each call (bit per MinerAction)", o.stopKinds);
         emit log_named_uint("  player doors while a request waited for its word", o.doorsPending);
@@ -1762,6 +1770,10 @@ contract MineFlipDeterminism is DeployProtocol {
         _assertChunkedElsewhere(v, r);
         _assertKinds(v.firsts, REQUIRED_KINDS);
         _assertResumes(v, REQUIRED_RESUMES);
+        // A winning entry index above zero: that draw chose among two or more entries, so the
+        // word, not the bucket's size, picked the winner.
+        assertGt(r.maxEntry, 0, "a jackpot ETH draw chose among two or more entries");
+        assertEq(v.maxEntry, r.maxEntry, "the variant's draws chose the same largest entry index");
     }
 
     /// The day that seals a growth round with winners, at minimum gas: the growth settlement
