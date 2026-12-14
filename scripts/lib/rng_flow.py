@@ -73,7 +73,11 @@ Stages (see docs/TESTING.md, "Randomness completeness gates"):
      checks whose arms `chunk_stop_arms` shows stop-only, less any condition another site
      shares) as conditions, or through a memory-argument edge that only merges other callers'
      arguments (a callee that never writes the argument, or whose writes the site's out summary
-     carries; the gas meter handed to every helper is the main one): the
+     carries; the gas meter handed to every helper is the main one), or through a callee summary
+     whose return depends on an argument only through a chunk condition (summaries recomputed
+     with those control edges dropped), and where an equality test on a constant-return selector
+     (`action == MinerAction.X`, every return of the callee an enum constant) takes only the
+     guards of X's return sites: the
      inputs of a second slice over the graph with the control edges out of those conditions cut
      (a value defined, or a call made, under one; their data uses stay) are subtracted. An input
      with any path that avoids those edges stays out; a decision on a chunk condition itself
@@ -106,9 +110,12 @@ Stages (see docs/TESTING.md, "Randomness completeness gates"):
    Top level, `chunk_stop_arms`: {site: {"kind": "admission" | "dispatch-break", "arm":
    "stop-only" | "unknown", "writes", "why"}} for every branch on MineFlipGas.canRun (the arm
    taken on refusal) and every branch of the miner's dispatch loop with an arm that ends in a
-   break: stop-only when the arm does not rejoin the other branch, emits nothing, makes no outside
-   or effectful call, and writes only storage the function reads back (the cursor or progress
-   word the next call resumes from). `meter_sinks`: {"decisions": positions, "storage": names},
+   break: stop-only when the arm does not rejoin the other branch (or rejoins only where nothing
+   but the function's return runs: no write, event, loop or effectful call; `rejoins_at_return`),
+   emits nothing, makes no outside or effectful call except an accumulator flush (`flushes`: a
+   call passing only a local whose every definition is a constant or adds a non-constant amount
+   to itself, made with it again outside the arm at normal completion), and writes only storage
+   the function reads back (the cursor or progress word the next call resumes from). `meter_sinks`: {"decisions": positions, "storage": names},
    where a gas meter value (MineFlipGas.Meter values, their fields, what callees leave in them,
    values computed in MineFlipGas) reaches through data edges, stopping at chunk conditions; the
    gate refuses a gas or crank-calldata row as chunk timing on any decision listed there.
@@ -2437,6 +2444,7 @@ class Flow:
         storage, block and outside values that reach it."""
         self.P_ret = defaultdict(set)
         self.RetDeps = defaultdict(set)
+        drop = getattr(self, "_summary_drop", None)
         lval_site = {}
         for fi in self.flist:
             for cs in fi.calls:
@@ -2473,14 +2481,18 @@ class Flow:
                             D.add(x)
                             continue
                         nxt = set(fi.deps.get(x, ())) | fi.sdeps.get(x, set())
+                        ctl_ = set()
                         if self.mode["local_ctrl"] is True:
-                            nxt |= fi.cdeps.get(x, set())
+                            ctl_ = fi.cdeps.get(x, set())
                         elif self.mode["local_ctrl"] == "untainted" and not self.tainted.get(x):
-                            nxt |= fi.cdeps.get(x, set())
+                            ctl_ = fi.cdeps.get(x, set())
                         elif self.mode["local_ctrl"] == "slice":
-                            nxt |= self._slice_conds(fi, x, lval_site)
+                            ctl_ = self._slice_conds(fi, x, lval_site)
                         elif self.mode["local_ctrl"] == "keysel" and self._multi_def(fi, x):
-                            nxt |= fi.cdeps.get(x, set())
+                            ctl_ = fi.cdeps.get(x, set())
+                        # the chunk summaries (_chunk_summary_cut) drop the control edges out of
+                        # chunk conditions, as the chunk slice does inside a function
+                        nxt |= (ctl_ - drop) if drop else ctl_
                         for cs, cpos in lval_site.get(x, ()):
                             nxt |= self._site_srcs(cs, cpos, D)
                         for y in nxt:
@@ -3107,12 +3119,22 @@ class Flow:
             (chunk if arm_ == "break-only" and miner else other).update(conds)
         self._stop_arms = self._chunk_stop_arms()
         self._chunk_C = (chunk | self._stop_conds) - other
+        self._chunk_reach = None
         # only the control edges out of a chunk condition are cut; its data uses stay
         self._chunk_cut = {(x, c) for (x, c) in getattr(self, "_chunk_ctl_pairs", set()) if c in self._chunk_C}
         # and the chunk slice drops the memory-argument edges that only merge other callers'
         # arguments (a callee that never writes the argument, or whose writes the site's out summary
         # carries): the gas meter passed to every helper is the main one
         self._chunk_cut |= getattr(self, "_spurious_back", set())
+        # call results whose callee returns them only through chunk conditions (a worker's
+        # progress output) take those arguments only by chunk timing
+        self._chunk_cut |= self._chunk_summary_cut()
+        # an equality test on a constant-return selector's result takes only the guards of that
+        # constant's return sites (_selector_edges): the other values' guards are cut
+        self._chunk_extra = {}
+        for (t, a), guards in self._selector_edges().items():
+            self._chunk_cut.add((t, a))
+            self._chunk_extra.setdefault(t, set()).update(guards)
         self._rc_memo = {}
         self._reach_memo_nc = {}
         return out
@@ -3217,6 +3239,53 @@ class Flow:
             stack.extend(n.sons)
         return region, why
 
+    def _join_is_return(self, fi, joined):
+        """The nodes where a refusal arm rejoins the admitted path only lead to the function's
+        return: no loop, break or continue, no storage write, event, log or effectful call."""
+        for n in joined:
+            if n.type in (NodeType.BREAK, NodeType.ENDLOOP, NodeType.STARTLOOP, NodeType.IFLOOP, NodeType.CONTINUE):
+                return False
+            if self._node_effects(fi, n):
+                return False
+        for c in fi.calls:
+            if c.node in joined and (c.kind not in ("internal", "library") or self._is_outside(c) or not c.callees
+                                     or any(self._closure_effects(g.fid) for g in c.callees)):
+                return False
+        return True
+
+    def _flush_of(self, fi, c, region):
+        """"flush:<callee>" when call c in a stop arm passes only an accumulator: a local whose
+        every definition is a constant or adds a non-constant amount to itself (`acc += x`; a
+        counter or cursor that adds constants is not one), and the function makes the same call
+        with it outside the arm (the flush at normal completion), so the total it hands over is
+        the same at any stop; else None."""
+        args = [a_ for a_ in (getattr(c.op, "arguments", None) or []) if not isinstance(a_, Constant)]
+        if len(args) != 1 or len(c.callees) != 1 or not getattr(args[0], "name", None):
+            return None
+        acc = args[0]
+        defs = fi.defs.get(acc.name, [])
+        grows = False
+        for d in defs:
+            if isinstance(d, Assignment) and isinstance(d.rvalue, Constant):
+                continue
+            if isinstance(d, Binary) and d.type == BinaryType.ADDITION and \
+                    any(getattr(x, "name", None) == acc.name for x in (d.variable_left, d.variable_right)):
+                other = d.variable_right if getattr(d.variable_left, "name", None) == acc.name else d.variable_left
+                if not isinstance(other, Constant):
+                    grows = True
+                continue
+            return None
+        if not grows:
+            return None
+        g = c.callees[0]
+        for c2 in fi.calls:
+            if c2 is c or c2.node in region or [h.fid for h in c2.callees] != [g.fid]:
+                continue
+            a2 = [a_ for a_ in (getattr(c2.op, "arguments", None) or []) if not isinstance(a_, Constant)]
+            if len(a2) == 1 and getattr(a2[0], "name", None) == acc.name:
+                return f"flush:{g.f.name}"
+        return None
+
     def _chunk_stop_arms(self):
         """{site: {"kind", "arm", "writes", "why"}} for the meter's admission checks (a branch on
         MineFlipGas.canRun, the arm taken when it refuses) and the branches of the miner's dispatch
@@ -3261,10 +3330,15 @@ class Flow:
             region, why = self._stop_region(fi, arm)
             t_, f2_ = self._if_sons(node)
             other = f2_ if arm is t_ else t_
+            joined = set()
             if arm is None:
                 why.append("no arm on refusal")
             elif other is not None and region & self._stop_region(fi, other)[0]:
-                why.append("the refusal arm rejoins the admitted path (it does not stop the chunk)")
+                joined = region & self._stop_region(fi, other)[0]
+                if not self._join_is_return(fi, joined):
+                    why.append("the refusal arm rejoins the admitted path (it does not stop the chunk)")
+            region = region - joined
+            flushes = set()
             writes = set()
             for w in fi.writes:
                 if w[4] in region:
@@ -3280,6 +3354,10 @@ class Flow:
                     continue
                 if c.kind not in ("internal", "library") or self._is_outside(c) or not c.callees:
                     why.append(f"call:{c.kind} at line {Site(fi, c.node).line}")
+                    continue
+                fl = self._flush_of(fi, c, region)
+                if fl:
+                    flushes.add(fl)
                     continue
                 for g in c.callees:
                     eff = self._closure_effects(g.fid) - {"write"}
@@ -3307,6 +3385,7 @@ class Flow:
             if prev is not None and prev["arm"] == "unknown":
                 arm_ = "unknown"
             out[key] = {"kind": kind, "arm": arm_, "writes": sorted({self.var_name(x) for x in writes}),
+                        "flushes": sorted(flushes), "rejoins_at_return": bool(joined) and arm_ == "stop-only",
                         "why": sorted(set(why) | set(prev["why"] if prev else []))[:12]}
             if arm_ == "stop-only":
                 conds.add(v)
@@ -3362,12 +3441,17 @@ class Flow:
                 for x in srcs:
                     cd.add((x, dst))
         C = self._chunk_C
+        cut = self._chunk_cut
+        fextra = defaultdict(set)
+        for t, gs in getattr(self, "_chunk_extra", {}).items():
+            for g_ in gs:
+                fextra[g_].add(t)
         M = self._meter_vids()
         seen, stack = set(M), list(M)
         while stack:
             x = stack.pop()
-            for y in self.fwd.get(x, ()):
-                if y in seen or (x, y) in cd:
+            for y in list(self.fwd.get(x, ())) + list(fextra.get(x, ())):
+                if y in seen or (x, y) in cd or (y, x) in cut:
                     continue
                 seen.add(y)
                 if y in C:
@@ -3378,19 +3462,141 @@ class Flow:
         store = sorted({self.var_name(x) for x in reached if self.Vk[x][0] == "S"})
         return decs, store
 
-    def _slice_bits_cut(self, start, conds, cut, memo, rmemo):
+    def _chunk_summary_cut(self):
+        """{(call result, source)}: the call-site edges a callee summary adds only because the
+        callee's return (or what it leaves in a memory argument) depends on the source through a
+        chunk condition's control edges: recomputed with those edges dropped, the summaries no
+        longer carry them."""
+        C = set(getattr(self, "_chunk_C", set()))
+        if not C:
+            return set()
+        saved = (self.P_ret, self.RetDeps, dict(self.mode), getattr(self, "_summary_drop", None))
+        self.mode["local_ctrl"] = True if self.slice_ctrl in ("all", "returns") else "slice"
+
+        def sources():
+            out = {}
+            for fi in self.flist:
+                for cs in fi.calls:
+                    for pos, lv in list(enumerate(cs.lvals)) + [(("out", i), o) for i, o in cs.outs]:
+                        D = set()
+                        srcs = self._site_srcs(cs, pos, D)
+                        out[(id(cs), pos)] = (lv, {y for y in srcs | D if y is not None})
+            return out
+        try:
+            self._summary_drop = None
+            self._summaries()
+            full = sources()
+            self._summary_drop = C
+            self._summaries()
+            part = sources()
+        finally:
+            self.P_ret, self.RetDeps, mode, self._summary_drop = saved
+            self.mode.clear()
+            self.mode.update(mode)
+        cut = set()
+        for k, (lv, ys) in full.items():
+            if lv is None:
+                continue
+            for y in ys - part.get(k, (lv, set()))[1]:
+                cut.add((lv, y))
+        return cut
+
+    def _selector_edges(self):
+        """{(comparison value, compared variable): guard condition ids} for `x == K` / `x != K`
+        where every definition of x is the result of a call to a selector (an internal function
+        whose every return returns an enum constant) and K is one of its constants: the
+        comparison depends only on whether a return of K is reached, so on the conditions that
+        decide those return sites (control dependence, transitively). None when a deciding branch
+        has no condition value."""
+        out = {}
+        sel = {}
+        for fi in self.flist:
+            rets, ok = {}, bool(fi.returns_ops)
+            for op in fi.returns_ops:
+                vals = list(op.values)
+                lab = None
+                if len(vals) == 1 and getattr(vals[0], "name", None):
+                    ds = fi.defs.get(vals[0].name, [])
+                    if len(ds) == 1 and isinstance(ds[0], Member) and \
+                            type(ds[0].variable_left).__name__ == "EnumContract":
+                        lab = str(ds[0].variable_right)
+                if lab is None:
+                    ok = False
+                    break
+                rets.setdefault(lab, []).append(op.node)
+            if ok and rets:
+                guards = {}
+                for lab, nodes in rets.items():
+                    gs, unk = set(), False
+                    for n in nodes:
+                        cv, u = self._ctrl_cond_vids(fi, n)
+                        gs |= cv
+                        unk = unk or u
+                    guards[lab] = None if unk else gs
+                sel[fi.fid] = guards
+        if not sel:
+            return out
+        for fi in self.flist:
+            lv_callee = {}
+            for cs in fi.calls:
+                if cs.kind in ("internal", "library") and cs.callees and len(cs.lvals) == 1 and \
+                        all(g.fid in sel for g in cs.callees):
+                    lv_callee[cs.lvals[0]] = [g.fid for g in cs.callees]
+            if not lv_callee:
+                continue
+            for n in fi.nodes:
+                for op in n.irs:
+                    if not (isinstance(op, Binary) and op.type in (BinaryType.EQUAL, BinaryType.NOT_EQUAL)):
+                        continue
+                    for var, kon in ((op.variable_left, op.variable_right), (op.variable_right, op.variable_left)):
+                        kd = fi.defs.get(getattr(kon, "name", None), [])
+                        if len(kd) != 1 or not isinstance(kd[0], Member) or \
+                                type(kd[0].variable_left).__name__ != "EnumContract":
+                            continue
+                        lab = str(kd[0].variable_right)
+                        x = self.val(fi, var)
+                        if x is None:
+                            continue
+                        # the compared value: the call result itself, or a local every definition
+                        # of which copies a selector call's result
+                        callees = lv_callee.get(x)
+                        if callees is None:
+                            ds = fi.defs.get(getattr(var, "name", None), [])
+                            srcs = [self.val(fi, d.rvalue) for d in ds if isinstance(d, Assignment)]
+                            if ds and len(srcs) == len(ds) and all(s_ in lv_callee for s_ in srcs):
+                                callees = [g for s_ in srcs for g in lv_callee[s_]]
+                        if not callees:
+                            continue
+                        gs = set()
+                        for gfid in callees:
+                            gd = sel[gfid].get(lab, set())
+                            if gd is None:
+                                gs = None
+                                break
+                            gs |= gd
+                        t = self.val(fi, op.lvalue)
+                        if gs is None or t is None:
+                            continue
+                        out[(t, x)] = gs
+        return out
+
+    def _slice_bits_cut(self, start, conds, cut, memo, rmemo, reach=None, extra=None):
         """Leaves backward-reachable from start with the edges in `cut` (control edges into the
-        conditions `conds`) removed; a start in `conds` reaches nothing."""
+        conditions `conds`, and the chunk slice's other cut edges) removed and the `extra` edges
+        added; a start in `conds` reaches nothing. `reach`: the values a cut edge leads to."""
         if start in conds:
             return 0
-        if not conds or not self._reaches_set(start, conds, rmemo):
+        reach = conds if reach is None else reach
+        extra = extra or {}
+        if not reach or not self._reaches_set(start, reach, rmemo):
             return self._slice_bits(start)
         if start in memo:
             return memo[start]
         bwd = self.bwd
 
         def succ(x):
-            return iter(()) if self._is_leaf(x) else iter([w for w in bwd.get(x, ()) if (x, w) not in cut])
+            return iter(()) if self._is_leaf(x) else iter([w for w in bwd.get(x, ()) if (x, w) not in cut]
+                                                          + list(extra.get(x, ())))
         index, low, onstack, st = {start: 0}, {start: 0}, {start}, [start]
         counter = 1
         acc = {start: 0}
@@ -3402,7 +3608,7 @@ class Flow:
                 if w in memo:
                     acc[v] |= memo[w]
                     continue
-                if w not in index and not self._reaches_set(w, conds, rmemo):
+                if w not in index and not self._reaches_set(w, reach, rmemo):
                     acc[v] |= self._slice_bits(w)
                     continue
                 if w not in index:
@@ -3454,16 +3660,22 @@ class Flow:
         C = self._chunk_C
         if start in C:
             return 0                  # the decision is a chunk condition itself
-        if not C or not self._reaches_chunk(start):
+        R = getattr(self, "_chunk_reach", None)
+        if R is None:
+            R = self._chunk_reach = set(C) | {w for (_x, w) in self._chunk_cut}
+            self._chunk_rmemo = {}
+        if not R or not self._reaches_set(start, R, self._chunk_rmemo):
             return self._slice_bits(start)
         memo = self._reach_memo_nc
         if start in memo:
             return memo[start]
         bwd = self.bwd
         cut = self._chunk_cut
+        extra = getattr(self, "_chunk_extra", {})
 
         def succ(x):
-            return iter(()) if self._is_leaf(x) else iter([w for w in bwd.get(x, ()) if (x, w) not in cut])
+            return iter(()) if self._is_leaf(x) else iter([w for w in bwd.get(x, ()) if (x, w) not in cut]
+                                                          + list(extra.get(x, ())))
         index, low, onstack, st = {start: 0}, {start: 0}, {start}, [start]
         counter = 1
         acc = {start: 0}
@@ -3475,7 +3687,7 @@ class Flow:
                 if w in memo:
                     acc[v] |= memo[w]
                     continue
-                if w not in index and not self._reaches_chunk(w):
+                if w not in index and not self._reaches_set(w, R, self._chunk_rmemo):
                     acc[v] |= self._slice_bits(w)
                     continue
                 if w not in index:
@@ -8064,8 +8276,9 @@ class Flow:
         out = {}
         adm = {v for _f, v in self._admission_conds()}
         WC = set(getattr(self, "_chunk_C", set())) | adm
-        wcut = {(x, c) for (x, c) in getattr(self, "_chunk_ctl_pairs", set()) if c in WC} | getattr(self, "_spurious_back", set())
-        chunk = (WC, wcut, {}, {})
+        wcut = {(x, c) for (x, c) in getattr(self, "_chunk_ctl_pairs", set()) if c in WC} | getattr(self, "_chunk_cut", set())
+        wreach = set(WC) | {w for (_x, w) in wcut}
+        chunk = (WC, wcut, {}, {}, wreach, getattr(self, "_chunk_extra", {}))
         for key, fi, c in self.entry_list:
             name = f"{key}.{fi.f.full_name}"
             crank = name in self.CRANK_ENTRIES
