@@ -486,7 +486,7 @@ contract GiftBetsAndStakesAfterRequest is DeployProtocol {
     /// The daily-request gifts run three times: under the pending word W and later words S (run 1),
     /// with only the later words changed (run 2) and with only the pending word changed (run 3).
     /// Each gifted bet's resolution (traits and spins) and the gifted stake's day result are the
-    /// same under another pending word; each gifted bet's resolution changes with the later words.
+    /// same under another pending word and change with the later words.
     /// Another pending word changes the resolution of the recipient's own bet, so run 3 is real.
     function testGiftRecordsFollowTheLaterWords() public pricedBlock {
         _stageRecipient();
@@ -503,6 +503,7 @@ contract GiftBetsAndStakesAfterRequest is DeployProtocol {
             assertTrue(r2[k] != r1[k], "a gifted bet's resolution changes with the later words");
         }
         assertEq(r3[2], r1[2], "the gifted stake's day result is the same under another pending word");
+        assertTrue(r2[2] != r1[2], "the gifted stake's day result changes with the later words");
         assertTrue(own1 != bytes32(0) && own3 != own1, "another pending word changes the recipient's own resolution");
     }
 
