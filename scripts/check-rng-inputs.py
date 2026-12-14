@@ -235,7 +235,7 @@ Reviewed classes (lines only; a line whose reason starts with `auto:` never sett
 
 Analysis fields under review (controls, controls_writes, operands_cmp, key_inputs, key_mixed,
 value_mixed, write_leaves, window_requests, amount_sink, amount_arg, outcome_dependent,
-chunk_break_inputs, swallow_arm) are credited only when listed in CREDIT_FIELDS; until their analysis
+chunk_break_inputs, swallow_arm, meter_sinks) are credited only when listed in CREDIT_FIELDS; until their analysis
 passes review the checks that need them (RULED-OPEN-CRANK, AMOUNT-RULED on word branches, the
 caller-amount and keyed-store mixing forms, the crank-progress form of RULED-CHUNK-SPLIT) fail
 closed, as they do when a field is absent or "unknown".
@@ -1383,6 +1383,14 @@ def chunk_progress_problem(facts, g, r, dd, v):
     cbi = trusted(dd, "chunk_break_inputs")
     if not isinstance(cbi, list) or v not in cbi:
         return f"{v} is not in the reviewed chunk_break_inputs of {dd['id']}"
+    if v in CRANK_AMBIENT or v.startswith(tuple(f"CALLDATA:{c}" for c in CRANK)):
+        # the crank's gas and calldata reach the gas meter; the meter must reach this decision
+        # only through chunk conditions (meter_sinks lists where else it reaches)
+        ms = trusted(facts, "meter_sinks")
+        pos = _position(g, dd)
+        if not isinstance(ms, dict) or not isinstance(ms.get("decisions"), list) or pos is None \
+                or pos in ms["decisions"] or str(pos) in ms["decisions"]:
+            return f"the gas meter reaches {dd['id']} other than through a chunk condition (meter_sinks)"
     ref = _parts(r["witness"]).get("test")
     if not ref or ref.split("::", 1)[0] != CHUNK_WITNESS[0] or not test_exists(g.root, ref) \
             or not _TEST_NAME.fullmatch(ref.split("::", 1)[1]):
@@ -5444,7 +5452,7 @@ def self_test():
             ok = ok and hit
         # checks that credit reviewed key, value and control facts (item 8)
         allf8 = allf | {"value_mixed", "key_inputs", "window_requests", "value_inputs", "amount_sink", "amount_arg",
-                        "swallow_arm", "chunk_break_inputs"}
+                        "swallow_arm", "chunk_break_inputs", "meter_sinks"}
         cflag = lambda ctl, cw: (lambda f: (f["decisions"][3].update(crank_reach=True, controls=ctl, controls_writes=cw),
                                             f["write_kinds"]["GAME.setFlag(uint8)"]["G.flags"].update(mask="1ff")))
         chunk = lambda test: (lambda t: t + "R\tRULED-CHUNK-SPLIT\ta.sol::F.flag()::branch::f & 1\tG.flags\tGAME.setFlag(uint8)\t"
@@ -5465,6 +5473,22 @@ def self_test():
                     CHUNK_EVIDENCE["test/fuzz/MineFlipDeterminism.t.sol::test_det"] = {
                         "variants": [{"stopped_at": x} for x in stops]}
             return fx_
+        gasrow = lambda t: (chunk2("test_det")(t).replace("\tW\tG.flags\t-\t\t=", "\tW\tG.flags SV:gasleft\t-\t\t=") +
+                            "R\tRULED-CHUNK-SPLIT\ta.sol::F.flag()::branch::f & 1\tSV:gasleft\tANY.caller-gas\t"
+                            "test:test/fuzz/MineFlipDeterminism.t.sol::test_det\tprogress\n")
+
+        def gasfx(ms):
+            def fx_(f):
+                cfx(cbi=["G.flags", "SV:gasleft"])(f)
+                free_ = {"const": False, "mixed": [], "level": None, "word_data": False, "word_free": True}
+                f["decisions"][3].update(inputs=["G.flags", "SV:gasleft"], operands_cmp={
+                    "op": "<", "negated": False, "left": dict(free_, inputs=["G.flags"]),
+                    "right": dict(free_, inputs=["SV:gasleft"])})
+                f["inputs"].update({"SV:gasleft": {"all": ["ANY.caller-gas"], "player": ["ANY.caller-gas"]}})
+                if ms is not None:
+                    f["meter_sinks"] = ms
+            return fx_
+
         def arms(a214="break-only"):
             def fx_(f):
                 f["swallow_sites"] = {site(213): {}, site(214): {}}
@@ -5648,6 +5672,29 @@ def self_test():
             print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: {label}")
             if not hit:
                 print("   ", [f["code"] + " " + f["text"][:140] for f in fails[:4]])
+            ok = ok and hit
+        # the crank's gas as chunk timing needs the meter to reach the decision only through chunk
+        # conditions (meter_sinks); checked on chunk_progress_problem directly (the gas pin is apart)
+        for label, ms, want in [
+            ("the crank's gas as chunk timing is not refused for the meter when meter_sinks leaves the decision out",
+             {"decisions": [], "storage": []}, False),
+            ("the crank's gas as chunk timing is refused when the meter reaches the decision (meter_sinks)",
+             {"decisions": [3], "storage": []}, True),
+            ("the crank's gas as chunk timing is refused without meter_sinks facts", None, True)]:
+            CREDIT_FIELDS = allf8
+            fx = copy.deepcopy(facts)
+            gasfx(ms)(fx)
+            mf = root / "m.tsv"
+            mf.write_text(gasrow(base))
+            g_ = Gate(fx, parse(mf), root)
+            why = chunk_progress_problem(fx, g_, {"witness": "test:test/fuzz/MineFlipDeterminism.t.sol::test_det"},
+                                         fx["decisions"][3], "SV:gasleft")
+            CREDIT_FIELDS = saved
+            CHUNK_EVIDENCE.clear()
+            hit = ("meter_sinks" in str(why)) == want
+            print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: {label}")
+            if not hit:
+                print("   ", why)
             ok = ok and hit
         # the coordinator swap's stall guard, enforced in the source (variants of the Admin)
         for label, old_, new_, want in [

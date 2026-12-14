@@ -69,7 +69,11 @@ Stages (see docs/TESTING.md, "Randomness completeness gates"):
      the pointer (the key it was taken at) as key;
    - `chunk_break_inputs`: the identity inputs that reach the decision only through the chunk
      conditions (the failure branch and the branches inside the arm of every break-only swallow
-     site of GameMiner._mineFlip, less any condition another site shares) as conditions: the
+     site of GameMiner._mineFlip, the dispatch loop's branches and the gas meter's admission
+     checks whose arms `chunk_stop_arms` shows stop-only, less any condition another site
+     shares) as conditions, or through a memory-argument edge that only merges other callers'
+     arguments (a callee that never writes the argument, or whose writes the site's out summary
+     carries; the gas meter handed to every helper is the main one): the
      inputs of a second slice over the graph with the control edges out of those conditions cut
      (a value defined, or a call made, under one; their data uses stay) are subtracted. An input
      with any path that avoids those edges stays out; a decision on a chunk condition itself
@@ -99,7 +103,16 @@ Stages (see docs/TESTING.md, "Randomness completeness gates"):
      level), "word_data" (word data reaches it through data edges) and "word_free" (no word
      reaches it at all: its level is null; only this one says word-free); "unknown" for a `try`,
      a condition Slither split, or sites with different operators.
-   Top level, `write_leaves`: {writer: {input: {"key": leaves, "value": leaves, "control": leaves}
+   Top level, `chunk_stop_arms`: {site: {"kind": "admission" | "dispatch-break", "arm":
+   "stop-only" | "unknown", "writes", "why"}} for every branch on MineFlipGas.canRun (the arm
+   taken on refusal) and every branch of the miner's dispatch loop with an arm that ends in a
+   break: stop-only when the arm does not rejoin the other branch, emits nothing, makes no outside
+   or effectful call, and writes only storage the function reads back (the cursor or progress
+   word the next call resumes from). `meter_sinks`: {"decisions": positions, "storage": names},
+   where a gas meter value (MineFlipGas.Meter values, their fields, what callees leave in them,
+   values computed in MineFlipGas) reaches through data edges, stopping at chunk conditions; the
+   gate refuses a gas or crank-calldata row as chunk timing on any decision listed there.
+   `write_leaves`: {writer: {input: {"key": leaves, "value": leaves, "control": leaves}
    or "unknown"}}, the leaves of the key and value slices of every write of the input in the
    writer's call closure, and of the conditions deciding whether such a write happens (see
    _write_leaves), named like decision inputs (calldata only the writer's own: the write runs in
@@ -3092,9 +3105,14 @@ class Flow:
             # a break-only site elsewhere keeps its conditions, and shares none it could cut
             miner = all(fi_.decl.split("(")[0] == "GameMiner._mineFlip" for fi_, _c, _p in lst)
             (chunk if arm_ == "break-only" and miner else other).update(conds)
-        self._chunk_C = chunk - other
+        self._stop_arms = self._chunk_stop_arms()
+        self._chunk_C = (chunk | self._stop_conds) - other
         # only the control edges out of a chunk condition are cut; its data uses stay
         self._chunk_cut = {(x, c) for (x, c) in getattr(self, "_chunk_ctl_pairs", set()) if c in self._chunk_C}
+        # and the chunk slice drops the memory-argument edges that only merge other callers'
+        # arguments (a callee that never writes the argument, or whose writes the site's out summary
+        # carries): the gas meter passed to every helper is the main one
+        self._chunk_cut |= getattr(self, "_spurious_back", set())
         self._rc_memo = {}
         self._reach_memo_nc = {}
         return out
@@ -3177,6 +3195,188 @@ class Flow:
                         out.add((fi.fid, v))
         self._adm_memo = out
         return out
+
+    def _stop_region(self, fi, start):
+        """(nodes, problems) of a chunk-stop arm: what runs from its first node until a loop break
+        or a return (stopping at aborting nodes). A path back to the loop head or a `continue` is
+        a problem."""
+        region, why, stack = set(), [], [start]
+        while stack:
+            n = stack.pop()
+            if n is None or n in region or self._aborts(n, True):
+                continue
+            region.add(n)
+            if n.type in (NodeType.BREAK, NodeType.ENDLOOP, NodeType.RETURN) or not n.sons:
+                continue
+            if n.type in (NodeType.STARTLOOP, NodeType.IFLOOP, NodeType.CONTINUE):
+                why.append(f"reaches {n.type.name} at line {Site(fi, n).line}")
+                continue
+            if len(region) > 400:
+                why.append("arm region too large")
+                break
+            stack.extend(n.sons)
+        return region, why
+
+    def _chunk_stop_arms(self):
+        """{site: {"kind", "arm", "writes", "why"}} for the meter's admission checks (a branch on
+        MineFlipGas.canRun, the arm taken when it refuses) and the branches of the miner's dispatch
+        loop (GameMiner._mineFlip) with an arm that ends in a break. "stop-only": the arm emits
+        nothing, makes no outside or effectful call (internal callees may only write), and every
+        storage variable it writes (itself or through a callee) is resume state the function reads
+        outside the arm (a cursor or progress word the next call starts from); else "unknown" with
+        the reasons. The condition values of stop-only arms (self._stop_conds) only decide where a
+        chunk stops."""
+        out, conds = {}, set()
+        adm = self._admission_conds()
+        items = []
+        for fid, v in sorted(adm):
+            fi = self.flist[fid]
+            for node, cv in fi.cond_of.items():
+                if v not in cv or node.type not in (NodeType.IF, NodeType.IFLOOP):
+                    continue
+                t, f_ = self._if_sons(node)
+                k = self.Vk[v]
+                defs = fi.defs.get(k[2], []) if k[0] == "L" else []
+                negated = len(defs) == 1 and isinstance(defs[0], Unary)
+                items.append(("admission", fi, node, v, t if negated else f_))
+        for fi in self.flist:
+            if fi.decl.split("(")[0] != "GameMiner._mineFlip":
+                continue
+            for node, cv in fi.cond_of.items():
+                if node.type != NodeType.IF:
+                    continue
+                t, f_ = self._if_sons(node)
+                for arm, other in ((t, f_), (f_, t)):
+                    if arm is None:
+                        continue
+                    region, w_ = self._stop_region(fi, arm)
+                    if not w_ and any(n.type == NodeType.BREAK for n in region) and \
+                            all(n.type != NodeType.RETURN for n in region) and \
+                            not region & self._stop_region(fi, other)[0]:
+                        for v in cv:
+                            items.append(("dispatch-break", fi, node, v, arm))
+        for kind, fi, node, v, arm in items:
+            st = Site(fi, node)
+            key = f"{st.file}:{st.line}:{st.decl}:{st.text[:80]}"
+            region, why = self._stop_region(fi, arm)
+            t_, f2_ = self._if_sons(node)
+            other = f2_ if arm is t_ else t_
+            if arm is None:
+                why.append("no arm on refusal")
+            elif other is not None and region & self._stop_region(fi, other)[0]:
+                why.append("the refusal arm rejoins the admitted path (it does not stop the chunk)")
+            writes = set()
+            for w in fi.writes:
+                if w[4] in region:
+                    info = self._winfo.get(id(w))
+                    if info is None:
+                        why.append(f"an unresolved write at line {Site(fi, w[4]).line}")
+                        continue
+                    writes |= info["targets"]
+            for n in region:
+                why += [f"{e} at line {Site(fi, n).line}" for e in self._node_effects(fi, n) if e != "write"]
+            for c in fi.calls:
+                if c.node not in region:
+                    continue
+                if c.kind not in ("internal", "library") or self._is_outside(c) or not c.callees:
+                    why.append(f"call:{c.kind} at line {Site(fi, c.node).line}")
+                    continue
+                for g in c.callees:
+                    eff = self._closure_effects(g.fid) - {"write"}
+                    if eff:
+                        why.append(f"{g.f.name} has {','.join(sorted(eff))}")
+                    writes |= self.Wna.get(g.fid, set())
+            read = set()
+            for n in fi.nodes:
+                if n in region:
+                    continue
+                read |= {self.svid(fi.domain, sv) for sv in getattr(n, "state_variables_read", []) or []
+                         if fi.domain is not None}
+            for c in fi.calls:
+                if c.node in region:
+                    continue
+                for g in c.callees:
+                    read |= {self.svid(g.domain, sv) for sv in (g.f.all_state_variables_read() or [])
+                             if g.domain is not None}
+            read.discard(None)
+            loose = sorted(self.var_name(x) for x in writes - read)
+            if loose:
+                why.append(f"writes {loose[:4]}, which the function does not read back (no resume state)")
+            arm_ = "unknown" if why else "stop-only"
+            prev = out.get(key)
+            if prev is not None and prev["arm"] == "unknown":
+                arm_ = "unknown"
+            out[key] = {"kind": kind, "arm": arm_, "writes": sorted({self.var_name(x) for x in writes}),
+                        "why": sorted(set(why) | set(prev["why"] if prev else []))[:12]}
+            if arm_ == "stop-only":
+                conds.add(v)
+        # a condition value shared with an arm that is not stop-only stays a condition
+        bad = set()
+        for kind, fi, node, v, arm in items:
+            st = Site(fi, node)
+            if out[f"{st.file}:{st.line}:{st.decl}:{st.text[:80]}"]["arm"] != "stop-only":
+                bad.add(v)
+        self._stop_conds = conds - bad
+        return out
+
+    METER_TYPE = "MineFlipGas.Meter"
+
+    def _meter_vids(self):
+        """Value ids of the gas meter: locals, parameters and results of type MineFlipGas.Meter,
+        their fields, what a callee leaves in a meter argument, and the values computed inside
+        the MineFlipGas library."""
+        if getattr(self, "_meter_memo", None) is not None:
+            return self._meter_memo
+        out = set()
+        mlib = {fi.fid for fi in self.flist if fi.decl.startswith("MineFlipGas.")}
+        for fi in self.flist:
+            names = set()
+            for v in list(getattr(fi.f, "variables", []) or []) + list(fi.f.parameters) + list(fi.f.returns):
+                if self.METER_TYPE in str(getattr(v, "type", "")):
+                    names.add(v.name)
+            for n in fi.nodes:
+                for op in n.irs:
+                    lv = getattr(op, "lvalue", None)
+                    if lv is not None and self.METER_TYPE in str(getattr(lv, "type", "")):
+                        names.add(lv.name)
+            for nm in names:
+                for suf in ("", "#all", ".floor", ".multiplierBps", ".mustProgress", ".bounded"):
+                    x = self.V.get(("L", fi.fid, (nm or "") + suf))
+                    if x is not None:
+                        out.add(x)
+            for cs in fi.calls:
+                for i, o in cs.outs:
+                    if any(i < len(g.f.parameters) and self.METER_TYPE in str(g.f.parameters[i].type) for g in cs.callees):
+                        out.add(o)
+        out |= {x for x, k in enumerate(self.Vk) if len(k) > 1 and isinstance(k[1], int) and k[1] in mlib}
+        self._meter_memo = out
+        return out
+
+    def _meter_sinks(self, D):
+        """Positions in D of the decisions a meter value reaches through data (the forward value
+        graph without condition edges), stopping at the chunk conditions; and the storage it
+        reaches. The meter only decides where a chunk stops when this is empty."""
+        cd = set()
+        for fi in self.flist:
+            for dst, srcs in fi.cdeps.items():
+                for x in srcs:
+                    cd.add((x, dst))
+        C = self._chunk_C
+        M = self._meter_vids()
+        seen, stack = set(M), list(M)
+        while stack:
+            x = stack.pop()
+            for y in self.fwd.get(x, ()):
+                if y in seen or (x, y) in cd:
+                    continue
+                seen.add(y)
+                if y in C:
+                    continue
+                stack.append(y)
+        reached = seen - M
+        decs = {i for i, d in enumerate(D) if any(x in reached for x in d["operands"])}
+        store = sorted({self.var_name(x) for x in reached if self.Vk[x][0] == "S"})
+        return decs, store
 
     def _slice_bits_cut(self, start, conds, cut, memo, rmemo):
         """Leaves backward-reachable from start with the edges in `cut` (control edges into the
@@ -5305,7 +5505,7 @@ class Flow:
             adm = self._admission_conds()
             miner |= {fid for fid, _v in adm}
             K |= {v for _fid, v in adm}
-        ctl_pairs, dat_pairs = set(), set()
+        ctl_pairs, dat_pairs, spurious = set(), set(), set()
         for fi in self.flist:
             mf = fi.fid in miner
             for dst, srcs in fi.deps.items():
@@ -5364,6 +5564,11 @@ class Flow:
                                 pass                    # fields are bound one by one (_field_params)
                             else:
                                 bwd[x].add(pv)
+                                if not key and (not self._param_written(gi, i) or any(j == i for j, _o in cs.outs)):
+                                    # the callee never writes the argument, or its writes come back
+                                    # through this site's out summary: the edge only merges every
+                                    # other caller's argument into this one
+                                    spurious.add((x, pv))
                                 # a field the callee writes through the reference is the caller's field
                                 if pall is not None:
                                     bwd[pv].add(pall)
@@ -5385,6 +5590,7 @@ class Flow:
             # calldata, memory aliases and struct fields add data edges only between frames,
             # buffers and references, never into a condition value)
             self._chunk_ctl_pairs = ctl_pairs - dat_pairs
+            self._spurious_back = spurious
         names = {fi.fid: f"{k}.{fi.f.full_name}" for k, fi, c in self.entry_list if c == "PLAYER"}
         for fid, ename in names.items():
             fi = self.flist[fid]
@@ -7858,7 +8064,7 @@ class Flow:
         out = {}
         adm = {v for _f, v in self._admission_conds()}
         WC = set(getattr(self, "_chunk_C", set())) | adm
-        wcut = {(x, c) for (x, c) in getattr(self, "_chunk_ctl_pairs", set()) if c in WC}
+        wcut = {(x, c) for (x, c) in getattr(self, "_chunk_ctl_pairs", set()) if c in WC} | getattr(self, "_spurious_back", set())
         chunk = (WC, wcut, {}, {})
         for key, fi, c in self.entry_list:
             name = f"{key}.{fi.f.full_name}"
@@ -8047,6 +8253,7 @@ class Flow:
         cd_reach = self._calldata_reach(entry_fi)
         ctl = self._controls(D)
         arms = self._swallow_arm_facts()
+        msink_dec, msink_store = self._meter_sinks(D)
         self._stage("swallow arms")
         req_keys = sorted(reqs)
         index_of = {id(d): i for i, d in enumerate(D)}
@@ -8154,6 +8361,7 @@ class Flow:
         for j, e in enumerate(decisions):
             if e["kind"] == "store" and e.get("amount_sink") is True and conts[j] & wread:
                 e["amount_sink"] = "unknown"
+        meter_sinks = {"decisions": sorted(id_of[i] for i in msink_dec), "storage": msink_store}
         for e in decisions:
             i = e.pop("_ctl")
             c = ctl.get(i)
@@ -8222,6 +8430,8 @@ class Flow:
             "write_leaves": self._write_leaves(input_names, entry_fi),
             "swallow_sites": dict(sorted(self.swallow.items())),
             "swallow_arm": arms,
+            "chunk_stop_arms": self._stop_arms,
+            "meter_sinks": meter_sinks,
             "nocrank_writes": nocrank,
             "write_sides": wsides,
             "write_kinds": wkinds,
