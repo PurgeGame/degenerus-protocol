@@ -58,22 +58,22 @@ contract FoilCountProbe is DegenerusGame {
     }
 }
 
-contract MiddaySwapJackpotCohort is DeployProtocol {
-    address private buyer = address(0xB4A1);
-    address private crank = address(0xC4A9);
+abstract contract MiddaySwapHarness is DeployProtocol {
+    address internal buyer = address(0xB4A1);
+    address internal crank = address(0xC4A9);
 
     uint256 internal simTime;
 
-    uint24 private constant TICKET_SLOT_BIT = uint24(1) << 23;
-    uint24 private constant TICKET_FAR_FUTURE_BIT = uint24(1) << 22;
-    uint8 private constant FIRST_DAY_COUNTER = 1;
-    uint8 private constant PENULTIMATE_DAY_COUNTER = 2;
-    uint8 private constant MIDDAY_NEVER = 255;
+    uint24 internal constant TICKET_SLOT_BIT = uint24(1) << 23;
+    uint24 internal constant TICKET_FAR_FUTURE_BIT = uint24(1) << 22;
+    uint8 internal constant FIRST_DAY_COUNTER = 1;
+    uint8 internal constant PENULTIMATE_DAY_COUNTER = 2;
+    uint8 internal constant MIDDAY_NEVER = 255;
 
     // Day-runner modes for the day after the mid-day request.
-    uint8 private constant MODE_DRAIN_SAME_DAY = 0;
-    uint8 private constant MODE_CROSS_FULFILLED = 1;
-    uint8 private constant MODE_CROSS_PROMOTED = 2;
+    uint8 internal constant MODE_DRAIN_SAME_DAY = 0;
+    uint8 internal constant MODE_CROSS_FULFILLED = 1;
+    uint8 internal constant MODE_CROSS_PROMOTED = 2;
 
     function setUp() public {
         _deployProtocol();
@@ -86,6 +86,619 @@ contract MiddaySwapJackpotCohort is DeployProtocol {
         mockVRF.fundSubscription(1, 1_000 ether);
     }
 
+    /// @dev Hook for suites that add state after the last live day settles and before the ending starts.
+    function _beforeLivenessCrossing() internal virtual {}
+
+    function _toTerminalRequest() internal returns (uint24 L) {
+        L = _toLivenessCrossing();
+        _sendTerminalRequest();
+    }
+
+    function _toLivenessCrossing() internal returns (uint24 L) {
+        vm.pauseGasMetering();
+        (L, , ) = _runJackpotPhase(MIDDAY_NEVER, MODE_DRAIN_SAME_DAY, true);
+        _buyTickets();
+        assertGt(_queueLen(_writeKeyOf(L + 1)), 0, "harness: a live write cohort exists");
+        {
+            bytes32 poolSlot = bytes32(GameSlots.PRIZE_POOLS_PACKED);
+            uint256 pools = uint256(vm.load(address(game), poolSlot));
+            vm.store(address(game), poolSlot, bytes32(pools & ~((uint256(1) << 128) - 1)));
+            uint256 header = uint256(vm.load(address(game), bytes32(0)));
+            vm.store(address(game), bytes32(0), bytes32(header & ~(uint256(0xff) << 136)));
+        }
+        _setRequestedFixtureDay(game.currentDayView_g542950() + 31);
+        // Settle the day in flight, then cross one boundary without delivering any word.
+        _settleIdle();
+        _beforeLivenessCrossing();
+        simTime += 1 days + 1;
+        vm.warp(simTime);
+        assertTrue(game.livenessTriggered(), "the purchase deadline decided the ending");
+    }
+
+    function _sendTerminalRequest() internal {
+        // The first terminal crank latches, swaps and sends the terminal request.
+        uint256 priorRequest = mockVRF.lastRequestId();
+        for (uint256 i; i < 300 && mockVRF.lastRequestId() == priorRequest; ++i) {
+            (bool ok, ) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
+            if (!ok) break;
+        }
+        assertGt(mockVRF.lastRequestId(), priorRequest, "the terminal request is in flight");
+        assertFalse(game.gameOver(), "the ending has not finished");
+    }
+
+    /// @dev Data words that are only amounts the donated funding moves, per event; every other
+    ///      word of every other Game log stays in the digest (so DailyWinningTraits and
+    ///      JackpotTicketBatchTraits keep their traits and owners). Bit w drops data word w:
+    ///      - DegenesisFundsReleased(uint256,uint256): both words (ETH amounts);
+    ///      - MinerWork(address indexed,uint8,uint256,uint256): the measured gas and its reward;
+    ///      - JackpotEthWin(walletId, level, trait indexed; amount, entryIndex): the amount;
+    ///      - GameOverDrained(level, available, claimablePool): the two balances;
+    ///      - PrizePoolDailySnapshot(next, future, current, claimable, totalBalance, yield, day): the
+    ///        six balances, the day stays;
+    ///      - DeadVrfPayoutFixed(level indexed; pot, created, uncreated, traits): the pot, while the
+    ///        created and uncreated ticket counts and the trait count stay.
+    function _dropMask(bytes32 topic0) internal pure returns (uint256) {
+        if (topic0 == keccak256("DegenesisFundsReleased(uint256,uint256)")) return 0x3;
+        if (topic0 == keccak256("MinerWork(address,uint8,uint256,uint256)")) return 0x6;
+        if (topic0 == keccak256("JackpotEthWin(uint32,uint24,uint16,uint256,uint256)")) return 0x1;
+        if (topic0 == keccak256("GameOverDrained(uint24,uint256,uint256)")) return 0x6;
+        if (topic0 == keccak256("PrizePoolDailySnapshot(uint256,uint256,uint256,uint256,uint256,uint256,uint24)")) return 0x3f;
+        if (topic0 == keccak256("DeadVrfPayoutFixed(uint24,uint256,uint256,uint256,uint256)")) return 0x1;
+        return 0;
+    }
+
+    function _identityEntry(bytes32 head, bytes32[] memory topics, bytes memory data) internal pure returns (bytes32) {
+        uint256 mask = _dropMask(head);
+        if (mask == 0) return keccak256(abi.encode(topics, data));
+        bytes memory kept = bytes.concat(data);
+        for (uint256 w; (w + 1) * 32 <= kept.length && w < 8; ++w) {
+            if (mask & (uint256(1) << w) == 0) continue;
+            assembly ("memory-safe") { mstore(add(add(kept, 32), mul(w, 32)), 0) }
+        }
+        return keccak256(abi.encode(topics, kept));
+    }
+
+    /// @dev The terminal run to game over (answering the request, or past the dead timeout), with
+    ///      the digest above, a per-log record for `_listDifferences`, and the log count.
+    function _terminalRun(bool noWord) internal returns (bytes32 digest, uint256 count) {
+        vm.recordLogs();
+        if (noWord) {
+            for (uint256 i; i < 10 && !game.gameOver(); ++i) {
+                simTime += 90 days;
+                vm.warp(simTime);
+                for (uint256 j; j < 40; ++j) {
+                    (bool ok,) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
+                    if (!ok) break;
+                }
+            }
+        } else {
+            for (uint256 i; i < 300 && !game.gameOver(); ++i) {
+                _fulfillPending();
+                (bool ok,) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
+                if (!ok) break;
+            }
+        }
+        assertTrue(game.gameOver(), "the ending ran to game over");
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        delete _trail;
+        delete _heads;
+        for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].emitter != address(game)) continue;
+            bytes32 head = logs[i].topics.length == 0 ? bytes32(0) : logs[i].topics[0];
+            digest = keccak256(abi.encode(digest, _identityEntry(head, logs[i].topics, logs[i].data)));
+            _trail.push(keccak256(abi.encode(logs[i].topics, logs[i].data)));
+            _heads.push(head);
+            ++count;
+        }
+    }
+
+    /// @dev Name every event kind whose data differs between the two runs (diagnostic).
+    function _listDifferences(bytes32[] memory otherTrail, bytes32[] memory otherHeads) internal {
+        bytes32[] memory seen = new bytes32[](_trail.length);
+        uint256 n;
+        for (uint256 i; i < otherTrail.length && i < _trail.length; ++i) {
+            if (otherTrail[i] == _trail[i]) continue;
+            bool known;
+            for (uint256 k; k < n; ++k) if (seen[k] == otherHeads[i]) known = true;
+            if (known) continue;
+            seen[n++] = otherHeads[i];
+            emit log_named_bytes32("event kind whose data differs", otherHeads[i]);
+        }
+    }
+
+    function _fundSdgnrsAfking() internal {
+        vm.deal(address(this), 10 ether);
+        game.depositAfkingFunding{value: 5 ether}(2);
+    }
+
+    /// @dev Deliver the word and crank to game over; a digest of every Game log from there on.
+    function _finishTerminal() internal returns (bytes32 digest, uint256 count, uint256 left) {
+        vm.recordLogs();
+        for (uint256 i; i < 300 && !game.gameOver(); ++i) {
+            _fulfillPending();
+            (bool ok, ) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
+            if (!ok) break;
+        }
+        assertTrue(game.gameOver(), "the ending ran to game over");
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        delete _trail;
+        delete _heads;
+        for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].emitter != address(game)) continue;
+            digest = keccak256(abi.encode(digest, logs[i].topics, logs[i].data));
+            _trail.push(keccak256(abi.encode(logs[i].topics, logs[i].data)));
+            _heads.push(logs[i].topics.length == 0 ? bytes32(0) : logs[i].topics[0]);
+            ++count;
+        }
+        left = _queueLen(_level() + 1) + _queueLen((_level() + 1) | TICKET_SLOT_BIT);
+    }
+
+    /// @dev Per-log digests and first topics of the last `_finishTerminal` (diagnostics).
+    bytes32[] internal _trail;
+    bytes32[] internal _heads;
+
+    /// @dev One attempt of each ticket writer; counts the refusals (the logs it leaves are dropped).
+    function _tryEveryWriter() internal returns (uint256 refused) {
+        vm.deal(buyer, buyer.balance + 1_000 ether);
+        uint32 buyerId = game.walletIdOf_g3120(buyer);
+        bytes[9] memory calls;
+        uint256[9] memory values;
+        calls[0] = abi.encodeWithSignature(
+            "purchaseOrderFor(uint32,uint256,uint256,bytes32,uint8,bool)",
+            uint32(0), uint256(4000), uint256(0), bytes32(0), uint8(0), false);
+        values[0] = 10 ether;
+        calls[1] = abi.encodeWithSignature("purchaseWhalePass(uint32,uint256,bytes32)", uint32(0), uint256(1), bytes32(0));
+        values[1] = 100 ether;
+        calls[2] = abi.encodeWithSignature("purchaseLazyPass(uint32,bytes32)", uint32(0), bytes32(0));
+        values[2] = 10 ether;
+        calls[3] = abi.encodeWithSignature("purchaseDeityPass(uint32,uint8,bytes32)", uint32(0), uint8(7), bytes32(0));
+        values[3] = 100 ether;
+        calls[4] = abi.encodeWithSignature("claimWhalePass(uint32)", buyerId);
+        calls[5] = abi.encodeWithSignature("borrow(uint32,uint24,uint256,uint256)", buyerId, uint24(_level() + 2), uint256(1 ether), uint256(0));
+        calls[6] = abi.encodeWithSignature("redeemFlip(uint32,uint256)", buyerId, uint256(4000));
+        calls[7] = abi.encodeWithSignature("claimFoilMatch(uint32,uint256,uint256)", buyerId, uint256(1), uint256(0));
+        {
+            bytes4[8] memory gate =
+                [E_GATE, GAME_OVER, GAME_OVER, RNG_LOCKED, GAME_OVER, E_GATE, E_GATE, GAME_OVER];
+            for (uint256 i; i < 8; ++i) {
+                vm.prank(buyer);
+                (bool ok, bytes memory err) = address(game).call{value: values[i]}(calls[i]);
+                if (_refusedWith(ok, err, gate[i], i)) ++refused;
+            }
+        }
+        // The Vault owner's direct route to the same purchase.
+        if (_vaultDirectRefused()) ++refused;
+        vm.getRecordedLogs();
+        // The foil leg of an order: a foil pack alone, and tickets with a foil pack. Neither moves
+        // the foil write counter.
+        (uint32 writeBefore, uint32 readBefore) = _foilCounts();
+        for (uint256 k; k < 2; ++k) {
+            vm.prank(buyer);
+            (bool okFoil, bytes memory errFoil) = address(game).call{value: 10 ether}(abi.encodeWithSignature(
+                "purchaseOrderFor(uint32,uint256,uint256,bytes32,uint8,bool)",
+                uint32(0), k == 0 ? uint256(0) : uint256(4000), uint256(0), bytes32(0), uint8(0), true));
+            if (_refusedWith(okFoil, errFoil, k == 0 ? GAME_OVER : E_GATE, 9 + k)) ++refused;
+        }
+        (uint32 writeAfter, uint32 readAfter) = _foilCounts();
+        assertEq(writeAfter, writeBefore, "the foil write counter is unchanged");
+        assertEq(readAfter, readBefore, "the foil read counter is unchanged");
+    }
+
+    function _foilCounts() internal returns (uint32 write, uint32 read) {
+        bytes memory code = address(game).code;
+        vm.etch(address(game), type(FoilCountProbe).runtimeCode);
+        (write, read) = FoilCountProbe(payable(address(game))).foilCounts();
+        vm.etch(address(game), code);
+    }
+
+    /// @dev The exact refusal each writer gives once the ending has latched, before and after the
+    ///      word. The selector is the writer's own gate:
+    ///      - `E()` (the purchase head): purchaseOrderFor tickets and the tickets of a foil order, the
+    ///        FLIP ticket buy (redeemFlip) and the Vault's directAction purchase all stop at
+    ///        `_livenessTriggered()` with the bare error; borrow stops at its combined loan gate
+    ///        (liveness or the late window), also the bare error;
+    ///      - `GameOver()`: purchaseWhalePass, purchaseLazyPass, claimWhalePass, claimFoilMatch and
+    ///        a foil pack alone check `_livenessTriggered()` and name the ending;
+    ///      - `RngLocked()`: purchaseDeityPass checks the daily lock first, and the latch holds it.
+    bytes4 internal constant E_GATE = bytes4(keccak256("E()"));
+    bytes4 internal constant GAME_OVER = bytes4(keccak256("GameOver()"));
+    bytes4 internal constant RNG_LOCKED = bytes4(keccak256("RngLocked()"));
+
+    function _refusedWith(bool ok, bytes memory err, bytes4 want, uint256 which) internal returns (bool) {
+        assertFalse(ok, string.concat("writer ", vm.toString(which), " is refused"));
+        assertEq(bytes4(err), want, string.concat("writer ", vm.toString(which), " is refused by its own gate"));
+        return !ok && bytes4(err) == want;
+    }
+
+    /// @dev directAction forwarding a Vault ticket purchase is refused like the player's own.
+    function _vaultDirectRefused() internal returns (bool) {
+        address owner = ContractAddresses.CREATOR;
+        DegenerusVaultShare token = ownerGovernance.dgve();
+        uint256 amount = token.balanceOf(owner);
+        if (amount != 0) {
+            vm.startPrank(owner);
+            token.approve(address(ownerGovernance), amount);
+            ownerGovernance.deposit(amount, address(0));
+            vm.stopPrank();
+            vm.roll(vm.getBlockNumber() + 1);
+        }
+        vm.deal(address(vault), 100 ether);
+        address[] memory owners = new address[](1);
+        owners[0] = owner;
+        bytes memory purchase = abi.encodeWithSignature(
+            "purchaseOrderFor(uint32,uint256,uint256,bytes32,uint8,bool)",
+            uint32(0), uint256(4000), uint256(0), bytes32(0), uint8(0), false);
+        bytes memory action = abi.encodeCall(vault.playerAction, (address(game), purchase, 10 ether));
+        vm.prank(owner);
+        (bool ok, bytes memory err) = address(ownerGovernance).call(
+            abi.encodeCall(ownerGovernance.directAction, (action, owners)));
+        return _refusedWith(ok, err, E_GATE, 8);
+    }
+
+    /// @dev Terminal end-state: the PAYOUT key is fully drained on both parities and
+    ///      its owed fully materialized. Queues at every other level are worthless at
+    ///      game over and are deliberately never touched (no assertion on them).
+    function _assertPayoutKeyClear(uint24 payoutKey) internal view {
+        assertEq(
+            _queueLen(payoutKey),
+            0,
+            "terminal: payout plain-parity queue must be empty"
+        );
+        assertEq(
+            _queueLen(payoutKey | TICKET_SLOT_BIT),
+            0,
+            "terminal: payout alt-parity queue must be empty"
+        );
+        assertEq(
+            _owedOf(payoutKey, buyer) +
+                _owedOf(payoutKey | TICKET_SLOT_BIT, buyer),
+            0,
+            "terminal: the payout key's owed must be fully materialized"
+        );
+    }
+
+    // ---------------------------------------------------------------------
+    // Drive
+    // ---------------------------------------------------------------------
+
+    /// @dev Reach the jackpot phase, buy on every jackpot day (except, when buyOnMiddayDay
+    ///      is false, the request day itself), fire ONE mid-day lootbox request on the day
+    ///      whose jackpotCounter reads `middayAtCounter` (255 = never), run the following
+    ///      day per `mode`, and run the phase out through the transition. Returns the level
+    ///      that just finished, its whole-ticket price, and whether the request swapped.
+    function _runJackpotPhase(
+        uint8 middayAtCounter,
+        uint8 mode,
+        bool buyOnMiddayDay
+    ) internal returns (uint24 L, uint256 priceWei, bool swapped) {
+        _driveToJackpotPhase();
+        _drainUntilUnlocked();
+        require(game.jackpotPhase(), "harness: must be inside the jackpot phase");
+        L = _level();
+        (, , , , priceWei) = game.purchaseInfo_g1027();
+
+        bool requested;
+        for (uint256 d = 0; d < 12 && game.jackpotPhase(); d++) {
+            uint8 counter = _jackpotCounter();
+            bool middayDay = counter == middayAtCounter;
+            if (buyOnMiddayDay || !middayDay) {
+                _buyTickets();
+            }
+            if (middayDay) {
+                requested = true;
+                if (!buyOnMiddayDay) {
+                    // Main daily awards now materialize directly into the live level + 1 buffer
+                    // (95d88f68b), so an awards-only day stages its queue-path award entry
+                    // explicitly: the probe then finds only the award queue at level + 1.
+                    _settleReadsWithoutRequest();
+                    TicketQueueStorage.seed(
+                        address(game), _writeKeyOf(L + 1), L + 1, address(0xA3A2D), uint80(4) << 8
+                    );
+                }
+                swapped = _middayRequest();
+                if (mode == MODE_DRAIN_SAME_DAY) {
+                    _drainMidday();
+                } else if (mode == MODE_CROSS_PROMOTED) {
+                    // Stall-window buys land after the request, before any word.
+                    _buyTickets();
+                    _runPromotedCrossingDay();
+                    continue;
+                }
+                // MODE_CROSS_FULFILLED: leave the batch for the next day's gate;
+                // _runFullDay fulfills the word before its first advance.
+            }
+            _runFullDay();
+        }
+        require(middayAtCounter == MIDDAY_NEVER || requested, "harness: mid-day request must run");
+        require(!game.jackpotPhase(), "harness: the phase must have transitioned");
+        // Settle the transition tail.
+        _runFullDay();
+    }
+
+    /// @dev Cross the boundary WITHOUT fulfilling the outstanding mid-day word: the first
+    ///      advance runs the stalled-request promotion (or the daily RNG re-fire), and only
+    ///      then does the (new) request get its word and the day drain out.
+    function _runPromotedCrossingDay() internal {
+        simTime += 1 days + 1;
+        vm.warp(simTime);
+        (bool ok, ) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
+        ok; // the promotion entry may or may not revert once its stage breaks
+        for (uint256 i = 0; i < 300; i++) {
+            _fulfillPending();
+            (ok, ) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
+            if (!ok) break;
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Helpers
+    // ---------------------------------------------------------------------
+
+    function _fulfillPending() internal {
+        uint256 reqId = mockVRF.lastRequestId();
+        if (reqId == 0) return;
+        (, , bool fulfilled) = mockVRF.pendingRequests(reqId);
+        if (fulfilled) return;
+        uint256 word = uint256(keccak256(abi.encode(simTime, reqId)));
+        try mockVRF.fulfillRandomWords(reqId, word) {} catch {}
+    }
+
+    function _buyTickets() internal {
+        (, , , bool rngLocked_, uint256 priceWei) = game.purchaseInfo_g1027();
+        if (rngLocked_) return;
+        vm.prank(buyer);
+        game.purchaseOrderFor{value: (priceWei * 4000) / 400}(
+            0,
+            4000,
+            0,
+            bytes32(0),
+            MintPaymentKind.DirectEth,
+            false
+        );
+    }
+
+    /// @dev Mid-stall purchase: ticket buys stay open under the daily RNG lock and
+    ///      land on the write buffer; the checked helper's lock-skip would silently
+    ///      drop a stall-window cohort.
+    function _buyTicketsUnchecked() internal {
+        (, , , , uint256 priceWei) = game.purchaseInfo_g1027();
+        vm.prank(buyer);
+        game.purchaseOrderFor{value: (priceWei * 4000) / 400}(
+            0,
+            4000,
+            0,
+            bytes32(0),
+            MintPaymentKind.DirectEth,
+            false
+        );
+    }
+
+    /// @dev Buy a 2-ETH lootbox (clears the 1-ETH mid-day threshold) then fire the
+    ///      mid-day request through an unrelated account's mineFlip. True iff the
+    ///      global ticket buffer toggled.
+    function _middayRequest() internal returns (bool swapped) {
+        // The miner sends its own mid-day request whenever one is eligible (a shut Craps window
+        // on the write buffer, or pending box value). Finish any session in flight with
+        // maximum calibration to defer continuations after first progress, so this explicit
+        // request is the one that commits the cohort under test.
+        _settleReadsWithoutRequest();
+        vm.prank(buyer);
+        game.purchaseOrderFor{value: 2 ether}(
+            0,
+            0,
+            BoxOrderLib.boCustom(2 ether),
+            bytes32(0),
+            MintPaymentKind.DirectEth,
+            false
+        );
+        bool before = _ticketWriteSlot();
+        uint256 priorReq = mockVRF.lastRequestId();
+        vm.prank(crank);
+        (bool ok, ) = address(game).call(
+            abi.encodeWithSignature("mineRun(uint32)", uint32(0))
+        );
+        require(ok && mockVRF.lastRequestId() > priorReq, "harness: mineFlip must issue the mid-day request");
+        swapped = _ticketWriteSlot() != before;
+    }
+
+    /// @dev Run the current day to idle: fulfil every request (including the miner's own mid-day
+    ///      requests) and drain its consumers, ending with nothing in flight.
+    function _settleIdle() internal {
+        for (uint256 i; i < 300; ++i) {
+            _fulfillPending();
+            (bool ok, bytes memory err) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
+            if (!ok) {
+                require(bytes4(err) == bytes4(keccak256("NoWork()")), "harness: the day must settle idle");
+                return;
+            }
+        }
+        revert("harness: the day never settled");
+    }
+
+    function _settleReadsWithoutRequest() internal {
+        for (uint256 i; i < 300; ++i) {
+            _fulfillPending();
+            uint256 id = mockVRF.lastRequestId();
+            (,, bool fulfilled) = mockVRF.pendingRequests(id);
+            if (game.rngComplete() && (id == 0 || fulfilled)) return;
+            // Escalate only for actual first-work cost. Maximum calibration defers the next
+            // request regardless of its bound; the guard below proves it did not compose.
+            uint256[6] memory ladder = [uint256(2_700_000), 3_500_000, 4_500_000, 6_000_000, 9_000_000, 16_777_216];
+            bool progressed;
+            for (uint256 r; r < ladder.length && !progressed; ++r) {
+                (bool ok, bytes memory err) = address(game).call{gas: ladder[r]}(abi.encodeWithSignature("mineRun(uint32)", type(uint32).max));
+                if (ok) progressed = true;
+                else if (bytes4(err) == bytes4(keccak256("NoWork()"))) return;
+                else require(bytes4(err) == MineFlipGas.InsufficientExecutionGas.selector, "harness: reads settle");
+            }
+            require(progressed, "harness: reads settle within a realistic allowance");
+            require(mockVRF.lastRequestId() == id, "harness: no request composed into the read settle");
+        }
+        revert("harness: reads never settled");
+    }
+
+    function _drainMidday() internal {
+        _fulfillPending();
+        for (uint256 i = 0; i < 100; i++) {
+            (bool ok, ) = address(game).call(
+                abi.encodeWithSignature("mineRun(uint32)", uint32(0))
+            );
+            if (!ok) break;
+        }
+    }
+
+    /// @dev Cross the day boundary and run the whole advance chain to the day seal.
+    function _runFullDay() internal {
+        simTime += 1 days + 1;
+        vm.warp(simTime);
+        for (uint256 i = 0; i < 300; i++) {
+            _fulfillPending();
+            (bool ok, ) = address(game).call(
+                abi.encodeWithSignature("mineRun(uint32)", uint32(0))
+            );
+            if (!ok) break;
+        }
+    }
+
+    function _driveToJackpotPhase() internal {
+        uint256 stalledDays;
+        for (uint256 i = 0; i < 4000; i++) {
+            require(!game.gameOver(), "harness: gameOver before jackpot phase");
+            if (game.jackpotPhase()) return;
+            _fulfillPending();
+            (bool ok, ) = address(game).call(
+                abi.encodeWithSignature("mineRun(uint32)", uint32(0))
+            );
+            if (!ok) {
+                simTime += 1 days + 1;
+                vm.warp(simTime);
+                // Cross the target after 4+ purchase days: even slow targets must
+                // select the three-day schedule (counter 0 -> 1 -> 2 -> 3).
+                unchecked {
+                    ++stalledDays;
+                }
+                if (stalledDays >= 5) {
+                    _seedNextPrizePool(49.9 ether);
+                }
+                _buyTickets();
+            }
+        }
+        revert("harness: did not reach jackpot phase");
+    }
+
+    /// @dev Drive to the seal of a purchase phase's last purchase day: lastPurchaseDay
+    ///      latched, RNG not yet locked, jackpot phase not yet entered. This is the
+    ///      point _sealPurchaseDay (or the same-day turbo latch) has already run —
+    ///      opening the ceiling to level + 2 and thereby crossing the (level + 2)
+    ///      far-future key — but strictly before the level-promoting RNG request that
+    ///      follows on the next day boundary and performs the actual drain. Mirrors
+    ///      QuestRetryDoubleRoll's _driveToLastPurchaseDay. Returns the un-promoted
+    ///      storage `level` value observed at the seal.
+    function _driveToSealedLastPurchaseDay() internal returns (uint24 programLevel) {
+        uint256 stalledDays;
+        for (uint256 i = 0; i < 4000; i++) {
+            require(!game.gameOver(), "harness: gameOver before the seal");
+            (uint24 lvl, bool inJackpot, bool lpd, bool rngL, ) = game.purchaseInfo_g1027();
+            if (!inJackpot && lpd && !rngL) return lvl;
+            _fulfillPending();
+            (bool ok, ) = address(game).call(
+                abi.encodeWithSignature("mineRun(uint32)", uint32(0))
+            );
+            if (!ok) {
+                simTime += 1 days + 1;
+                vm.warp(simTime);
+                unchecked {
+                    ++stalledDays;
+                }
+                if (stalledDays >= 5) {
+                    _seedNextPrizePool(49.9 ether);
+                }
+                _buyTickets();
+            }
+        }
+        revert("harness: did not reach the last-purchase-day seal");
+    }
+
+    function _drainUntilUnlocked() internal {
+        for (uint256 i = 0; i < 200; i++) {
+            if (!game.rngLocked()) return;
+            _fulfillPending();
+            (bool ok, ) = address(game).call(
+                abi.encodeWithSignature("mineRun(uint32)", uint32(0))
+            );
+            if (!ok) return;
+        }
+    }
+
+    /// @dev _levelPrizePool(lvl) — the mapping sits at slot 23; _levelPrizePool(L) is the
+    ///      target the level-(L+1) pool must exceed.
+    function _levelPrizePool(uint24 lvl) internal view returns (uint256) {
+        uint256 v = GamePoolSlots.read(address(game), lvl);
+        return v < 50 ether ? 50 ether : v;
+    }
+
+    /// @dev Seed the live next-pool half (slot 2, low 128 bits) up to targetNext.
+    function _seedNextPrizePool(uint256 targetNext) internal {
+        uint256 packed = uint256(vm.load(address(game), bytes32(uint256(2))));
+        uint256 currentNext = packed & ((uint256(1) << 128) - 1);
+        if (currentNext >= targetNext) return;
+        vm.store(
+            address(game),
+            bytes32(uint256(2)),
+            bytes32((packed & ~((uint256(1) << 128) - 1)) | targetNext)
+        );
+    }
+
+    // ---- storage probes ----
+
+    function _readKeyOf(uint24 lvl) internal view returns (uint24) {
+        return _ticketWriteSlot() ? lvl : lvl | TICKET_SLOT_BIT;
+    }
+
+    function _writeKeyOf(uint24 lvl) internal view returns (uint24) {
+        return _ticketWriteSlot() ? lvl | TICKET_SLOT_BIT : lvl;
+    }
+
+    /// @dev Authenticate the absolute level before reading its reusable physical root.
+    function _queueLen(uint24 key) internal view returns (uint256) {
+        return TicketQueueStorage.length(address(game), key);
+    }
+
+    /// @dev _owedOf(key, player) >> 8 — the mapping sits at slot 13.
+    function _owedOf(
+        uint24 key,
+        address player
+    ) internal view returns (uint256) {
+        return uint32(TicketQueueStorage.owed(address(game), key, player) >> 8);
+    }
+
+    /// @dev ticketWriteSlot — slot 0, byte 25.
+    function _ticketWriteSlot() internal view returns (bool) {
+        uint256 s0 = uint256(vm.load(address(game), bytes32(uint256(0))));
+        return ((s0 >> 200) & 1) != 0;
+    }
+
+    /// @dev ticketsFullyProcessed — slot 0, byte 24.
+    function _ticketsFullyProcessed() internal view returns (bool) {
+        uint256 s0 = uint256(vm.load(address(game), bytes32(uint256(0))));
+        return ((s0 >> 192) & 1) != 0;
+    }
+
+    /// @dev level — slot 0, bytes [12:15).
+    function _level() internal view returns (uint24) {
+        uint256 s0 = uint256(vm.load(address(game), bytes32(uint256(0))));
+        return uint24(s0 >> 96);
+    }
+
+    /// @dev jackpotCounter — slot 0, byte 16.
+    function _jackpotCounter() internal view returns (uint8) {
+        uint256 s0 = uint256(vm.load(address(game), bytes32(uint256(0))));
+        return uint8(s0 >> 128);
+    }
+}
+
+/// @notice The mid-day swap and terminal-latch scenarios, on the shared harness above.
+contract MiddaySwapJackpotCohort is MiddaySwapHarness {
     // ---------------------------------------------------------------------
     // A. Mechanism
     // ---------------------------------------------------------------------
@@ -621,46 +1234,6 @@ contract MiddaySwapJackpotCohort is DeployProtocol {
         );
     }
 
-    /// @dev Hook for suites that add state after the last live day settles and before the ending starts.
-    function _beforeLivenessCrossing() internal virtual {}
-
-    function _toTerminalRequest() internal returns (uint24 L) {
-        L = _toLivenessCrossing();
-        _sendTerminalRequest();
-    }
-
-    function _toLivenessCrossing() internal returns (uint24 L) {
-        vm.pauseGasMetering();
-        (L, , ) = _runJackpotPhase(MIDDAY_NEVER, MODE_DRAIN_SAME_DAY, true);
-        _buyTickets();
-        assertGt(_queueLen(_writeKeyOf(L + 1)), 0, "harness: a live write cohort exists");
-        {
-            bytes32 poolSlot = bytes32(GameSlots.PRIZE_POOLS_PACKED);
-            uint256 pools = uint256(vm.load(address(game), poolSlot));
-            vm.store(address(game), poolSlot, bytes32(pools & ~((uint256(1) << 128) - 1)));
-            uint256 header = uint256(vm.load(address(game), bytes32(0)));
-            vm.store(address(game), bytes32(0), bytes32(header & ~(uint256(0xff) << 136)));
-        }
-        _setRequestedFixtureDay(game.currentDayView_g542950() + 31);
-        // Settle the day in flight, then cross one boundary without delivering any word.
-        _settleIdle();
-        _beforeLivenessCrossing();
-        simTime += 1 days + 1;
-        vm.warp(simTime);
-        assertTrue(game.livenessTriggered(), "the purchase deadline decided the ending");
-    }
-
-    function _sendTerminalRequest() internal {
-        // The first terminal crank latches, swaps and sends the terminal request.
-        uint256 priorRequest = mockVRF.lastRequestId();
-        for (uint256 i; i < 300 && mockVRF.lastRequestId() == priorRequest; ++i) {
-            (bool ok, ) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
-            if (!ok) break;
-        }
-        assertGt(mockVRF.lastRequestId(), priorRequest, "the terminal request is in flight");
-        assertFalse(game.gameOver(), "the ending has not finished");
-    }
-
     /// The deterministic ending latches only when no terminal word exists. A prepaid AFKing balance
     /// of sDGNRS counts toward distributable funds; with a word present it changes nothing, and
     /// with no word the ending takes the dead path whether or not it is funded.
@@ -695,91 +1268,6 @@ contract MiddaySwapJackpotCohort is DeployProtocol {
         assertEq(deadFunded, deadPlain, "no word: the dead ending is the same with sDGNRS funded (amount words excepted)");
     }
 
-    /// @dev Data words that are only amounts the donated funding moves, per event; every other
-    ///      word of every other Game log stays in the digest (so DailyWinningTraits and
-    ///      JackpotTicketBatchTraits keep their traits and owners). Bit w drops data word w:
-    ///      - DegenesisFundsReleased(uint256,uint256): both words (ETH amounts);
-    ///      - MinerWork(address indexed,uint8,uint256,uint256): the measured gas and its reward;
-    ///      - JackpotEthWin(walletId, level, trait indexed; amount, entryIndex): the amount;
-    ///      - GameOverDrained(level, available, claimablePool): the two balances;
-    ///      - PrizePoolDailySnapshot(next, future, current, claimable, totalBalance, yield, day): the
-    ///        six balances, the day stays;
-    ///      - DeadVrfPayoutFixed(level indexed; pot, created, uncreated, traits): the pot, while the
-    ///        created and uncreated ticket counts and the trait count stay.
-    function _dropMask(bytes32 topic0) internal pure returns (uint256) {
-        if (topic0 == keccak256("DegenesisFundsReleased(uint256,uint256)")) return 0x3;
-        if (topic0 == keccak256("MinerWork(address,uint8,uint256,uint256)")) return 0x6;
-        if (topic0 == keccak256("JackpotEthWin(uint32,uint24,uint16,uint256,uint256)")) return 0x1;
-        if (topic0 == keccak256("GameOverDrained(uint24,uint256,uint256)")) return 0x6;
-        if (topic0 == keccak256("PrizePoolDailySnapshot(uint256,uint256,uint256,uint256,uint256,uint256,uint24)")) return 0x3f;
-        if (topic0 == keccak256("DeadVrfPayoutFixed(uint24,uint256,uint256,uint256,uint256)")) return 0x1;
-        return 0;
-    }
-
-    function _identityEntry(bytes32 head, bytes32[] memory topics, bytes memory data) internal pure returns (bytes32) {
-        uint256 mask = _dropMask(head);
-        if (mask == 0) return keccak256(abi.encode(topics, data));
-        bytes memory kept = bytes.concat(data);
-        for (uint256 w; (w + 1) * 32 <= kept.length && w < 8; ++w) {
-            if (mask & (uint256(1) << w) == 0) continue;
-            assembly ("memory-safe") { mstore(add(add(kept, 32), mul(w, 32)), 0) }
-        }
-        return keccak256(abi.encode(topics, kept));
-    }
-
-    /// @dev The terminal run to game over (answering the request, or past the dead timeout), with
-    ///      the digest above, a per-log record for `_listDifferences`, and the log count.
-    function _terminalRun(bool noWord) internal returns (bytes32 digest, uint256 count) {
-        vm.recordLogs();
-        if (noWord) {
-            for (uint256 i; i < 10 && !game.gameOver(); ++i) {
-                simTime += 90 days;
-                vm.warp(simTime);
-                for (uint256 j; j < 40; ++j) {
-                    (bool ok,) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
-                    if (!ok) break;
-                }
-            }
-        } else {
-            for (uint256 i; i < 300 && !game.gameOver(); ++i) {
-                _fulfillPending();
-                (bool ok,) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
-                if (!ok) break;
-            }
-        }
-        assertTrue(game.gameOver(), "the ending ran to game over");
-        Vm.Log[] memory logs = vm.getRecordedLogs();
-        delete _trail;
-        delete _heads;
-        for (uint256 i; i < logs.length; ++i) {
-            if (logs[i].emitter != address(game)) continue;
-            bytes32 head = logs[i].topics.length == 0 ? bytes32(0) : logs[i].topics[0];
-            digest = keccak256(abi.encode(digest, _identityEntry(head, logs[i].topics, logs[i].data)));
-            _trail.push(keccak256(abi.encode(logs[i].topics, logs[i].data)));
-            _heads.push(head);
-            ++count;
-        }
-    }
-
-    /// @dev Name every event kind whose data differs between the two runs (diagnostic).
-    function _listDifferences(bytes32[] memory otherTrail, bytes32[] memory otherHeads) internal {
-        bytes32[] memory seen = new bytes32[](_trail.length);
-        uint256 n;
-        for (uint256 i; i < otherTrail.length && i < _trail.length; ++i) {
-            if (otherTrail[i] == _trail[i]) continue;
-            bool known;
-            for (uint256 k; k < n; ++k) if (seen[k] == otherHeads[i]) known = true;
-            if (known) continue;
-            seen[n++] = otherHeads[i];
-            emit log_named_bytes32("event kind whose data differs", otherHeads[i]);
-        }
-    }
-
-    function _fundSdgnrsAfking() internal {
-        vm.deal(address(this), 10 ether);
-        game.depositAfkingFunding{value: 5 ether}(2);
-    }
-
     /// The terminal entry latches the ending before it swaps and sends its request. From that
     /// request until game over, every ticket writer is refused, so the cohort the terminal word
     /// resolves is the one the latch found: the terminal drain and draw match a run with no
@@ -809,135 +1297,6 @@ contract MiddaySwapJackpotCohort is DeployProtocol {
         assertEq(attempted, baseline, "the terminal drain and draw match the no-attempt run");
         assertEq(attemptedLeft, baselineLeft, "the payout key ends in the same state");
         assertTrue(game.gameOver(), "the ending finished");
-    }
-
-    /// @dev Deliver the word and crank to game over; a digest of every Game log from there on.
-    function _finishTerminal() internal returns (bytes32 digest, uint256 count, uint256 left) {
-        vm.recordLogs();
-        for (uint256 i; i < 300 && !game.gameOver(); ++i) {
-            _fulfillPending();
-            (bool ok, ) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
-            if (!ok) break;
-        }
-        assertTrue(game.gameOver(), "the ending ran to game over");
-        Vm.Log[] memory logs = vm.getRecordedLogs();
-        delete _trail;
-        delete _heads;
-        for (uint256 i; i < logs.length; ++i) {
-            if (logs[i].emitter != address(game)) continue;
-            digest = keccak256(abi.encode(digest, logs[i].topics, logs[i].data));
-            _trail.push(keccak256(abi.encode(logs[i].topics, logs[i].data)));
-            _heads.push(logs[i].topics.length == 0 ? bytes32(0) : logs[i].topics[0]);
-            ++count;
-        }
-        left = _queueLen(_level() + 1) + _queueLen((_level() + 1) | TICKET_SLOT_BIT);
-    }
-
-    /// @dev Per-log digests and first topics of the last `_finishTerminal` (diagnostics).
-    bytes32[] internal _trail;
-    bytes32[] internal _heads;
-
-    /// @dev One attempt of each ticket writer; counts the refusals (the logs it leaves are dropped).
-    function _tryEveryWriter() internal returns (uint256 refused) {
-        vm.deal(buyer, buyer.balance + 1_000 ether);
-        uint32 buyerId = game.walletIdOf_g3120(buyer);
-        bytes[9] memory calls;
-        uint256[9] memory values;
-        calls[0] = abi.encodeWithSignature(
-            "purchaseOrderFor(uint32,uint256,uint256,bytes32,uint8,bool)",
-            uint32(0), uint256(4000), uint256(0), bytes32(0), uint8(0), false);
-        values[0] = 10 ether;
-        calls[1] = abi.encodeWithSignature("purchaseWhalePass(uint32,uint256,bytes32)", uint32(0), uint256(1), bytes32(0));
-        values[1] = 100 ether;
-        calls[2] = abi.encodeWithSignature("purchaseLazyPass(uint32,bytes32)", uint32(0), bytes32(0));
-        values[2] = 10 ether;
-        calls[3] = abi.encodeWithSignature("purchaseDeityPass(uint32,uint8,bytes32)", uint32(0), uint8(7), bytes32(0));
-        values[3] = 100 ether;
-        calls[4] = abi.encodeWithSignature("claimWhalePass(uint32)", buyerId);
-        calls[5] = abi.encodeWithSignature("borrow(uint32,uint24,uint256,uint256)", buyerId, uint24(_level() + 2), uint256(1 ether), uint256(0));
-        calls[6] = abi.encodeWithSignature("redeemFlip(uint32,uint256)", buyerId, uint256(4000));
-        calls[7] = abi.encodeWithSignature("claimFoilMatch(uint32,uint256,uint256)", buyerId, uint256(1), uint256(0));
-        for (uint256 i; i < 8; ++i) {
-            vm.prank(buyer);
-            (bool ok, bytes memory err) = address(game).call{value: values[i]}(calls[i]);
-            if (!ok && _isClosed(err)) ++refused;
-        }
-        // The Vault owner's direct route to the same purchase.
-        if (_vaultDirectRefused()) ++refused;
-        vm.getRecordedLogs();
-        // The foil leg of an order: a foil pack alone, and tickets with a foil pack. Neither moves
-        // the foil write counter.
-        (uint32 writeBefore, uint32 readBefore) = _foilCounts();
-        for (uint256 k; k < 2; ++k) {
-            vm.prank(buyer);
-            (bool okFoil, bytes memory errFoil) = address(game).call{value: 10 ether}(abi.encodeWithSignature(
-                "purchaseOrderFor(uint32,uint256,uint256,bytes32,uint8,bool)",
-                uint32(0), k == 0 ? uint256(0) : uint256(4000), uint256(0), bytes32(0), uint8(0), true));
-            if (!okFoil && _isClosed(errFoil)) ++refused;
-        }
-        (uint32 writeAfter, uint32 readAfter) = _foilCounts();
-        assertEq(writeAfter, writeBefore, "the foil write counter is unchanged");
-        assertEq(readAfter, readBefore, "the foil read counter is unchanged");
-    }
-
-    function _foilCounts() internal returns (uint32 write, uint32 read) {
-        bytes memory code = address(game).code;
-        vm.etch(address(game), type(FoilCountProbe).runtimeCode);
-        (write, read) = FoilCountProbe(payable(address(game))).foilCounts();
-        vm.etch(address(game), code);
-    }
-
-    function _isClosed(bytes memory err) internal pure returns (bool) {
-        bytes4 sel = bytes4(err);
-        return sel == bytes4(keccak256("GameOver()")) || sel == bytes4(keccak256("E()"))
-            || sel == bytes4(keccak256("RngLocked()"));
-    }
-
-    /// @dev directAction forwarding a Vault ticket purchase is refused like the player's own.
-    function _vaultDirectRefused() internal returns (bool) {
-        address owner = ContractAddresses.CREATOR;
-        DegenerusVaultShare token = ownerGovernance.dgve();
-        uint256 amount = token.balanceOf(owner);
-        if (amount != 0) {
-            vm.startPrank(owner);
-            token.approve(address(ownerGovernance), amount);
-            ownerGovernance.deposit(amount, address(0));
-            vm.stopPrank();
-            vm.roll(vm.getBlockNumber() + 1);
-        }
-        vm.deal(address(vault), 100 ether);
-        address[] memory owners = new address[](1);
-        owners[0] = owner;
-        bytes memory purchase = abi.encodeWithSignature(
-            "purchaseOrderFor(uint32,uint256,uint256,bytes32,uint8,bool)",
-            uint32(0), uint256(4000), uint256(0), bytes32(0), uint8(0), false);
-        bytes memory action = abi.encodeCall(vault.playerAction, (address(game), purchase, 10 ether));
-        vm.prank(owner);
-        (bool ok, bytes memory err) = address(ownerGovernance).call(
-            abi.encodeCall(ownerGovernance.directAction, (action, owners)));
-        return !ok && _isClosed(err);
-    }
-
-    /// @dev Terminal end-state: the PAYOUT key is fully drained on both parities and
-    ///      its owed fully materialized. Queues at every other level are worthless at
-    ///      game over and are deliberately never touched (no assertion on them).
-    function _assertPayoutKeyClear(uint24 payoutKey) internal view {
-        assertEq(
-            _queueLen(payoutKey),
-            0,
-            "terminal: payout plain-parity queue must be empty"
-        );
-        assertEq(
-            _queueLen(payoutKey | TICKET_SLOT_BIT),
-            0,
-            "terminal: payout alt-parity queue must be empty"
-        );
-        assertEq(
-            _owedOf(payoutKey, buyer) +
-                _owedOf(payoutKey | TICKET_SLOT_BIT, buyer),
-            0,
-            "terminal: the payout key's owed must be fully materialized"
-        );
     }
 
     // ---------------------------------------------------------------------
@@ -1021,344 +1380,5 @@ contract MiddaySwapJackpotCohort is DeployProtocol {
             0,
             "the next level's transition must have crossed the next far key"
         );
-    }
-
-    // ---------------------------------------------------------------------
-    // Drive
-    // ---------------------------------------------------------------------
-
-    /// @dev Reach the jackpot phase, buy on every jackpot day (except, when buyOnMiddayDay
-    ///      is false, the request day itself), fire ONE mid-day lootbox request on the day
-    ///      whose jackpotCounter reads `middayAtCounter` (255 = never), run the following
-    ///      day per `mode`, and run the phase out through the transition. Returns the level
-    ///      that just finished, its whole-ticket price, and whether the request swapped.
-    function _runJackpotPhase(
-        uint8 middayAtCounter,
-        uint8 mode,
-        bool buyOnMiddayDay
-    ) internal returns (uint24 L, uint256 priceWei, bool swapped) {
-        _driveToJackpotPhase();
-        _drainUntilUnlocked();
-        require(game.jackpotPhase(), "harness: must be inside the jackpot phase");
-        L = _level();
-        (, , , , priceWei) = game.purchaseInfo_g1027();
-
-        bool requested;
-        for (uint256 d = 0; d < 12 && game.jackpotPhase(); d++) {
-            uint8 counter = _jackpotCounter();
-            bool middayDay = counter == middayAtCounter;
-            if (buyOnMiddayDay || !middayDay) {
-                _buyTickets();
-            }
-            if (middayDay) {
-                requested = true;
-                if (!buyOnMiddayDay) {
-                    // Main daily awards now materialize directly into the live level + 1 buffer
-                    // (95d88f68b), so an awards-only day stages its queue-path award entry
-                    // explicitly: the probe then finds only the award queue at level + 1.
-                    _settleReadsWithoutRequest();
-                    TicketQueueStorage.seed(
-                        address(game), _writeKeyOf(L + 1), L + 1, address(0xA3A2D), uint80(4) << 8
-                    );
-                }
-                swapped = _middayRequest();
-                if (mode == MODE_DRAIN_SAME_DAY) {
-                    _drainMidday();
-                } else if (mode == MODE_CROSS_PROMOTED) {
-                    // Stall-window buys land after the request, before any word.
-                    _buyTickets();
-                    _runPromotedCrossingDay();
-                    continue;
-                }
-                // MODE_CROSS_FULFILLED: leave the batch for the next day's gate;
-                // _runFullDay fulfills the word before its first advance.
-            }
-            _runFullDay();
-        }
-        require(middayAtCounter == MIDDAY_NEVER || requested, "harness: mid-day request must run");
-        require(!game.jackpotPhase(), "harness: the phase must have transitioned");
-        // Settle the transition tail.
-        _runFullDay();
-    }
-
-    /// @dev Cross the boundary WITHOUT fulfilling the outstanding mid-day word: the first
-    ///      advance runs the stalled-request promotion (or the daily RNG re-fire), and only
-    ///      then does the (new) request get its word and the day drain out.
-    function _runPromotedCrossingDay() internal {
-        simTime += 1 days + 1;
-        vm.warp(simTime);
-        (bool ok, ) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
-        ok; // the promotion entry may or may not revert once its stage breaks
-        for (uint256 i = 0; i < 300; i++) {
-            _fulfillPending();
-            (ok, ) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
-            if (!ok) break;
-        }
-    }
-
-    // ---------------------------------------------------------------------
-    // Helpers
-    // ---------------------------------------------------------------------
-
-    function _fulfillPending() internal {
-        uint256 reqId = mockVRF.lastRequestId();
-        if (reqId == 0) return;
-        (, , bool fulfilled) = mockVRF.pendingRequests(reqId);
-        if (fulfilled) return;
-        uint256 word = uint256(keccak256(abi.encode(simTime, reqId)));
-        try mockVRF.fulfillRandomWords(reqId, word) {} catch {}
-    }
-
-    function _buyTickets() internal {
-        (, , , bool rngLocked_, uint256 priceWei) = game.purchaseInfo_g1027();
-        if (rngLocked_) return;
-        vm.prank(buyer);
-        game.purchaseOrderFor{value: (priceWei * 4000) / 400}(
-            0,
-            4000,
-            0,
-            bytes32(0),
-            MintPaymentKind.DirectEth,
-            false
-        );
-    }
-
-    /// @dev Mid-stall purchase: ticket buys stay open under the daily RNG lock and
-    ///      land on the write buffer; the checked helper's lock-skip would silently
-    ///      drop a stall-window cohort.
-    function _buyTicketsUnchecked() internal {
-        (, , , , uint256 priceWei) = game.purchaseInfo_g1027();
-        vm.prank(buyer);
-        game.purchaseOrderFor{value: (priceWei * 4000) / 400}(
-            0,
-            4000,
-            0,
-            bytes32(0),
-            MintPaymentKind.DirectEth,
-            false
-        );
-    }
-
-    /// @dev Buy a 2-ETH lootbox (clears the 1-ETH mid-day threshold) then fire the
-    ///      mid-day request through an unrelated account's mineFlip. True iff the
-    ///      global ticket buffer toggled.
-    function _middayRequest() internal returns (bool swapped) {
-        // The miner sends its own mid-day request whenever one is eligible (a shut Craps window
-        // on the write buffer, or pending box value). Finish any session in flight with
-        // maximum calibration to defer continuations after first progress, so this explicit
-        // request is the one that commits the cohort under test.
-        _settleReadsWithoutRequest();
-        vm.prank(buyer);
-        game.purchaseOrderFor{value: 2 ether}(
-            0,
-            0,
-            BoxOrderLib.boCustom(2 ether),
-            bytes32(0),
-            MintPaymentKind.DirectEth,
-            false
-        );
-        bool before = _ticketWriteSlot();
-        uint256 priorReq = mockVRF.lastRequestId();
-        vm.prank(crank);
-        (bool ok, ) = address(game).call(
-            abi.encodeWithSignature("mineRun(uint32)", uint32(0))
-        );
-        require(ok && mockVRF.lastRequestId() > priorReq, "harness: mineFlip must issue the mid-day request");
-        swapped = _ticketWriteSlot() != before;
-    }
-
-    /// @dev Run the current day to idle: fulfil every request (including the miner's own mid-day
-    ///      requests) and drain its consumers, ending with nothing in flight.
-    function _settleIdle() internal {
-        for (uint256 i; i < 300; ++i) {
-            _fulfillPending();
-            (bool ok, bytes memory err) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
-            if (!ok) {
-                require(bytes4(err) == bytes4(keccak256("NoWork()")), "harness: the day must settle idle");
-                return;
-            }
-        }
-        revert("harness: the day never settled");
-    }
-
-    function _settleReadsWithoutRequest() internal {
-        for (uint256 i; i < 300; ++i) {
-            _fulfillPending();
-            uint256 id = mockVRF.lastRequestId();
-            (,, bool fulfilled) = mockVRF.pendingRequests(id);
-            if (game.rngComplete() && (id == 0 || fulfilled)) return;
-            // Escalate only for actual first-work cost. Maximum calibration defers the next
-            // request regardless of its bound; the guard below proves it did not compose.
-            uint256[6] memory ladder = [uint256(2_700_000), 3_500_000, 4_500_000, 6_000_000, 9_000_000, 16_777_216];
-            bool progressed;
-            for (uint256 r; r < ladder.length && !progressed; ++r) {
-                (bool ok, bytes memory err) = address(game).call{gas: ladder[r]}(abi.encodeWithSignature("mineRun(uint32)", type(uint32).max));
-                if (ok) progressed = true;
-                else if (bytes4(err) == bytes4(keccak256("NoWork()"))) return;
-                else require(bytes4(err) == MineFlipGas.InsufficientExecutionGas.selector, "harness: reads settle");
-            }
-            require(progressed, "harness: reads settle within a realistic allowance");
-            require(mockVRF.lastRequestId() == id, "harness: no request composed into the read settle");
-        }
-        revert("harness: reads never settled");
-    }
-
-    function _drainMidday() internal {
-        _fulfillPending();
-        for (uint256 i = 0; i < 100; i++) {
-            (bool ok, ) = address(game).call(
-                abi.encodeWithSignature("mineRun(uint32)", uint32(0))
-            );
-            if (!ok) break;
-        }
-    }
-
-    /// @dev Cross the day boundary and run the whole advance chain to the day seal.
-    function _runFullDay() internal {
-        simTime += 1 days + 1;
-        vm.warp(simTime);
-        for (uint256 i = 0; i < 300; i++) {
-            _fulfillPending();
-            (bool ok, ) = address(game).call(
-                abi.encodeWithSignature("mineRun(uint32)", uint32(0))
-            );
-            if (!ok) break;
-        }
-    }
-
-    function _driveToJackpotPhase() internal {
-        uint256 stalledDays;
-        for (uint256 i = 0; i < 4000; i++) {
-            require(!game.gameOver(), "harness: gameOver before jackpot phase");
-            if (game.jackpotPhase()) return;
-            _fulfillPending();
-            (bool ok, ) = address(game).call(
-                abi.encodeWithSignature("mineRun(uint32)", uint32(0))
-            );
-            if (!ok) {
-                simTime += 1 days + 1;
-                vm.warp(simTime);
-                // Cross the target after 4+ purchase days: even slow targets must
-                // select the three-day schedule (counter 0 -> 1 -> 2 -> 3).
-                unchecked {
-                    ++stalledDays;
-                }
-                if (stalledDays >= 5) {
-                    _seedNextPrizePool(49.9 ether);
-                }
-                _buyTickets();
-            }
-        }
-        revert("harness: did not reach jackpot phase");
-    }
-
-    /// @dev Drive to the seal of a purchase phase's last purchase day: lastPurchaseDay
-    ///      latched, RNG not yet locked, jackpot phase not yet entered. This is the
-    ///      point _sealPurchaseDay (or the same-day turbo latch) has already run —
-    ///      opening the ceiling to level + 2 and thereby crossing the (level + 2)
-    ///      far-future key — but strictly before the level-promoting RNG request that
-    ///      follows on the next day boundary and performs the actual drain. Mirrors
-    ///      QuestRetryDoubleRoll's _driveToLastPurchaseDay. Returns the un-promoted
-    ///      storage `level` value observed at the seal.
-    function _driveToSealedLastPurchaseDay() internal returns (uint24 programLevel) {
-        uint256 stalledDays;
-        for (uint256 i = 0; i < 4000; i++) {
-            require(!game.gameOver(), "harness: gameOver before the seal");
-            (uint24 lvl, bool inJackpot, bool lpd, bool rngL, ) = game.purchaseInfo_g1027();
-            if (!inJackpot && lpd && !rngL) return lvl;
-            _fulfillPending();
-            (bool ok, ) = address(game).call(
-                abi.encodeWithSignature("mineRun(uint32)", uint32(0))
-            );
-            if (!ok) {
-                simTime += 1 days + 1;
-                vm.warp(simTime);
-                unchecked {
-                    ++stalledDays;
-                }
-                if (stalledDays >= 5) {
-                    _seedNextPrizePool(49.9 ether);
-                }
-                _buyTickets();
-            }
-        }
-        revert("harness: did not reach the last-purchase-day seal");
-    }
-
-    function _drainUntilUnlocked() internal {
-        for (uint256 i = 0; i < 200; i++) {
-            if (!game.rngLocked()) return;
-            _fulfillPending();
-            (bool ok, ) = address(game).call(
-                abi.encodeWithSignature("mineRun(uint32)", uint32(0))
-            );
-            if (!ok) return;
-        }
-    }
-
-    /// @dev _levelPrizePool(lvl) — the mapping sits at slot 23; _levelPrizePool(L) is the
-    ///      target the level-(L+1) pool must exceed.
-    function _levelPrizePool(uint24 lvl) internal view returns (uint256) {
-        uint256 v = GamePoolSlots.read(address(game), lvl);
-        return v < 50 ether ? 50 ether : v;
-    }
-
-    /// @dev Seed the live next-pool half (slot 2, low 128 bits) up to targetNext.
-    function _seedNextPrizePool(uint256 targetNext) internal {
-        uint256 packed = uint256(vm.load(address(game), bytes32(uint256(2))));
-        uint256 currentNext = packed & ((uint256(1) << 128) - 1);
-        if (currentNext >= targetNext) return;
-        vm.store(
-            address(game),
-            bytes32(uint256(2)),
-            bytes32((packed & ~((uint256(1) << 128) - 1)) | targetNext)
-        );
-    }
-
-    // ---- storage probes ----
-
-    function _readKeyOf(uint24 lvl) internal view returns (uint24) {
-        return _ticketWriteSlot() ? lvl : lvl | TICKET_SLOT_BIT;
-    }
-
-    function _writeKeyOf(uint24 lvl) internal view returns (uint24) {
-        return _ticketWriteSlot() ? lvl | TICKET_SLOT_BIT : lvl;
-    }
-
-    /// @dev Authenticate the absolute level before reading its reusable physical root.
-    function _queueLen(uint24 key) internal view returns (uint256) {
-        return TicketQueueStorage.length(address(game), key);
-    }
-
-    /// @dev _owedOf(key, player) >> 8 — the mapping sits at slot 13.
-    function _owedOf(
-        uint24 key,
-        address player
-    ) internal view returns (uint256) {
-        return uint32(TicketQueueStorage.owed(address(game), key, player) >> 8);
-    }
-
-    /// @dev ticketWriteSlot — slot 0, byte 25.
-    function _ticketWriteSlot() internal view returns (bool) {
-        uint256 s0 = uint256(vm.load(address(game), bytes32(uint256(0))));
-        return ((s0 >> 200) & 1) != 0;
-    }
-
-    /// @dev ticketsFullyProcessed — slot 0, byte 24.
-    function _ticketsFullyProcessed() internal view returns (bool) {
-        uint256 s0 = uint256(vm.load(address(game), bytes32(uint256(0))));
-        return ((s0 >> 192) & 1) != 0;
-    }
-
-    /// @dev level — slot 0, bytes [12:15).
-    function _level() internal view returns (uint24) {
-        uint256 s0 = uint256(vm.load(address(game), bytes32(uint256(0))));
-        return uint24(s0 >> 96);
-    }
-
-    /// @dev jackpotCounter — slot 0, byte 16.
-    function _jackpotCounter() internal view returns (uint8) {
-        uint256 s0 = uint256(vm.load(address(game), bytes32(uint256(0))));
-        return uint8(s0 >> 128);
     }
 }
