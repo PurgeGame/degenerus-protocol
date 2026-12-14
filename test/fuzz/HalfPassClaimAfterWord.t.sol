@@ -23,6 +23,9 @@ import {IDegenerusGame} from "../../contracts/interfaces/IDegenerusGame.sol";
 ///           live at the addition;
 ///         - the holder's trait profile at the end of the known session equals what it was before the
 ///           addition, in both runs and in the twin;
+///         - every `TraitsGenerated` record the addition adds for the holder differs between the two salts,
+///           so none was rolled by the known word;
+///         - every run drains its sessions to completion;
 ///         - the holder's final trait profile changes with the later word, and differs from the twin's.
 contract HalfPassClaimAfterWord is DeployProtocol {
     bytes32 private constant MINER_WORK_SIG = keccak256("MinerWork(address,uint8,uint256,uint256)");
@@ -33,6 +36,7 @@ contract HalfPassClaimAfterWord is DeployProtocol {
     uint24 private constant FAR_BIT = uint24(1) << 22;
     uint256 private constant HALF_PASSES = 6;
     uint256 private constant KNOWN_WORD = 0x4A1F;
+    uint24 private constant SPAN = 4;
 
     uint8 private constant ROUTE_CLAIM = 0;
     uint8 private constant ROUTE_WHALE = 1;
@@ -59,10 +63,13 @@ contract HalfPassClaimAfterWord is DeployProtocol {
         bytes32 profileEnd;
         bytes32[] trail;
         bytes32[] heads;
+        bytes32[] holderRecords;
+        bool finished;
     }
 
     bytes32[] private _kt;
     bytes32[] private _kh;
+    bytes32[] private _hr;
 
     function setUp() public {
         _deployProtocol();
@@ -112,6 +119,20 @@ contract HalfPassClaimAfterWord is DeployProtocol {
             out[(l - 1) * 3] = TQ.owedById(address(game), l | (wbit ^ SLOT_BIT), id); // read
             out[(l - 1) * 3 + 1] = TQ.owedById(address(game), l | wbit, id); // write
             out[(l - 1) * 3 + 2] = TQ.owedById(address(game), l | FAR_BIT, id); // far
+        }
+    }
+
+    /// @dev The holder's entries per trait at the next SPAN levels, folded to one word: what its rolled
+    ///      runs have put in its name so far. A `TraitsGenerated` record carries the run's identity and
+    ///      size but not the word, so a run's outcome is read from the holder's entries after the call.
+    function _profileSpan(uint32 id) private view returns (bytes32 h) {
+        address who = _walletOf(id);
+        uint24 base = game.currentLvl();
+        for (uint24 l = 1; l <= SPAN; ++l) {
+            for (uint256 trait; trait < 256; ++trait) {
+                (uint24 count,,) = game.getEntries(uint8(trait), base + l, 0, type(uint32).max, who);
+                if (count != 0) h = keccak256(abi.encode(h, l, trait, count));
+            }
         }
     }
 
@@ -202,8 +223,41 @@ contract HalfPassClaimAfterWord is DeployProtocol {
         emit log_named_uint("holder runs under later requests (salt 2)", a2.holderRunsLater);
         assertGt(a1.holderRunsLater, quiet1.holderRunsLater, "the addition is rolled under a later request (salt 1)");
         assertGt(a2.holderRunsLater, quiet2.holderRunsLater, "the addition is rolled under a later request (salt 2)");
+        assertTrue(quiet1.finished && quiet2.finished && a1.finished && a2.finished, "every run completed its sessions");
+        _assertAddedRecordsFollowTheLaterWord(quiet1, a1, quiet2, a2);
         assertTrue(a1.profileEnd != quiet1.profileEnd, "the new entries gave the holder traits (salt 1)");
         assertTrue(a1.profileEnd != a2.profileEnd, "the holder's new traits follow the later word");
+    }
+
+    /// @dev A holder record is a `TraitsGenerated` log together with the holder's entries right after the
+    ///      call that rolled it. A record the addition adds (present in an addition run, absent from its
+    ///      twin) is rolled by a request issued after the addition, so it differs between the two salts.
+    ///      An added record identical under both salts was rolled by the known word.
+    function _assertAddedRecordsFollowTheLaterWord(Run memory q1, Run memory a1, Run memory q2, Run memory a2)
+        private
+        pure
+    {
+        uint256 added1;
+        for (uint256 i; i < a1.holderRecords.length; ++i) {
+            bytes32 rec = a1.holderRecords[i];
+            if (_has(q1.holderRecords, rec)) continue;
+            ++added1;
+            if (_has(a2.holderRecords, rec) && !_has(q2.holderRecords, rec)) {
+                revert("a holder record added by the addition is identical under both salts: rolled by the known word");
+            }
+        }
+        require(added1 > 0, "the addition added holder records");
+        require(_hasAddedRecords(q2, a2), "the addition added holder records (salt 2)");
+    }
+
+    function _hasAddedRecords(Run memory q, Run memory a) private pure returns (bool) {
+        for (uint256 i; i < a.holderRecords.length; ++i) if (!_has(q.holderRecords, a.holderRecords[i])) return true;
+        return false;
+    }
+
+    function _has(bytes32[] memory set, bytes32 rec) private pure returns (bool) {
+        for (uint256 i; i < set.length; ++i) if (set[i] == rec) return true;
+        return false;
     }
 
     /// @dev The half-pass claim: queue events inside level+1 .. level+100, read keys unchanged, nothing at
@@ -282,8 +336,12 @@ contract HalfPassClaimAfterWord is DeployProtocol {
         bool sawLater;
         delete _kt;
         delete _kh;
+        delete _hr;
         for (uint256 i; i < 300; ++i) {
-            if (game.rngComplete() && !game.advanceDue() && !game.rngLocked()) break;
+            if (game.rngComplete() && !game.advanceDue() && !game.rngLocked()) {
+                r.finished = true;
+                break;
+            }
             _answerStale(salt);
             uint256 live = mockVRF.lastRequestId();
             if (live > knownReq && !sawLater) {
@@ -293,11 +351,18 @@ contract HalfPassClaimAfterWord is DeployProtocol {
             vm.recordLogs();
             (bool ok,) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
             Vm.Log[] memory logs = vm.getRecordedLogs();
+            bytes32 span;
+            bool spanRead;
             for (uint256 j; j < logs.length; ++j) {
                 if (logs[j].emitter != address(game) || logs[j].topics.length == 0) continue;
                 if (logs[j].topics[0] == MINER_WORK_SIG) continue;
                 bool holderRun = logs[j].topics[0] == TRAITS && uint32(uint256(logs[j].topics[1])) == holder;
                 if (holderRun) {
+                    if (!spanRead) {
+                        span = _profileSpan(holder);
+                        spanRead = true;
+                    }
+                    _hr.push(keccak256(abi.encode(logs[j].topics, logs[j].data, span)));
                     if (live <= knownReq) ++r.holderRunsUnderKnown;
                     else ++r.holderRunsLater;
                 }
@@ -311,10 +376,13 @@ contract HalfPassClaimAfterWord is DeployProtocol {
             }
             if (!ok) break;
         }
+        // The loop ends only on completion; a mineRun that fails leaves the work undone and fails here.
+        if (!r.finished) r.finished = game.rngComplete() && !game.advanceDue() && !game.rngLocked();
         if (!sawLater) r.profileKnownEnd = _profile(holder);
         r.profileEnd = _profile(holder);
         r.trail = _kt;
         r.heads = _kh;
+        r.holderRecords = _hr;
     }
 
     /// @dev The one amount record a pass purchase moves: the six pool balances of the daily snapshot are
