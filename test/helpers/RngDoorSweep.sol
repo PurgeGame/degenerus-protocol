@@ -1218,9 +1218,13 @@ abstract contract RngDoorSweep is DeployProtocol {
     function _sweepProbe(bytes memory data) internal returns (bytes memory ret) {
         if (_sweepProbeCode.length == 0) _sweepProbeCode = address(new AnyInputProbe()).code;
         uint256 snap = vm.snapshotState();
+        bytes memory own = address(game).code;
         vm.etch(address(game), _sweepProbeCode);
         bool ok;
         (ok, ret) = address(game).staticcall(data);
+        // The Game's own code goes back before the rollback, so execution evidence read from the
+        // trace sees the deployed Game at every later door call.
+        vm.etch(address(game), own);
         vm.revertToStateAndDelete(snap);
         require(ok, "sweep: probe reverted");
     }
