@@ -174,6 +174,7 @@ contract MineFlipDeterminism is DeployProtocol {
     bytes32 private constant GROWTH_PAID_SIG = keccak256("GrowthWinnersPaid(uint24,uint8,uint256,uint256,uint256)");
     bytes32 private constant PASSES_CREDITED_SIG = keccak256("CrapsPassesCredited(uint32,bool,uint256)");
     bytes32 private constant DGNRS_BATCH_SIG = keccak256("LootBoxDgnrsBatch(uint32,uint256,uint256)");
+    bytes32 private constant SESSION_COMPLETED_SIG = keccak256("DailySessionCompleted(uint24,uint48)");
     bytes4 private constant NO_WORK = bytes4(keccak256("NoWork()"));
     bytes4 private constant RNG_NOT_READY = bytes4(keccak256("RngNotReady()"));
     bytes4 private constant INSUFFICIENT = bytes4(keccak256("InsufficientExecutionGas()"));
@@ -273,6 +274,7 @@ contract MineFlipDeterminism is DeployProtocol {
         uint256 firsts;
         uint256 stopKinds;
         uint256 doors;
+        uint256 doorMined;
         uint256 doorsPending;
         uint256 doorsWord;
         uint256 entriesOk;
@@ -617,6 +619,7 @@ contract MineFlipDeterminism is DeployProtocol {
         Vm.AccountAccess[] memory acc = vm.stopAndReturnStateDiff();
         vm.stopMappingRecording();
         Vm.Log[] memory logs = vm.getRecordedLogs();
+        if (s.op == OP_DOOR) logs = _hookMinedLogs(logs);
         _collectWrites(o, acc);
         _collectLogs(o, logs);
         if (debugIds) _debugLogs(s, o, logs);
@@ -661,6 +664,27 @@ contract MineFlipDeterminism is DeployProtocol {
                 break;
             }
         }
+    }
+
+    /// @dev The logs of mining that a hostile player's hook ran inside a door call (mode 2
+    ///      re-enters both crank entries when paid): from the first Hook record to the last
+    ///      MinerWork the Game logged after it. The door's own records (before the payment and
+    ///      after its hook returns) are left out; the mined records are compared like any
+    ///      mining call's.
+    function _hookMinedLogs(Vm.Log[] memory logs) private view returns (Vm.Log[] memory out) {
+        uint256 first = type(uint256).max;
+        uint256 last;
+        for (uint256 i; i < logs.length; ++i) {
+            bytes32 t0_ = logs[i].topics.length == 0 ? bytes32(0) : logs[i].topics[0];
+            if (first == type(uint256).max) {
+                if (harness[logs[i].emitter] && t0_ == HOOK_SIG) first = i;
+            } else if (logs[i].emitter == address(game) && t0_ == MINER_WORK_SIG) {
+                last = i;
+            }
+        }
+        if (first == type(uint256).max || last <= first) return new Vm.Log[](0);
+        out = new Vm.Log[](last - first + 1);
+        for (uint256 i = first; i <= last; ++i) out[i - first] = logs[i];
     }
 
     function _head(bytes memory d) private pure returns (bytes memory h) {
@@ -1010,7 +1034,8 @@ contract MineFlipDeterminism is DeployProtocol {
         }
         if (s.op == OP_MINE) vm.deleteStateSnapshot(pre);
         _fold(o, st, s.op != OP_DOOR);
-        if (s.op == OP_DOOR || (st.recs.length == 0 && s.op != OP_MINE)) return st;
+        if (st.recs.length == 0 && s.op != OP_MINE) return st;
+        if (s.op == OP_DOOR) o.doorMined += st.recs.length;
         if (s.op == OP_MINE && !st.ok) return st;
         _settlePending(o, st);
         if (s.op == OP_MINE && st.swallowed != 0) {
@@ -1251,10 +1276,16 @@ contract MineFlipDeterminism is DeployProtocol {
     }
 
     /// @dev Player doors until `want` land or `tries` run; returns how many landed.
-    function _doorBurst(Outcome memory o, uint256 tries, uint256 want) private returns (uint256 landed) {
-        for (uint256 k; k < tries && landed < want; ++k) {
+    /// @dev A door can end the window itself (a hostile player's hook mines the cohort to its
+    ///      certificate and sends the next request), so the window is checked after every door.
+    function _doorBurst(Outcome memory o, uint256 tries, uint256 want, uint256 firstRequest)
+        private
+        returns (uint256 landed)
+    {
+        for (uint256 k; k < tries && landed < want && _inWindow(o, firstRequest); ++k) {
             if (_step(o, Spec(OP_DOOR, 0, address(0), 0, 0, _rand())).ok) ++landed;
         }
+        _inWindow(o, firstRequest);
         o.doors += landed;
     }
 
@@ -1270,7 +1301,7 @@ contract MineFlipDeterminism is DeployProtocol {
             require(i < 30_000, "harness: crank did not finish");
             // Doors while the daily request waits for its word.
             if (kind == K_INTERLEAVE && _pending() && _inWindow(o, firstRequest)) {
-                o.doorsPending += _doorBurst(o, 24, 4);
+                o.doorsPending += _doorBurst(o, 24, 4, firstRequest);
             }
             if (_pending() && (kind != K_MINERS && kind != K_BOUNTY || fails > 2 || _rand() % 3 != 0)) {
                 _step(o, Spec(OP_FULFIL, 0, address(0), 0, 0, 0));
@@ -1278,7 +1309,7 @@ contract MineFlipDeterminism is DeployProtocol {
             if (game.nextMinerAction() == 0 && !_pending()) break;
             // Doors between mining calls once the word is in, until the read certificate.
             if (kind == K_INTERLEAVE && _inWindow(o, firstRequest)) {
-                uint256 landed = _doorBurst(o, 3, 3);
+                uint256 landed = _doorBurst(o, 3, 3, firstRequest);
                 if (_pending()) o.doorsPending += landed;
                 else o.doorsWord += landed;
             }
@@ -1625,6 +1656,7 @@ contract MineFlipDeterminism is DeployProtocol {
         emit log_named_uint("  failed mining calls", o.failed);
         emit log_named_uint("  no-op calls", o.noops);
         emit log_named_uint("  player doors between calls", o.doors);
+        emit log_named_uint("  records mined inside door calls (hostile hooks)", o.doorMined);
         emit log_named_uint("  events compared", o.recCount);
         emit log_named_uint("  slots written", o.keyCount);
         emit log_named_uint("  calls with a reverted inner protocol frame", o.ambiguous);
@@ -1914,10 +1946,24 @@ contract MineFlipDeterminism is DeployProtocol {
         wordSalt = 0xC0;
         Outcome memory c = _run(K_REFERENCE, 0, 1);
         wordSalt = 0;
+        assertTrue(_cutAtCertificate(c), "the control's window holds the read certificate");
         (bytes32[] memory ci,) = _identities(c);
         emit log_named_uint("control run: identity records in the window", ci.length);
         emit log_named_uint("control run: trait occurrences at the certificate", c.traitOccClose);
         return (c.traitClose, c.traitOccClose, keccak256(abi.encode(ci)), ci.length);
+    }
+
+    /// @dev Cut a run's compared window at its read certificate: just after the day's
+    ///      DailySessionCompleted record. A call (or a door whose hostile hook mines) may run past
+    ///      the certificate before the window is seen closed, and how far depends on its gas, so
+    ///      both runs are compared to the same logical point. Returns false when the window
+    ///      holds no certificate.
+    function _cutAtCertificate(Outcome memory o) private pure returns (bool found) {
+        for (uint256 i; i < o.windowEnd; ++i) {
+            if (o.tops[i] != SESSION_COMPLETED_SIG) continue;
+            o.windowEnd = i + 1;
+            return true;
+        }
     }
 
     function _reportTraitBuckets(Outcome memory v, Outcome memory r) private returns (uint256 differing) {
@@ -1937,9 +1983,11 @@ contract MineFlipDeterminism is DeployProtocol {
     /// the daily request waits for its word and between mining calls after it, until the read
     /// certificate, at random gas and multiplier. Every identity record of that window
     /// (RngTwinHandler._idSpec: winners, recipients, traits, buckets, entry indexes, rolls,
-    /// tiers, win flags) matches the reference in order, and the Game's trait buckets (every
-    /// occurrence's wallet ID, in order, in both parity buffers) at the certificate equal the
-    /// reference's. The doors' own call logs are not compared (the reference runs no doors).
+    /// tiers, win flags) up to the read certificate (DailySessionCompleted) matches the
+    /// reference in order, including the records of mining that a hostile player's hook runs
+    /// inside a door, and the Game's trait buckets (every occurrence's wallet ID, in order, in
+    /// both parity buffers) at the certificate equal the reference's. A door's own records are
+    /// not compared (the reference runs no doors).
     /// Amount differences are listed, not failed: the doors move live balances that
     /// settlements read. A control run of the reference under other words must give other
     /// identity records and other trait buckets, so both comparisons see what the word selects.
@@ -1970,6 +2018,10 @@ contract MineFlipDeterminism is DeployProtocol {
         Outcome memory r = _run(K_REFERENCE, 0, 1);
         _summary("interleaved variant", v);
         _summary("reference", r);
+        assertTrue(_cutAtCertificate(v), "the variant's window holds the read certificate");
+        assertTrue(_cutAtCertificate(r), "the reference's window holds the read certificate");
+        emit log_named_uint("records to the certificate (variant)", v.windowEnd);
+        emit log_named_uint("records to the certificate (reference)", r.windowEnd);
         (bytes32[] memory vi, bytes32[] memory vt) = _identities(v);
         (bytes32[] memory ri, bytes32[] memory rt) = _identities(r);
         emit log_named_uint("identity records in the window (reference)", ri.length);
