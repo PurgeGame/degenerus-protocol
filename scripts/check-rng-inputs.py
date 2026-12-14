@@ -89,8 +89,9 @@ Reviewed classes (lines only; a line whose reason starts with `auto:` never sett
                     address and resolves the call to the writer's signature (_calls_writer).
   SEALED-BEFORE     the input is copied at the request. Witness: test:<path::fn> (a test* or
                     invariant* function, run and checked as above).
-  REGISTRY-PERMANENT the writer's writes of the input are appends, writes to an element whose lane
-                    a dominating exit requires to be zero, or bits the decision does not read, and
+  REGISTRY-PERMANENT a named registry table (GAME.wallets, GAME.walletIds); the writer's writes of
+                    the input are appends or bits the decision does not read (a write-once lane the
+                    decision reads is refused: no fact shows its key predates the request), and
                     the decision does not read a length the writer appends to, except the wallet
                     table's length through _registerWallet, _requireAllocated or the Affiliate's
                     extsload code checks, with a source check of those readers (checked); review:
@@ -281,6 +282,8 @@ LENB = 1 << 256
 # id after the `id != 0` exit, _requireAllocated reverts on it, and the Affiliate's code checks
 # read it through the Game's extsload (OWNERS_SLOT); none of them is a draw's index, modulus or range
 REGISTRY_TABLE = "GAME.wallets"
+# the registry tables REGISTRY-PERMANENT may name: the wallet table and its reverse index
+REGISTRY_TABLES = {"GAME.wallets", "GAME.walletIds"}
 REGISTRY_LENGTH_READERS = {"DegenerusGameStorage._registerWallet(address,uint256)",
                            "DegenerusGameStorage._requireAllocated(uint32)",
                            "GameFacade.extsload_g2807007(bytes32)"}
@@ -563,11 +566,17 @@ class Gate:
         """None when every write of v by w appends, writes an element whose guarded lane is zero
         on every path, or changes only bits the decision does not read; and the decision does not
         read the length an append grows."""
+        if v not in REGISTRY_TABLES:
+            return f"{v} is not a named registry table ({sorted(REGISTRY_TABLES)})"
         rm, k = self.masks(d, v, w)
         if rm is None:
             return f"the read mask of {v} in {d} is unknown"
         if k is None or k["unknown"]:
             return f"a write of {v} by {w} is neither an append, a write-once nor a known bit mask"
+        # a write-once lane the decision reads changes what it sees unless the key was registered
+        # before the request; no fact shows that, so such a read is refused
+        if int(k["once"], 16) & rm:
+            return f"{w} writes once bits {int(k['once'], 16) & rm:#x} of {v} that {d} reads (no fact shows the key predates the request)"
         if k["append"] and rm & LENB:
             readers = set(self.dec[d].get("length_readers", {}).get(v, ["?"]))
             if v != REGISTRY_TABLE or not readers <= REGISTRY_LENGTH_READERS or not registry_length_ok(self.root):
@@ -2916,7 +2925,7 @@ def self_test():
             {"id": "a.sol::F.flag()::branch::f & 1", "level": "W", "kind": "branch", "function": "F.flag()",
              "inputs": ["G.flags"], "sides": {}, "windows": [""], "read_masks": {"G.flags": "ff"}},
             {"id": "a.sol::F.reg()::index::w[id]", "level": "S", "kind": "index", "function": "F.reg()",
-             "inputs": ["G.wallets"], "sides": {}, "windows": [""], "read_masks": {"G.wallets": "ffffffff"},
+             "inputs": ["GAME.walletIds"], "sides": {}, "windows": [""], "read_masks": {"GAME.walletIds": "ffffffff"},
              "selector_inputs": []},
         ],
         "inputs": {
@@ -2925,15 +2934,15 @@ def self_test():
             "G.stake": {"player": ["COINFLIP.deposit(uint256)"]},
             "G.cap": {"player": ["GAME.setCap(uint256)"]},
             "G.flags": {"player": ["GAME.setFlag(uint8)"]},
-            "G.wallets": {"player": ["GAME.register()"]},
+            "GAME.walletIds": {"player": ["GAME.register()"]},
         },
         "write_kinds": {"GAME.setFlag(uint8)": {"G.flags": {"append": False, "once": "0", "mask": "ff00", "unknown": False}},
-                        "GAME.register()": {"G.wallets": {"append": True, "once": "0", "mask": "0", "unknown": False}}},
+                        "GAME.register()": {"GAME.walletIds": {"append": True, "once": "0", "mask": "0", "unknown": False}}},
         "writer_facts": {"GAME.buy(uint32)": {"G.queue": []}, "COINFLIP.deposit(uint256)": {"G.stake": ["LOCK_OFF"]},
                          "GAME.setCap(uint256)": {"G.cap": []}},
         "nocrank_writes": {"GAME.buy(uint32)": ["G.queue"], "COINFLIP.deposit(uint256)": ["G.stake"],
                            "GAME.setCap(uint256)": ["G.cap"], "GAME.setFlag(uint8)": ["G.flags"],
-                           "GAME.register()": ["G.wallets"]},
+                           "GAME.register()": ["GAME.walletIds"]},
         "write_sides": {"GAME.buy(uint32)": {"G.queue": ["_writeKey"]}},
         "writer_complete": {"GAME.buy(uint32)": True, "COINFLIP.deposit(uint256)": True, "GAME.setCap(uint256)": True,
                             "GAME.setFlag(uint8)": True, "GAME.register()": True},
@@ -3138,8 +3147,8 @@ def self_test():
             "D\ta.sol::F.pay()::branch::win\tW\tG.stake\t-\t\t=",
             "D\ta.sol::F.amt()::branch::x > cap\tQ\tG.cap\tAMOUNT-RULED\tquantity\t=",
             "D\ta.sol::F.flag()::branch::f & 1\tW\tG.flags\t-\t\t=",
-            "D\ta.sol::F.reg()::index::w[id]\tS\tG.wallets\t-\t\t=",
-            "R\tREGISTRY-PERMANENT\t*\tG.wallets\tGAME.register()\t\tappend-only",
+            "D\ta.sol::F.reg()::index::w[id]\tS\tGAME.walletIds\t-\t\t=",
+            "R\tREGISTRY-PERMANENT\t*\tGAME.walletIds\tGAME.register()\t\tappend-only",
             "B\tG.queue\t_writeKey\t_readKey\t_swap\tR.request()\t-\tbuffered",
             "Q\tR.request()\tfresh\tthe request",
             "S\tGAME.cb(uint256)\tw", "E\tGAME.word"]) + "\n"
@@ -3221,12 +3230,19 @@ def self_test():
             ("unknown field read mask proves nothing", lambda t: t, "I-10",
              lambda f: f["decisions"][3].update(read_masks={"G.flags": "?"})),
             ("registry append under a length read caught", lambda t: t, "I-05",
-             lambda f: f["decisions"][4].update(read_masks={"G.wallets": "1" + "0" * 64})),
+             lambda f: f["decisions"][4].update(read_masks={"GAME.walletIds": "1" + "0" * 64})),
             ("registry length read by an unlisted reader caught", lambda t: t, "I-05",
-             lambda f: f["decisions"][4].update(read_masks={"G.wallets": "1" + "0" * 64},
-                                                length_readers={"G.wallets": ["C.draw()"]})),
+             lambda f: f["decisions"][4].update(read_masks={"GAME.walletIds": "1" + "0" * 64},
+                                                length_readers={"GAME.walletIds": ["C.draw()"]})),
+            ("registry class on a table that is not a named registry fails",
+             lambda t: t + "R\tREGISTRY-PERMANENT\ta.sol::F.flag()::branch::f & 1\tG.flags\tGAME.setFlag(uint8)\t\tregistry\n", "I-05",
+             lambda f: f["write_kinds"]["GAME.setFlag(uint8)"]["G.flags"].update(mask="1ff")),
+            ("registry write-once lane the decision reads fails", lambda t: t, "I-05",
+             lambda f: f["write_kinds"]["GAME.register()"]["GAME.walletIds"].update(append=False, once="ff")),
+            ("registry write-once lane the decision does not read passes", lambda t: t, None,
+             lambda f: f["write_kinds"]["GAME.register()"]["GAME.walletIds"].update(append=False, once="ff00000000")),
             ("registry write of unknown shape caught", lambda t: t, "I-05",
-             lambda f: f["write_kinds"]["GAME.register()"]["G.wallets"].update(unknown=True)),
+             lambda f: f["write_kinds"]["GAME.register()"]["GAME.walletIds"].update(unknown=True)),
             ("AMOUNT-RULED on a key input caught", lambda t: t, "I-05",
              lambda f: f["decisions"][2].update(selector_inputs=["G.cap"])),
             ("empty word-level slice caught", lambda t: t.replace("\tW\tG.stake\t-\t\t=", "\tW\t\t-\t\t="), "I-13",
@@ -3234,23 +3250,23 @@ def self_test():
             ("reviewed empty slice passes", lambda t: t.replace("\tW\tG.stake\t-\t\t=", "\tW\t\tNO-INPUT\treads nothing\t-"),
              None, lambda f: f["decisions"][1].update(inputs=[])),
             ("caller stored outside its key caught",
-             lambda t: t.replace("\tS\tG.wallets\t-\t\t=", "\tS\tG.wallets SV:msg.sender\t-\t\t=") +
+             lambda t: t.replace("\tS\tGAME.walletIds\t-\t\t=", "\tS\tGAME.walletIds SV:msg.sender\t-\t\t=") +
              "R\tCALLER-IDENTITY\t*\tSV:msg.sender\tANY.caller\t\tcaller\n", "I-05",
-             lambda f: (f["decisions"][4].update(inputs=["G.wallets", "SV:msg.sender"]),
+             lambda f: (f["decisions"][4].update(inputs=["GAME.walletIds", "SV:msg.sender"]),
                         f["inputs"].update({"SV:msg.sender": {"player": ["ANY.caller"]}}))),
             ("each row of a line is checked (first passes, second fails)",
              lambda t: t.replace("\tW\tG.flags\t-\t\t=", "\tW\tG.flags SV:msg.sender\t-\t\tSV:msg.sender")
-             .replace("\tS\tG.wallets\t-\t\t=", "\tS\tG.wallets SV:msg.sender\t-\t\t=") +
+             .replace("\tS\tGAME.walletIds\t-\t\t=", "\tS\tGAME.walletIds SV:msg.sender\t-\t\t=") +
              "R\tCALLER-IDENTITY\t*\tSV:msg.sender\tANY.caller\t\tcaller\n", "I-05",
              lambda f: (f["decisions"][3].update(inputs=["G.flags", "SV:msg.sender"]),
-                        f["decisions"][4].update(inputs=["G.wallets", "SV:msg.sender"]),
+                        f["decisions"][4].update(inputs=["GAME.walletIds", "SV:msg.sender"]),
                         f["inputs"].update({"SV:msg.sender": {"player": ["ANY.caller"]}}))),
             ("a line whose every row passes is accepted",
              lambda t: t.replace("\tW\tG.flags\t-\t\t=", "\tW\tG.flags SV:msg.sender\t-\t\tSV:msg.sender")
-             .replace("\tS\tG.wallets\t-\t\t=", "\tS\tG.wallets SV:msg.sender\t-\t\t=") +
+             .replace("\tS\tGAME.walletIds\t-\t\t=", "\tS\tGAME.walletIds SV:msg.sender\t-\t\t=") +
              "R\tCALLER-IDENTITY\t*\tSV:msg.sender\tANY.caller\t\tcaller\n", None,
              lambda f: (f["decisions"][3].update(inputs=["G.flags", "SV:msg.sender"]),
-                        f["decisions"][4].update(inputs=["G.wallets", "SV:msg.sender"], selector_inputs=["SV:msg.sender"]),
+                        f["decisions"][4].update(inputs=["GAME.walletIds", "SV:msg.sender"], selector_inputs=["SV:msg.sender"]),
                         f["inputs"].update({"SV:msg.sender": {"player": ["ANY.caller"]}}))),
         ]
         helper = {"id": "a.sol::C._helper(uint256,bool)::branch::isTerminal", "level": "W", "kind": "branch",
@@ -3309,9 +3325,9 @@ def self_test():
               "R\tANALYSIS-ARTIFACT\ta.sol::C._h(uint256)::branch::x\tG.stake\tCOINFLIP.deposit(uint256)\t"
               "kind:struct-whole;fn:C.decl;struct:c\tx\n"), None, ext("_h(uint256)")),
             ("caller reaching a keyed decision only through a guard passes",
-             lambda t: t.replace("\tS\tG.wallets\t-\t\t=", "\tS\tG.wallets SV:msg.sender\t-\t\t=") +
+             lambda t: t.replace("\tS\tGAME.walletIds\t-\t\t=", "\tS\tGAME.walletIds SV:msg.sender\t-\t\t=") +
              "R\tCALLER-IDENTITY\t*\tSV:msg.sender\tANY.caller\t\tcaller\n", None,
-             lambda f: (f["decisions"][4].update(inputs=["G.wallets", "SV:msg.sender"], data_inputs=["G.wallets"]),
+             lambda f: (f["decisions"][4].update(inputs=["GAME.walletIds", "SV:msg.sender"], data_inputs=["GAME.walletIds"]),
                         f["inputs"].update({"SV:msg.sender": {"player": ["ANY.caller"]}}))),
             ("AMOUNT-RULED on the caller fails",
              lambda t: t.replace("\tQ\tG.cap\tAMOUNT-RULED\tquantity\t=", "\tQ\tG.cap SV:msg.sender\tAMOUNT-RULED\tquantity\t="),
@@ -3425,14 +3441,14 @@ def self_test():
                                                    mixed_inputs=["CALLDATA:GAME.nz(uint32)#id"])),
                         f["inputs"].update({"CALLDATA:GAME.nz(uint32)#id": {"player": ["GAME.nz(uint32)"]}}))),
             ("caller stored as a value passes",
-             lambda t: t.replace("\tS\tG.wallets\t-\t\t=", "\tS\tG.wallets SV:msg.sender\t-\t\t=") +
+             lambda t: t.replace("\tS\tGAME.walletIds\t-\t\t=", "\tS\tGAME.walletIds SV:msg.sender\t-\t\t=") +
              "R\tCALLER-IDENTITY\t*\tSV:msg.sender\tANY.caller\t\tcaller\n", None,
-             lambda f: (f["decisions"][4].update(kind="store", inputs=["G.wallets", "SV:msg.sender"]),
+             lambda f: (f["decisions"][4].update(kind="store", inputs=["GAME.walletIds", "SV:msg.sender"]),
                         f["inputs"].update({"SV:msg.sender": {"player": ["ANY.caller"]}}))),
             ("caller mixed with word data in a store fails",
-             lambda t: t.replace("\tS\tG.wallets\t-\t\t=", "\tS\tG.wallets SV:msg.sender\t-\t\t=") +
+             lambda t: t.replace("\tS\tGAME.walletIds\t-\t\t=", "\tS\tGAME.walletIds SV:msg.sender\t-\t\t=") +
              "R\tCALLER-IDENTITY\t*\tSV:msg.sender\tANY.caller\t\tcaller\n", "I-05",
-             lambda f: (f["decisions"][4].update(kind="store", inputs=["G.wallets", "SV:msg.sender"],
+             lambda f: (f["decisions"][4].update(kind="store", inputs=["GAME.walletIds", "SV:msg.sender"],
                                                  mixed_inputs=["SV:msg.sender"]),
                         f["inputs"].update({"SV:msg.sender": {"player": ["ANY.caller"]}}))),
             ("account key behind a constant protocol-account branch passes",
@@ -3499,9 +3515,9 @@ def self_test():
              "COINFLIP.deposit(uint256)\tappend:C._batch2;array:ids;cursor:count\tx\n", "I-05",
              lambda f: f["decisions"].append(dict(helper, selector_inputs=["G.stake"]))),
             ("caller mixed into a store keyed by the caller passes",
-             lambda t: t.replace("\tS\tG.wallets\t-\t\t=", "\tS\tG.wallets SV:msg.sender*\t-\t\t=") +
+             lambda t: t.replace("\tS\tGAME.walletIds\t-\t\t=", "\tS\tGAME.walletIds SV:msg.sender*\t-\t\t=") +
              "R\tCALLER-IDENTITY\t*\tSV:msg.sender\tANY.caller\t\tcaller\n", None,
-             lambda f: (f["decisions"][4].update(kind="store", inputs=["G.wallets", "SV:msg.sender"],
+             lambda f: (f["decisions"][4].update(kind="store", inputs=["GAME.walletIds", "SV:msg.sender"],
                                                  mixed_inputs=["SV:msg.sender"], selector_inputs=["SV:msg.sender"]),
                         f["inputs"].update({"SV:msg.sender": {"player": ["ANY.caller"]}}))),
             ("account key forwarded on every path to an authorizing module passes",
@@ -3859,7 +3875,7 @@ def self_test():
             "R\tKEY-SEPARATED\ta.sol::F.pay()::branch::win\tG.stake\tCOINFLIP.deposit(uint256)\t" \
             "seal:_swap;test:test/t.t.sol::test_sep\tthe same long shared reason text\n" + \
             "R\tUNSURE\ta.sol::F.flag()::branch::f & 1\tG.flags\tGAME.setFlag(uint8)\t\tthe same long shared reason text\n" + \
-            "R\tUNSURE\ta.sol::F.reg()::index::w[id]\tG.wallets\tGAME.setFlag(uint8)\t\tthe same long shared reason text\n"
+            "R\tUNSURE\ta.sol::F.reg()::index::w[id]\tGAME.walletIds\tGAME.setFlag(uint8)\t\tthe same long shared reason text\n"
         full, comp, back = root / "full.tsv", root / "comp.tsv", root / "back.tsv"
         full.write_text(rich)
         convert(full, comp, True)
