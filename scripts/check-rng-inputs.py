@@ -1813,6 +1813,9 @@ def _binding_problem(facts, g, ref, d, v, w):
 # fails every test-bound row
 WITNESS_EVIDENCE = None
 _EVIDENCE = {}
+# {path::test: {"variants": [{"variant", "stopped_at", ..}]}}: the crank's stop points per marked
+# variant, from the same evidence (rng_gates.chunk_evidence; main fills it)
+CHUNK_EVIDENCE = {}
 
 
 def witness_evidence_problem(facts, g, parts, d, v, w):
@@ -6161,6 +6164,9 @@ def main():
     if args.pin:
         print(f"adopted {adopt_pins(facts, Path(args.manifest))} review pins")
     WITNESS_EVIDENCE = args.witness_evidence
+    if WITNESS_EVIDENCE:
+        CHUNK_EVIDENCE.update(rng_gates.chunk_evidence(rng_gates.load_evidence(Path(WITNESS_EVIDENCE)), ROOT,
+                                                       sorted(CRANK), _enum_names(ROOT)))
     fails, summary = check(facts, Path(args.manifest))
     if args.json_out:
         Path(args.json_out).write_text(json.dumps({"failures": fails, "summary": summary}))

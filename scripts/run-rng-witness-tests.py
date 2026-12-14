@@ -217,6 +217,44 @@ def _evidence_cases():
         ("refused mode: a revert before any request fails",
          judge(ev([dict(wcall, ok=False, out=bad)] + win([])), "refused", bad[:10]) is not None),
     ]
+    # chunking variants: per marked variant, each committed crank call's stop worker
+    mod = "GAME_JACKPOT_MODULE"
+    ad2 = dict(ad, GAME_MINER_MODULE=g.synth_address("GAME_MINER_MODULE"), **{mod: g.synth_address(mod)})
+
+    def mine(items, ok=True, broke=False, via="GAME", sig="mineRun(uint32)"):
+        work = [{"to": mod, "kind": "DELEGATECALL", "data": g.calldata("0x66666666", i)} for i in items]
+        if broke:
+            work.append({"to": mod, "kind": "DELEGATECALL", "data": g.calldata("0x66666666", 99), "ok": False})
+        return {"to": via, "data": g.calldata(sig, 0), "ok": ok, "sub": [
+            {"to": "GAME_MINER_MODULE", "kind": "DELEGATECALL", "data": g.calldata("0x77777777"), "sub": work}]}
+
+    def chunks(frames):
+        x = g.extract_evidence(g.synth_traces(ad2, frames), ad2)
+        return g.chunk_variants({"passed": True, **x}, crank)
+    two = chunks([snap, g.marker_frame(1), mine([1]), mine([2, 3]), roll, g.marker_frame(2), mine([1, 2, 3])])
+    probe = chunks([g.marker_frame(1), mine([1]), snap, mine([2]), roll, mine([2, 3])])
+    cases += [
+        ("chunk variants: each marked variant lists its crank calls' stop workers, and they differ",
+         [v["variant"] for v in two] == [1, 2] and len(two[0]["stops"]) == 2 and len(two[1]["stops"]) == 1
+         and len({v["stopped_at"] for v in two}) == 2 and two[0]["stops"][1] == two[1]["stops"][0]),
+        ("chunk variants: a probe rolled back inside the variant is not a stop",
+         len(probe) == 1 and len(probe[0]["stops"]) == 2),
+        ("chunk variants: a failed crank call is counted, not a stop; a broken worker is the stop",
+         (lambda v: v[0]["failed_calls"] == 1 and len(v[0]["stops"]) == 1 and v[0]["stops"][0].endswith("!"))(
+             chunks([g.marker_frame(1), mine([1], ok=False), mine([1], broke=True)]))),
+        ("chunk variants: sDGNRS.gameAdvance counts once (not again for its inner mineRun)",
+         len(chunks([g.marker_frame(1), {"to": "SDGNRS", "data": g.calldata("gameAdvance(uint32)", 0),
+                                         "sub": [dict(mine([1]), frm="SDGNRS")]}])[0]["stops"]) == 1),
+        ("chunk variants: no marker, no variants", chunks([mine([1]), mine([2])]) == []),
+    ]
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        x = g.extract_evidence(g.synth_traces(ad2, [g.marker_frame(1), mine([1])]), ad2)
+        fresh = {"format": g.EVIDENCE_FORMAT, "test": "t::a", "passed": True, "sources_sha256": g.sources_digest(Path(d)), **x}
+        cw = ["GAME.mineRun(uint32)", "GAME.minerAction()", "SDGNRS.gameAdvance(uint32)"]
+        cases += [("chunk evidence is read only from evidence of this tree's sources",
+                   set(g.chunk_evidence({"t::a": fresh, "t::b": dict(fresh, test="t::b", sources_sha256="0")}, Path(d), cw))
+                   == {"t::a"})]
     return cases
 
 

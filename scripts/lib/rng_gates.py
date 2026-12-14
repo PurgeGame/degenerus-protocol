@@ -211,6 +211,12 @@ ROLLBACK_CHEATS = ("revertTo(uint256)", "revertToState(uint256)", "revertToAndDe
                    "revertToStateAndDelete(uint256)")
 
 
+# a test marks the start of each chunking variant with forge-std's
+# `emit log_named_uint("rng-chunk-variant", k)` (from the test contract, outside the protocol)
+MARKER_KEY = "rng-chunk-variant"
+MARKER_SIG = "log_named_uint(string,uint256)"
+
+
 def keccak(data: bytes) -> bytes:
     try:
         from Crypto.Hash import keccak as _k
@@ -291,6 +297,18 @@ def _word(data: str, i: int) -> str:
     return data[64 * i:64 * (i + 1)]
 
 
+def _marker(data: str):
+    """The variant number of a `log_named_uint(MARKER_KEY, k)` log's data, else None."""
+    d = data[2:]
+    try:
+        off, val = int(_word(d, 0), 16) * 2, int(_word(d, 1), 16)
+        n = int(d[off:off + 64], 16)
+        key = bytes.fromhex(d[off + 64:off + 64 + 2 * n]).decode()
+    except (ValueError, UnicodeDecodeError):
+        return None
+    return val if key == MARKER_KEY else None
+
+
 def _cheat_args(sig: str, data: str):
     """(target address, first four bytes of the mocked calldata or None) of a cheatcode call."""
     target = "0x" + _word(data, 0)[24:] if len(_word(data, 0)) == 64 else None
@@ -316,9 +334,10 @@ def extract_evidence(traces, addresses: dict) -> dict:
         by_addr[a.lower()].append(k)
     req, ful = selector(REQUEST_SIG), selector(FULFIL_SIG)
     applied = {"0x" + keccak(s.encode()).hex(): s.split("(")[0] for s in APPLIED_EVENTS}
+    marker_topic = "0x" + keccak(MARKER_SIG.encode()).hex()
     cheats = {selector(s): s for s in list(MOCK_CHEATS) + list(CLEAR_CHEATS) + list(SNAPSHOT_CHEATS)
               + list(ROLLBACK_CHEATS)}
-    calls, events, cheat_rows, created = [], [], [], []
+    calls, events, cheat_rows, created, workers, markers = [], [], [], [], [], []
     seq = 0
     for phase, body in traces or []:
         arena = (body or {}).get("arena") or []
@@ -354,6 +373,17 @@ def extract_evidence(traces, addresses: dict) -> dict:
                     events.append({"seq": s, "event": applied[topics[0].lower()],
                                    "word": "0x" + w if len(w) == 64 else None, "kept": kept[i],
                                    "emitter_keys": sorted(by_addr.get(ctx[i], []))})
+            if kind == "DELEGATECALL" and to in by_addr:
+                # a module (worker) run in a deployed contract's context: the crank's stop points
+                workers.append({"seq": s, "to": to, "keys": sorted(by_addr[to]), "sel": sel, "ok": bool(t.get("success")),
+                                "kept": kept[i], "data_sha": hashlib.sha256(bytes.fromhex(data[:len(data) // 2 * 2])).hexdigest()[:16]})
+            for lg in n.get("logs", []) if not by_addr.get(ctx[i]) else []:
+                raw = lg.get("raw_log") or {}
+                topics = raw.get("topics") or []
+                if topics and topics[0].lower() == marker_topic:
+                    m = _marker(raw.get("data") or "0x")
+                    if m is not None:
+                        markers.append({"seq": s, "variant": m, "kept": kept[i]})
             if kind != "CALL":
                 continue
             frm = (t.get("caller") or "").lower()
@@ -383,7 +413,49 @@ def extract_evidence(traces, addresses: dict) -> dict:
                 w = _word(data[8:], 3)
                 row["word"] = "0x" + w if len(w) == 64 else None
             calls.append(row)
-    return {"calls": calls, "events": events, "cheats": cheat_rows, "created": sorted(set(created))}
+    return {"calls": calls, "events": events, "cheats": cheat_rows, "created": sorted(set(created)),
+            "workers": workers, "markers": markers}
+
+
+def chunk_variants(ev: dict, crank) -> list:
+    """The crank's stop points per marked variant of a test's evidence: [{"variant": k,
+    "stopped_at": "<stop>|<stop>|..", "stops": [...], "failed_calls": n}], one stop per crank call
+    (crank: [(key, selector)], outermost calls only) that succeeded and was not rolled back inside
+    the variant (a probe: a rollback, before the next marker, to a snapshot taken after the
+    variant's marker and before the call). A stop is `KEY.selector:calldata-digest` of the worker
+    delegatecall the call broke at (the first that failed inside it), else of the last one that
+    succeeded; `-` when no worker ran. Calls before the first marker belong to no variant. Empty
+    when the test marks no variant (MARKER_KEY) or did not pass."""
+    if not ev.get("passed"):
+        return []
+    marks = sorted((m for m in ev.get("markers") or [] if m.get("kept")), key=lambda m: m["seq"])
+    if not marks:
+        return []
+    calls = ev.get("calls") or []
+    cr = [c for c in calls if any(k in c["keys"] and c["sel"] == sel_ for k, sel_ in crank)]
+    outer = [c for c in cr if not any(o is not c and o["seq"] < c["seq"] <= o["end"] for o in cr)]
+    workers = ev.get("workers") or []
+    cheats = ev.get("cheats") or []
+    snaps = {x.get("id"): x["seq"] for x in cheats if x["cheat"] in ("snapshot", "snapshotState")}
+    out = []
+    for j, m in enumerate(marks):
+        hi = marks[j + 1]["seq"] if j + 1 < len(marks) else float("inf")
+        stops, failed = [], 0
+        for c in outer:
+            if not m["seq"] < c["seq"] < hi:
+                continue
+            if not c["ok"]:
+                failed += 1
+                continue
+            if any(x["cheat"].startswith("revertTo") and c["seq"] < x["seq"] < hi
+                   and m["seq"] < snaps.get(x.get("id"), -1) < c["seq"] for x in cheats):
+                continue          # a probe rolled back inside the variant
+            inner = [w for w in workers if c["seq"] < w["seq"] <= c["end"]]
+            broke = next((w for w in inner if not w["ok"]), None)
+            w = broke or (max((w for w in inner if w["ok"]), key=lambda w: w["seq"]) if inner else None)
+            stops.append("-" if w is None else f"{w['keys'][0]}.{w['sel']}:{w['data_sha']}" + ("!" if broke else ""))
+        out.append({"variant": m["variant"], "stopped_at": "|".join(stops), "stops": stops, "failed_calls": failed})
+    return out
 
 
 def window_problem(ev: dict, key: str, sel: str, crank, mode: str = "call", revert: str | None = None,
@@ -516,7 +588,8 @@ def synth_traces(addresses: dict, frames: list, created=None) -> list:
                               "address": addr(f.get("to")), "kind": f.get("kind", "CALL"), "data": f.get("data", "0x"),
                               "output": f.get("out", "0x")},
                     "logs": [{"raw_log": {"topics": ["0x" + keccak(e.encode()).hex()],
-                                          "data": "0x" + "".join(f"{x:064x}" for x in ws)}} for e, ws in f.get("logs", [])]}
+                                          "data": ws if isinstance(ws, str) else "0x" + "".join(f"{x:064x}" for x in ws)}}
+                             for e, ws in f.get("logs", [])]}
             arena.append(node)
             if parent is not None:
                 arena[parent]["children"].append(i)
@@ -554,4 +627,25 @@ def synthetic_evidence(root: Path, refs, writers, enums=frozenset()) -> dict:
         ev = extract_evidence(synth_traces(addresses, frames), addresses)
         out[ref] = {"format": EVIDENCE_FORMAT, "test": ref, "passed": True, "sources_sha256": sources_digest(root),
                     "addresses": addresses, **ev}
+    return out
+
+
+def marker_frame(k: int) -> dict:
+    """A self-test frame: the test's helper emitting the variant marker `k`."""
+    key = MARKER_KEY.encode()
+    data = f"{64:064x}{k:064x}{len(key):064x}" + key.hex() + "00" * ((32 - len(key) % 32) % 32)
+    return {"to": "0x" + "cd" * 20, "data": calldata("0x55555555"), "logs": [(MARKER_SIG, "0x" + data)]}
+
+
+def chunk_evidence(evs: dict, root: Path, crank_writers, enums=frozenset()) -> dict:
+    """{path::test: {"variants": chunk_variants(..)}} for the evidence of this tree's sources whose
+    test marks variants; crank_writers are the crank entries (`KEY.name(types)`)."""
+    crank = [(k, selector(sg)) for k, sg in (abi_signature(w, enums) for w in crank_writers) if k]
+    out = {}
+    for ref, ev in evs.items():
+        if ev.get("sources_sha256") != sources_digest(root):
+            continue
+        v = chunk_variants(ev, crank)
+        if v:
+            out[ref] = {"variants": v}
     return out
