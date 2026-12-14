@@ -103,6 +103,7 @@ contract ProtocolBoonDrawRequestTwin is DeployProtocol {
         }
         assertTrue(game.rngLocked(), "the daily request is out");
         bytes32 entriesAtRequest = _entries(day);
+        _knownReq = mockVRF.lastRequestId();
         uint256 snap = vm.snapshotState();
 
         // Twin A: the word arrives with nothing in between.
@@ -115,6 +116,11 @@ contract ProtocolBoonDrawRequestTwin is DeployProtocol {
 
         bytes32[] memory quietTrail = _trail;
         bytes32[] memory quietHeads = _heads;
+        bytes32 quietKnown = _knownDigest;
+        // The twin runs on into a later request, answered with a different word, so the reveals of
+        // entries added to the moved run can be attributed to the request that rolls them.
+        _driveLater();
+        Reveals memory quietReveals = _collectReveals();
 
         // Twin B: scores move after the request, before and after the word.
         bool pinned = true;
@@ -150,6 +156,9 @@ contract ProtocolBoonDrawRequestTwin is DeployProtocol {
             // award digest above excludes by construction.
             if (mode == MODE_DOOR0 + D_ORDER) {
                 assertGt(_trail.length, quietTrail.length, "the order's own records are the only addition");
+                assertEq(_knownDigest, quietKnown, "the logs rolled under the known request equal the twin's");
+                _driveLater();
+                _assertOrderReveals(quietReveals);
             } else {
                 assertEq(moved, quiet, "the day's Game logs equal the twin's");
             }
@@ -163,6 +172,79 @@ contract ProtocolBoonDrawRequestTwin is DeployProtocol {
     bytes32[] private _trail;
     bytes32[] private _heads;
     bytes32 private _awardDigest;
+    uint256 private _knownReq;
+    bytes32 private _knownDigest;
+    // Entry reveals (anonymous logs): hash, the request live at the start of the mining call that
+    // emitted them, and the four player topics.
+    bytes32[] private _revHash;
+    uint256[] private _revLive;
+    bytes32[] private _revTopics;
+
+    struct Reveals {
+        bytes32[] hash;
+        uint256[] live;
+        bytes32[] topics;
+    }
+
+    function _collectReveals() private view returns (Reveals memory r) {
+        r.hash = _revHash;
+        r.live = _revLive;
+        r.topics = _revTopics;
+    }
+
+    function _has(Reveals memory r, bytes32 h) private pure returns (bool) {
+        for (uint256 i; i < r.hash.length; ++i) if (r.hash[i] == h) return true;
+        return false;
+    }
+
+    /// @dev Entry reveals are the anonymous four-topic logs whose first topic is level << 160 | wallet id.
+    function _noteReveal(Vm.Log memory l, uint256 live) private {
+        if (l.topics.length != 4 || uint256(l.topics[0]) >= (uint256(1) << 184)) return;
+        _revHash.push(keccak256(abi.encode(l.topics, l.data)));
+        _revLive.push(live);
+        for (uint256 t; t < 4; ++t) _revTopics.push(l.topics[t]);
+    }
+
+    /// @dev Warp to the next day, let its daily request go out, answer it with a word of its own and
+    ///      mine the day to completion, attributing every log to the request live at the call.
+    function _driveLater() private {
+        vm.warp(block.timestamp + 1 days);
+        for (uint256 i; i < 200 && !game.rngLocked(); ++i) {
+            _answerStale();
+            game.mineRun(type(uint32).max);
+        }
+        assertTrue(game.rngLocked(), "a later daily request is out");
+        uint256 later = mockVRF.lastRequestId();
+        assertGt(later, _knownReq, "the later request is a new one");
+        mockVRF.fulfillRandomWords(later, 0xD1FF);
+        _finish(false);
+    }
+
+    /// @dev Every entry reveal the order adds, against the twin that ran on to the same later request,
+    ///      is rolled under a request later than the known one, for the bettors who bought before the
+    ///      word (0..2) and for those who bought after it (3..4).
+    function _assertOrderReveals(Reveals memory quietR) private {
+        uint256 seenBefore;
+        uint256 seenAfter;
+        emit log_named_uint("known request", _knownReq);
+        for (uint256 k; k < _revHash.length; ++k) {
+            if (_has(quietR, _revHash[k])) continue;
+            emit log_named_uint("extra entry reveal, request live", _revLive[k]);
+            assertGt(_revLive[k], _knownReq, "an entry reveal the order adds is rolled under the known request");
+            for (uint256 t; t < 4; ++t) {
+                uint256 topic = uint256(_revTopics[4 * k + t]);
+                if (topic == 0) continue;
+                uint32 id = uint32(topic);
+                for (uint256 b; b < BETTORS; ++b) {
+                    if (id != game.walletIdOf_g3120(bettors[b])) continue;
+                    if (b < 3) ++seenBefore;
+                    else ++seenAfter;
+                }
+            }
+        }
+        assertGt(seenBefore, 0, "a reveal names a bettor who bought before the word");
+        assertGt(seenAfter, 0, "a reveal names a bettor who bought after the word");
+    }
     uint256[BETTORS] private scoreAtEntry;
 
     /// @dev Round 0 is after the request and before the word, round 1 after the word. The decurse
@@ -263,6 +345,10 @@ contract ProtocolBoonDrawRequestTwin is DeployProtocol {
         for (uint256 i; i < BETTORS; ++i) {
             // One boon slot per deity and day: bettors 0 and 1 take slots 0 and 1 before the word,
             // bettor 2 takes slot 2 after it.
+            if (door == D_ORDER && (round == 0 ? i >= 3 : i < 3)) {
+                outcome[round][i] = SKIPPED;
+                continue;
+            }
             if (door == D_GIVE_BOON && (round == 0 ? i >= 2 : i != 2)) {
                 outcome[round][i] = SKIPPED;
                 continue;
@@ -399,7 +485,8 @@ contract ProtocolBoonDrawRequestTwin is DeployProtocol {
                 || door == D_WHALE_PASS || door == D_SUBSCRIBE || door == D_DIRECT_ACTION
         ) return _sel("RngLocked()");
         if (door == D_GIVE_BOON) return (round == 0 ? i < 2 : i == 2) ? LANDED : SKIPPED;
-        if (door == D_ORDER || door == D_AFFILIATE_CLAIM || door == D_CLAIM_AFKING_FLIP) return LANDED;
+        if (door == D_ORDER) return (round == 0 ? i < 3 : i >= 3) ? LANDED : SKIPPED;
+        if (door == D_AFFILIATE_CLAIM || door == D_CLAIM_AFKING_FLIP) return LANDED;
         if (door == D_REDEEM_FLIP) return _sel("E()");
         if (door == D_PLACE_BET) return _sel("MarketClosed()");
         return _sel("NotResolved()");
@@ -422,28 +509,41 @@ contract ProtocolBoonDrawRequestTwin is DeployProtocol {
 
     function _deliverAndFinish(uint256 word) private returns (bytes32 digest, uint256 awards) {
         mockVRF.fulfillRandomWords(mockVRF.lastRequestId(), word);
-        return _finish();
+        return _finish(true);
     }
 
     function _finish() private returns (bytes32 digest, uint256 awards) {
-        delete _trail;
-        delete _heads;
+        return _finish(true);
+    }
+
+    function _finish(bool fresh) private returns (bytes32 digest, uint256 awards) {
+        if (fresh) {
+            delete _trail;
+            delete _heads;
+            delete _revHash;
+            delete _revLive;
+            delete _revTopics;
+            _knownDigest = 0;
+        }
         bytes32 awardDigest;
         for (uint256 i; i < 300; ++i) {
             if (game.rngComplete() && !game.advanceDue() && !game.rngLocked()) break;
             _answerStale();
+            uint256 live = mockVRF.lastRequestId();
             vm.recordLogs();
             (bool ok,) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
             Vm.Log[] memory logs = vm.getRecordedLogs();
             for (uint256 j; j < logs.length; ++j) {
                 if (logs[j].emitter != address(game) || logs[j].topics.length == 0) continue;
                 if (logs[j].topics[0] == MINER_WORK) continue;
+                _noteReveal(logs[j], live);
                 if (logs[j].topics[0] == AWARDED) {
                     ++awards;
                     awardDigest = keccak256(abi.encode(awardDigest, logs[j].topics, logs[j].data));
                 }
                 bytes memory shown = _amountsDropped(logs[j].topics[0], logs[j].data);
                 digest = keccak256(abi.encode(digest, logs[j].topics, shown));
+                if (live <= _knownReq) _knownDigest = keccak256(abi.encode(_knownDigest, logs[j].topics, shown));
                 _trail.push(keccak256(abi.encode(logs[j].topics, shown)));
                 _heads.push(logs[j].topics[0]);
             }
