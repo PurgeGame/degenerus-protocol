@@ -53,9 +53,11 @@ Manifest lines (scripts/rng-input-manifest.tsv):
 Classes proved by the gate from the facts (no line needed; a line naming one is re-checked):
   RULED-OPEN-CRANK  the writer is the permissionless crank (owner ruling); a storage input only:
                     the crank's own calldata and gas are inputs that must not select (a line on them
-                    is refused); and the reviewed write facts (write_leaves) show the crank's writes
-                    of the input take neither its caller, its gas nor crank calldata into their key
-                    or value (crank_write_problem; absent or unreviewed facts prove nothing).
+                    is refused); and the reviewed write facts (write_leaves with key, value and
+                    control leaves, followed to a fixpoint through storage the crank writes) show
+                    the crank's writes of the input take neither its caller, gas, value nor crank
+                    calldata, and copy no player-written variable the decision does not list
+                    (crank_write_problem; absent or unreviewed facts prove nothing).
   FROZEN-LOCK       a word-level decision reading the session word (GAME.rngWordCurrent or the
                     fresh callback word), every window of which has the daily lock set (LOCK_ON),
                     and every write of the input by the writer is dominated by a guard that exits
@@ -79,11 +81,16 @@ Reviewed classes (lines only; a line whose reason starts with `auto:` never sett
                     or more definitions on the way; a guard on whether the access runs is the
                     guard's own decision, not key selection). On a word or stored-selection
                     branch, control or require (R lines too): the comparison facts (operands_cmp)
-                    show the input only on sides with level null and no word data, and the branch's
-                    controls are shown, non-empty, and only amount-level decisions or stores whose
-                    key the input does not choose, writing nothing that chooses a key anywhere. On
-                    an index, slot or target: not mixed with word data unless the reviewed key
-                    facts (key_inputs, key_mixed) leave it out. Facts count only when listed in
+                    show the input only on word_free sides that do not mix it, and the branch's
+                    controls (positions or ids) are shown, non-empty, and only amount-level
+                    decisions or stores whose key the input does not choose and that the
+                    outcome_dependent fact shows outcome-independent under the branch (or amount
+                    sinks), writing nothing that chooses a key anywhere. On an index, slot or
+                    target: not mixed with word data unless the reviewed key facts (key_inputs,
+                    key_mixed) leave it out. On a word or stored-selection store or outside-call
+                    argument the input reaches (value_inputs, else the data slice): amount_sink
+                    (amount_arg) shows an amount and the stored variable chooses no key anywhere
+                    (amount_value_problem). Facts count only when listed in
                     CREDIT_FIELDS (fields whose analysis passed review); otherwise such rows fail.
   KEY-SEPARATED    the writer writes another key than the decision reads during the window.
                     Witness: seal:<function>;requests:<fresh request>|.. or guard:<variable>, and
@@ -107,26 +114,36 @@ Reviewed classes (lines only; a line whose reason starts with `auto:` never sett
                     decision reads is refused: no fact shows its key predates the request), and
                     the decision does not read a length the writer appends to, except the wallet
                     table's length through _registerWallet, _requireAllocated or the Affiliate's
-                    extsload code checks, with a source check of those readers (checked); review:
+                    extsload code checks (the decision in DegenerusAffiliate, every extsload there
+                    a `<=` comparison of the OWNERS_SLOT length), with a source check of those
+                    readers (checked); review:
                     the decisions read only elements registered when their entries were placed.
   CALLER-IDENTITY   the caller reaches the decision as an access check, its own account key, or a
                     stored value or outside-call argument; checked: no hash or modulo takes
                     msg.sender or tx.origin, an index, slot or target decision has the caller only
                     in its key slice, and a store or outside-call decision does not mix it with
                     word data (mix_problem: never mixed with word data on a word or selection index,
-                    slot, target or compared value, nor into a store key unless reviewed key_mixed
-                    facts leave it out), and a caller sizing a store outside its key passes only
+                    slot, target or compared value (reviewed operand facts must place it on a
+                    word-free side), nor into a store key or stored value unless reviewed key_mixed
+                    and value_mixed facts leave it out), and a caller sizing a store outside its key passes only
                     with reviewed key_inputs and value_mixed facts; review: a stored caller lands
                     under its own key or record.
-  ACCOUNT-KEY       an entry's account parameter: checked: the named function belongs to the entry's
-                    contract (deployed at its address or one of its delegate modules); its first
-                    statement in the named function
-                    authorizes it against msg.sender (a resolver on the Game, an own-wallet branch,
+  ACCOUNT-KEY       an entry's account parameter, written by that entry: checked under every
+                    deployment profile (internal calls and virtual overrides resolved in the deployed
+                    contract): the home function at the entry's address authorizes it, or is one
+                    whole-calldata forward with a checked flag (delegatecall(msg.data),
+                    _delegateLifecycle(), _componentDelegate(K, msg.data)) to one module key K the
+                    profile deploys as another contract whose function of the entry's signature
+                    authorizes it; the named function is that module function, or the home or a
+                    function on its path. Authorizing means: the first statement using it
+                    authorizes it against msg.sender (the protocol's own resolvers by contract, a
+                    Game resolver by receiver, an own-wallet branch,
                     `if (p != 0)`, if/else, a payee check, a nested resolver call; a forward,
                     including a module delegatecall by selector, authorizes on every path; a
                     callee's `flag ? p : R(p)` where the call site passes flag as the literal
                     false and the callee never writes it; never a call under &&, || or ?:
-                    otherwise), an index, slot or target decision has it only in its key slice or
+                    otherwise, a try, a receiver's function, an ALL_CAPS constant branch, or a flag
+                    check that reverts only conditionally), an index, slot or target decision has it only in its key slice or
                     not in its data slice at all (a guard on whether the access runs), and a store
                     or outside-call decision does not mix it with word data, an index, slot, target
                     or branch never has it mixed with word data (the authorized id may
@@ -135,7 +152,7 @@ Reviewed classes (lines only; a line whose reason starts with `auto:` never sett
   TIME-GATE         a block time value decides only when something may happen; checked: no block
                     value enters a hash or modulo outside the ruled affiliate roll, the value does
                     not reach an index, slot or target or choose a store key, and it is not mixed
-                    with word data (mix_problem).
+                    with word data (mix_problem, the stored value included).
   ANALYSIS-ARTIFACT (R lines only, an exact decision or `fn:<Contract.function>` in the decision
                     column, never `*`) a row the analysis's over-approximation creates. Witness
                     kind:<k>;fn:<Contract.function> plus param:, call: or struct:, checked per row
@@ -181,15 +198,21 @@ Reviewed classes (lines only; a line whose reason starts with `auto:` never sett
                     _mintSeat trait store (never its owner or balance stores).
                     RULED-GIFT: checked: an exact decision; the input is the account (#id) or an
                     amount parameter of GAME.betDegenerette or COINFLIP.playCoinflip, written by
-                    that entry; the witness test exists, is a test* or invariant* function and
-                    calls that entry (the twin gift test).
+                    that entry, on a decision of that entry's path; the witness test exists, is a
+                    test* or invariant* function and calls that entry (the twin gift test). Its
+                    donate form (form:gnrus): the buyer id of GAME.purchaseOrderFor reaches
+                    GamePurchase._purchase unchanged on every profile, whose `buyerId ==
+                    GNRUS_WALLET_ID` arm keeps it and whose other arm authorizes it; the decision is
+                    in _purchase or a function it runs and not on the foil arm; a witness test.
                     RULED-DEITY-MENU: checked: a deity menu decision, the writer giveBoon, its
                     calldata or storage. RULED-CHUNK-SPLIT: SV:gasleft, the crank's
                     gasMultiplierBps and directAction's forwarded data on a crank decision, every gas
                     read pinned by scripts/lib/check_gas_meter.py, gas never in a key slice nor mixed
-                    with word data; or any input on a crank-progress branch whose reviewed controls
-                    are only crank bookkeeping, with a chunking witness test that runs the crank
-                    (chunk_progress_problem). A ruling with no machine check
+                    with word data; or (crank-progress form) an input the reviewed
+                    chunk_break_inputs of a crank decision list, every GameMiner._mineFlip swallow
+                    site break-only with bounty-only effects (swallow_arm; a failure names the site
+                    GameMiner.sol:<line>), and the MineFlipDeterminism witness with trace evidence
+                    of chunks stopping at different workers (chunk_progress_problem). A ruling with no machine check
                     must name its input, its decisions (never `*`) and pin its writers, is never a
                     D-line class, and never settles an input that chooses the decision's key).
   UNSURE            not settled; fails (I-10) with its reason.
@@ -306,6 +329,7 @@ GIFT_ENTRIES = {"GAME.betDegenerette(uint32,uint8,uint128,uint8,uint8)": {"id", 
 # ETH; the buyer id of these entries reaches GamePurchase._purchase, whose `buyerId == GNRUS_WALLET_ID`
 # arm keeps the GNRUS id (a gift) and whose other arm authorizes it
 GNRUS_GIFT_FN = ("GamePurchase._purchase", "GNRUS_WALLET_ID")
+GNRUS_GIFT_FOIL_ARM = "DegenerusGameFoilUserModule.purchaseWithFoil"
 GNRUS_GIFT_ENTRIES = {"GAME.purchaseOrderFor(uint32,uint256,uint256,bytes32,MintPaymentKind,bool)": ("id", 0)}
 DEITY_MENU_FNS = {"GameBoonActions._deityBoonForSlot", "GameBoonActions._issueDeityBoon"}
 DEITY_MENU_WRITER = "GAME.giveBoon(uint32,uint32,uint8)"
@@ -2835,6 +2859,13 @@ def gnrus_gift_problem(facts, g, parts, d, v, w):
         return f"{GNRUS_GIFT_FN[0]} is missing or overloaded"
     if fn != GNRUS_GIFT_FN[0] and fn.split(".")[-1] not in fn_closure(g.root, pf[0].spec):
         return f"{d} is neither in {GNRUS_GIFT_FN[0]} nor in a function it runs (not on the donate arm)"
+    # the entry's foil arm never takes the donate branch: a decision it can run is no gift row
+    ff = [x for (c_, n_), xs in _model(g.root)["fns"].items() if c_ == GNRUS_GIFT_FOIL_ARM.split(".")[0]
+          and n_ == GNRUS_GIFT_FOIL_ARM.split(".")[1] for x in xs]
+    if len(ff) != 1:
+        return f"the foil arm {GNRUS_GIFT_FOIL_ARM} is missing or overloaded (the pin is stale)"
+    if fn.split(".")[-1] in fn_closure(g.root, ff[0].spec):
+        return f"{d} also lies on the entry's foil arm ({GNRUS_GIFT_FOIL_ARM}), which never takes the donate branch"
     ref = parts.get("test")
     if not ref or not test_exists(g.root, ref) or not _TEST_NAME.fullmatch(ref.split("::", 1)[1]):
         return f"witness test missing or not a test* or invariant* function ({ref})"
@@ -5490,9 +5521,13 @@ def _account_key_self_test():
                  "    function purchaseOrderFor(uint32 id, uint256 a, uint256 b, bytes32 c, MintPaymentKind k, bool f) external {\n"
                  "        _purchase(id, a);\n    }\n"
                  "    function _purchase(uint32 buyerId, uint256 q) internal {\n        if (buyerId == GNRUS_WALLET_ID) {\n"
-                 "            q = 1;\n        } else {\n            buyerId = _rid(buyerId);\n        }\n        _purchaseForAccount(buyerId, q);\n    }\n"
+                 "            q = 1;\n        } else {\n            buyerId = _rid(buyerId);\n        }\n        _purchaseForAccount(buyerId, q);\n"
+                 "        _onlyPurchase(buyerId);\n    }\n"
+                 "    function _onlyPurchase(uint32 buyerId) internal { buyerId = 2; }\n"
                  "    function _purchaseForAccount(uint32 buyerId, uint256 q) internal { q = buyerId; }\n"
-                 "    function _other(uint32 buyerId) internal { buyerId = 1; }\n" + rid + "}\n",
+                 "    function _other(uint32 buyerId) internal { buyerId = 1; }\n" + rid + "}\n"
+                 "contract DegenerusGameFoilUserModule is GamePurchase {\n"
+                 "    function purchaseWithFoil(uint32 id, uint256 q) external { _purchaseForAccount(_rid(id), q); }\n}\n",
     }
     rows = lambda extra: json.dumps([{"key": "HOME", "contract": "Home", "aliases": ["HOME"]},
                                      {"key": "HOME2", "contract": "Home2", "aliases": ["HOME2"]},
@@ -5511,10 +5546,13 @@ def _account_key_self_test():
         (root / "test/g.t.sol").write_text("contract G {\n    function test_gnrus() public {\n"
                                            "        game.purchaseOrderFor(3, 1, 0, bytes32(0), MintPaymentKind.DirectEth, false);\n    }\n"
                                            "    function test_none() public { }\n}\n")
-        did = "a.sol::GamePurchase._purchaseForAccount(uint32,uint256)::branch::q"
+        did = "a.sol::GamePurchase._onlyPurchase(uint32)::branch::q"
+        shared = "a.sol::GamePurchase._purchaseForAccount(uint32,uint256)::branch::q"
         g = SimpleNamespace(root=root, dec={"d": {"id": "d", "kind": "branch", "level": "Q"},
                                             did: {"id": did, "kind": "branch", "level": "Q",
-                                                  "function": "GamePurchase._purchaseForAccount(uint32,uint256)"},
+                                                  "function": "GamePurchase._onlyPurchase(uint32)"},
+                                            shared: {"id": shared, "kind": "branch", "level": "Q",
+                                                     "function": "GamePurchase._purchaseForAccount(uint32,uint256)"},
                                             "o": {"id": "o", "kind": "branch", "level": "Q",
                                                   "function": "GamePurchase._other(uint32)"}})
         facts = {"inputs": {}}
@@ -5564,6 +5602,7 @@ def _account_key_self_test():
                                  f"CALLDATA:{PO}#id", PO) is not None),
             ("gift (GNRUS donate form): the pinned buyer id on a decision past the donate branch passes", gift() is None),
             ("gift (GNRUS donate form): a decision outside _purchase's closure fails", gift(dd="o") is not None),
+            ("gift (GNRUS donate form): a decision the entry's foil arm also runs fails", gift(dd=shared) is not None),
             ("gift (GNRUS donate form): a witness that never buys fails", gift(test="test/g.t.sol::test_none") is not None),
             ("gift (GNRUS donate form): another parameter of the entry fails", gift(v=f"CALLDATA:{PO}#a") is not None),
         ]
