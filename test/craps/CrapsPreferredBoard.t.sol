@@ -178,25 +178,58 @@ contract CrapsPreferredBoardTest is CrapsPins {
     }
 
     /// With the daily lock set, an entry whose chips differ from the saved board seats the entry's
-    /// own chips and leaves the saved board alone; a whole-day play is refused with BonusPeriodSpent
+    /// own chips and leaves the saved board alone; unlocked, the same entry saves its chips. A
+    /// whole-day play after the day's first window is refused with BonusPeriodSpent, locked or not,
     /// and leaves the saved board alone.
     function test_lockedEntriesLeaveThePreferredBoard() public {
         _save(alice, BOARD);
         uint64 slot = _openFar(c, 300, 5, 1);
-        game.setRngLocked(true);
         uint32 other = 3 << 27;
         assertTrue(other != BOARD, "fixture: different chips");
+        uint256 unlocked = vm.snapshotState();
+        vm.prank(alice);
+        c.enterBattle(slot, other, 1);
+        assertEq(c.preferredBoardOf(aliceId), other, "control: unlocked, the entry saves its chips");
+        vm.prank(alice);
+        vm.expectRevert(CrapsBattleStorage.BonusPeriodSpent.selector);
+        c.playCraps(other, 1);
+        assertTrue(vm.revertToStateAndDelete(unlocked));
+
+        game.setRngLocked(true);
         vm.prank(alice);
         uint256 betId = c.enterBattle(slot, other, 1);
         assertEq(c.preferredBoardOf(aliceId), BOARD, "the saved board is unchanged by a locked entry");
         assertEq(c.betOf(betId).slot, slot, "the seat is in the battle");
         assertEq(uint256(c.betOf(betId).chips), uint256(other), "the seat's own chips are the entry's");
         // The whole-day ticket is refused by its own window gate (the day's first window has
-        // closed), whatever the saved board; the lock is not what stops it.
+        // closed), as in the unlocked control; the lock is not what stops it.
         vm.prank(alice);
         vm.expectRevert(CrapsBattleStorage.BonusPeriodSpent.selector);
         c.playCraps(other, 1);
         assertEq(c.preferredBoardOf(aliceId), BOARD, "the refused play left the saved board alone");
+    }
+
+    /// In the day's first window a whole-day play lands: unlocked it seats its chips and saves
+    /// them; with the daily lock set it seats its own chips and leaves the saved board alone.
+    function test_lockedWholeDayPlayLeavesThePreferredBoard() public {
+        vm.warp(block.timestamp + 1 days - ((block.timestamp - 82_620) % 1 days));
+        uint24 day = c.currentDayIndex();
+        _setDailyWord(day, 40 << 8);
+        _save(alice, BOARD);
+        _openToday();
+        uint32 other = 3 << 27;
+        uint256 unlocked = vm.snapshotState();
+        vm.prank(alice);
+        c.playCraps(other, 1);
+        assertEq(_dayChips(day, alice), other, "control: unlocked, the play seats its chips");
+        assertEq(c.preferredBoardOf(aliceId), other, "control: unlocked, the play saves its chips");
+        assertTrue(vm.revertToStateAndDelete(unlocked));
+
+        game.setRngLocked(true);
+        vm.prank(alice);
+        c.playCraps(other, 1);
+        assertEq(_dayChips(day, alice), other, "the locked play seats its own chips");
+        assertEq(c.preferredBoardOf(aliceId), BOARD, "the locked play leaves the saved board alone");
     }
 
     function test_CreditsConversionSpendingAndCapsPreservePreference() public {
