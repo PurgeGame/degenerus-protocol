@@ -7,11 +7,23 @@ import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {DegenerusGameLens} from "../../contracts/DegenerusGameLens.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
+import {DegenerusVaultShare} from "../../contracts/DegenerusVault.sol";
+
+/// @dev The Craps table's player doors, by their account-keyed signatures.
+interface ICrapsDoors {
+    function applyCrapsPasses(uint32 id, uint24 startDay, uint8 count, bool high, uint32 chips) external;
+    function buyFutureCrapsDays(uint32 id, uint24 startDay, uint8 count, bool high, uint32 chips) external;
+    function donate(bool custom, uint256 index, uint24 granules) external returns (uint256);
+    function enterBattle(uint32 id, uint64 slot, uint32 chips, uint16 multiple) external returns (uint256);
+    function playCraps(uint32 id, uint32 chips, uint16 multiple) external returns (uint256);
+    function throwCraps(uint32 id, uint256 period, uint32 chips, uint16 multiple) external returns (uint256);
+    function upgradeDayWindows(uint32 id, uint24 day, uint8 periodMask) external returns (uint256);
+}
 
 /// @title ProtocolBoonDrawRequestTwin -- the Degenerette protocol boon draw is fixed at its request.
 /// @notice A bet enters the protocol boon draw of its day with the bettor's activity score frozen
-///         into the entry. After the next daily request, a smite on a bettor, a purchase that moves
-///         its live score, or a curse cure changes no entry: the draw awards the same boons to the
+///         into the entry. After the next daily request, a smite on a bettor, a FLIP deposit that touches its quest
+///         state, or a curse cure changes no entry: the draw awards the same boons to the
 ///         same players.
 contract ProtocolBoonDrawRequestTwin is DeployProtocol {
     bytes32 private constant AWARDED = keccak256("ProtocolBoonDrawAwarded(uint32,uint32,uint24,uint8,uint32,uint8)");
@@ -45,8 +57,33 @@ contract ProtocolBoonDrawRequestTwin is DeployProtocol {
         _completeWork();
     }
 
+    uint8 private constant MODE_SMITE = 1;
+    uint8 private constant MODE_BUY = 2;
+    uint8 private constant MODE_DECURSE = 3;
+    uint8 private constant MODE_DOOR0 = 4;
+
+    /// Smites and FLIP deposits for the bettors, and then one more writer of the
+    /// bettors' quest and affiliate state per mode (the doors below), before and after the word.
     function testProtocolBoonDrawIgnoresPostRequestActivityChanges() public {
+        _twin(false, MODE_SMITE, MODE_DOOR0 + DOORS - 1);
+    }
+
+    /// The bettors are cursed when they enter. After the request, a third party pays the cure for
+    /// some of them before the word and for the rest after it, which raises their live scores.
+    function testProtocolBoonDrawIgnoresPostRequestDecurse() public {
+        _twin(true, MODE_DECURSE, MODE_DECURSE);
+    }
+
+    function _twin(bool cursedAtEntry, uint8 firstMode, uint8 lastMode) private {
         uint24 day = game.currentDayView_g542950();
+        if (cursedAtEntry) {
+            for (uint256 i; i < BETTORS; ++i) {
+                uint32 id = game.walletIdOf_g3120(bettors[i]);
+                vm.prank(deity);
+                game.smite(9, id);
+                assertGt(game.curseCountOf(bettors[i]), 0, "fixture: the bettor is cursed at entry");
+            }
+        }
         // Entries: every bettor bets on both issuers' pools (symbols 0 and 6).
         for (uint256 i; i < BETTORS; ++i) {
             vm.prank(bettors[i]);
@@ -55,9 +92,8 @@ contract ProtocolBoonDrawRequestTwin is DeployProtocol {
             game.betDegenerette{value: 0.005 ether}(0, 0, 0.005 ether, 1, 6);
         }
         assertEq(lens.protocolBoonPool(address(game), address(vault), day).entryCount, BETTORS, "entries are in the pool");
-        uint256[BETTORS] memory scoreBefore;
-        for (uint256 i; i < BETTORS; ++i) (scoreBefore[i],) = game.playerActivityScore(bettors[i]);
-        assertGt(scoreBefore[0], 0, "fixture: bettors carry a live score");
+        for (uint256 i; i < BETTORS; ++i) (scoreAtEntry[i],) = game.playerActivityScore(bettors[i]);
+        if (!cursedAtEntry) assertGt(scoreAtEntry[0], 0, "fixture: bettors carry a live score");
 
         // The next daily request.
         vm.warp(block.timestamp + 1 days);
@@ -71,6 +107,7 @@ contract ProtocolBoonDrawRequestTwin is DeployProtocol {
 
         // Twin A: the word arrives with nothing in between.
         (bytes32 quiet, uint256 quietAwards) = _deliverAndFinish(0xB00A);
+        bytes32 quietAwardDigest = _awardDigest;
         assertGt(quietAwards, 0, "the draw awarded boons");
         uint256 maskV = lens.protocolBoonPool(address(game), address(vault), day).awardedMask;
         uint256 maskS = lens.protocolBoonPool(address(game), address(sdgnrs), day).awardedMask;
@@ -79,14 +116,21 @@ contract ProtocolBoonDrawRequestTwin is DeployProtocol {
         bytes32[] memory quietTrail = _trail;
         bytes32[] memory quietHeads = _heads;
 
-        // Twin B: scores move after the request, before and after the word. Mode 1 smites the
-        // bettors, mode 2 buys for them.
-        for (uint8 mode = 1; mode <= 2; ++mode) {
+        // Twin B: scores move after the request, before and after the word.
+        bool pinned = true;
+        for (uint8 mode = firstMode; mode <= lastMode; ++mode) {
+            if (mode == MODE_DECURSE && !cursedAtEntry) continue;
             assertTrue(vm.revertToState(snap));
-            _moveScores(mode);
+            _moveScores(mode, 0);
             assertEq(_entries(day), entriesAtRequest, "stored entries and scores are untouched");
             mockVRF.fulfillRandomWords(mockVRF.lastRequestId(), 0xB00A);
-            _moveScores(mode);
+            _moveScores(mode, 1);
+            for (uint256 i; i < BETTORS && mode < MODE_DOOR0; ++i) {
+                (uint256 scoreNow,) = game.playerActivityScore(bettors[i]);
+                if (mode == MODE_SMITE) assertLt(scoreNow, scoreAtEntry[i], "smites lowered the live score");
+                else if (mode == MODE_DECURSE) assertGt(scoreNow, scoreAtEntry[i], "the cure raised the live score");
+                else assertGe(scoreNow, scoreAtEntry[i], "the deposits did not lower the live score");
+            }
             (bytes32 moved, uint256 movedAwards) = _finish();
             for (uint256 i; i < quietTrail.length && i < _trail.length; ++i) {
                 if (quietTrail[i] != _trail[i]) {
@@ -97,34 +141,272 @@ contract ProtocolBoonDrawRequestTwin is DeployProtocol {
                     break;
                 }
             }
+            emit log_named_uint("mode", mode);
+            emit log_named_uint("Game logs: quiet", quietTrail.length);
+            emit log_named_uint("Game logs: moved", _trail.length);
             assertEq(movedAwards, quietAwards, "same number of awards");
-            assertEq(moved, quiet, "the draw awards the same boons to the same players");
+            assertEq(_awardDigest, quietAwardDigest, "the draw awards the same boons to the same players");
+            // Every log of the day equals the twin's. An order adds its own entry reveals, which the
+            // award digest above excludes by construction.
+            if (mode == MODE_DOOR0 + D_ORDER) {
+                assertGt(_trail.length, quietTrail.length, "the order's own records are the only addition");
+            } else {
+                assertEq(moved, quiet, "the day's Game logs equal the twin's");
+            }
             assertEq(lens.protocolBoonPool(address(game), address(vault), day).awardedMask, maskV, "same vault mask");
             assertEq(lens.protocolBoonPool(address(game), address(sdgnrs), day).awardedMask, maskS, "same sDGNRS mask");
+            if (mode >= MODE_DOOR0 && !_doorOutcomesAsPinned(mode - MODE_DOOR0)) pinned = false;
         }
+        assertTrue(pinned, "every door met its pinned outcome");
     }
 
     bytes32[] private _trail;
     bytes32[] private _heads;
+    bytes32 private _awardDigest;
+    uint256[BETTORS] private scoreAtEntry;
 
-    function _moveScores(uint8 mode) private {
+    /// @dev Round 0 is after the request and before the word, round 1 after the word. The decurse
+    ///      cures bettors 0..2 in round 0 and bettors 3..4 in round 1.
+    function _moveScores(uint8 mode, uint256 round) private {
+        if (mode >= MODE_DOOR0) {
+            _doors(mode - MODE_DOOR0, round);
+            vm.getRecordedLogs();
+            return;
+        }
         for (uint256 i; i < BETTORS; ++i) {
-            if (mode == 1) {
+            (uint256 before_,) = game.playerActivityScore(bettors[i]);
+            if (mode == MODE_SMITE) {
                 uint32 id = game.walletIdOf_g3120(bettors[i]);
                 uint8 curses = game.curseCountOf(bettors[i]);
                 vm.prank(deity);
                 game.smite(9, id);
                 assertGt(game.curseCountOf(bettors[i]), curses, "the smite cursed the bettor");
+                (uint256 after_,) = game.playerActivityScore(bettors[i]);
+                assertLe(after_, before_, "the smite did not raise the score");
+            } else if (mode == MODE_DECURSE) {
+                if ((i < 3) != (round == 0)) continue;
+                assertGt(game.curseCountOf(bettors[i]), 0, "the bettor is cursed before the cure");
+                uint32 id = game.walletIdOf_g3120(bettors[i]);
+                vm.prank(deity);
+                game.decurse(id);
+                assertEq(game.curseCountOf(bettors[i]), 0, "the cure cleared the curse");
+                (uint256 after_,) = game.playerActivityScore(bettors[i]);
+                assertGt(after_, before_, "the cure raised the score");
             } else {
-                // A FLIP coinflip deposit moves quest progress and activity without adding ETH to the
-                // prize pools (a paid purchase would change the pool amounts the day reports).
+                // A FLIP deposit moves quest progress without adding ETH to the prize pools (a paid
+                // purchase would change the pool amounts the day reports). It does not move the
+                // score by itself, which one quest completion changes by half a point.
                 vm.prank(address(game));
                 coin.mintForGame_g152734(bettors[i], 10_000);
                 vm.prank(bettors[i]);
                 coinflip.playCoinflip(0, 1_000);
+                (uint256 after_,) = game.playerActivityScore(bettors[i]);
+                assertGe(after_, before_, "the deposit did not lower the score");
             }
         }
         vm.getRecordedLogs();
+    }
+
+    // ------------------------------------------------------------------------------------------
+    // One writer of the bettors' quest and affiliate state per mode
+    // ------------------------------------------------------------------------------------------
+
+    uint8 private constant D_DECIMATOR_BURN = 0;
+    uint8 private constant D_CRAPS_PASSES = 1;
+    uint8 private constant D_CRAPS_FUTURE_DAYS = 2;
+    uint8 private constant D_CRAPS_DONATE = 3;
+    uint8 private constant D_CRAPS_ENTER_BATTLE = 4;
+    uint8 private constant D_CRAPS_PLAY = 5;
+    uint8 private constant D_CRAPS_THROW = 6;
+    uint8 private constant D_CRAPS_UPGRADE = 7;
+    uint8 private constant D_FOIL_MATCH = 8;
+    uint8 private constant D_FOIL_MATCH_MANY = 9;
+    uint8 private constant D_GIVE_BOON = 10;
+    uint8 private constant D_DEITY_PASS = 11;
+    uint8 private constant D_LAZY_PASS = 12;
+    uint8 private constant D_WHALE_PASS = 13;
+    uint8 private constant D_ORDER = 14;
+    uint8 private constant D_REDEEM_FLIP = 15;
+    uint8 private constant D_SUBSCRIBE = 16;
+    uint8 private constant D_DIRECT_ACTION = 17;
+    uint8 private constant D_PLACE_BET = 18;
+    uint8 private constant D_CLAIM_REDEMPTION = 19;
+    uint8 private constant D_CRAPS_COMP = 20;
+    uint8 private constant D_CRAPS_COMP_DONATE = 21;
+    uint8 private constant D_AFFILIATE_CLAIM = 22;
+    uint8 private constant D_CLAIM_AFKING_FLIP = 23;
+    uint8 private constant DOORS = 24;
+
+    bytes4 private constant LANDED = bytes4(0);
+    bytes4 private constant UNPINNED = bytes4(0xdeadbeef);
+    bytes4 private constant SKIPPED = bytes4(0x00000002);
+
+    // Per door and window (0: after the request, before the word; 1: after the word): the bettors'
+    // outcomes of the current mode, a landed call or the selector it was refused with.
+    bytes4[BETTORS][2] private outcome;
+    bool private governanceEnrolled;
+
+    function _try(address from, address to, uint256 value, bytes memory data) private returns (bytes4 sel) {
+        vm.prank(from);
+        (bool ok, bytes memory err) = to.call{value: value}(data);
+        if (ok) return LANDED;
+        sel = err.length >= 4 ? bytes4(err) : bytes4(0x00000001);
+    }
+
+    function _doors(uint8 door, uint256 round) private {
+        if (round == 0) {
+            for (uint256 i; i < BETTORS; ++i) {
+                vm.prank(address(game));
+                coin.mintForGame_g152734(bettors[i], 100_000 ether);
+            }
+        }
+        for (uint256 i; i < BETTORS; ++i) {
+            // One boon slot per deity and day: bettors 0 and 1 take slots 0 and 1 before the word,
+            // bettor 2 takes slot 2 after it.
+            if (door == D_GIVE_BOON && (round == 0 ? i >= 2 : i != 2)) {
+                outcome[round][i] = SKIPPED;
+                continue;
+            }
+            outcome[round][i] = _door(door, i);
+        }
+    }
+
+    function _door(uint8 door, uint256 i) private returns (bytes4) {
+        address b = bettors[i];
+        uint32 id = game.walletIdOf_g3120(b);
+        uint24 today = crapsBattle.currentDayIndex();
+        if (door == D_DECIMATOR_BURN) {
+            return _try(b, address(coin), 0, abi.encodeCall(coin.decimatorBurn, (id, 100 ether, uint32(0))));
+        } else if (door == D_CRAPS_PASSES) {
+            return _try(b, address(crapsBattle), 0, abi.encodeCall(ICrapsDoors(address(crapsBattle)).applyCrapsPasses, (id, today + 2, 1, false, uint32(0))));
+        } else if (door == D_CRAPS_FUTURE_DAYS) {
+            return _try(b, address(crapsBattle), 0, abi.encodeCall(ICrapsDoors(address(crapsBattle)).buyFutureCrapsDays, (id, today + 2, 1, false, uint32(0))));
+        } else if (door == D_CRAPS_DONATE) {
+            return _try(b, address(crapsBattle), 0, abi.encodeCall(ICrapsDoors(address(crapsBattle)).donate, (false, 0, uint24(1))));
+        } else if (door == D_CRAPS_ENTER_BATTLE) {
+            return _try(b, address(crapsBattle), 0, abi.encodeCall(ICrapsDoors(address(crapsBattle)).enterBattle, (id, uint64(0), uint32(0), uint16(1))));
+        } else if (door == D_CRAPS_PLAY) {
+            return _try(b, address(crapsBattle), 0, abi.encodeCall(ICrapsDoors(address(crapsBattle)).playCraps, (id, uint32(0), uint16(1))));
+        } else if (door == D_CRAPS_THROW) {
+            return _try(b, address(crapsBattle), 0, abi.encodeCall(ICrapsDoors(address(crapsBattle)).throwCraps, (id, 0, uint32(0), uint16(1))));
+        } else if (door == D_CRAPS_UPGRADE) {
+            return _try(b, address(crapsBattle), 0, abi.encodeCall(ICrapsDoors(address(crapsBattle)).upgradeDayWindows, (id, today, uint8(1))));
+        } else if (door == D_FOIL_MATCH) {
+            return _try(b, address(game), 0, abi.encodeCall(game.claimFoilMatch, (id, uint256(today), 0)));
+        } else if (door == D_FOIL_MATCH_MANY) {
+            uint32[] memory ids = new uint32[](1);
+            uint24[] memory days_ = new uint24[](1);
+            uint8[] memory idx = new uint8[](1);
+            ids[0] = id;
+            days_[0] = today;
+            return _try(b, address(game), 0, abi.encodeCall(game.claimFoilMatchMany, (ids, days_, idx)));
+        } else if (door == D_GIVE_BOON) {
+            return _try(deity, address(game), 0, abi.encodeCall(game.giveBoon, (game.walletIdOf_g3120(deity), id, uint8(i))));
+        } else if (door == D_DEITY_PASS) {
+            return _try(b, address(game), 200 ether, abi.encodeCall(game.purchaseDeityPass, (id, uint8(10 + i), bytes32(0))));
+        } else if (door == D_LAZY_PASS) {
+            return _try(b, address(game), 10 ether, abi.encodeCall(game.purchaseLazyPass, (id, bytes32(0))));
+        } else if (door == D_WHALE_PASS) {
+            return _try(b, address(game), 100 ether, abi.encodeCall(game.purchaseWhalePass, (id, 1, bytes32(0))));
+        } else if (door == D_ORDER) {
+            return _try(b, address(game), 1 ether, abi.encodeCall(
+                game.purchaseOrderFor, (id, 400, BoxOrderLib.boCustomFloor(0), bytes32(0), MintPaymentKind.DirectEth, false)));
+        } else if (door == D_REDEEM_FLIP) {
+            return _try(b, address(game), 0, abi.encodeCall(game.redeemFlip, (id, 400)));
+        } else if (door == D_SUBSCRIBE) {
+            return _try(b, address(game), 0, abi.encodeCall(game.subscribe, (id, false, uint8(1), uint256(0))));
+        } else if (door == D_DIRECT_ACTION) {
+            return _directAction(id);
+        } else if (door == D_PLACE_BET) {
+            return _try(b, address(parimutuel), 0, abi.encodeCall(parimutuel.placeBet, (id, true)));
+        } else if (door == D_CLAIM_REDEMPTION) {
+            return _try(b, address(sdgnrs), 0, abi.encodeCall(sdgnrs.claimRedemption, (id, uint32(0))));
+        } else if (door == D_CRAPS_COMP) {
+            uint256[] memory codes = new uint256[](1);
+            codes[0] = uint256(id) | (uint256(2) << 160) | (uint256(today + 3) << 176) | (uint256(1) << 200);
+            return _try(ContractAddresses.OWNER_GOVERNANCE, address(vault), 0, abi.encodeCall(vault.crapsComp, (codes)));
+        } else if (door == D_CRAPS_COMP_DONATE) {
+            return _try(ContractAddresses.OWNER_GOVERNANCE, address(vault), 0, abi.encodeCall(vault.crapsCompDonate, (false, 0, uint24(1))));
+        } else if (door == D_AFFILIATE_CLAIM) {
+            uint32[] memory subs = new uint32[](1);
+            subs[0] = id;
+            return _try(b, address(affiliate), 0, abi.encodeCall(affiliate.claim, (subs)));
+        } else {
+            uint32[] memory subs = new uint32[](1);
+            subs[0] = id;
+            return _try(b, address(game), 0, abi.encodeCall(game.claimAfkingFlip, (subs)));
+        }
+    }
+
+    /// @dev The Vault's own pause (subscribe with quantity zero) through the owner's direct route.
+    function _directAction(uint32) private returns (bytes4) {
+        address owner = ContractAddresses.CREATOR;
+        DegenerusVaultShare token = ownerGovernance.dgve();
+        if (!governanceEnrolled) {
+            uint256 amount = token.balanceOf(owner);
+            vm.startPrank(owner);
+            token.approve(address(ownerGovernance), amount);
+            ownerGovernance.deposit(amount, address(0));
+            vm.stopPrank();
+            vm.roll(vm.getBlockNumber() + 1);
+            governanceEnrolled = true;
+        }
+        address[] memory owners = new address[](1);
+        owners[0] = owner;
+        bytes memory pause = abi.encodeCall(game.subscribe, (uint32(0), false, uint8(0), uint256(0)));
+        bytes memory action = abi.encodeCall(vault.playerAction, (address(game), pause, 0));
+        return _try(owner, address(ownerGovernance), 0, abi.encodeCall(ownerGovernance.directAction, (action, owners)));
+    }
+
+    /// @dev Every bettor meets the same outcome for a door in a window; the outcome is the door's
+    ///      landed call or its refusal selector, pinned below.
+    /// @dev Logs the outcome of the door for every bettor and window, and reports whether each met its
+    ///      pinned outcome (a landed call, or the selector it was refused with).
+    function _doorOutcomesAsPinned(uint8 door) private returns (bool pinned) {
+        pinned = true;
+        for (uint256 round; round < 2; ++round) {
+            for (uint256 i; i < BETTORS; ++i) {
+                bytes4 got = outcome[round][i];
+                emit log_named_uint("door", door);
+                emit log_named_uint("window", round);
+                emit log_named_uint("bettor", i);
+                emit log_named_bytes32("outcome (zero: landed)", bytes32(got));
+                bytes4 want = _expectedOutcome(door, round, i);
+                if (want == UNPINNED) continue;
+                if (got != want) {
+                    emit log_named_bytes32("MISMATCH, pinned", bytes32(want));
+                    pinned = false;
+                }
+            }
+        }
+    }
+
+    /// @dev The pinned outcome of a door for a bettor in a window (0: after the request and before the
+    ///      word, 1: after the word); zero means the call landed, SKIPPED that the bettor did not call.
+    function _expectedOutcome(uint8 door, uint256 round, uint256 i) private pure returns (bytes4) {
+        if (door == D_DECIMATOR_BURN) return _sel("NotDecimatorWindow()");
+        if (door == D_CRAPS_PASSES) return _sel("InsufficientPassCredits()");
+        if (door == D_CRAPS_FUTURE_DAYS || door == D_CRAPS_COMP) {
+            return round == 0 ? LANDED : _sel("DayNotReservable()");
+        }
+        if (door == D_CRAPS_DONATE || door == D_CRAPS_ENTER_BATTLE || door == D_CRAPS_THROW || door == D_CRAPS_COMP_DONATE) {
+            return _sel("BonusPeriodSpent()");
+        }
+        if (door == D_CRAPS_PLAY) return _sel("RngNotReady()");
+        if (door == D_CRAPS_UPGRADE) return _sel("NoSuchBet()");
+        if (
+            door == D_FOIL_MATCH || door == D_FOIL_MATCH_MANY || door == D_DEITY_PASS || door == D_LAZY_PASS
+                || door == D_WHALE_PASS || door == D_SUBSCRIBE || door == D_DIRECT_ACTION
+        ) return _sel("RngLocked()");
+        if (door == D_GIVE_BOON) return (round == 0 ? i < 2 : i == 2) ? LANDED : SKIPPED;
+        if (door == D_ORDER || door == D_AFFILIATE_CLAIM || door == D_CLAIM_AFKING_FLIP) return LANDED;
+        if (door == D_REDEEM_FLIP) return _sel("E()");
+        if (door == D_PLACE_BET) return _sel("MarketClosed()");
+        return _sel("NotResolved()");
+    }
+
+    function _sel(string memory sig) private pure returns (bytes4) {
+        return bytes4(keccak256(bytes(sig)));
     }
 
     function _entries(uint24 day) private view returns (bytes32 acc) {
@@ -146,6 +428,7 @@ contract ProtocolBoonDrawRequestTwin is DeployProtocol {
     function _finish() private returns (bytes32 digest, uint256 awards) {
         delete _trail;
         delete _heads;
+        bytes32 awardDigest;
         for (uint256 i; i < 300; ++i) {
             if (game.rngComplete() && !game.advanceDue() && !game.rngLocked()) break;
             _answerStale();
@@ -155,12 +438,28 @@ contract ProtocolBoonDrawRequestTwin is DeployProtocol {
             for (uint256 j; j < logs.length; ++j) {
                 if (logs[j].emitter != address(game) || logs[j].topics.length == 0) continue;
                 if (logs[j].topics[0] == MINER_WORK) continue;
-                if (logs[j].topics[0] == AWARDED) ++awards;
-                digest = keccak256(abi.encode(digest, logs[j].topics, logs[j].data));
-                _trail.push(keccak256(abi.encode(logs[j].topics, logs[j].data)));
+                if (logs[j].topics[0] == AWARDED) {
+                    ++awards;
+                    awardDigest = keccak256(abi.encode(awardDigest, logs[j].topics, logs[j].data));
+                }
+                bytes memory shown = _amountsDropped(logs[j].topics[0], logs[j].data);
+                digest = keccak256(abi.encode(digest, logs[j].topics, shown));
+                _trail.push(keccak256(abi.encode(logs[j].topics, shown)));
                 _heads.push(logs[j].topics[0]);
             }
             if (!ok) break;
+        }
+        _awardDigest = awardDigest;
+    }
+
+    /// @dev The one amount record a purchase moves: the six pool balances of the daily snapshot are zeroed
+    ///      (the day stays). A purchase's money is in those balances by design; every other word of every
+    ///      other log is compared as emitted, so the awards, their players and tiers are compared in full.
+    function _amountsDropped(bytes32 topic0, bytes memory data) private pure returns (bytes memory kept) {
+        kept = bytes.concat(data);
+        if (topic0 != keccak256("PrizePoolDailySnapshot(uint256,uint256,uint256,uint256,uint256,uint256,uint24)")) return kept;
+        for (uint256 w; w < 6 && (w + 1) * 32 <= kept.length; ++w) {
+            assembly ("memory-safe") { mstore(add(add(kept, 32), mul(w, 32)), 0) }
         }
     }
 
