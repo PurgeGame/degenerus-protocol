@@ -229,6 +229,36 @@ MUTANTS = [
        "        c.playerId = id ^ uint32(claimablePool & 1);\n")], ["GAME.claimablePool", "claimablePool & 1"]),
     ("Q3", "a draw's range reads the wallet table's length",
      [(JD, WALK, "walk.position = (entropy >> 128) % (len + wallets.length);")], ["GAME.wallets"]),
+    # -- seeded bugs for the analysis completeness fixes (one per mechanism) -------------------
+    ("T1", "coin result mixing a live value that reaches it only through abi.decode into a tuple",
+     [(CF, WIN, "(uint256 mutantDec, ) = abi.decode(abi.encode(mutantDecSrc, uint256(0)), (uint256, uint256)); "
+                "bool win = ((rngWord ^ mutantDec) & 1) == 1;"),
+      cf_decl("    uint256 internal mutantDecSrc;\n"
+              "    function mutantSetDec(uint256 v) external { mutantDecSrc = v; }\n")], ["mutantDecSrc"]),
+    ("T2", "coin result reading a self-call whose stub returns through a helper's assembly return",
+     [(CF, WIN, "bool win = ((rngWord ^ IMutantAsm(address(this)).mutantAsmPeek()) & 1) == 1;"),
+      (CF, "abstract contract CoinflipCore {",
+       "interface IMutantAsm { function mutantAsmPeek() external view returns (uint256); }\n"
+       "abstract contract CoinflipCore {"),
+      cf_decl("    uint256 internal mutantAsmSrc;\n"
+              "    function mutantSetAsm(uint256 v) external { mutantAsmSrc = v; }\n"
+              "    function mutantAsmPeek() external view returns (uint256 r) { _mutantAsmRet(); }\n"
+              "    function _mutantAsmRet() private view {\n"
+              "        uint256 v = mutantAsmSrc;\n"
+              "        assembly (\"memory-safe\") { mstore(0, v) return(0, 32) }\n"
+              "    }\n")], ["mutantAsmSrc"]),
+    ("T3", "a try's success flag chooses between two coin results",
+     [(CF, WIN, "bool mutantOk; try IMutantTry(address(this)).mutantTryPeek() { mutantOk = true; } catch {} "
+                "bool win = (rngWord & 1) == 1; if (mutantOk) win = ((rngWord >> 1) & 1) == 1;"),
+      (CF, "abstract contract CoinflipCore {",
+       "interface IMutantTry { function mutantTryPeek() external view; }\nabstract contract CoinflipCore {"),
+      cf_decl("    uint256 internal mutantTrySrc;\n"
+              "    function mutantSetTry(uint256 v) external { mutantTrySrc = v; }\n"
+              "    function mutantTryPeek() external view { if (mutantTrySrc > 5) revert(); }\n")], ["mutantTrySrc"]),
+    ("T4", "a comparison of two word-free values guards a word-derived store",
+     [(CF, WIN, WIN + " if (mutantCmpSrc == 3) mutantCmpDst = rngWord;"),
+      cf_decl("    uint256 internal mutantCmpSrc;\n    uint256 internal mutantCmpDst;\n"
+              "    function mutantSetCmp(uint256 v) external { mutantCmpSrc = v; }\n")], ["mutantCmpSrc"]),
 ]
 
 COPY = ["contracts", "deployments", "foundry.toml", "remappings.txt", "scope.txt", "scripts/layout/golden"]
