@@ -164,44 +164,58 @@ contract RngTwinWorld is AnyInputSafety {
     ///         Degenerette wager before the fulfilment; an affiliate claim and a burn after it. The
     ///         window is twinned and the identity tier holds: winners, ids, entries, BAF board keys
     ///         and stake keys match the door-free world, pool and supply amounts aside.
+    /// @dev The two scripted-window self-tests below start from the genesis fixture (level 0). The other
+    ///      suites that inherit this contract start from other states, so they skip these.
+    function _genesisFixture() internal view returns (bool) {
+        return game.currentLvl() == 0 && !game.livenessTriggered() && !game.gameOver();
+    }
+
     function test_TwinWindowSdgnrsAmountDoorsKeepIdentity() public virtual {
+        if (!_genesisFixture()) vm.skip(true);
         RngTwinHandler t = RngTwinHandler(address(handler));
-        // Orders and wagers that the window's word settles.
+        // Orders that the window's word settles, and ETH backing so a burn clears the redemption floor.
         handler.prog_buy(1, 400, 0.5 ether);
         handler.prog_buy(2, 400, 0.5 ether);
-        bytes[] memory d1 = new bytes[](7);
-        d1[0] = abi.encodeCall(handler.g_claimAffiliateDgnrs, (1, 0));
-        d1[1] = abi.encodeCall(handler.g_purchaseWhalePass, (3, 0, 1, bytes32(0), 5 ether));
-        d1[2] = abi.encodeCall(handler.s_burnWrapped, (4, 1e12));
-        d1[3] = abi.encodeCall(handler.s_burn, (5, 1e12));
-        d1[4] = abi.encodeCall(handler.cf_deposit, (6, 0, 100));
-        d1[5] = abi.encodeCall(handler.gd_placeDegenerette, (2, 0, 0, 9, 4, 5));
-        d1[6] = abi.encodeCall(handler.g_claimBingo, (7, 0, 1, 0, [uint32(0), 0, 0, 0, 0, 0, 0, 0]));
+        vm.deal(address(sdgnrs), address(sdgnrs).balance + 200 ether);
+        uint256 sdBal = sdgnrs.balanceOf(actors[5]);
+        uint256 dgBal = dgnrs.balanceOf(actors[4]);
+        uint256[5] memory poolsBefore;
+        for (uint256 p; p < 5; ++p) poolsBefore[p] = sdgnrs.poolBalance(sDGNRS.Pool(p));
+        // Doors expected to land at the genesis fixture. The affiliate claim (NotStarted at level 0) and the
+        // bingo claim (no row at level 0) cannot land here; the matured window covers them separately.
+        bytes[] memory d1 = new bytes[](5);
+        d1[0] = abi.encodeCall(handler.g_purchaseWhalePass, (3, 0, 1, bytes32(0), 5 ether));
+        d1[1] = abi.encodeCall(handler.s_burnWrapped, (4, dgBal / 2));
+        d1[2] = abi.encodeCall(handler.s_burn, (5, sdBal / 2));
+        d1[3] = abi.encodeCall(handler.cf_deposit, (6, 0, 100));
+        d1[4] = abi.encodeCall(handler.gd_placeDegenerette, (2, 0, 0, 9, 4, 5));
         bytes[] memory d2 = new bytes[](3);
-        d2[0] = abi.encodeCall(handler.g_claimAffiliateDgnrs, (1, 0));
-        d2[1] = abi.encodeCall(handler.g_purchaseWhalePass, (3, 0, 1, bytes32(0), 5 ether));
-        d2[2] = abi.encodeCall(handler.cf_deposit, (6, 0, 100));
+        d2[0] = abi.encodeCall(handler.g_purchaseWhalePass, (3, 0, 1, bytes32(0), 5 ether));
+        d2[1] = abi.encodeCall(handler.cf_deposit, (6, 0, 100));
+        d2[2] = abi.encodeCall(handler.s_burn, (5, sdBal / 4));
+        uint256[5] memory ids = [uint256(29), 43, 42, 0, 86];
+        string[5] memory names = ["whale pass", "wrapped burn", "plain burn", "coinflip deposit", "Degenerette wager"];
+        uint256[5] memory before_;
+        for (uint256 i; i < ids.length; ++i) before_[i] = handler.oks(ids[i]);
         t.scriptWindow(d1, d2);
         handler.prog_warp(2 days);
         handler.prog_mineFlip(0);
         t.settle();
         assertGe(t.compared(), 1, "the daily window was twinned and compared");
-        uint256 landed1;
-        uint256 landed2;
-        uint8[7] memory ids1 = [uint8(14), 29, 43, 42, 0, 24, 9];
-        for (uint256 i; i < ids1.length; ++i) landed1 += t.landedD1(ids1[i]);
-        landed2 += t.landedD2(29) + t.landedD2(0);
-        for (uint256 i; i < ids1.length; ++i) {
-            emit log_named_uint(string.concat("door ", vm.toString(ids1[i]), " landed before the word"), t.landedD1(ids1[i]));
+        for (uint256 i; i < ids.length; ++i) {
+            uint256 landed = handler.oks(ids[i]) - before_[i];
+            emit log_named_uint(string.concat(names[i], " landed in the kept world"), landed);
+            assertGt(landed, 0, string.concat(names[i], " landed"));
         }
-        emit log_named_uint("whale pass landed after the word", t.landedD2(29));
-        emit log_named_uint("coinflip deposit landed after the word", t.landedD2(0));
-        assertGe(landed1, 1, "a scripted door landed between request and fulfilment");
-        assertGe(landed2, 1, "a scripted door landed between fulfilment and the first mining call");
+        assertGt(t.landedD1(29), 0, "the whale pass landed between request and fulfilment");
+        assertGt(t.landedD2(29), 0, "the whale pass landed between fulfilment and the first mining call");
+        uint256 moved;
+        for (uint256 p; p < 5; ++p) if (sdgnrs.poolBalance(sDGNRS.Pool(p)) != poolsBefore[p]) ++moved;
+        emit log_named_uint("sDGNRS pools that moved in the window", moved);
+        assertGt(moved, 0, "an sDGNRS pool the rows rely on moved in the window");
         assertGt(t.wdEventsCompared(), 0, "word-dependent events were compared");
         RngTwinReport.checkStrict(t);
     }
-
 
     /// @notice The same doors on a matured game. Real play takes the game to level 3 with daily FLIP
     ///         stakes, an affiliate code earns score from two buyers at the current level, sDGNRS
@@ -211,6 +225,7 @@ contract RngTwinWorld is AnyInputSafety {
     ///         after it. Each door's landing is read from the handler's success count in the kept
     ///         world; the box DGNRS award and the BAF credit are counted in the window's logs.
     function test_TwinWindowMatureDoorsLand() public virtual {
+        if (!_genesisFixture()) vm.skip(true);
         RngTwinHandler t = RngTwinHandler(address(handler));
         // Real play takes the game to a mature level first: daily FLIP stakes and box orders, pools seeded
         // to the level target, one driven day per call.
