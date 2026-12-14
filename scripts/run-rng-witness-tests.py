@@ -73,15 +73,36 @@ def results(log_dir: Path):
     return out
 
 
+def vault_share_nonces(root: Path) -> dict:
+    """{share symbol: CREATE nonce of the Vault} for the share tokens DegenerusVault creates (DGVE,
+    DGVF): the Vault's `new` expressions in source order take nonces 1, 2, ..; a share is named by
+    its symbol literal (the second constructor argument)."""
+    src = (root / "contracts" / "DegenerusVault.sol").read_text(errors="replace")
+    src = re.sub(r"//[^\n]*|/\*.*?\*/", "", src, flags=re.S)
+    out = {}
+    for n, m in enumerate(re.finditer(r"\bnew\s+(\w+)\s*\(", src), start=1):
+        if m.group(1) != "DegenerusVaultShare":
+            continue
+        sym = re.match(r'\s*"[^"]*"\s*,\s*"(\w+)"', src[m.end():])
+        if sym:
+            out[sym.group(1)] = n
+    return out
+
+
 def address_map(root: Path) -> dict:
     """{ContractAddresses key: address} of the Foundry deployment test-foundry-groups.py patches in:
-    the protocol at CREATE(test contract, PROTOCOL_START_NONCE..) and the two mocks before it."""
+    the protocol at CREATE(test contract, PROTOCOL_START_NONCE..), the two mocks before it, and the
+    Vault's share tokens (DGVE, DGVF) at CREATE(VAULT, nonce) per vault_share_nonces. The gate
+    accepts an address only if the trace shows it created."""
+    shares = vault_share_nonces(root)
     js = ("import {predictAddresses} from './scripts/lib/predictAddresses.js';"
           "import {FOUNDRY_TEST_CONTRACT, PROTOCOL_START_NONCE} from './scripts/lib/patchForFoundry.js';"
           "import {ethers} from 'ethers';"
           "const p = Object.fromEntries(predictAddresses(FOUNDRY_TEST_CONTRACT, PROTOCOL_START_NONCE));"
           "p.VRF_COORDINATOR = ethers.getCreateAddress({from: FOUNDRY_TEST_CONTRACT, nonce: 1});"
           "p.STETH_TOKEN = ethers.getCreateAddress({from: FOUNDRY_TEST_CONTRACT, nonce: 2});"
+          f"const shares = {json.dumps(shares)};"
+          "for (const [k, n] of Object.entries(shares)) p[k] = ethers.getCreateAddress({from: p.VAULT, nonce: n});"
           "console.log(JSON.stringify(p));")
     r = subprocess.run(["node", "--input-type=module", "-e", js], cwd=root, capture_output=True, text=True, check=True)
     return {k: v.lower() for k, v in json.loads(r.stdout).items()}
@@ -182,6 +203,37 @@ def _evidence_cases():
                                            code_sha={ad["COINFLIP"]: "c0de"}))),
         ("an etched writer address fails",
          judge(ev(win([{"to": g.CHEATCODE, "data": enc_bytes_call("etch(address,bytes)", ad["COINFLIP"], "0x00")}, wcall]))) is not None),
+        ("a foreign etch ended by an etch of the address's own created code does not block",
+         (lambda e: judge(e) is None)(dict(ev(win([wcall])), cheats=[
+             {"seq": 0, "cheat": "etch", "sig": "etch(address,bytes)", "target": ad["COINFLIP"], "code_sha": "beef"},
+             {"seq": 1, "cheat": "etch", "sig": "etch(address,bytes)", "target": ad["COINFLIP"], "code_sha": "c0de"}],
+             code_sha={ad["COINFLIP"]: "c0de"}))),
+        ("an etch of the own code followed by a foreign etch fails",
+         (lambda e: judge(e) is not None)(dict(ev(win([wcall])), cheats=[
+             {"seq": 0, "cheat": "etch", "sig": "etch(address,bytes)", "target": ad["COINFLIP"], "code_sha": "c0de"},
+             {"seq": 1, "cheat": "etch", "sig": "etch(address,bytes)", "target": ad["COINFLIP"], "code_sha": "beef"}],
+             code_sha={ad["COINFLIP"]: "c0de"}))),
+        ("a foreign etch undone by a rollback to a snapshot taken before it does not block",
+         (lambda e: judge(e) is None)(dict(ev(win([wcall])), cheats=[
+             {"seq": 0, "cheat": "snapshotState", "sig": "snapshotState()", "target": None, "id": 7},
+             {"seq": 1, "cheat": "etch", "sig": "etch(address,bytes)", "target": ad["COINFLIP"], "code_sha": "beef"},
+             {"seq": 2, "cheat": "revertToState", "sig": "revertToState(uint256)", "target": None, "id": 7}],
+             code_sha={ad["COINFLIP"]: "c0de"}))),
+        ("a foreign etch made after the snapshot a rollback returns to still blocks when made again",
+         (lambda e: judge(e) is not None)(dict(ev(win([wcall])), cheats=[
+             {"seq": 0, "cheat": "etch", "sig": "etch(address,bytes)", "target": ad["COINFLIP"], "code_sha": "beef"},
+             {"seq": 1, "cheat": "snapshotState", "sig": "snapshotState()", "target": None, "id": 7},
+             {"seq": 2, "cheat": "revertToState", "sig": "revertToState(uint256)", "target": None, "id": 7}],
+             code_sha={ad["COINFLIP"]: "c0de"}))),
+        ("a mock outlives a rollback to a snapshot taken before it",
+         (lambda e: judge(e) is not None)(dict(ev(win([wcall])), cheats=[
+             {"seq": 0, "cheat": "snapshotState", "sig": "snapshotState()", "target": None, "id": 7},
+             {"seq": 1, "cheat": "mockCall", "sig": "mockCall(address,bytes,bytes)", "target": ad["COINFLIP"], "data4": sel},
+             {"seq": 2, "cheat": "revertToState", "sig": "revertToState(uint256)", "target": None, "id": 7}]))),
+        ("receive(): a kept empty-calldata value call inside the window passes",
+         judge(ev(win([{"to": "COINFLIP", "data": "0x"}])), s_=g.writer_selector("receive()")) is None),
+        ("receive(): a call with calldata is no receive() call",
+         judge(ev(win([wcall])), s_=g.writer_selector("receive()")) is not None),
         ("the writer's selector at another address (another contract) fails",
          judge(ev(win([dict(wcall, to="OTHER")]))) is not None),
         ("the writer's selector called by a protocol contract (not a player call) fails",

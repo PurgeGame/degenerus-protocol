@@ -1312,8 +1312,10 @@ def mix_problem(dd, v):
 # the crank's chunk-split worker dispatch and its differential determinism witness
 MINEFLIP_FN = ("contracts/modules/GameMiner.sol", "GameMiner._mineFlip")
 CHUNK_WITNESS = ("test/fuzz/MineFlipDeterminism.t.sol", "MineFlipDeterminism")
-# trace evidence per witness test (`path::test` -> {"variants": [{"stopped_at": <worker>}, ..]}),
-# loaded from the witness runner's evidence; empty until it is wired, so the form fails closed
+# trace evidence per witness test (`path::test` -> {"variants": [{"stopped_at": <worker>}, ..]}):
+# the crank's stop points per marked variant, from the witness runner's evidence of this tree's
+# sources for passing tests (rng_gates.chunk_evidence; main fills it from --witness-evidence);
+# empty, the form fails closed
 CHUNK_EVIDENCE: dict = {}
 
 
@@ -1705,12 +1707,16 @@ def _calls_writer(root, ref, writer, overloaded):
         if sm.group(1) == name and [_abi_type(x, enums) for x in sm.group(2).split(",") if x.strip()] == \
                 [_abi_type(t_, enums) for t_ in types]:
             ok = True
-    for cm in re.finditer(rf"\.\s*{re.escape(name)}\s*(?:\{{[^}}]*\}}\s*)?\(", text):
-        if not ok and fits(_split_args(text[cm.end():_balanced(text, cm.end() - 1) - 1])):
+    # typed calls and selector or call encodings are read with string literal contents blanked
+    # (a label naming a writer is no call); encodeWithSignature above reads the strings
+    bare = re.sub(r'"(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.)*\'',
+                  lambda m_: m_.group(0)[0] + " " * (len(m_.group(0)) - 2) + m_.group(0)[0], text)
+    for cm in re.finditer(rf"\.\s*{re.escape(name)}\s*(?:\{{[^}}]*\}}\s*)?\(", bare):
+        if not ok and fits(_split_args(bare[cm.end():_balanced(bare, cm.end() - 1) - 1])):
             ok = True
-    for em in re.finditer(r"abi\.encode(WithSelector|Call)\s*\(", text):
+    for em in re.finditer(r"abi\.encode(WithSelector|Call)\s*\(", bare):
         at = em.end() - 1
-        args = _split_args(text[at + 1:_balanced(text, at) - 1])
+        args = _split_args(bare[at + 1:_balanced(bare, at) - 1])
         if not args:
             continue
         if em.group(1) == "WithSelector" and re.search(rf"\.\s*{re.escape(name)}\s*\.\s*selector\s*$", args[0].strip()):
@@ -1719,6 +1725,11 @@ def _calls_writer(root, ref, writer, overloaded):
             tup = args[1].strip()
             inner = _split_args(tup[1:-1]) if tup.startswith("(") and tup.endswith(")") else [tup]
             ok = ok or fits(inner)
+    if name == "receive" and not types:
+        # a plain value transfer: `.call{value: ..}("")`, `.transfer(..)` or `.send(..)` (the
+        # receiver is not resolved here; the execution evidence needs an empty-calldata call at
+        # the writer's address)
+        ok = ok or bool(re.search(r'\.\s*call\s*\{[^}]*\bvalue\s*:[^}]*\}\s*\(\s*""\s*\)|\.\s*(?:transfer|send)\s*\(', bare))
     ok = ok or _harness_calls(root, ref, writer, name, types)
     _TCALL[key] = ok
     return ok
@@ -1813,9 +1824,6 @@ def _binding_problem(facts, g, ref, d, v, w):
 # fails every test-bound row
 WITNESS_EVIDENCE = None
 _EVIDENCE = {}
-# {path::test: {"variants": [{"variant", "stopped_at", ..}]}}: the crank's stop points per marked
-# variant, from the same evidence (rng_gates.chunk_evidence; main fills it)
-CHUNK_EVIDENCE = {}
 
 
 def witness_evidence_problem(facts, g, parts, d, v, w):
@@ -1864,7 +1872,7 @@ def witness_evidence_problem(facts, g, parts, d, v, w):
         ks = rng_gates.abi_signature(x, enums)
         if ks is None:
             continue
-        why = rng_gates.window_problem(ev, ks[0], rng_gates.selector(ks[1]), crank, mode, revert, window)
+        why = rng_gates.window_problem(ev, ks[0], rng_gates.writer_selector(ks[1]), crank, mode, revert, window)
         if why is None:
             return None
     return f"witness test {ref} (execution evidence): {why}"
@@ -4244,7 +4252,10 @@ def self_test():
             "    Handler h;\n"
             "    function test_h() public { h = new Handler(); h.doCap(); }\n"
             "    function test_hnoop() public { h.act(); }\n"
-            "    function test_untyped() public { hx.doCap(); }\n}\n"
+            "    function test_untyped() public { hx.doCap(); }\n"
+            "    function test_label() public { string memory t = \"coinflip.deposit(1)\"; t; }\n"
+            "    function test_sqlabel() public { string memory t = 'coinflip.deposit(1)'; t; }\n"
+            "    function test_recv() public { (bool ok, ) = payable(address(game)).call{value: 1}(\"\"); ok; }\n}\n"
             "contract Handler {\n    function doCap() external { game.setCap(1); }\n    function act() external { }\n}\n"
             "contract Other {\n    function act() external { game.setCap(2); }\n}\n"
             "contract Harness is Prod {\n"
@@ -5083,6 +5094,12 @@ def self_test():
             ("witness signature with uint8 for a struct fails", "test_enum", "PROD.buys(uint32,Thing)", "I-05"),
             ("witness signature with uint8 for a name declared enum only in a comment fails", "test_enum",
              "PROD.buyf(uint32,Fake)", "I-05"),
+            ("witness naming the writer's call only inside a string label fails", "test_label",
+             "COINFLIP.deposit(uint256)", "I-05"),
+            ("witness naming the writer's call only inside a single-quoted string fails", "test_sqlabel",
+             "COINFLIP.deposit(uint256)", "I-05"),
+            ("witness of receive() through a plain value call passes", "test_recv", "GAME.receive()", None),
+            ("witness of receive() that sends no value fails", "test_nocrank", "GAME.receive()", "I-05"),
         ]:
             cases.append((label, lambda t, test=test, writer=writer: t + f"R\tKEY-SEPARATED\ta.sol::F.pay()::branch::win\tG.stake\t"
                           f"{writer}\tseal:_swap;requests:R.request();test:test/t.t.sol::{test}\tx\n", code,
@@ -5574,7 +5591,7 @@ def self_test():
         # execution evidence: a statically bound KEY-SEPARATED row fails without it, on evidence of
         # other sources, and on evidence whose writer call reverts; passes on a kept in-window call
         ksl = ("R\tKEY-SEPARATED\ta.sol::F.pay()::branch::win\tG.stake\tCOINFLIP.deposit(uint256)\t"
-               "seal:_swap;test:test/t.t.sol::test_sep\tx\n")
+               "seal:_swap;requests:R.request();test:test/t.t.sol::test_sep\tx\n")
         good = rng_gates.synthetic_evidence(root, ["test/t.t.sol::test_sep"], ["COINFLIP.deposit(uint256)"])
         stale = {k: dict(v_, sources_sha256="0" * 64) for k, v_ in good.items()}
         ad = good["test/t.t.sol::test_sep"]["addresses"]
@@ -5590,6 +5607,7 @@ def self_test():
             fx = copy.deepcopy(facts)
             fx["inputs"]["G.stake"].update(player=["COINFLIP.deposit(uint256)"])
             mf.write_text(base + ksl)
+            adopt_pins(fx, mf)               # a reviewed fixture: its D lines carry adopted pins
             fails, _ = check(fx, mf, root, quiet=True)
             hit = (not fails) if code is None else any(f["code"] == code and "execution evidence" in f["text"] for f in fails)
             print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: {label}")
@@ -5606,8 +5624,10 @@ def self_test():
 def _account_key_self_test():
     """ACCOUNT-KEY on the home function per profile, whole-calldata forwards, and the shapes that
     must not authorize; RULED-GIFT's pinned GNRUS donate form."""
+    global WITNESS_EVIDENCE
     from types import SimpleNamespace
     ok = True
+    saved_ev = WITNESS_EVIDENCE
     rid = ("    function _rid(uint32 id) internal view returns (uint32) {\n        if (id == 0) return _walletIdOf(msg.sender);\n"
            "        (, , bool authorized) = _account(id, msg.sender);\n        if (!authorized) revert NotApproved();\n        return id;\n    }\n")
     fwd = lambda nm, tail="if (!ok) _bubble(data);", k="MOD": (
@@ -5703,6 +5723,12 @@ def _account_key_self_test():
 
         def gift(dd=did, test="test/g.t.sol::test_gnrus", v=f"CALLDATA:{PO}#id"):
             return gnrus_gift_problem(facts, g, {"form": "gnrus", "test": test}, dd, v, PO)
+        gnrus_refs = ["test/g.t.sol::test_gnrus", "test/g.t.sol::test_none"]
+        WITNESS_EVIDENCE = rng_gates.synthetic_evidence(root, gnrus_refs, [PO], _enum_names(root))
+        ev_ok = WITNESS_EVIDENCE
+        WITNESS_EVIDENCE = None
+        no_ev = gift()
+        WITNESS_EVIDENCE = ev_ok
         cases = [
             ("account key: a whole-calldata forward with a checked flag to an authorizing module passes",
              ak("HOME.buy(uint32,uint256)", "Mod.buy") is None),
@@ -5744,8 +5770,12 @@ def _account_key_self_test():
             ("gift (GNRUS donate form): a decision the entry's foil arm also runs fails", gift(dd=shared) is not None),
             ("gift (GNRUS donate form): a witness that never buys fails", gift(test="test/g.t.sol::test_none") is not None),
             ("gift (GNRUS donate form): another parameter of the entry fails", gift(v=f"CALLDATA:{PO}#a") is not None),
+            ("gift (GNRUS donate form): a witness without execution evidence fails",
+             no_ev is not None and "execution evidence" in no_ev),
         ]
         (root / "contracts/P.sol").write_text(src["P.sol"].replace("buyerId == GNRUS_WALLET_ID", "buyerId == OTHER_ID"))
+        # fresh evidence for the edited sources, so the case below fails on the branch alone
+        WITNESS_EVIDENCE = rng_gates.synthetic_evidence(root, gnrus_refs, [PO], _enum_names(root))
         for k_ in [k_ for k_ in list(_SRC) if k_ == str(root)]:
             _SRC.pop(k_)
         for cache in (_MODEL, _CHAIN, _KIDS, _AUTH, _WCLOS):
@@ -5753,6 +5783,7 @@ def _account_key_self_test():
                 cache.pop(k_)
         _AUTH.clear()
         cases.append(("gift (GNRUS donate form): a branch on another constant fails", gift() is not None))
+    WITNESS_EVIDENCE = saved_ev
     for label, hit in cases:
         print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: {label}")
         ok = ok and hit

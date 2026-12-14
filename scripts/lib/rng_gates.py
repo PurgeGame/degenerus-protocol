@@ -233,6 +233,12 @@ def selector(sig: str) -> str:
     return "0x" + keccak(sig.encode()).hex()[:8]
 
 
+def writer_selector(sig: str) -> str:
+    """The calldata prefix a call to the writer `sig` carries: `0x` (empty calldata, a plain value
+    transfer) for `receive()`, else its selector."""
+    return "0x" if sig == "receive()" else selector(sig)
+
+
 def abi_signature(writer: str, enums=frozenset()) -> tuple[str, str] | None:
     """(deployment key, ABI signature) of a writer `KEY.name(types)`: an enum (by its last name
     component, possibly an array) reads as uint8; None for an ambient writer or a malformed one."""
@@ -479,9 +485,10 @@ def window_problem(ev: dict, key: str, sel: str, crank, mode: str = "call", reve
     fulfilment selector and that id; its consumption the first kept crank call (crank: [(key,
     selector)]) after the fulfilment inside which a deployed contract emits a word-application
     event carrying the fulfilled word. A writer call goes to the writer's deployed address (CREATEd
-    by the test) with its selector, from outside the deployed contracts, with no mock or etch of
-    that address before it (a mock whose calldata cannot match the selector excepted; clearMockedCalls
-    ends mocks). Windows are judged inside one state history (_branches: a rollback to a snapshot
+    by the test) with its selector (`0x`, empty calldata, for `receive()`), from outside the deployed
+    contracts, with no live mock or etch of that address (a mock whose calldata cannot match the
+    selector excepted; clearMockedCalls ends mocks; an etch ends at an etch of the address's own
+    created code or at a rollback to a snapshot taken while it held that code). Windows are judged inside one state history (_branches: a rollback to a snapshot
     starts another). mode "call": the call and every frame around it succeed and it lies after a
     request and before that request's consumption in the same history (window "pre-fulfil": before
     its fulfilment). mode "refused": the
@@ -502,21 +509,29 @@ def window_problem(ev: dict, key: str, sel: str, crank, mode: str = "call", reve
         return "no coordinator request runs in the test"
 
     def mocked(c):
-        live = False
+        # mocks are cheatcode settings: they outlive rollbacks and end only at clearMockedCalls;
+        # an etch is state: a later etch of the address's own created code ends it, and so does a
+        # rollback to a snapshot taken while the address held its own code
+        live, etched, at_snap = False, False, {}
         for x in cheats:
             if x["seq"] >= c["seq"]:
                 break
             if x["cheat"] == "clearMockedCalls":
                 live = False
+            elif x["cheat"] in ("snapshot", "snapshotState"):
+                at_snap[x.get("id")] = etched
+            elif x["cheat"].startswith("revertTo"):
+                # a rollback to an unknown snapshot keeps the address as it stands
+                etched = at_snap.get(x.get("id"), etched)
             elif x.get("sig") in MOCK_CHEATS and (x.get("target") or "").lower() == addr:
                 if x["cheat"] == "etch":
-                    if x.get("code_sha") and x["code_sha"] == (ev.get("code_sha") or {}).get(addr):
-                        continue         # the address's own created code etched back
-                    return True          # the code at the address is replaced for good
+                    own = (ev.get("code_sha") or {}).get(addr)
+                    etched = not (x.get("code_sha") and own and x["code_sha"] == own)
+                    continue
                 d4 = x.get("data4")
                 if d4 is None or len(d4) < 10 or d4.lower() == sel.lower():
                     live = True
-        return live
+        return live or etched
 
     stats = Counter()
     for calls, events in _branches(ev):
@@ -660,7 +675,7 @@ def synthetic_evidence(root: Path, refs, writers, enums=frozenset()) -> dict:
     sigs = [x for x in (abi_signature(w, enums) for w in sorted(set(writers))) if x]
     keys = sorted({k for k, _ in sigs} | {"GAME", "SDGNRS", "VRF_COORDINATOR"})
     addresses = {k: synth_address(k) for k in keys}
-    frames = synth_window([{"to": k, "data": calldata(s)} for k, s in sigs])
+    frames = synth_window([{"to": k, "data": "0x" if s == "receive()" else calldata(s)} for k, s in sigs])
     out = {}
     for ref in refs:
         ev = extract_evidence(synth_traces(addresses, frames), addresses)
@@ -678,11 +693,11 @@ def marker_frame(k: int) -> dict:
 
 def chunk_evidence(evs: dict, root: Path, crank_writers, enums=frozenset()) -> dict:
     """{path::test: {"variants": chunk_variants(..)}} for the evidence of this tree's sources whose
-    test marks variants; crank_writers are the crank entries (`KEY.name(types)`)."""
+    test passed and marks variants; crank_writers are the crank entries (`KEY.name(types)`)."""
     crank = [(k, selector(sg)) for k, sg in (abi_signature(w, enums) for w in crank_writers) if k]
     out = {}
     for ref, ev in evs.items():
-        if ev.get("sources_sha256") != sources_digest(root):
+        if ev.get("sources_sha256") != sources_digest(root) or not ev.get("passed"):
             continue
         v = chunk_variants(ev, crank)
         if v:
