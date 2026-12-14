@@ -1084,7 +1084,11 @@ def _witness(facts, r, row, g):
         if mixed:
             return f"the caller enters a hash or modulo in {mixed}"
         dd = g.dec[d]
-        guard_only = v not in dd.get("data_inputs", [v])
+        # guard only: outside the data slice and the key choice; on a store also outside the
+        # reviewed stored-value facts (the data slice omits a value picked through a merge)
+        vi_ = trusted(dd, "value_inputs") if dd["kind"] == "store" else None
+        guard_only = v not in dd.get("data_inputs", [v]) and v not in dd.get("selector_inputs", []) \
+            and (dd["kind"] != "store" or (isinstance(vi_, list) and v not in vi_))
         if dd["kind"] in ("index", "slot", "target") and not guard_only and v not in dd.get("selector_inputs", []):
             return f"the caller reaches {dd['kind']} decision {d} as data outside its key"
         if dd["kind"] in ("store", "outside-call-arg") and v in dd.get("mixed_inputs", []) \
@@ -1108,8 +1112,8 @@ def _witness(facts, r, row, g):
         if stray:
             return f"a block value enters a hash or modulo in {stray}"
         dd = g.dec[d]
-        if dd["kind"] in ("index", "slot", "target") and v in dd.get("data_inputs", [v]):
-            return f"{v} reaches the key, slot or target of {d} as data"
+        if dd["kind"] in ("index", "slot", "target") and (v in dd.get("data_inputs", [v]) or v in dd.get("selector_inputs", [])):
+            return f"{v} reaches the key, slot or target of {d} as data or picks it through a merge"
         if dd["kind"] == "store" and v in dd.get("selector_inputs", []):
             return f"{v} chooses the store key of {d}"
         return mix_problem(dd, v)
@@ -1224,8 +1228,8 @@ def _witness(facts, r, row, g):
         dd = g.dec[d]
         if dd["kind"] in ("index", "slot"):
             return f"decision {d} is an index"
-        if dd["kind"] == "target" and v in dd.get("data_inputs", [v]):
-            return f"outside state reaches the call target of {d} as data"
+        if dd["kind"] == "target" and (v in dd.get("data_inputs", [v]) or v in dd.get("selector_inputs", [])):
+            return f"outside state reaches the call target of {d} as data or picks it through a merge"
         if dd["kind"] == "store" and v in dd.get("selector_inputs", []):
             return f"outside state chooses the store key of {d}"
         return mix_problem(dd, v)
@@ -2114,13 +2118,20 @@ def amount_problem(g, line, d, v):
 
 def amount_value_problem(g, dd, v):
     """AMOUNT-RULED on a word or stored-selection store or outside-call argument: when the input
-    reaches the stored value or the argument (the reviewed value_inputs, else the data slice;
-    absent facts count as reaching), the reviewed facts must show an amount: amount_sink on a store
+    reaches the stored value or the argument (the reviewed value_inputs; without them a store
+    counts every input as reaching, an argument its data slice and key choice), the reviewed facts
+    must show an amount: amount_sink on a store
     (an accumulation or a product or quotient of live amounts, never an address, id, key, flag,
     owner, bool or enum) whose stored variable chooses no key anywhere, amount_arg on an argument.
     An input that only guards whether the write runs passes."""
     vi = trusted(dd, "value_inputs") if dd["kind"] == "store" else None
-    reaches = (v in vi) if isinstance(vi, list) else (v in dd.get("data_inputs", [v]))
+    # only reviewed value facts show an input stays out of the stored value: the data slice omits
+    # inputs that pick the value through a merge (`x = c ? a : b`), so without them a store has no
+    # guard-only exit (fail closed)
+    if dd["kind"] == "store":
+        reaches = (v in vi) if isinstance(vi, list) else True
+    else:
+        reaches = v in dd.get("data_inputs", [v]) or v in dd.get("selector_inputs", [])
     if not reaches:
         return None
     field = "amount_sink" if dd["kind"] == "store" else "amount_arg"
@@ -4097,7 +4108,7 @@ def self_test():
     saved0, saved_ev = CREDIT_FIELDS, WITNESS_EVIDENCE
     # the fixture's crank writes carry reviewed write facts; cases that test unreviewed facts
     # set CREDIT_FIELDS themselves
-    CREDIT_FIELDS = frozenset({"write_leaves"})
+    CREDIT_FIELDS = frozenset({"write_leaves", "value_inputs"})
     ok = True
     facts = {
         "decisions": [
@@ -5059,6 +5070,7 @@ def self_test():
                                                           "CALLDATA:GAME.other(uint32)#x",
                                                           "CALLDATA:OWNER_GOVERNANCE.directAction(bytes,address[])#data"],
                                                "data_inputs": ["CALLDATA:GAME.giveBoon(uint32,uint32,uint8)#slot"],
+                                               "value_inputs": ["CALLDATA:GAME.giveBoon(uint32,uint32,uint8)#slot"],
                                                "sides": {}, "windows": [""]}),
                         f["inputs"].update({"CALLDATA:GAME.giveBoon(uint32,uint32,uint8)#slot": {"player": ["GAME.giveBoon(uint32,uint32,uint8)"]},
                                             "CALLDATA:GAME.other(uint32)#x": {"player": ["GAME.other(uint32)"]},
@@ -5694,8 +5706,10 @@ def self_test():
              amf(data_inputs=["G.stake"], amount_sink="unknown", containers=["G.pay"])),
             ("amount stored into a variable that chooses a key elsewhere fails", amr(), "I-05",
              amf(data_inputs=["G.stake"], amount_sink=True, containers=["G.slot"])),
-            ("amount only guarding whether a store runs passes", amr(), None,
-             amf(data_inputs=["G.other"], amount_sink=False, containers=["G.won"])),
+            ("amount only guarding whether a store runs passes with reviewed value facts leaving it out", amr(), None,
+             amf(data_inputs=["G.other"], value_inputs=["G.other"], amount_sink=False, containers=["G.won"])),
+            ("amount outside a store's data slice fails without reviewed value facts (it may pick the value through a merge)",
+             amr(), "I-05", amf(data_inputs=["G.other"], amount_sink=False, containers=["G.won"])),
             ("amount kept out of the stored value by reviewed value facts passes", amr(), None,
              amf(data_inputs=["G.stake"], value_inputs=[], containers=["G.won"])),
             ("amount as an outside call's argument without an amount-argument fact fails", amr("outside-call-arg"), "I-05",
@@ -5709,8 +5723,13 @@ def self_test():
                                                   key_inputs=["G.stake"], key_mixed=[],
                                                   function="C._gate(uint256)", text="w[winnerId] = 1"))),
         ]
+        # value_inputs listing the input while untrusted: the merge case the data slice misses
+        trusted_cases.append(("amount in value_inputs but not data_inputs fails while value_inputs is untrusted",
+                              amr(), "I-05:novi", amf(data_inputs=["G.other"], value_inputs=["G.stake", "G.other"],
+                                                       amount_sink=False, containers=["G.won"])))
         for label, mutate, code, fxm in trusted_cases:
-            CREDIT_FIELDS = allf8
+            CREDIT_FIELDS = allf8 - {"value_inputs"} if code == "I-05:novi" else allf8
+            code = "I-05" if code == "I-05:novi" else code
             fx = copy.deepcopy(facts)
             fxm(fx)
             mf = root / "m.tsv"
