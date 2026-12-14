@@ -195,6 +195,9 @@ Usage:
   scripts/check-rng-inputs.py --manifest m --compact OUT | --expand OUT   convert between the forms
   scripts/check-rng-inputs.py --self-test
   scripts/check-rng-inputs.py --mutants <workdir>       seeded-bug campaign (heavy: builds trees)
+  scripts/check-rng-inputs.py --witness-campaign <workdir>   the campaign's witness leg: every seeded
+                                                        bug (and WITNESS_MUTANTS) against the witness
+                                                        tests; a separate, slower job (IR builds)
 """
 
 from __future__ import annotations
@@ -4374,6 +4377,61 @@ def self_test():
     return ok
 
 
+# seeded bugs that only a witness test can catch (the facts do not change): the witness campaign
+# runs them with every seeded bug of scripts/lib/rng_mutants.py
+WITNESS_MUTANTS = [
+    ("W1", "the flip stake target day is the day being drawn (stakes after the request land on its key)",
+     [("contracts/modules/CoinflipCore.sol", "        return requestedDailyIdx + 1;\n", "        return requestedDailyIdx;\n")],
+     ["coinflipStakeRing"]),
+]
+
+
+def witness_campaign(work: Path, only=None):
+    """The witness leg of the seeded-bug campaign (slow: every tree compiles every witness source
+    via IR). For the unmodified tree and each seeded bug, run scripts/run-rng-witness-tests.py on
+    the tree with the checked-in manifest's witnesses; a bug is RED when a witness that passes on
+    the unmodified tree fails or does not run. Trees build under the heavy lock (RNG_HEAVY_LOCK)
+    in their own systemd scopes. Writes <work>/witness-summary.json."""
+    import os
+    import shutil
+    import subprocess
+    import rng_mutants as rm
+    work = Path(work).resolve()
+    work.mkdir(parents=True, exist_ok=True)
+    sfile = work / "witness-summary.json"
+    summary = json.loads(sfile.read_text()) if sfile.is_file() else {}
+    manifest = ROOT / "scripts" / "rng-input-manifest.tsv"
+
+    def run(mid, edits):
+        tree = rm.prepare(work, mid, edits)
+        shutil.copytree(ROOT / "scripts", tree / "scripts", dirs_exist_ok=True)
+        shutil.copytree(ROOT / "test", tree / "test", symlinks=True)
+        for rel in ("package.json", "Makefile"):
+            if (ROOT / rel).is_file():
+                shutil.copy2(ROOT / rel, tree / rel)
+        out = work / mid / "witness.json"
+        cmd = ["systemd-run", "--user", "--scope", "-q", f"--unit=rngwit-{mid.lower()}-{os.getpid()}", "-p", "MemoryMax=14G",
+               sys.executable, str(tree / "scripts" / "run-rng-witness-tests.py"), "--root", str(tree),
+               "--manifest", str(manifest), "--json-out", str(out)]
+        with (work / mid / "witness.log").open("w") as fh:
+            rm.heavy(cmd, cwd=tree, stdout=fh, stderr=subprocess.STDOUT)
+        got = json.loads(out.read_text()) if out.is_file() else {}
+        shutil.rmtree(tree, ignore_errors=True)
+        return got
+    base = summary.get("BASE", {}).get("results") or run("BASE", [])
+    summary["BASE"] = {"results": base, "failing": sorted(k for k, x in base.items() if not x)}
+    sfile.write_text(json.dumps(summary, indent=1))
+    for mid, label, edits, _tokens in rm.MUTANTS + WITNESS_MUTANTS:
+        if only and mid not in only:
+            continue
+        got = run(mid, edits)
+        broke = sorted(k for k, x in base.items() if x and not got.get(k, False))
+        summary[mid] = {"label": label, "red": bool(broke), "broken_witnesses": broke}
+        sfile.write_text(json.dumps(summary, indent=1))
+        print(f"{mid} {'RED' if broke else 'not red'} (witness leg): {label}; {broke[:3]}", flush=True)
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("out", nargs="?", help="Foundry build directory with build-info")
@@ -4383,6 +4441,7 @@ def main():
     ap.add_argument("--self-test", action="store_true")
     ap.add_argument("--mutants", metavar="WORKDIR")
     ap.add_argument("--only", help="mutant ids, comma separated")
+    ap.add_argument("--witness-campaign", metavar="WORKDIR", help="seeded bugs against the witness tests (slow)")
     ap.add_argument("--json-out", help="write the failures as JSON here")
     ap.add_argument("--unsure-out", help="write the UNSURE set by (input, writer) pair here")
     ap.add_argument("--list-witness-tests", action="store_true")
@@ -4397,6 +4456,8 @@ def main():
     if args.list_witness_tests:
         print("\n".join(witness_tests(Path(args.manifest))))
         return
+    if args.witness_campaign:
+        sys.exit(witness_campaign(Path(args.witness_campaign), set(args.only.split(",")) if args.only else None))
     if args.mutants:
         import rng_mutants  # noqa: E402
         only = set(args.only.split(",")) if args.only else None
