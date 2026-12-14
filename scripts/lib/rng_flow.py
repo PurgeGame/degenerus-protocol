@@ -3580,7 +3580,9 @@ class Flow:
           counter: declared without a value, only incremented) with a constant;
         - "stop-control": the decision is a miner branch whose arms (to their join) write nothing,
           emit nothing and call only the meter library or view functions; they end in a break, a
-          return or a revert, or set locals read only by chunk conditions;
+          return or a revert, or set locals read only by chunk conditions; or a ternary choosing
+          between a stored and a fresh evaluation of one function over the same arguments and
+          state (_same_selection);
         - "other": anything else (it may choose what the work does)."""
         C = self._chunk_C
         mfid = next(iter(miner), None) if miner else None
@@ -3628,10 +3630,218 @@ class Flow:
                 return "other"
             if n.type != NodeType.IF or len(n.sons) != 2:
                 return "other"
+            if self._same_selection(fi, n, name)[0]:
+                continue                # it chooses between two evaluations over the same state
             for arm in n.sons:
                 if not self._control_arm(fi, n, arm, mlib, C):
                     return "other"
         return "stop-control" if all(n.type == NodeType.IF for n in sites) else "loop-bound"
+
+    def _same_selection(self, fi, ifnode, counter=None):
+        """(True, f) when the branch is a ternary `c ? x : f(args)` (either way round) whose x is the
+        result of an earlier call of the same internal function f with the same arguments, and the
+        branch can only take x while nothing changed since that call:
+        - the arguments are the same values: constants, msg.sender, or locals no path from the
+          earlier call to the branch defines; a memory argument nothing on those paths writes into
+          (itself or through a callee it is passed to);
+        - every path from the earlier call to the branch (not passing the branch) writes no storage,
+          stores nothing transient, emits nothing and makes no outside call that is not view;
+        - the branch takes x only on its first evaluation: it lies in no loop, or c is `k == 0`
+          (`k != 0` taking f) for a counter k of its loop (declared without a value, only
+          incremented by a constant);
+        - f (with its callees) reads the gas only through the meter libraries (MineFlipGas,
+          BoundedCall's meter-bounded calls), on its arguments.
+        Then c chooses between two evaluations of f over the same state: what the fresh one adds
+        is what f reads from the gas through the meter. Else (False, why)."""
+        sons = list(ifnode.sons)
+        if len(sons) != 2:
+            return False, "not a two-armed branch"
+        cond = next((op for op in ifnode.irs if isinstance(op, Binary)
+                     and op.type in (BinaryType.EQUAL, BinaryType.NOT_EQUAL)), None)
+
+        def arm_value(arm):
+            """(target name, ('x', name) | ('f', call op)) of an arm that only assigns one local."""
+            ops = [op for op in arm.irs if not isinstance(op, (Member, TypeConversion))]
+            if len(ops) == 1 and isinstance(ops[0], Assignment) and not isinstance(ops[0].rvalue, Constant):
+                return ops[0].lvalue.name, ("x", ops[0].rvalue)
+            if len(ops) == 2 and isinstance(ops[0], InternalCall) and isinstance(ops[1], Assignment) \
+                    and ops[1].rvalue is ops[0].lvalue:
+                return ops[1].lvalue.name, ("f", ops[0])
+            return None, None
+        a0, a1 = [arm_value(a_) for a_ in sons]
+        if a0[0] is None or a1[0] is None or a0[0] != a1[0]:
+            return False, "the arms do not each assign one value to the same local"
+        if {a0[1][0], a1[1][0]} != {"x", "f"}:
+            return False, "not one stored value against one fresh call"
+        xi = 0 if a0[1][0] == "x" else 1
+        xv, fop = (a0, a1)[xi][1][1], (a0, a1)[1 - xi][1][1]
+        g = self.finfo.get(id(fop.function))
+        # the earlier call: x's only definition, a call of the same function
+        xname = getattr(xv, "name", None)
+        xd = fi.defs.get(xname, []) if xname else []
+        early = None
+        if len(xd) == 1 and isinstance(xd[0], Assignment):
+            t = getattr(xd[0].rvalue, "name", None)
+            td = fi.defs.get(t, []) if t else []
+            if len(td) == 1 and isinstance(td[0], InternalCall):
+                early = td[0]
+        elif len(xd) == 1 and isinstance(xd[0], InternalCall):
+            early = xd[0]
+        if early is None or g is None or self.finfo.get(id(early.function)) is not g:
+            return False, "x is not the result of an earlier call of the same function"
+        ea, fa = list(early.arguments or []), list(fop.arguments or [])
+        if len(ea) != len(fa):
+            return False, "the calls take different arguments"
+        enode = early.node
+        # the paths from the earlier call to the branch, not passing the branch
+        fwd, st = set(), list(enode.sons)
+        while st:
+            y = st.pop()
+            if y in fwd or y is ifnode:
+                continue
+            fwd.add(y)
+            st.extend(y.sons)
+        back, st = set(), list(ifnode.fathers)
+        while st:
+            y = st.pop()
+            if y in back or y is ifnode:
+                continue
+            back.add(y)
+            st.extend(y.fathers)
+        path = fwd & back                   # on some way from the earlier call to the branch
+        for a_, b_ in zip(ea, fa):
+            if isinstance(a_, Constant) and isinstance(b_, Constant):
+                if a_.value != b_.value:
+                    return False, "different constant arguments"
+                continue
+            if a_ is not b_ and getattr(a_, "name", None) != getattr(b_, "name", None):
+                return False, "different argument values"
+            if isinstance(a_, SolidityVariable):
+                if a_.name not in ("msg.sender",):
+                    return False, f"argument {a_.name} may differ"
+                continue
+            nm = getattr(a_, "name", None)
+            if nm is None or isinstance(a_, StateVariable):
+                return False, "an argument that is not a local"
+            if any(getattr(dd, "node", None) in path for dd in fi.defs.get(nm, [])):
+                return False, f"{nm} is redefined between the calls"
+            if self._is_mem_ref(a_):
+                for y in path:
+                    for op in y.irs:
+                        lv = getattr(op, "lvalue", None)
+                        if isinstance(lv, ReferenceVariable) and not isinstance(op, (Member, Index, Length)) \
+                                and self._ref_root(fi, lv)[0] is a_:
+                            return False, f"{nm} is written between the calls"
+                        if isinstance(op, (InternalCall, LibraryCall)):
+                            h = self.finfo.get(id(op.function))
+                            for j, b2 in enumerate(op.arguments or []):
+                                root = self._ref_root(fi, b2)[0] if isinstance(b2, ReferenceVariable) else b2
+                                if root is a_ and (h is None or self._param_written(h, j)):
+                                    return False, f"{nm} is written between the calls (by {op.function.name})"
+                        if isinstance(op, SolidityCall) and op.function.name.split("(")[0] in self.MEM_WRITES:
+                            return False, f"a memory write between the calls"
+        # nothing on the way changes state
+        why = self._path_effects(fi, path)
+        if why:
+            return False, why
+        # taken only on the first evaluation
+        if self._cycle_nodes(fi) & {ifnode}:
+            ok = False
+            if cond is not None and counter is not None:
+                vs = [getattr(r, "name", None) for r in cond.read if not isinstance(r, Constant)]
+                ks = [r for r in cond.read if isinstance(r, Constant)]
+                real = [z for z in fi.defs.get(counter, []) if not isinstance(getattr(z, "rvalue", None), Constant)]
+                inc = real and all(isinstance(z, Binary) and z.type == BinaryType.ADDITION
+                                   and any(isinstance(r, Constant) for r in z.read) for z in real)
+                if vs == [counter] and ks and str(ks[0].value) == "0" and inc:
+                    cond_node_true = sons[0]
+                    x_arm = sons[xi]
+                    ok = (cond.type == BinaryType.EQUAL) == (x_arm is cond_node_true)
+            if not ok:
+                return False, "the branch can take the stored value after the loop has run"
+        # f reads the gas only through the meter library
+        if self._reads_gas_outside_meter(g.fid, set()):
+            return False, f"{g.f.name} reads the gas other than through the meter"
+        return True, g.f.name
+
+    def _path_effects(self, fi, path):
+        """Why the nodes change state: a storage write, a transient store, an event or log, or an
+        outside call that is not view (their own or a callee's); None when they do not."""
+        for y in path:
+            if any(w[4] is y for w in fi.writes):
+                return f"a storage write at line {Site(fi, y).line}"
+            if y.type == NodeType.ASSEMBLY and any(k in str(getattr(y, "inline_asm", "") or "")
+                                                     for k in ("sstore", "tstore", "log", "call(")):
+                return f"assembly state access at line {Site(fi, y).line}"
+            for op in y.irs:
+                if isinstance(op, (EventCall,)):
+                    return f"an event at line {Site(fi, y).line}"
+                if isinstance(op, SolidityCall) and op.function.name.split("(")[0] in ("tstore", "sstore") + self.EFFECT_SOLCALLS:
+                    return f"{op.function.name} at line {Site(fi, y).line}"
+                if isinstance(op, HighLevelCall) and not (getattr(op.function, "view", False) or getattr(op.function, "pure", False)):
+                    return f"an outside call at line {Site(fi, y).line}"
+                if isinstance(op, LowLevelCall) and op.function_name != "staticcall":
+                    return f"a low-level call at line {Site(fi, y).line}"
+                if isinstance(op, (InternalCall, LibraryCall)):
+                    h = self.finfo.get(id(op.function))
+                    if h is None or self._closure_changes_state(h.fid, set()):
+                        return f"{op.function.name} changes state (line {Site(fi, y).line})"
+        return None
+
+    def _closure_changes_state(self, fid, seen):
+        if fid in seen:
+            return False
+        seen.add(fid)
+        g = self.flist[fid]
+        if g.writes or self.Wna.get(fid):
+            return True
+        why = self._path_effects_own(g)
+        if why:
+            return True
+        for cs in g.calls:
+            if cs.kind in ("internal", "library"):
+                if any(self._closure_changes_state(h.fid, seen) for h in cs.callees):
+                    return True
+        return False
+
+    def _path_effects_own(self, g):
+        for y in g.nodes:
+            if y.type == NodeType.ASSEMBLY and any(k in str(getattr(y, "inline_asm", "") or "")
+                                                     for k in ("sstore", "tstore", "log", "call(")):
+                return True
+            for op in y.irs:
+                if isinstance(op, EventCall):
+                    return True
+                if isinstance(op, SolidityCall) and op.function.name.split("(")[0] in ("tstore", "sstore") + self.EFFECT_SOLCALLS:
+                    return True
+                if isinstance(op, HighLevelCall) and not (getattr(op.function, "view", False) or getattr(op.function, "pure", False)):
+                    return True
+                if isinstance(op, LowLevelCall) and op.function_name != "staticcall":
+                    return True
+                if isinstance(op, InternalDynamicCall):
+                    return True
+        return False
+
+    def _reads_gas_outside_meter(self, fid, seen):
+        """fid (with its internal callees) reads gasleft() other than in the meter libraries
+        (MineFlipGas, and BoundedCall's meter-bounded calls, which read the gas the meter admits)."""
+        if fid in seen:
+            return False
+        seen.add(fid)
+        g = self.flist[fid]
+        if g.decl.startswith(("MineFlipGas.", "BoundedCall.")):
+            return False
+        for y in g.nodes:
+            for op in y.irs:
+                if isinstance(op, SolidityCall) and op.function.name.startswith("gasleft"):
+                    return True
+            if y.type == NodeType.ASSEMBLY and "gas()" in str(getattr(y, "inline_asm", "") or ""):
+                return True
+        for cs in g.calls:
+            if cs.kind in ("internal", "library"):
+                if any(self._reads_gas_outside_meter(h.fid, seen) for h in cs.callees):
+                    return True
+        return False
 
     def _control_arm(self, fi, ifnode, arm, mlib, C, depth=0):
         """The arm of ifnode (to the join of both arms) writes nothing, emits nothing, calls only the

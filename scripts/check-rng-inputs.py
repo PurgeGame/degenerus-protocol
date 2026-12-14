@@ -1446,7 +1446,8 @@ def miner_held_problem(dd, held):
     "loop-bound" (the miner loop's counter
     against a constant at its head) or "stop-control" (a miner branch whose arms write, emit and
     call nothing but the meter, view functions and the bounty, ending in a break, return or revert
-    or feeding chunk conditions). Missing or other roles fail closed."""
+    or feeding chunk conditions; or a ternary choosing between a stored and a fresh evaluation of
+    the same function on the same arguments and state). Missing or other roles fail closed."""
     roles = trusted(dd, "chunk_miner_roles")
     if not isinstance(roles, dict):
         return f"no reviewed chunk_miner_roles for {dd['id']} (fails closed)"
@@ -5707,6 +5708,20 @@ def self_test():
              chunk2("test_det"), None, cfx(local=["GameMiner._mineFlip:transitions"],
                                            head_workers={"GameMiner._mineFlip:transitions": []},
                                            roles={"GameMiner._mineFlip:transitions": "loop-bound"})),
+            ("chunk-split progress form on the miner's first-or-fresh selection (`transitions == 0 ? first : "
+             "_nextMinerAction(..)`) passes when the facts credit it stop-control (same selection, same state)",
+             chunk2("test_det"), None, cfx(local=["GameMiner._mineFlip:transitions"],
+                                           head_workers={"GameMiner._mineFlip:transitions": []},
+                                           roles={"GameMiner._mineFlip:transitions": "stop-control"})),
+            ("chunk-split progress form on the first-or-fresh selection with a storage write between the calls "
+             "(role other) fails", chunk2("test_det"), "I-05",
+             cfx(local=["GameMiner._mineFlip:transitions"], head_workers={"GameMiner._mineFlip:transitions": []},
+                 roles={"GameMiner._mineFlip:transitions": "other"})),
+            ("chunk-split progress form on the first-or-fresh selection with a meter write between the calls "
+             "(role other) fails", chunk2("test_det"), "I-05",
+             cfx(local=["GameMiner._mineFlip:transitions", "GameMiner._mineFlip:moved"],
+                 head_workers={"GameMiner._mineFlip:transitions": [], "GameMiner._mineFlip:moved": []},
+                 roles={"GameMiner._mineFlip:transitions": "other", "GameMiner._mineFlip:moved": "stop-control"})),
             ("chunk-split progress form on a decision a miner value picks (role other) fails", chunk2("test_det"), "I-05",
              cfx(local=["GameMiner._mineFlip:transitions"], head_workers={"GameMiner._mineFlip:transitions": []},
                  roles={"GameMiner._mineFlip:transitions": "other"})),

@@ -500,6 +500,17 @@ MUTANTS = [
        "        mutantPicked8 = uint256(keccak256(abi.encode(_lootboxWord(_rngReadBuffer()), moved)));\n"
        "        // The only remaining zero-progress exit is a failed engine admission check.\n")],
      ["mutantPicked8"]),
+    ("Mu", "a storage write between the miner's first selection and its loop (the stored `first` no longer equals a fresh selection)",
+     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
+       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantBump;\n"),
+      (GM, "        if (first == MinerAction.Idle) revert NoWork();\n",
+       "        ++mutantBump;\n        if (first == MinerAction.Idle) revert NoWork();\n")],
+     ["mutantBump"]),
+    ("Mv", "the miner marks progress on its meter between its first selection and its loop (the meter the selection read changed)",
+     [(GM, "        // There are fewer than 32 category transitions. Workers own all unbounded queues.\n",
+       "        MineFlipGas.markProgress(meter);\n"
+       "        // There are fewer than 32 category transitions. Workers own all unbounded queues.\n")],
+     ["GameMiner.sol:70"]),
     ("W8", "the miner's failure arm folds word data into the unpaid gas the bounty is sized from",
      [(GM, "            if (!ok) {\n                unpaidAttemptGas = MineFlipGas.consumed(beforeCall, gasleft());\n",
        "            if (!ok) {\n                unpaidAttemptGas = MineFlipGas.consumed(beforeCall, gasleft()) "
