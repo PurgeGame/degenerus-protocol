@@ -276,6 +276,13 @@ MUTANTS = [
               "        uint256 acc;\n"
               "        unchecked { for (uint256 i; i < mutantGasSrc; ++i) acc += i; }\n"
               "    }\n")], ["mutantGasSrc"]),
+    ("T7", "the miner's out-of-gas failure arm stores word data before it breaks: the swallow site is not break-only",
+     [(GM, "            if (!ok) {\n                unpaidAttemptGas = MineFlipGas.consumed(beforeCall, gasleft());\n",
+       "            if (!ok) {\n                unpaidAttemptGas = MineFlipGas.consumed(beforeCall, gasleft());\n"
+       "                mutantChunkMemo = uint256(_lootboxWord(_rngReadBuffer()));\n"),
+      (GM, "        assembly (\"memory-safe\") { revert(add(data, 32), mload(data)) }\n    }\n}",
+       "        assembly (\"memory-safe\") { revert(add(data, 32), mload(data)) }\n    }\n\n"
+       "    uint256 internal mutantChunkMemo;\n}")], ["GameMiner.sol:213", "GameMiner.sol:214"]),
     ("T4", "a comparison of two word-free values guards a word-derived store",
      [(CF, WIN, WIN + " if (mutantCmpSrc == 3) mutantCmpDst = rngWord;"),
       cf_decl("    uint256 internal mutantCmpSrc;\n    uint256 internal mutantCmpDst;\n"
