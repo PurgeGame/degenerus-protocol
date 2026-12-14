@@ -280,6 +280,10 @@ MUTANTS = [
     ("U4", "the community path proposes a coordinator swap without waiting for the stall",
      [("contracts/DegenerusAdmin.sol", "            if (stall < COMMUNITY_STALL_THRESHOLD) revert NotStalled();\n", "")],
      ["stall threshold"]),
+    # -- seeded bugs for the fifth hardening round (gate checks on the mutant tree's sources) --------
+    ("U5", "the hero-wager seal no longer flips the side bit (it computes the next side and drops it)",
+     [(ST, "        lootboxRngPacked = meta | day;\n    }\n", "        meta = meta | day;\n    }\n")],
+     ["_sealHeroWagers"]),
 ]
 
 # the gates run from the tree's own scripts/ (manifests, gate scripts, deployment profiles, gas pins)

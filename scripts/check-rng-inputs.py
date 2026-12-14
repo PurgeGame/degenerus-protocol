@@ -85,12 +85,16 @@ Reviewed classes (lines only; a line whose reason starts with `auto:` never sett
                     facts (key_inputs, key_mixed) leave it out. Facts count only when listed in
                     CREDIT_FIELDS (fields whose analysis passed review); otherwise such rows fail.
   KEY-SEPARATED    the writer writes another key than the decision reads during the window.
-                    Witness: seal:<function> and test:<path::fn>; the test is run by
-                    `make check-rng-witness-tests`. Checked: the seal is tied to the row (it
-                    dominates a live coordinator request, runs in a request's transaction or is a
-                    request function, or the row's writer runs it, from the source: writer_closure;
-                    never the writer's own entry); the test is a test* or invariant* function and
-                    calls the row's writer
+                    Witness: seal:<function>;requests:<fresh request>|.. or guard:<variable>, and
+                    test:<path::fn>; the test is run by `make check-rng-witness-tests`. Checked
+                    (seal_problem): the line names its input exactly; a seal is in sealed_by of
+                    every named request (each a live Q fresh request), the named requests cover
+                    every fresh request the decision can run under (reviewed window_requests, else
+                    all of them), and every function of the seal's name is non-view and writes a
+                    variable of the decision's key slice other than the input; a guard is read by
+                    an early exit on every path to the writer's writes of the input
+                    (writer_guard_reads) and is in the decision's key slice. The test is a test*
+                    or invariant* function and calls the row's writer
                     within its closure (its helpers and typed receivers' functions of the call's
                     argument count; a local shadows a state variable), or calls it internally
                     inside a test harness that inherits the contract deployed at the writer's
@@ -191,7 +195,8 @@ Reviewed classes (lines only; a line whose reason starts with `auto:` never sett
   FINDING           fails (I-04).
 
 Analysis fields under review (controls, controls_writes, operands_cmp, key_inputs, key_mixed,
-value_mixed, write_leaves) are credited only when listed in CREDIT_FIELDS; until their analysis
+value_mixed, write_leaves, window_requests, amount_sink, amount_arg, outcome_dependent,
+chunk_break_inputs, swallow_arm) are credited only when listed in CREDIT_FIELDS; until their analysis
 passes review the checks that need them (RULED-OPEN-CRANK, AMOUNT-RULED on word branches, the
 caller-amount and keyed-store mixing forms, the crank-progress form of RULED-CHUNK-SPLIT) fail
 closed, as they do when a field is absent or "unknown".
@@ -801,6 +806,8 @@ def check(facts, manifest: Path, root=ROOT, quiet=False):
             fail("I-05", f"line {r['line']}: RULED-GIFT must name its decisions")
         if r["class"] in UNCHECKED_RULINGS and (r["d"] == "*" or r["d"].startswith("fn:")):
             fail("I-05", f"line {r['line']}: {r['class']} has no machine check; it must name its decisions")
+        if r["class"] in ROW_FREE and r["v"] == "*":
+            fail("I-05", f"line {r['line']}: {r['class']} must name its input exactly (no `*` input)")
         if r["class"] == "ANALYSIS-ARTIFACT" and r["d"] == "*":
             fail("I-05", f"line {r['line']}: ANALYSIS-ARTIFACT needs an exact decision or a fn: decision pattern")
     # buffers and request functions
@@ -892,8 +899,11 @@ def check(facts, manifest: Path, root=ROOT, quiet=False):
     return fails, summary
 
 
-# classes whose check reads only the line (its seal and test), never the row
+# classes that must name their input exactly (their witness is a test of one input's writers);
+# only SEALED-BEFORE's check reads nothing but the line (KEY-SEPARATED reads the decision's key
+# slice and windows)
 ROW_FREE = {"KEY-SEPARATED", "SEALED-BEFORE"}
+LINE_ONLY = {"SEALED-BEFORE"}
 
 
 def _wkey(line, row):
@@ -901,7 +911,7 @@ def _wkey(line, row):
     the line, else per row (every other check reads the decision)."""
     d, v, w = row
     who = (line["class"], line["witness"])     # by content, so the compact and expanded forms agree
-    return who + (v, w) if line["class"] in ROW_FREE else who + (d, v, w)
+    return who + (v, w) if line["class"] in LINE_ONLY else who + (d, v, w)
 
 
 def _witness(facts, r, row, g):
@@ -921,7 +931,7 @@ def _witness(facts, r, row, g):
         if not _TEST_NAME.fullmatch(parts["test"].split("::", 1)[1]):
             return f"witness {parts['test']} is not a test* or invariant* function (a helper is never run as a test)"
     if c == "KEY-SEPARATED":
-        why = seal_problem(facts, g, parts.get("seal"), d, v, w)
+        why = seal_problem(facts, g, parts, d, v, w)
         if why:
             return why
         return _binding_problem(facts, g, parts["test"], d, v, w)
@@ -3068,27 +3078,100 @@ def _closure(root, todo, m_):
     return names
 
 
-def seal_problem(facts, g, seal, d, v, w):
-    """None when a KEY-SEPARATED seal is tied to the row: it runs on a coordinator request's path
-    (it dominates a live request, runs in a request's transaction (the facts, or the request
-    function's source closure across contracts), or is a request function), or
-    the row's writer runs it (writer_closure), and it is not the writer's own entry function."""
-    if not seal or not _seal_ok(g.root, seal):
+def _writes_var(body, short):
+    """body writes the state variable named short: a plain, compound, indexed or member assignment,
+    ++/--, delete, a tuple assignment, or an assembly sstore at its .slot."""
+    q = re.escape(short)
+    if _writes_of(body, short):
+        return True
+    if re.search(rf"(?<![\w.]){q}\s*(?:\[[^\]]*\]|\.\w+)+\s*(?:<<|>>|[-+*/%|&^])?=(?!=)", body):
+        return True
+    if re.search(rf"(?:\+\+|--|delete\s+){q}\s*(?:\[|\.)|(?<![\w.]){q}\s*(?:\[[^\]]*\]|\.\w+)+\s*(?:\+\+|--)", body):
+        return True
+    return bool(re.search(rf"\bsstore\s*\([^;]*\b{q}\.slot\b", body))
+
+
+def _seal_writes(root, seal, keys):
+    """The key variables (of `keys`) every function named `seal` writes, in its own body or a bare
+    internal call of its own contract chain (three levels); a seal with no definition writes none."""
+    mdl = _model(root)
+    fns = [x for (c_, n_), xs in mdl["fns"].items() if n_ == seal for x in xs]
+    out = None
+    for f in fns:
+        bodies, todo, seen = [], [(f, 0)], set()
+        while todo:
+            h, dep = todo.pop()
+            if id(h) in seen:
+                continue
+            seen.add(id(h))
+            bodies.append(h.body)
+            if dep < 3:
+                for cm in re.finditer(r"(?<![\w.])(\w+)\s*\(", h.body):
+                    for c_ in _chain(root, h.contract):
+                        hs = mdl["fns"].get((c_, cm.group(1)), [])
+                        if hs:
+                            todo += [(x, dep + 1) for x in hs]
+                            break
+        text = "\n".join(bodies)
+        got = {k for k in keys if _writes_var(text, k.split(".")[-1])}
+        out = got if out is None else out & got
+    return out or set()
+
+
+def seal_problem(facts, g, parts, d, v, w):
+    """None when a KEY-SEPARATED line ties its key separation to the row. Two forms:
+      seal:<fn>;requests:<rq>|..   the line names its fresh requests (Q fresh, live); they cover
+                                   every fresh request the decision can run under (the reviewed
+                                   window_requests fact, else every fresh request); the seal is in
+                                   sealed_by of each (it dominates that coordinator request, not a
+                                   transaction or source closure); every function of that name is
+                                   non-view and writes a variable of the decision's key slice
+                                   (selector_inputs) other than the row's input.
+      guard:<variable>             the writer's writes of the input run only behind an early exit
+                                   reading the variable (writer_guard_reads[w][v]), and the
+                                   variable is in the decision's key slice."""
+    seal, guard = parts.get("seal"), parts.get("guard")
+    if bool(seal) == bool(guard):
+        return "KEY-SEPARATED names exactly one of seal:<function> (with requests:) or guard:<variable>"
+    dd = g.dec[d]
+    keys = set(dd.get("selector_inputs", [])) - {v}
+    if guard:
+        if w.startswith("ANY."):
+            return f"guard {guard}: an ambient writer {w} runs no guard"
+        if guard not in facts.get("writer_guard_reads", {}).get(w, {}).get(v, []):
+            return f"guard {guard} is not read by an early exit on every path to {w}'s writes of {v} (writer_guard_reads)"
+        if guard not in keys:
+            return f"guard {guard} is not in the key slice of {d} (selector_inputs other than {v})"
+        return None
+    if not _seal_ok(g.root, seal):
         return f"seal function missing ({seal})"
+    # the seal's own properties first, then its tie to each request, then the line's naming (a
+    # line that names nothing still reports a seal that no longer dominates a request)
+    fns = [x for (c_, n_), xs in _model(g.root)["fns"].items() if n_ == seal for x in xs]
+    if any(re.search(r"\b(?:view|pure)\b", x.head) for x in fns):
+        return f"seal {seal} is a view or pure function: it writes nothing"
+    if not keys:
+        return f"{d} has no key slice other than {v} (selector_inputs): nothing for a seal to separate"
+    if not _seal_writes(g.root, seal, keys):
+        return f"seal {seal} writes no variable of the key slice of {d} ({sorted(keys)[:3]})"
     reqs = facts.get("requests", {})
-    on_path = {x for r in reqs.values() for x in r.get("sealed_by", []) + r.get("sealed_in_tx", [])}
-    on_path |= {rq.split("(")[0].split(".")[-1] for rq in reqs}
-    if seal in on_path or any(seal in writer_closure(g.root, rq) for rq in sorted(reqs)):
-        # dominates a request, or runs in a request's transaction (the request function's own
-        # closure, across contracts)
-        return None
-    if w.startswith("ANY."):
-        return f"seal {seal} is on no coordinator request's path (an ambient writer has no closure to run it)"
-    if seal == w.split("(")[0].split(".")[-1]:
-        return f"seal {seal} is the writer's own entry, not a key-separating function on its path"
-    if seal in writer_closure(g.root, w):
-        return None
-    return f"seal {seal} is on no coordinator request's path and the writer {w} does not run it"
+    named = set(parts.get("requests", "").split("|")) - {""}
+    fresh = {rq for rq, q in g.m["Q"].items() if q.get("kind") == "fresh" and rq in reqs}
+    wr = trusted(dd, "window_requests")
+    need = (set(wr) & fresh) if isinstance(wr, list) else fresh
+    for rq in sorted(need | (named & fresh)):
+        if seal not in reqs[rq].get("sealed_by", []):
+            return f"seal {seal} does not dominate the coordinator request in {rq} (sealed_by)"
+    if not named:
+        return "the line names no fresh request (requests:<request function>|..)"
+    bad = sorted(named - fresh)
+    if bad:
+        return f"{bad[:2]} is not a live fresh request (a Q line of kind fresh)"
+    miss = sorted(need - named)
+    if miss:
+        return (f"{d} can run under {miss[:2]}, which the line does not name"
+                + ("" if isinstance(wr, list) else " (no reviewed window_requests: every fresh request must be named)"))
+    return None
 
 
 def witness_tests(manifest: Path):
@@ -3250,7 +3333,8 @@ def self_test():
             {"id": "a.sol::F.pick()::index::q[i]", "level": "W", "kind": "index", "function": "F.pick()",
              "inputs": ["G.queue", "G.cursor"], "sides": {"G.queue": ["_readKey"]}, "windows": [""], "mixed_inputs": []},
             {"id": "a.sol::F.pay()::branch::win", "level": "W", "kind": "branch", "function": "F.pay()",
-             "inputs": ["G.stake"], "sides": {}, "windows": ["LOCK_ON"], "reads_word": True, "mixed_inputs": []},
+             "inputs": ["G.stake"], "sides": {}, "windows": ["LOCK_ON"], "reads_word": True, "mixed_inputs": [],
+             "selector_inputs": ["G.slot"]},
             {"id": "a.sol::F.amt()::branch::x > cap", "level": "Q", "kind": "branch", "function": "F.amt()",
              "inputs": ["G.cap"], "sides": {}, "windows": [""], "mixed_inputs": []},
             {"id": "a.sol::F.flag()::branch::f & 1", "level": "W", "kind": "branch", "function": "F.flag()",
@@ -3289,7 +3373,7 @@ def self_test():
         root = Path(d)
         (root / "contracts").mkdir()
         (root / "contracts/C.sol").write_text(
-            "contract C {\n    function _swap() internal {}\n"
+            "contract C {\n    function _swap() internal { slot ^= 1; }\n"
             "    function _helper(uint256 a, bool isTerminal) internal { if (isTerminal) a = 1; }\n"
             "    function f1() external { _helper(1, true); }\n"
             "    function f2(uint256 x) external { this.g(); _helper(x, true); }\n"
@@ -3422,7 +3506,9 @@ def self_test():
             "    function ext4(uint32 id) external {\n        if (msg.sender != ContractAddresses.GAME && id > 5) revert E();\n        id = id;\n    }\n"
             "    function _mid6(uint32 id) internal { this.ext4(id); }\n"
             "    function c11() external { _mid6(1); }\n    function c12(uint32 x) external { _mid6(x); }\n"
-            "    IGame private constant game = IGame(ContractAddresses.GAME);\n}\n")
+            "    IGame private constant game = IGame(ContractAddresses.GAME);\n"
+            "    function _peekSwap() internal view returns (uint256) { return slot; }\n"
+            "    function _swapOther() internal { other = 1; }\n}\n")
         cl_ = (root / "contracts/C.sol").read_text().splitlines()
         cline = lambda txt: next(i + 1 for i, x in enumerate(cl_) if txt in x)
 
@@ -3567,7 +3653,7 @@ def self_test():
             ("entropy source drift caught", lambda t: t.replace("S\tGAME.cb(uint256)\tw\n", ""), "I-11"),
             ("missing witness test caught",
              lambda t: t + "R\tKEY-SEPARATED\ta.sol::F.pay()::branch::win\tG.stake\tCOINFLIP.deposit(uint256)\t"
-                           "seal:_swap;test:test/t.t.sol::test_gone\tx\n", "I-05"),
+                           "seal:_swap;requests:R.request();test:test/t.t.sol::test_gone\tx\n", "I-05"),
             ("lock proof on a stored-selection decision is refused", lambda t: t.replace(
                 "D\ta.sol::F.pay()::branch::win\tW", "D\ta.sol::F.pay()::branch::win\tS"), "I-10",
              lambda f: f["decisions"][1].update(level="S")),
@@ -4052,41 +4138,41 @@ def self_test():
              lambda f: f["decisions"].append(dict(helper, id="a.sol::D._al6(uint256,uint256)::branch::x", function="D._al6(uint256,uint256)", line=46))),
             ("witness test calling the writer through a base helper passes",
              lambda t: t + "R\tKEY-SEPARATED\ta.sol::F.pay()::branch::win\tG.stake\tCOINFLIP.deposit(uint256)\t"
-             "seal:_swap;test:test/t.t.sol::test_sep\tx\n", None,
+             "seal:_swap;requests:R.request();test:test/t.t.sol::test_sep\tx\n", None,
              lambda f: f["inputs"]["G.stake"].update(player=['COINFLIP.deposit(uint256)'])),
             ("witness test that never calls the writer fails",
              lambda t: t + "R\tKEY-SEPARATED\ta.sol::F.pay()::branch::win\tG.stake\tGAME.setCap(uint256)\t"
-             "seal:_swap;test:test/t.t.sol::test_sep\tx\n", "I-05",
+             "seal:_swap;requests:R.request();test:test/t.t.sol::test_sep\tx\n", "I-05",
              lambda f: f["inputs"]["G.stake"].update(player=['GAME.setCap(uint256)'])),
             ("witness call only in an unrelated test of the same file fails",
              lambda t: t + "R\tKEY-SEPARATED\ta.sol::F.pay()::branch::win\tG.stake\tGAME.borrow(uint32,uint24,uint256,uint256)\t"
-             "seal:_swap;test:test/t.t.sol::test_sep\tx\n", "I-05",
+             "seal:_swap;requests:R.request();test:test/t.t.sol::test_sep\tx\n", "I-05",
              lambda f: f["inputs"]["G.stake"].update(player=['GAME.borrow(uint32,uint24,uint256,uint256)'])),
             ("witness test calling the writer directly passes",
              lambda t: t + "R\tKEY-SEPARATED\ta.sol::F.pay()::branch::win\tG.stake\tGAME.borrow(uint32,uint24,uint256,uint256)\t"
-             "seal:_swap;test:test/t.t.sol::test_other\tx\n", None,
+             "seal:_swap;requests:R.request();test:test/t.t.sol::test_other\tx\n", None,
              lambda f: f["inputs"]["G.stake"].update(player=['GAME.borrow(uint32,uint24,uint256,uint256)'])),
             ("witness call to the other overload fails",
              lambda t: t + "R\tKEY-SEPARATED\ta.sol::F.pay()::branch::win\tG.stake\tGAME.claimAffiliateDgnrs(uint32)\t"
-             "seal:_swap;test:test/t.t.sol::test_ov\tx\n", "I-05",
+             "seal:_swap;requests:R.request();test:test/t.t.sol::test_ov\tx\n", "I-05",
              lambda f: f["inputs"]["G.stake"].update(player=['GAME.claimAffiliateDgnrs(uint32)', 'GAME.claimAffiliateDgnrs(uint32[])'])),
             ("witness calls to each overload by argument type pass",
              lambda t: t + "R\tKEY-SEPARATED\ta.sol::F.pay()::branch::win\tG.stake\tGAME.claimAffiliateDgnrs(uint32[])\t"
-             "seal:_swap;test:test/t.t.sol::test_ov\tx\n"
+             "seal:_swap;requests:R.request();test:test/t.t.sol::test_ov\tx\n"
              "R\tKEY-SEPARATED\ta.sol::F.pay()::branch::win\tG.stake\tGAME.claimAffiliateDgnrs(uint32)\t"
-             "seal:_swap;test:test/t.t.sol::test_ov1\tx\n", None,
+             "seal:_swap;requests:R.request();test:test/t.t.sol::test_ov1\tx\n", None,
              lambda f: f["inputs"]["G.stake"].update(player=['GAME.claimAffiliateDgnrs(uint32[])', 'GAME.claimAffiliateDgnrs(uint32)'])),
             ("witness through a typed handler that calls the writer passes",
              lambda t: t + "R\tKEY-SEPARATED\ta.sol::F.pay()::branch::win\tG.stake\tGAME.setCap(uint256)\t"
-             "seal:_swap;test:test/t.t.sol::test_h\tx\n", None,
+             "seal:_swap;requests:R.request();test:test/t.t.sol::test_h\tx\n", None,
              lambda f: f["inputs"]["G.stake"].update(player=["GAME.setCap(uint256)"])),
             ("witness through a handler function that does not call the writer fails (a same-named function elsewhere does)",
              lambda t: t + "R\tKEY-SEPARATED\ta.sol::F.pay()::branch::win\tG.stake\tGAME.setCap(uint256)\t"
-             "seal:_swap;test:test/t.t.sol::test_hnoop\tx\n", "I-05",
+             "seal:_swap;requests:R.request();test:test/t.t.sol::test_hnoop\tx\n", "I-05",
              lambda f: f["inputs"]["G.stake"].update(player=["GAME.setCap(uint256)"])),
             ("witness through an untyped receiver fails",
              lambda t: t + "R\tKEY-SEPARATED\ta.sol::F.pay()::branch::win\tG.stake\tGAME.setCap(uint256)\t"
-             "seal:_swap;test:test/t.t.sol::test_untyped\tx\n", "I-05",
+             "seal:_swap;requests:R.request();test:test/t.t.sol::test_untyped\tx\n", "I-05",
              lambda f: f["inputs"]["G.stake"].update(player=["GAME.setCap(uint256)"])),
             ("dead branch through a literal alias of the parameter passes",
              (lambda t: t + "D\ta.sol::D._al(uint256,uint256)::branch::x\tW\tG.stake\t-\t\t=\n"
@@ -4297,18 +4383,18 @@ def self_test():
              "PROD.buyf(uint32,Fake)", "I-05"),
         ]:
             cases.append((label, lambda t, test=test, writer=writer: t + f"R\tKEY-SEPARATED\ta.sol::F.pay()::branch::win\tG.stake\t"
-                          f"{writer}\tseal:_swap;test:test/t.t.sol::{test}\tx\n", code,
+                          f"{writer}\tseal:_swap;requests:R.request();test:test/t.t.sol::{test}\tx\n", code,
                           lambda f, writer=writer: f["inputs"]["G.stake"].update(player=[writer])))
         ks = lambda wit, w="COINFLIP.deposit(uint256)": (lambda t: t + f"R\tKEY-SEPARATED\ta.sol::F.pay()::branch::win\tG.stake\t"
                                                               f"{w}\t{wit}\tx\n")
         kw_ = lambda w: (lambda f: f["inputs"]["G.stake"].update(player=[w]))
         cases += [
-            ("key separation with a seal on the request path passes", ks("seal:_swap;test:test/t.t.sol::test_sep"), None),
+            ("key separation with a seal on the request path passes", ks("seal:_swap;requests:R.request();test:test/t.t.sol::test_sep"), None),
             ("key separation with a seal neither on the request path nor run by the writer fails",
              ks("seal:_helper;test:test/t.t.sol::test_sep"), "I-05"),
-            ("key separation with a seal the writer runs passes",
-             ks("seal:_guardKey;test:test/t.t.sol::test_harness".replace("t.t.sol::test_harness", "t.t.sol::test_harness"),
-                "PROD.play(uint32,uint32,uint16)"), None, kw_("PROD.play(uint32,uint32,uint16)")),
+            ("key separation with a seal only the writer runs fails (a writer guard is guard:, tied to its facts)",
+             ks("seal:_guardKey;requests:R.request();test:test/t.t.sol::test_harness",
+                "PROD.play(uint32,uint32,uint16)"), "I-05", kw_("PROD.play(uint32,uint32,uint16)")),
             ("key separation with a seal the writer never runs fails",
              ks("seal:_idle;test:test/t.t.sol::test_harness", "PROD.play(uint32,uint32,uint16)"), "I-05",
              kw_("PROD.play(uint32,uint32,uint16)")),
@@ -4316,12 +4402,49 @@ def self_test():
              ks("seal:play;test:test/t.t.sol::test_harness", "PROD.play(uint32,uint32,uint16)"), "I-05",
              kw_("PROD.play(uint32,uint32,uint16)")),
             ("key separation without a seal fails", ks("test:test/t.t.sol::test_sep"), "I-05"),
-            ("key separation with a seal the request function runs in another contract passes",
-             ks("seal:sealPeer;test:test/t.t.sol::test_sep"), None),
+            ("key separation with a seal the request function runs only through its closure fails (sealed_by only)",
+             ks("seal:sealPeer;requests:R.request();test:test/t.t.sol::test_sep"), "I-05"),
             ("key separation with a seal of that contract the request never runs fails",
              ks("seal:farPeer;test:test/t.t.sol::test_sep"), "I-05"),
-            ("a witness that is not a test or invariant function fails", ks("seal:_swap;test:test/t.t.sol::helperSep"), "I-05"),
-            ("an invariant witness passes", ks("seal:_swap;test:test/t.t.sol::invariant_sep"), None),
+            ("key separation naming no fresh request fails", ks("seal:_swap;test:test/t.t.sol::test_sep"), "I-05"),
+            ("key separation naming a request that is not a live fresh one fails",
+             ks("seal:_swap;requests:R.other();test:test/t.t.sol::test_sep"), "I-05"),
+            ("key separation omitting a fresh request the decision may run under fails",
+             lambda t: ks("seal:_swap;requests:R.request();test:test/t.t.sol::test_sep")(t) + "Q\tR.mid()\tfresh\tmid\n",
+             "I-05", lambda f: f["requests"].update({"R.mid()": {"sealed_by": ["_swap"], "sealed_in_tx": [], "facts": []}})),
+            ("key separation naming every fresh request whose sealed_by holds the seal passes",
+             lambda t: ks("seal:_swap;requests:R.mid()|R.request();test:test/t.t.sol::test_sep")(t) + "Q\tR.mid()\tfresh\tmid\n",
+             None, lambda f: f["requests"].update({"R.mid()": {"sealed_by": ["_swap"], "sealed_in_tx": [], "facts": []}})),
+            ("key separation whose seal only runs later in one request's transaction fails",
+             lambda t: ks("seal:_swap;requests:R.mid()|R.request();test:test/t.t.sol::test_sep")(t) + "Q\tR.mid()\tfresh\tmid\n",
+             "I-05", lambda f: f["requests"].update({"R.mid()": {"sealed_by": [], "sealed_in_tx": ["_swap"], "facts": []}})),
+            ("key separation with a view seal fails",
+             ks("seal:_peekSwap;requests:R.request();test:test/t.t.sol::test_sep"), "I-05",
+             lambda f: f["requests"]["R.request()"]["sealed_by"].append("_peekSwap")),
+            ("key separation whose seal writes nothing in the decision's key slice fails",
+             ks("seal:_swapOther;requests:R.request();test:test/t.t.sol::test_sep"), "I-05",
+             lambda f: f["requests"]["R.request()"]["sealed_by"].append("_swapOther")),
+            ("key separation whose seal writes only the row's own input fails",
+             ks("seal:_swap;requests:R.request();test:test/t.t.sol::test_sep"), "I-05",
+             lambda f: f["decisions"][1].update(selector_inputs=["G.stake"])),
+            ("key separation by a writer guard read on every write path and keying the decision passes",
+             ks("guard:G.slot;test:test/t.t.sol::test_sep"), None,
+             lambda f: f.setdefault("writer_guard_reads", {}).update({"COINFLIP.deposit(uint256)": {"G.stake": ["G.slot"]}})),
+            ("key separation by a guard the writer's facts do not show fails",
+             ks("guard:G.slot;test:test/t.t.sol::test_sep"), "I-05"),
+            ("key separation by a guard outside the decision's key slice fails",
+             ks("guard:G.other;test:test/t.t.sol::test_sep"), "I-05",
+             lambda f: f.setdefault("writer_guard_reads", {}).update({"COINFLIP.deposit(uint256)": {"G.stake": ["G.other"]}})),
+            ("key separation naming both a seal and a guard fails",
+             ks("seal:_swap;requests:R.request();guard:G.slot;test:test/t.t.sol::test_sep"), "I-05"),
+            ("key separation on every input (`*`) fails",
+             lambda t: t + "R\tKEY-SEPARATED\ta.sol::F.pay()::branch::win\t*\tCOINFLIP.deposit(uint256)\t"
+                           "seal:_swap;requests:R.request();test:test/t.t.sol::test_sep\tx\n", "I-05"),
+            ("sealed-before on every input (`*`) fails",
+             lambda t: t + "R\tSEALED-BEFORE\ta.sol::F.pay()::branch::win\t*\tCOINFLIP.deposit(uint256)\t"
+                           "test:test/t.t.sol::test_sep\tx\n", "I-05"),
+            ("a witness that is not a test or invariant function fails", ks("seal:_swap;requests:R.request();test:test/t.t.sol::helperSep"), "I-05"),
+            ("an invariant witness passes", ks("seal:_swap;requests:R.request();test:test/t.t.sol::invariant_sep"), None),
             ("a sealed-before witness that is not a test function fails",
              lambda t: t + "R\tSEALED-BEFORE\ta.sol::F.pay()::branch::win\tG.stake\tCOINFLIP.deposit(uint256)\t"
                            "test:test/t.t.sol::helperSep\tx\n", "I-05"),
@@ -4400,7 +4523,7 @@ def self_test():
         rich = base + "".join(f"R\tAMOUNT-RULED\t{d}\tG.cap\tGAME.setCap(uint256)\t\tthe same long shared reason text\n"
                               for d in ("a.sol::F.amt()::branch::x > cap",)) + \
             "R\tKEY-SEPARATED\ta.sol::F.pay()::branch::win\tG.stake\tCOINFLIP.deposit(uint256)\t" \
-            "seal:_swap;test:test/t.t.sol::test_sep\tthe same long shared reason text\n" + \
+            "seal:_swap;requests:R.request();test:test/t.t.sol::test_sep\tthe same long shared reason text\n" + \
             "R\tUNSURE\ta.sol::F.flag()::branch::f & 1\tG.flags\tGAME.setFlag(uint8)\t\tthe same long shared reason text\n" + \
             "R\tUNSURE\ta.sol::F.reg()::index::w[id]\tGAME.walletIds\tGAME.setFlag(uint8)\t\tthe same long shared reason text\n"
         full, comp, back = root / "full.tsv", root / "comp.tsv", root / "back.tsv"
@@ -4434,7 +4557,7 @@ def self_test():
             ("an exact KEY-SEPARATED line does not settle a row whose input --write marks newly mixed",
              lambda f: f["decisions"][1].update(mixed_inputs=["G.stake"]),
              "R\tKEY-SEPARATED\ta.sol::F.pay()::branch::win\tG.stake\tCOINFLIP.deposit(uint256)\t"
-             "seal:_swap;test:test/t.t.sol::test_sep\tx\n")]:
+             "seal:_swap;requests:R.request();test:test/t.t.sol::test_sep\tx\n")]:
             fx = copy.deepcopy(facts)
             if "KEY" in label:
                 fx["writer_facts"]["COINFLIP.deposit(uint256)"]["G.stake"] = []     # no lock proof
@@ -4509,7 +4632,7 @@ def self_test():
                 print("   ", [f["code"] + " " + f["text"][:140] for f in fails[:4]])
             ok = ok and hit
         # checks that credit reviewed key, value and control facts (item 8)
-        allf8 = allf | {"value_mixed", "key_inputs"}
+        allf8 = allf | {"value_mixed", "key_inputs", "window_requests"}
         cflag = lambda ctl, cw: (lambda f: (f["decisions"][3].update(crank_reach=True, controls=ctl, controls_writes=cw),
                                             f["write_kinds"]["GAME.setFlag(uint8)"]["G.flags"].update(mask="1ff")))
         chunk = lambda test: (lambda t: t + "R\tRULED-CHUNK-SPLIT\ta.sol::F.flag()::branch::f & 1\tG.flags\tGAME.setFlag(uint8)\t"
@@ -4558,6 +4681,20 @@ def self_test():
             ("chunk-split on a branch outside the crank fails",
              lambda t: chunk("test_chunks")(t) + f"D\t{sid8}\tQ\t\t-\t\t-\n", "I-05",
              lambda f: (cflag([sid8], ["G.cursor"])(f), addq(f), f["decisions"][3].update(crank_reach=False))),
+        ]
+        ksm = lambda wit: (lambda t: t + "Q\tR.mid()\tfresh\tmid\nR\tKEY-SEPARATED\ta.sol::F.pay()::branch::win\tG.stake\t"
+                           f"COINFLIP.deposit(uint256)\t{wit}\tx\n")
+        midreq = lambda f: f["requests"].update({"R.mid()": {"sealed_by": [], "sealed_in_tx": [], "facts": []}})
+        trusted_cases += [
+            ("key separation naming only the requests the reviewed window facts show passes",
+             ksm("seal:_swap;requests:R.request();test:test/t.t.sol::test_sep"), None,
+             lambda f: (midreq(f), f["decisions"][1].update(window_requests=["R.request()"]))),
+            ("key separation with unknown window facts must name every fresh request",
+             ksm("seal:_swap;requests:R.request();test:test/t.t.sol::test_sep"), "I-05",
+             lambda f: (midreq(f), f["decisions"][1].update(window_requests="unknown"))),
+            ("key separation omitting a request the reviewed window facts list fails",
+             ksm("seal:_swap;requests:R.request();test:test/t.t.sol::test_sep"), "I-05",
+             lambda f: (midreq(f), f["decisions"][1].update(window_requests=["R.request()", "R.mid()"]))),
         ]
         for label, mutate, code, fxm in trusted_cases:
             CREDIT_FIELDS = allf8
