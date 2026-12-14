@@ -475,8 +475,8 @@ contract WholeDayChunkingIndependenceTest is DeployProtocol {
     }
 
     /// The day's selections do not depend on who mines or when: a miner without an ID at the start
-    /// of the wall day and a miner with an ID and mid-day credit below the charge six hours later,
-    /// at a 50 gwei base fee and with the subscription's native balance topped up, process the same
+    /// of the wall day at a 25 gwei base fee and a miner with an ID and mid-day credit below the
+    /// charge six hours later at 30 gwei, with the subscription's native balance topped up, process the same
     /// staged day to the same Game logs (miner records excepted), views, coinflip result and
     /// number of requests. No mid-day request is due in either run.
     /// forge-config: default.fuzz.runs = 2
@@ -606,7 +606,8 @@ contract WholeDayChunkingIndependenceTest is DeployProtocol {
     uint8 private constant DR_DIRECT_ACTION = 16;
     uint8 private constant DOOR_COUNT = 17;
     /// @dev Window kinds: after the request and before the word, right after the word and before
-    ///      any mining call, and before a mining call while the day is being mined.
+    ///      any mining call, and between two mining calls of the day before its read cohort is
+    ///      certified (`game.rngComplete()` false).
     uint8 private constant W_REQUEST = 0;
     uint8 private constant W_WORD = 1;
     uint8 private constant W_MINING = 2;
@@ -630,6 +631,8 @@ contract WholeDayChunkingIndependenceTest is DeployProtocol {
     uint256[17][3] private _refused;
     bytes4[17][3] private _refusal;
     bool[3] private _windowSeen;
+    /// @dev Door rounds run between mining calls before the read certificate.
+    uint256 private _miningRounds;
     /// @dev Calls whose outcome differs from the gate the contract states for that moment.
     uint256 private _gateMismatches;
     /// @dev Stake updates the doors logged for the requested day (must stay zero).
@@ -761,6 +764,8 @@ contract WholeDayChunkingIndependenceTest is DeployProtocol {
 
     /// @dev One door call: records whether it landed (call ok and, when `effect` is set, a log with
     ///      that topic) or was refused, and counts any stake the call logged for the requested day.
+    ///      Doors without an effect topic (the zero gift, the claims, the auto-rebuy toggle, the
+    ///      Decimator burn, redeemFlip, the AFKing deposit) count as landed when the call succeeds.
     function _door(uint8 w, uint8 d, address caller, address target, uint256 value, bytes memory data, bytes32 effect)
         private
         returns (bool landed, bytes4 sel)
@@ -802,9 +807,9 @@ contract WholeDayChunkingIndependenceTest is DeployProtocol {
         uint32[] memory subs = new uint32[](1);
         subs[0] = ids[2];
         _door(w, DR_SELF_DEPOSIT, DRIVER, address(coinflip), 0,
-            abi.encodeWithSignature("playCoinflip(uint32,uint256)", uint32(0), uint256(100 + round)), 0);
+            abi.encodeWithSignature("playCoinflip(uint32,uint256)", uint32(0), uint256(100 + round)), STAKE_SIG);
         _door(w, DR_GIFT, DRIVER, address(coinflip), 0,
-            abi.encodeWithSignature("playCoinflip(uint32,uint256)", ids[1], uint256(100)), 0);
+            abi.encodeWithSignature("playCoinflip(uint32,uint256)", ids[1], uint256(100)), STAKE_SIG);
         _door(w, DR_ZERO_GIFT, DRIVER, address(coinflip), 0,
             abi.encodeWithSignature("playCoinflip(uint32,uint256)", ids[1], uint256(0)), 0);
         _door(w, DR_CLAIM, DRIVER, address(coinflip), 0,
@@ -823,7 +828,7 @@ contract WholeDayChunkingIndependenceTest is DeployProtocol {
             }
         }
         _door(w, DR_TRANSFER, DRIVER, address(coin), 0,
-            abi.encodeWithSignature("transfer(address,uint256)", address(sdgnrs), uint256(10)), 0);
+            abi.encodeWithSignature("transfer(address,uint256)", address(sdgnrs), uint256(10)), TRANSFER_SIG);
         _door(w, DR_DECIMATOR_BURN, DRIVER, address(coin), 0,
             abi.encodeWithSignature("decimatorBurn(uint32,uint256,uint32)", uint32(0), uint256(2_000), uint32(0)), 0);
         _door(w, DR_REDEEM_FLIP, DRIVER, address(game), 0,
@@ -908,9 +913,13 @@ contract WholeDayChunkingIndependenceTest is DeployProtocol {
     }
 
     /// Doors that credit or settle FLIP after a daily request (before the word, after it, and between
-    /// mining calls) leave the requested day's stakes, its coinflip result, and the day's Game logs
-    /// as in a run without them. Every door is recorded per window kind and asserted landed (or
-    /// refused with its stated gate's selector) where its gate admits it.
+    /// mining calls before the read certificate) leave the requested day's stakes, its coinflip
+    /// result, and the day's Game logs as in a run without them. Both runs mine the day in calls of
+    /// one unit each (the smallest gas of a ladder at the maximum calibration), so the day spans
+    /// many calls and the logs follow the same chunk boundaries. Every door is recorded per window
+    /// kind and asserted landed (or refused with its stated gate's selector) where its gate admits
+    /// it. The compared logs are the Game's; the requested day's Coinflip effects are compared
+    /// through its stake lanes and its result.
     function test_F2DoorsAfterDailyRequest() public {
         seed = 0xF2D0;
         _f2Prepare();
@@ -1002,13 +1011,32 @@ contract WholeDayChunkingIndependenceTest is DeployProtocol {
         _expectLanded(DR_AUTO_REBUY, W_REQUEST);
         _expectRefused(DR_AUTO_REBUY, W_WORD, RNG_LOCKED);
         _expectLanded(DR_AUTO_REBUY, W_MINING);
+        emit log_named_uint("door rounds between mining calls before the certificate", _miningRounds);
+        assertGt(_miningRounds, 0, "doors ran between mining calls before the read certificate");
         assertEq(_gateMismatches, 0, "every auto-rebuy toggle met its stated gate");
         assertEq(_doorFailures, 0, "every door landed (or was refused by its stated gate) where expected");
     }
 
-    /// @dev Deliver the word and mine the day to its end; with `doors`, the doors also run right
-    ///      after the word and before every third mining call. The loop ends only when the
-    ///      day is drained (no work, no request pending) and the requested day's flip is applied.
+    /// @dev One mining call of one unit: the smallest gas of the ladder that succeeds at the
+    ///      maximum calibration. Returns the logs of the call that succeeded (or of the last
+    ///      attempt) and its error.
+    function _mineOneUnit() private returns (bool ok, bytes memory err, Vm.Log[] memory logs) {
+        uint256[12] memory ladder = [uint256(250_000), 400_000, 600_000, 900_000, 1_300_000, 1_900_000,
+            2_800_000, 4_000_000, 6_000_000, 9_000_000, 13_000_000, 16_777_216];
+        for (uint256 r; r < ladder.length; ++r) {
+            vm.recordLogs();
+            vm.prank(MINER);
+            (ok, err) = address(game).call{gas: ladder[r]}(abi.encodeWithSignature("mineRun(uint32)", SMALL_MULTIPLIER));
+            logs = vm.getRecordedLogs();
+            if (ok) return (ok, err, logs);
+            if (err.length == 4 && (bytes4(err) == NO_WORK || bytes4(err) == RNG_NOT_READY)) return (ok, err, logs);
+        }
+    }
+
+    /// @dev Deliver the word and mine the day to its end in one-unit calls; with `doors`, the
+    ///      doors also run right after the word and before every third mining call while the
+    ///      read cohort is not yet certified. The loop ends only when the day is drained (no
+    ///      work, no request pending) and the requested day's flip is applied.
     function _finishDoors(bool doors) private returns (bytes32 digest, uint256 logsSeen, uint256[] memory v) {
         delete _trail;
         delete _heads;
@@ -1017,12 +1045,11 @@ contract WholeDayChunkingIndependenceTest is DeployProtocol {
         bool drained;
         for (uint256 i; i < 50_000; ++i) {
             _fulfill();
-            if (doors && i % 3 == 1) _doors(W_MINING, 3 + i);
-            vm.recordLogs();
-            vm.prank(MINER);
-            (bool ok, bytes memory err) = address(game).call{gas: BIG_GAS}(
-                abi.encodeWithSignature("mineRun(uint32)", BIG_MULTIPLIER));
-            Vm.Log[] memory logs = vm.getRecordedLogs();
+            if (doors && i % 3 == 1 && !game.rngComplete()) {
+                _doors(W_MINING, 3 + i);
+                ++_miningRounds;
+            }
+            (bool ok, bytes memory err, Vm.Log[] memory logs) = _mineOneUnit();
             for (uint256 j; j < logs.length; ++j) {
                 if (logs[j].emitter != address(game) || logs[j].topics.length == 0) continue;
                 if (logs[j].topics[0] == MINER_WORK_SIG || logs[j].topics[0] == MINER_BOUNTY_SIG) continue;
