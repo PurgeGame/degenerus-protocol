@@ -174,6 +174,10 @@ Reviewed classes (lines only; a line whose reason starts with `auto:` never sett
                     the calldata of approve, transferFrom, safeTransferFrom or setSeatTraits by that
                     entry on a decision of those functions (not _mintSeat), or the caller on the
                     _mintSeat trait store (never its owner or balance stores).
+                    RULED-GIFT: checked: an exact decision; the input is the account (#id) or an
+                    amount parameter of GAME.betDegenerette or COINFLIP.playCoinflip, written by
+                    that entry; the witness test exists, is a test* or invariant* function and
+                    calls that entry (the twin gift test).
                     RULED-DEITY-MENU: checked: a deity menu decision, the writer giveBoon, its
                     calldata or storage. RULED-CHUNK-SPLIT: SV:gasleft, the crank's
                     gasMultiplierBps and directAction's forwarded data on a crank decision, every gas
@@ -257,6 +261,8 @@ RULINGS = {
                     "(craps-public-window-terms-ruling-2026-12-13.md, USER 2026-12-13)",
     "COSMETIC-SEAT": "the seat token is required to start an AFKing subscription; everything else about it is "
                      "cosmetic (afking-seat-token-cosmetic-ruling-2026-12-13.md, USER 2026-12-13)",
+    "GIFT": "gifts are fine: a Degenerette bet or a coinflip stake placed for another account after the word is "
+            "public moves only that account's own entry (USER 12-14 \"gifts are fine\")",
     "DEITY-MENU": "deity menus are address-grindable and issuing from the public daily menu after the word is a "
                   "non-issue (boon-council-findings-dispositions-2026-08-02.md item 2)",
 }
@@ -281,6 +287,9 @@ COSMETIC_SEAT_ENTRIES = {"AFKING_SUB_TOKEN.approve", "AFKING_SUB_TOKEN.transferF
                          "AFKING_SUB_TOKEN.setSeatTraits"}
 COSMETIC_SEAT_INPUTS = {"AFKING_SUB_TOKEN.nextSerial", "AFKING_SUB_TOKEN._owners", "AFKING_SUB_TOKEN._operatorApprovals",
                         "AFKING_SUB_TOKEN._tokenApprovals", "AFKING_SUB_TOKEN._traitWords"}
+# RULED-GIFT: the gift entries and the parameters a gift may carry (the account and its amounts)
+GIFT_ENTRIES = {"GAME.betDegenerette(uint32,uint8,uint128,uint8,uint8)": {"id", "amountPerSpin", "spinCount"},
+                "COINFLIP.playCoinflip(uint32,uint256)": {"id", "amount"}}
 DEITY_MENU_FNS = {"GameBoonActions._deityBoonForSlot", "GameBoonActions._issueDeityBoon"}
 DEITY_MENU_WRITER = "GAME.giveBoon(uint32,uint32,uint8)"
 SWAP_WRITERS = {"ADMIN.propose(address,bytes32,uint32)", "ADMIN.vote(uint256,bool)"}
@@ -782,6 +791,8 @@ def check(facts, manifest: Path, root=ROOT, quiet=False):
             fail("I-05", f"line {r['line']}: a decision-function pattern is only for ANALYSIS-ARTIFACT")
         if r["class"] in UNCHECKED_RULINGS and r["v"] == "*":
             fail("I-05", f"line {r['line']}: {r['class']} has no machine check; it must name its input")
+        if r["class"] == "RULED-GIFT" and (r["d"] == "*" or r["d"].startswith("fn:")):
+            fail("I-05", f"line {r['line']}: RULED-GIFT must name its decisions")
         if r["class"] in UNCHECKED_RULINGS and (r["d"] == "*" or r["d"].startswith("fn:")):
             fail("I-05", f"line {r['line']}: {r['class']} has no machine check; it must name its decisions")
         if r["class"] == "ANALYSIS-ARTIFACT" and r["d"] == "*":
@@ -1071,6 +1082,17 @@ def _witness(facts, r, row, g):
         return None
     if c == "ACCOUNT-KEY":
         return account_key_problem(g, r, d, v, w)
+    if c == "RULED-GIFT":
+        if r["d"] == "*" or r["d"].startswith("fn:"):
+            return "RULED-GIFT needs exact decisions"
+        if w not in GIFT_ENTRIES or not any(v == f"CALLDATA:{w}#{p_}" for p_ in sorted(GIFT_ENTRIES[w])):
+            return f"{v} by {w} is not a gift entry's account or amount (by that entry)"
+        ref = parts.get("test")
+        if not ref or not test_exists(g.root, ref):
+            return f"witness test missing ({ref})"
+        if not _TEST_NAME.fullmatch(ref.split("::", 1)[1]):
+            return f"witness {ref} is not a test* or invariant* function"
+        return _binding_problem(facts, g, ref, d, v, w)
     if c == "RULED-CHUNK-SPLIT":
         dd = g.dec[d]
         gas = v == "SV:gasleft" or (v.endswith("#gasMultiplierBps") and w in CRANK) or \
@@ -3447,6 +3469,7 @@ def self_test():
             "contract T is Base {\n    function test_sep() public { _dep(); }\n"
             "    function helperSep() public { _dep(); }\n    function invariant_sep() public { _dep(); }\n"
             "    function test_chunks() public { game.mineRun(1); }\n    function test_nocrank() public { game.setCap(1); }\n"
+            "    function test_gift() public { game.betDegenerette(7, 0, 1, 1, 3); }\n"
             "    function test_other() public { game.borrow(1, 2, 3, 4); }\n"
             "    function test_ov() public {\n        uint32[] memory ids = new uint32[](1);\n"
             "        game.claimAffiliateDgnrs(ids);\n    }\n"
@@ -3496,6 +3519,17 @@ def self_test():
             "B\tG.queue\t_writeKey\t_readKey\t_swap\tR.request()\t-\tbuffered",
             "Q\tR.request()\tfresh\tthe request",
             "S\tGAME.cb(uint256)\tw", "E\tGAME.word"]) + "\n"
+        GB = "GAME.betDegenerette(uint32,uint8,uint128,uint8,uint8)"
+
+        def gift(p_, entry=GB, test="test_gift", dcol=None):
+            v_ = f"CALLDATA:{entry}#{p_}"
+            dc = dcol or "a.sol::F.flag()::branch::f & 1"
+            return lambda t: t.replace("\tW\tG.flags\t-", f"\tW\t{v_} G.flags\t-") + \
+                f"R\tRULED-GIFT\t{dc}\t{v_}\t{entry}\ttest:test/t.t.sol::{test}\tgift\n"
+
+        def giftf(p_, entry=GB):
+            v_ = f"CALLDATA:{entry}#{p_}"
+            return lambda f: (f["decisions"][3].update(inputs=["G.flags", v_]), f["inputs"].update({v_: {"player": [entry]}}))
         cases = [
             ("matching manifest passes", lambda t: t, None),
             ("new decision caught", lambda t: t.replace("D\ta.sol::F.pay()::branch::win\tW\tG.stake\t-\t\t=\n", ""), "I-06"),
@@ -3657,6 +3691,13 @@ def self_test():
              lambda t: t + "D\ta.sol::C._helper(uint256,bool)::control::a\tW\t\t-\t\t=\n", "I-13",
              lambda f: f["decisions"].append(dict(helper, id="a.sol::C._helper(uint256,bool)::control::a",
                                                   kind="control", inputs=[], text="!a"))),
+            ("a gift of the bet's account passes", gift("id"), None, giftf("id")),
+            ("a gift of the bet's amount per spin passes", gift("amountPerSpin"), None, giftf("amountPerSpin")),
+            ("a gift ruling on the bet's symbol fails", gift("symbol"), "I-05", giftf("symbol")),
+            ("a gift ruling on another entry's calldata fails", gift("id", entry="GAME.other(uint32)"), "I-05",
+             giftf("id", entry="GAME.other(uint32)")),
+            ("a gift ruling whose witness never places the bet fails", gift("id", test="test_nocrank"), "I-05", giftf("id")),
+            ("a gift ruling on every decision (`*`) fails", gift("id", dcol="*"), "I-05", giftf("id")),
             ("crank-only proof by the absence of a write is refused", lambda t: t, "I-10",
              lambda f: (f["nocrank_writes"].update({"GAME.setFlag(uint8)": []}),
                         f["write_kinds"].pop("GAME.setFlag(uint8)"))),
