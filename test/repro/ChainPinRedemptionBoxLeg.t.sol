@@ -26,8 +26,13 @@ import {RngTags} from "../../contracts/libraries/RngTags.sol";
 ///         and the 100-slot far-future ring). The miner is called with small gas so its chain stops between stages.
 ///         At every state where an RNG consumer stage is open (stage 1 runs first in it), a probe calls the
 ///         box leg as sDGNRS with a fuzzed beneficiary, size (0.01 ETH to 2,000 ETH, one to twenty boxes),
-///         activity score, entropy and batch tag. Real settlements run in the same loop: a selected
-///         Redemption action that reverts, or that the Game's stage view would block, fails the test.
+///         activity score, entropy and batch tag. The probe is a harness call: sDGNRS reaches the leg only
+///         from stage 1, so probes at stages 2 to 6 test the leg against states the organic path does not
+///         reach. Real settlements run in the same loop: a selected Redemption action that reverts, or that
+///         the Game's stage view would block, fails the test, and so does a mining call that fails at 28M
+///         gas with anything but an engine refusal (NoWork, RngNotReady, InsufficientExecutionGas,
+///         WorkGasBound). A requested level teleport that cannot run (the game is not settled between
+///         days) is counted and logged.
 ///         The funding identities (reserve <= claimablePool, custody + reserve >= pending value) are checked
 ///         at every step of the real engine as well.
 contract ChainPinRedemptionBoxLeg is DeployProtocol {
@@ -35,6 +40,10 @@ contract ChainPinRedemptionBoxLeg is DeployProtocol {
     bytes32 internal constant ENTRIES_QUEUED = keccak256("EntriesQueued(uint32,uint24,uint32)");
     bytes32 internal constant BAF_CANDIDATES = keccak256("BafCandidates(uint24,uint16,uint32[])");
     bytes4 internal constant BARE_E = 0x92bbf6e8; // E()
+    bytes4 internal constant NO_WORK = bytes4(keccak256("NoWork()"));
+    bytes4 internal constant RNG_NOT_READY = bytes4(keccak256("RngNotReady()"));
+    bytes4 internal constant INSUFFICIENT_GAS = bytes4(keccak256("InsufficientExecutionGas()"));
+    bytes4 internal constant WORK_GAS_BOUND = bytes4(keccak256("WorkGasBound()"));
     /// @dev Gas metering stays on (the miner's meters must see real gas), so the day loops stop before the test's
     ///      own gas runs out.
     uint256 internal constant GAS_FLOOR = 1_500_000_000;
@@ -58,6 +67,7 @@ contract ChainPinRedemptionBoxLeg is DeployProtocol {
     uint256 internal nFails;
     uint256 internal nWaitBreaks;
     uint256 internal nCapHits;
+    uint256 internal nTeleportSkips;
     uint256 internal lastCapAct;
     uint256 internal lastFailAct;
     bytes4 internal lastFailSel;
@@ -100,6 +110,7 @@ contract ChainPinRedemptionBoxLeg is DeployProtocol {
     /// forge-config: default.fuzz.runs = 6
     function testFuzz_boxLegNeverTripsTicketGuard(uint256 seed, uint256 jumpSel) public {
         _run(seed, jumpSel, 30);
+        console.log("teleport requested", jumpSel % 5 != 0, "skipped", nTeleportSkips);
     }
 
     /// @notice The schedule whose level-2 jackpot day stops at the driver's step cap mid-day: the teleport to
@@ -119,6 +130,7 @@ contract ChainPinRedemptionBoxLeg is DeployProtocol {
         console.log("level", game.currentLvl(), "steps", nSteps);
         console.log("fails", nFails, "waits", nWaitBreaks);
         console.log("capHits", nCapHits, "lastCapAct", lastCapAct);
+        console.log("teleport skips", nTeleportSkips);
         console.log("lastFailAct", lastFailAct);
         console.logBytes4(lastFailSel);
         console.log("probes", nProbes, "burns", nBurns);
@@ -194,7 +206,9 @@ contract ChainPinRedemptionBoxLeg is DeployProtocol {
         // Organic play to level 2 (the teleport needs a live level >= 2).
         uint256 d;
         for (; d < 80 && game.currentLvl() < 2 && !game.gameOver() && gasleft() > GAS_FLOOR; ++d) _playDay(_rand(), d);
+        bool jumped;
         if (jumpSel % 5 != 0 && game.currentLvl() >= 2 && !game.gameOver() && _settle(_rand())) {
+            jumped = true;
             uint24 target = jumpSel % 2 == 0
                 ? uint24(3 + (jumpSel >> 1) % 330)
                 : uint24(100 * (1 + (jumpSel >> 1) % 4) - 1 - (jumpSel >> 4) % 3);
@@ -203,6 +217,7 @@ contract ChainPinRedemptionBoxLeg is DeployProtocol {
             vm.deal(address(game), address(game).balance + 20_000 ether);
             startLevel = target;
         }
+        if (jumpSel % 5 != 0 && !jumped) ++nTeleportSkips;
         for (uint256 k; k < days_ && !game.gameOver() && gasleft() > GAS_FLOOR; ++k) _playDay(_rand(), d + k);
     }
 
@@ -376,6 +391,15 @@ contract ChainPinRedemptionBoxLeg is DeployProtocol {
             // sDGNRS whale buy, deity award, box leg), fails the run; a trace names the site.
             if (!ok && bytes4(data) == BARE_E) {
                 revert(string.concat("CRANK REVERTED WITH E() on miner action ", vm.toString(uint256(act))));
+            }
+            if (!ok) {
+                bytes4 sel = bytes4(data);
+                bool refusal = data.length == 4
+                    && (sel == NO_WORK || sel == RNG_NOT_READY || sel == INSUFFICIENT_GAS || sel == WORK_GAS_BOUND);
+                if (!refusal) {
+                    revert(string.concat("CRANK REVERTED on miner action ", vm.toString(uint256(act)), ": ",
+                        vm.toString(data)));
+                }
             }
             _assertFunding();
             bool settling = sdgnrs.redemptionSettlementPending_g153837();

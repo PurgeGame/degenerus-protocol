@@ -9,6 +9,7 @@ import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
 import {RecyclingState} from "../helpers/RecyclingState.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
+import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 
 /// @notice Native-credit admission through mineFlip, including caller ownership and rollback.
 contract MiddayRngCreditTest is DeployProtocol {
@@ -701,45 +702,112 @@ contract MiddayRngCreditTest is DeployProtocol {
     // ──────────────────────────────────────────────────────────────────────
 
     bytes32 private constant MINER_WORK_SIG = keccak256("MinerWork(address,uint8,uint256,uint256)");
+    bytes32 private constant BOX_OPENED_SIG = keccak256("LootBoxOpened(uint32,uint48,uint256,uint24,uint32,uint256,bool)");
+    /// @dev A walletless miner: it earns no bounty, so no miner record depends on the gas it used.
+    address private constant KEEPER = address(0x3141);
 
-    /// @dev Deliver words and crank to idle, recording the action every kind of caller sees and a
-    ///      digest of the Game's logs. With `donate`, a second donor funds the subscription before
-    ///      every third crank: before the word, after it, and between mining calls.
-    function _mineThroughDonating(bool donate, uint256 word)
+    /// @dev Donation windows: after the request and before its word, after the word and before
+    ///      the first mining call, and between mining calls before the read certificate.
+    uint256 private constant W_BEFORE_WORD = 0;
+    uint256 private constant W_AFTER_WORD = 1;
+    uint256 private constant W_BETWEEN_CALLS = 2;
+
+    /// @dev The protocol's own contracts (the ContractAddresses set less the coordinator, the
+    ///      stETH token, the ENS registrar and the creator's account).
+    function _isProtocol(address a) private pure returns (bool) {
+        return a == ContractAddresses.GAME || a == ContractAddresses.COIN || a == ContractAddresses.COINFLIP
+            || a == ContractAddresses.VAULT || a == ContractAddresses.AFFILIATE || a == ContractAddresses.JACKPOTS
+            || a == ContractAddresses.QUESTS || a == ContractAddresses.SDGNRS || a == ContractAddresses.DGNRS
+            || a == ContractAddresses.ADMIN || a == ContractAddresses.DEITY_PASS || a == ContractAddresses.WWXRP
+            || a == ContractAddresses.GNRUS || a == ContractAddresses.AFKING_SUB_TOKEN
+            || a == ContractAddresses.PARIMUTUEL || a == ContractAddresses.RECORD_BOUNTY || a == ContractAddresses.CRAPS
+            || a == ContractAddresses.CRAPS_ENGINE || a == ContractAddresses.JACKPOT_BATTLE
+            || a == ContractAddresses.OWNER_GOVERNANCE || a == ContractAddresses.ICONS_32;
+    }
+
+    function _donateLate(address late) private {
+        vm.prank(late);
+        admin.donateVrf{value: 4 ether}();
+        vm.getRecordedLogs();
+    }
+
+    /// @dev One mining call of one unit by the keeper: the smallest gas of a ladder that succeeds
+    ///      at the maximum calibration, so the session spans several calls.
+    function _mineOneUnit() private returns (bool ok, Vm.Log[] memory logs) {
+        uint256[10] memory ladder = [uint256(250_000), 400_000, 600_000, 900_000, 1_300_000, 1_900_000,
+            2_800_000, 4_000_000, 9_000_000, 16_777_216];
+        for (uint256 r; r < ladder.length; ++r) {
+            vm.recordLogs();
+            vm.prank(KEEPER);
+            bytes memory err;
+            (ok, err) = address(game).call{gas: ladder[r]}(abi.encodeWithSignature("mineRun(uint32)", type(uint32).max));
+            logs = vm.getRecordedLogs();
+            if (ok || (err.length == 4 && bytes4(err) == bytes4(keccak256("NoWork()")))) return (ok, logs);
+        }
+    }
+
+    /// @dev Deliver words and crank to idle in one-unit calls, recording the action every kind of
+    ///      caller sees and a digest of every protocol contract's logs in the mining calls (miner
+    ///      records aside). With `donate`, a second donor funds the subscription in each window:
+    ///      before the word, after it, and before every second mining call until the read
+    ///      certificate. Returns the donations per window and the number of logs hashed.
+    function _mineThroughDonating(bool donate, uint256 word, bool show)
         private
-        returns (bytes32 digest, bytes32 actions, uint256 donations)
+        returns (bytes32 digest, bytes32 actions, uint256[3] memory donations, uint256 hashed, uint256 boxes)
     {
         address late = makeAddr("midday_late_donor");
         vm.deal(late, 1_000 ether);
-        for (uint256 i; i < 300; ++i) {
-            if (donate && i % 3 == 0) {
-                vm.prank(late);
-                admin.donateVrf{value: 4 ether}();
-                ++donations;
-                vm.getRecordedLogs();
-            }
+        for (uint256 i; i < 5_000; ++i) {
             uint256 id = mockVRF.lastRequestId();
+            bool pending;
             if (id != 0) {
                 (,, bool fulfilled) = mockVRF.pendingRequests(id);
-                if (!fulfilled) mockVRF.fulfillRandomWords(id, word ^ id);
+                pending = !fulfilled;
+            }
+            if (pending) {
+                if (donate) {
+                    _donateLate(late);
+                    ++donations[W_BEFORE_WORD];
+                }
+                mockVRF.fulfillRandomWords(id, word ^ id);
+                if (donate && !game.rngComplete()) {
+                    _donateLate(late);
+                    ++donations[W_AFTER_WORD];
+                }
+            } else if (donate && i % 2 == 1 && !game.rngComplete()) {
+                _donateLate(late);
+                ++donations[W_BETWEEN_CALLS];
             }
             actions = keccak256(abi.encode(actions, _actionFor(donor), _actionFor(outsider), game.nextMinerAction()));
-            vm.recordLogs();
-            vm.prank(outsider);
-            (bool ok,) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
-            Vm.Log[] memory logs = vm.getRecordedLogs();
-            for (uint256 j; j < logs.length; ++j) {
-                if (logs[j].emitter != address(game) || logs[j].topics.length == 0) continue;
+            (bool ok, Vm.Log[] memory logs) = _mineOneUnit();
+            for (uint256 j; ok && j < logs.length; ++j) {
+                if (!_isProtocol(logs[j].emitter) || logs[j].topics.length == 0) continue;
                 if (logs[j].topics[0] == MINER_WORK_SIG) continue;
-                digest = keccak256(abi.encode(digest, logs[j].topics, logs[j].data));
+                digest = keccak256(abi.encode(digest, logs[j].emitter, logs[j].topics, logs[j].data));
+                ++hashed;
+                if (logs[j].emitter == address(game) && logs[j].topics[0] == BOX_OPENED_SIG) ++boxes;
+                if (show) {
+                    emit log_named_address("hashed log: emitter", logs[j].emitter);
+                    emit log_named_bytes32("  topic0", logs[j].topics[0]);
+                }
             }
             if (!ok && game.rngComplete() && !game.advanceDue()) break;
         }
     }
 
-    /// A donation after a request, after its word, and between mining calls changes only the
-    /// donor's own credit: the action every caller sees at each step and every Game log of the
-    /// session are those of a run without it. Once for a mid-day request, once under the daily lock.
+    function _assertWindows(uint256[3] memory donations, string memory leg) private {
+        emit log_named_uint(string.concat(leg, ": donations before the word"), donations[W_BEFORE_WORD]);
+        emit log_named_uint(string.concat(leg, ": donations after the word"), donations[W_AFTER_WORD]);
+        emit log_named_uint(string.concat(leg, ": donations between mining calls"), donations[W_BETWEEN_CALLS]);
+        assertGt(donations[W_BEFORE_WORD], 0, string.concat(leg, ": a donation landed before the word"));
+        assertGt(donations[W_AFTER_WORD], 0, string.concat(leg, ": a donation landed after the word"));
+        assertGt(donations[W_BETWEEN_CALLS], 0, string.concat(leg, ": a donation landed between mining calls"));
+    }
+
+    /// A donation after a request, before its word, after it, and between mining calls changes
+    /// only the donor's own credit: the action every caller sees at each step and every protocol
+    /// log of the session's mining calls are those of a run without it. Once for a mid-day
+    /// request (its session resolves the pending box), once under the daily lock.
     function testDonationAfterRequestLeavesSelectionsUnchanged() public pricedBlock {
         // Leg 1: a mid-day request paid from the donor's credit.
         _idleRequestRouter();
@@ -749,15 +817,21 @@ contract MiddayRngCreditTest is DeployProtocol {
         assertFalse(game.rngLocked(), "a mid-day request");
         uint256 snap = vm.snapshotState();
 
-        (bytes32 digestA, bytes32 actionsA, uint256 donationsA) = _mineThroughDonating(false, 0xA11CE);
-        assertEq(donationsA, 0);
+        (bytes32 digestA, bytes32 actionsA, uint256[3] memory donationsA, uint256 hashedA, uint256 boxesA) =
+            _mineThroughDonating(false, 0xA11CE, true);
+        assertEq(donationsA[0] + donationsA[1] + donationsA[2], 0);
         assertTrue(vm.revertToState(snap));
         address late = makeAddr("midday_late_donor");
-        (bytes32 digestB, bytes32 actionsB, uint256 donationsB) = _mineThroughDonating(true, 0xA11CE);
-        assertGt(donationsB, 0, "mid-day: donations landed after the request");
+        (bytes32 digestB, bytes32 actionsB, uint256[3] memory donationsB, uint256 hashedB,) =
+            _mineThroughDonating(true, 0xA11CE, false);
+        _assertWindows(donationsB, "mid-day");
+        emit log_named_uint("mid-day: protocol logs hashed", hashedA);
+        assertGt(hashedA, 0, "mid-day: the session logged its work");
+        assertGt(boxesA, 0, "mid-day: the session opened the pending box (LootBoxOpened)");
         assertGt(game.middayRngCredits(late), 0, "mid-day: only the donor's own credit moved");
         assertEq(actionsB, actionsA, "mid-day: every caller sees the same actions");
-        assertEq(digestB, digestA, "mid-day: boxes, bets and Craps resolve the same");
+        assertEq(hashedB, hashedA, "mid-day: the same number of protocol logs");
+        assertEq(digestB, digestA, "mid-day: the session's box and every protocol log resolve the same");
 
         // Leg 2: the daily request and the daily phase.
         vm.warp(block.timestamp + 1 days);
@@ -773,13 +847,16 @@ contract MiddayRngCreditTest is DeployProtocol {
         }
         assertTrue(game.rngLocked(), "the daily request is out");
         snap = vm.snapshotState();
-        (digestA, actionsA,) = _mineThroughDonating(false, 0xB0B);
+        (digestA, actionsA,, hashedA,) = _mineThroughDonating(false, 0xB0B, false);
         assertTrue(vm.revertToState(snap));
         uint256 creditBefore = game.middayRngCredits(late);
-        (digestB, actionsB, donationsB) = _mineThroughDonating(true, 0xB0B);
-        assertGt(donationsB, 0, "daily: donations landed after the request");
+        (digestB, actionsB, donationsB, hashedB,) = _mineThroughDonating(true, 0xB0B, false);
+        _assertWindows(donationsB, "daily");
+        emit log_named_uint("daily: protocol logs hashed", hashedA);
+        assertGt(hashedA, 0, "daily: the daily phase logged its work");
         assertGt(game.middayRngCredits(late), creditBefore, "daily: only the donor's own credit moved");
         assertEq(actionsB, actionsA, "daily: every caller sees the same actions");
+        assertEq(hashedB, hashedA, "daily: the same number of protocol logs");
         assertEq(digestB, digestA, "daily: the daily phase resolves the same");
     }
 }
