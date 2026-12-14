@@ -33,18 +33,32 @@ Stages (see docs/TESTING.md, "Randomness completeness gates"):
    inputs (the leaves of its backward slice: storage with the buffer side of each read, block and
    caller values, gas, and the calldata of player entries). A word branch that decides whether a
    higher-level step runs takes that step's level. Per decision the facts also carry:
-   - `controls`: ids of the decisions on nodes control-dependent on this branch or control
-     decision, transitively through nested branches and the whole call closure of every call on
-     such a node (dispatch helpers resolved per calling site); nodes that can only end in a revert
-     (the abort arm, a call to a helper that always reverts) do not count. `controls_writes`: the
-     storage those nodes and closures write. Both are "unknown" when the region makes an internal
-     function-pointer call; both are [] for other decision kinds;
+   - `controls`: the decisions this branch, control or require decision decides (positions in
+     the facts' `decisions` list; see `_controls`): the decisions in its control-dependent region
+     (nested branches, the whole call closure of every call there, a `try`'s callee closure; nodes
+     that can only end in a revert excluded), every decision a value it decides reaches (results
+     of an arm, ternaries, loop-carried values, returns to the callers, memory arguments; calls
+     and returns matched, storage ends the walk), and, for an abort guard inside a frame that
+     reverts alone (a `try` callee, a low-level callee whose failure does not revert the
+     caller), everything that frame does. `controls_writes`: the storage written in all of that,
+     plus `OUTSIDE:<file>:<line>:<text>` for each outside call or ETH transfer. Both "unknown" when
+     a closure makes an internal function-pointer call, and for a control decision that decides
+     nothing; [] for other kinds;
+   - `key_inputs`/`key_mixed` (store, index, slot) and `value_inputs`/`value_mixed` (store): the
+     identity inputs of the key and of the stored value, and the inputs a data edge mixes into word
+     data on that side; "unknown" for a store whose key and value cannot be told apart (an
+     assembly store at a computed slot, a whole struct). A write through a storage pointer counts
+     the pointer (the key it was taken at) as key;
    - `operands_cmp`: for a branch, control or require decision whose condition is one comparison
      (through `!`, copies and single definitions; at every site the same operator), {"op",
      "negated", "left", "right"} with per side "const", "inputs" (the side's identity inputs),
      "mixed" (inputs a data edge brings into word-derived data on that side), "level" (its taint
-     level) and "word_data" (word data reaches it through data edges); "unknown" for anything else
-     (a conjunction, a stored flag, a call result, a `try`);
+     level), "word_data" (word data reaches it through data edges) and "word_free" (no word
+     reaches it at all: its level is null; only this one says word-free); "unknown" for anything
+     else (a conjunction, a stored flag, a call result, a `try`, a condition Slither split).
+   Top level, `write_leaves`: {writer: {input: {"key": leaves, "value": leaves} or "unknown"}}, the
+   leaves of the key and value slices of every write of the input in the writer's call closure,
+   named like decision inputs (calldata only the writer's own: the write runs in its transaction);
 5. writers: per input, the entries that can write it, with the guard facts common to every write,
    the writes reachable without the crank, and the buffer side of every write;
 6. requests: every function that reaches the coordinator request, with the seals that dominate it
@@ -72,9 +86,15 @@ One comparison is not a decision: a value computed from recorded words, a seed o
 (64 or more bits after shifts and masks) compared with 0, 1 or 2 only tests that a word exists
 (a conjunction or disjunction only when every operand is such a test).
 
+Slither splits a condition or a `try` call that holds a ternary into IF / EXPRESSION / ENDIF; the
+ENDIF then branches. Such a split condition is one branch on the condition each arm computes, and a
+split `try` keeps its clauses depending on one outcome for every copy of the call.
+
 Tripwires (errors or unresolved, which fail the gates): a tuple element read with no producer; a
-`try` without an outside call; an externally callable function with a declared result that no
-return, no assignment of the named result and no assembly `return` supplies while it makes calls.
+`try` without an outside call; a CATCH node under anything but a TRY or a split `try`; any other
+node with two or more sons that is not an IF, a loop condition, a TRY or a split condition; an
+externally callable function with a declared result that no return, no assignment of the named
+result and no assembly `return` supplies while it makes calls.
 """
 
 from __future__ import annotations
@@ -296,6 +316,9 @@ def rel(path: str) -> str:
     return path
 
 
+_NODE_TEXT = {}   # id(node) -> text for synthetic branch nodes (a condition Slither split at a ternary)
+
+
 class Site:
     """A program point: function key, source line, short expression text."""
 
@@ -306,7 +329,7 @@ class Site:
         self.fkey = fi.key
         self.file = rel(sm.filename.absolute)
         self.line = sm.lines[0] if sm.lines else 0
-        text = " ".join(str(node.expression or node.type).split())
+        text = " ".join(str(_NODE_TEXT.get(id(node)) or node.expression or node.type).split())
         # Yul switch temporaries carry source offsets; drop them so ids survive unrelated edits.
         self.text = re.sub(r"switch_expr_\d+_\d+_\d+", "switch_expr", text)[:160]
         self.decl = fi.decl
@@ -775,7 +798,56 @@ class Flow:
             cs.ok_vid = self.vid(("L", fi.fid, f"#try{cs.idx}"))
             fi.deps[cs.ok_vid] |= {x for a in cs.args for x in a} | cs.target_vids | {self.vid(("SV", "gasleft"))}
             fi.conds.append((n, cs.ok_vid, cs.op, "try"))
+        self._split_shapes(fi)
         self._field_split(fi)
+
+    def _split_shapes(self, fi):
+        """Slither rewrites a ternary inside a condition or a `try` call as IF / EXPRESSION /
+        EXPRESSION / ENDIF and moves the branch to the ENDIF (which carries no condition) or, for a
+        `try`, deletes the TRY node and hangs the CATCH clauses off the ENDIF. Both become one
+        branch again: a split condition is a branch (kind "split") on a value taking the condition
+        each arm computed; a split `try` (kind "try") anchors its clauses at those ENDIFs with one
+        outcome for every copy of the call. Any other node with two or more sons, and a CATCH
+        whose father is neither a TRY nor such an anchor, is an error."""
+        fi.split_anchor = {}          # cond node -> ENDIF anchors whose sons branch on it
+        catches = [n for n in fi.nodes if n.type == NodeType.CATCH
+                   and not any(f.type == NodeType.TRY for f in n.fathers)]
+        try_anchors = {f for c in catches for f in c.fathers}
+        for a in try_anchors:
+            if a.type != NodeType.ENDIF:
+                self.errors.append(f"{fi.decl}: CATCH at line {Site(fi, a).line} under a {a.type} node")
+        if try_anchors:
+            lines = {Site(fi, a).line for a in try_anchors}
+            cands = [cs for cs in fi.calls if cs.kind in ("high", "low", "new") and Site(fi, cs.node).line in lines]
+            if not cands:
+                self.errors.append(f"{fi.decl}: try at line {sorted(lines)} without an outside call")
+            else:
+                ok = self.vid(("L", fi.fid, f"#try{cands[0].idx}"))
+                for cs in cands:
+                    cs.ok_vid = ok
+                    fi.deps[ok] |= {x for a in cs.args for x in a} | cs.target_vids
+                fi.deps[ok].add(self.vid(("SV", "gasleft")))
+                cnode = cands[0].node
+                fi.split_anchor[cnode] = set(try_anchors)
+                fi.conds.append((cnode, ok, cands[0].op, "try"))
+        for n in fi.nodes:
+            if len(n.sons) < 2 or n.type in (NodeType.IF, NodeType.IFLOOP, NodeType.TRY) or n in try_anchors:
+                continue
+            copies = list(n.fathers)
+            vals = set()
+            for c in copies:
+                lasts = [o for o in c.irs if getattr(o, "lvalue", None) is not None]
+                x = self.val(fi, lasts[-1].lvalue) if lasts else None
+                if x is not None:
+                    vals.add(x)
+            if n.type != NodeType.ENDIF or not vals or len(vals) != len(copies):
+                self.errors.append(f"{fi.decl}: node {n.type} at line {Site(fi, n).line} branches without a condition")
+                continue
+            v = self.vid(("L", fi.fid, f"#split{n.node_id}"))
+            fi.deps[v] |= vals
+            first = min(copies, key=lambda c: c.node_id)
+            _NODE_TEXT[id(n)] = str(first.expression)
+            fi.conds.append((n, v, None, "split"))
 
     def _field_split(self, fi):
         """Memory structs written field by field: a field read sees its own field's writes and
@@ -2065,7 +2137,9 @@ class Flow:
                 vars_, prob = self._ctx_vars(fi, origin, field)
                 if prob and live:
                     self.unresolved.append(("pointer", Site(fi, node).as_dict(), f"write through {origin.name}: {prob}"))
-                fi.writes.append(("raw", vars_, srcs, keys, node, op, origin))
+                # the pointer itself (the key it was taken at) chooses the element written
+                pk = {self.val(fi, origin)} - {None}
+                fi.writes.append(("raw", vars_, srcs, set(keys) | pk, node, op, origin))
         seen, uniq = set(), []
         for u in self.unresolved:
             k = (u[0], u[1]["file"], u[1]["line"], u[1]["text"], u[2])
@@ -2157,8 +2231,9 @@ class Flow:
             cands = [c for c in pdom[n] if c is not n and c is not EXIT]
             ipdom[n] = max(cands, key=lambda c: len(pdom[c])) if cands else None
         ctrl = defaultdict(set)
+        split = {n for (n, v, op, k) in fi.conds if k == "split"}
         for a in live:
-            if a.type not in (NodeType.IF, NodeType.IFLOOP):
+            if a.type not in (NodeType.IF, NodeType.IFLOOP) and a not in split:
                 continue
             for b in a.sons:
                 if b not in live or b in pdom[a]:
@@ -2173,24 +2248,25 @@ class Flow:
         # A `try`: each clause (a CATCH son, the success clause first) runs on one outcome of the
         # call. Slither leaves the clause bodies as dead ends and links the next statement to the
         # TRY node itself; the nodes only a clause reaches depend on the TRY.
-        for a in nodes:
-            if a.type != NodeType.TRY:
-                continue
+        tries = [(a, [a]) for a in nodes if a.type == NodeType.TRY]
+        tries += [(cn, sorted(anch, key=lambda x: x.node_id)) for cn, anch in getattr(fi, "split_anchor", {}).items()]
+        for a, anchors in tries:
+            sons = [s for an in anchors for s in an.sons]
             reach = {}
-            for s in a.sons:
+            for s in sons:
                 seen, stack = set(), [s]
                 while stack:
                     n = stack.pop()
-                    if n in seen or n is a:
+                    if n in seen or n is a or n in anchors:
                         continue
                     seen.add(n)
                     stack.extend(n.sons)
                 reach[s] = seen
-            for s in a.sons:
+            for s in sons:
                 if s.type != NodeType.CATCH:
                     continue
                 own = set(reach[s])
-                for o in a.sons:
+                for o in sons:
                     if o is not s:
                         own -= reach[o]
                 for n in own:
@@ -2198,7 +2274,7 @@ class Flow:
         fi.ctrl = ctrl
         cond_of = {}
         for (node, v, op, kind) in fi.conds:
-            if kind in ("branch", "try") and v is not None:
+            if kind in ("branch", "try", "split") and v is not None:
                 cond_of.setdefault(node, set()).add(v)
         fi.cond_of = cond_of
 
@@ -2225,8 +2301,11 @@ class Flow:
                                               and op.function.name.split("(")[0] == "return"):
                     fi.cdeps[self.ret_vid(fi)] |= cv
             for cs in fi.calls:
-                if cs.node is node and cs.asmret is not None:
-                    fi.cdeps[cs.asmret] |= cv
+                if cs.node is node:
+                    if cs.asmret is not None:
+                        fi.cdeps[cs.asmret] |= cv
+                    for _i, o in cs.outs:
+                        fi.cdeps[o] |= cv      # what the callee leaves in a memory argument
             for w in fi.writes:
                 if w[4] is node and w[0] in ("var", "raw"):
                     for s in self._winfo[id(w)]["targets"]:
@@ -2329,7 +2408,7 @@ class Flow:
                     D |= self.RetDeps.get((gi.fid, p), set())
                     for i in self.P_ret.get((gi.fid, p), ()):
                         if i < len(gi.params):
-                            out.add(self._param_vids(gi)[i])
+                            out |= self._bound_srcs(inner, gi, i, cs)
         for gi in cs.callees:
             # A low-level result is raw return data: every position of the callee.
             positions = range(self.nret(gi)) if low or len(cs.lvals) == 1 and self.nret(gi) > 1 else [pos]
@@ -2340,10 +2419,34 @@ class Flow:
                     if not low and i < len(cs.args):
                         out |= cs.args[i]
                     elif i < len(gi.params):
-                        out.add(self._param_vids(gi)[i])
+                        out |= self._bound_srcs(cs, gi, i)
         for sv in cs.getters:
             D.add(sv)
         out.discard(None)
+        return out
+
+    def _bound_srcs(self, cs, gi, i, outer=None):
+        """Values of the calling function bound to parameter i of gi at a low-level or dispatch
+        site cs (`outer`: the site calling the dispatch helper): the encoded argument or forwarded
+        parameter when that encoding is in the calling function, else the whole payload; the
+        callee's parameter id stays for the global graph."""
+        site = outer or cs
+        fi = site.fi
+        out = set()
+        for (g, j, efi, var) in cs.xbindings:
+            if g is gi and j == i and efi is fi:
+                x = self.val(fi, var)
+                if x is not None:
+                    out.add(fi.whole.get(x, x))
+        for (g, j, var) in cs.bindings:
+            if g is gi and j == i and var is not None and cs.fi is fi:
+                x = self.val(fi, var)
+                if x is not None:
+                    out.add(fi.whole.get(x, x))
+        if not out:
+            for a in site.args:
+                out |= a
+        out.add(self._param_vids(gi)[i])
         return out
 
     def _revert_summaries(self):
@@ -2356,14 +2459,21 @@ class Flow:
         for fi in self.flist:
             D = set()
             for dst, srcs in fi.deps.items():
-                if self.Vk[dst][0] in ("S", "RS"):
-                    continue
-                D |= {x for x in srcs if x is not None and self.Vk[x][0] in ("S", "SV", "RS")}
+                if self.Vk[dst][0] == "RS":
+                    continue        # a read node's own base variable
+                # a storage write's operands too (`total += x` can overflow)
+                D |= {x for x in srcs if x is not None and x != dst and self.Vk[x][0] in ("S", "SV", "RS")}
             for (node, v, op, kind) in fi.conds:
                 if v is not None and self.Vk[v][0] in ("S", "SV", "RS"):
                     D.add(v)
             for cs in fi.calls:
                 D |= set(cs.getters)
+                # storage and block values passed straight into a call, the value sent and the gas
+                for a in cs.args:
+                    D |= {x for x in a if x is not None and self.Vk[x][0] in ("S", "SV", "RS")}
+                D |= {x for x in cs.value_vid | cs.target_vids if self.Vk[x][0] in ("S", "SV", "RS")}
+                if cs.value_vid or getattr(cs.op, "call_gas", None) is not None:
+                    D.add(self.vid(("SV", "gasleft")))
                 if cs.external or (not cs.callees and not cs.getters and cs.kind not in ("internal", "library")):
                     D.add(self.vid(("S", "EXT", getattr(cs, "ext_label", None) or cs.kind)))
             local[fi.fid] = D
@@ -3218,7 +3328,7 @@ class Flow:
                 d = out[key] = {"function": site.decl, "file": site.file, "line": site.line,
                                 "kind": kind, "text": site.text + extra, "level": level,
                                 "operands": set(), "fids": set(), "sites": set(), "keyops": set(),
-                                "containers": set(), "condops": set()}
+                                "containers": set(), "condops": set(), "valops": set(), "role_unknown": False}
             elif R[level] > R[d["level"]]:
                 d["level"] = level
             d["operands"] |= {x for x in operands if x is not None}
@@ -3259,7 +3369,7 @@ class Flow:
             for (node, v, op, k) in fi.conds:
                 if (fi.fid, id(node)) in self.presence:
                     continue
-                d_ = add(fi, node, "branch" if k in ("branch", "try") else "require", [v])
+                d_ = add(fi, node, "branch" if k in ("branch", "try", "split") else "require", [v])
                 if d_ is not None:
                     d_["condops"].add((fi.fid, op, k))
             raw_by_op = defaultdict(set)
@@ -3304,12 +3414,15 @@ class Flow:
                     site = Site(fi, w[4])
                     dd = out[(site.decl, site.file, site.line, "store", site.text)]
                     dd["keyops"] |= {x for x in w[3] if x is not None}
+                    roles = self._write_roles(w)
+                    if roles is None:
+                        dd["role_unknown"] = True
+                    else:
+                        dd["valops"] |= roles[1]
                     dd["containers"] |= set(self._winfo[id(w)]["targets"]) if id(w) in self._winfo else set()
             # branches without a word that control a word-derived definition, store, return or call
-            hot = {}
+            hot, abort_hot = {}, {}
             for node in fi.nodes:
-                if self._aborts(node, True):
-                    continue            # a reverting step has no effect to decide
                 xs = []
                 for op in node.irs:
                     lv_ = getattr(op, "lvalue", None)
@@ -3331,11 +3444,13 @@ class Flow:
                     ls_ = cl + ([l_] if l_ else [])
                     l_ = "W" if "W" in ls_ else "S" if "S" in ls_ else "Q"
                 if l_:
-                    hot[node] = l_
+                    # a reverting step has no effect a word-free branch could decide; a word branch
+                    # in front of it keeps that step's level (its revert data leaves the frame)
+                    (abort_hot if self._aborts(node, True) else hot)[node] = l_
             conds = {}
             condop = {}
             for (node, v, op, k) in fi.conds:
-                if k in ("branch", "try") and v is not None and (fi.fid, id(node)) not in self.presence:
+                if k in ("branch", "try", "split") and v is not None and (fi.fid, id(node)) not in self.presence:
                     conds[node] = v
                     condop[node] = (fi.fid, op, k)
             ctl = {}
@@ -3358,6 +3473,11 @@ class Flow:
                         if c in conds and (c not in ctl or R[l_] > R[ctl[c]]):
                             ctl[c] = l_
                             changed = True
+            for node, l_ in abort_hot.items():
+                for c in fi.ctrl.get(node, ()):
+                    v = conds.get(c)
+                    if v is not None and T.get(v) and R[l_] > R[ctl.get(c, T[v])]:
+                        ctl[c] = l_
             for c, l_ in ctl.items():
                 v = conds[c]
                 if not T.get(v):
@@ -3367,6 +3487,18 @@ class Flow:
                     add(fi, c, "branch", [v], level=l_)
         self.decision_list = list(out.values())
         return self.decision_list
+
+    @staticmethod
+    def _write_roles(w):
+        """(key value ids, stored value ids) of a write, or None when they cannot be told apart:
+        an assembly store at a computed slot, or a whole struct written at once."""
+        op = w[5]
+        if w[0] == "raw" and len(w) == 6 and {x for x in w[3] if x is not None}:
+            return None
+        t = getattr(getattr(op, "lvalue", None), "type", None)
+        if type(getattr(t, "type", None)).__name__.startswith("Structure"):
+            return None
+        return {x for x in w[3] if x is not None}, {x for x in w[2] if x is not None}
 
     # -- writers ------------------------------------------------------------------------------
     def writers(self):
@@ -4705,7 +4837,7 @@ class Flow:
         small = {0, 1, 2}
         for fi in self.flist:
             for (node, v, op, kind) in fi.conds:
-                if kind == "try":
+                if kind in ("try", "split"):
                     continue
                 cvar = op.value if isinstance(op, Condition) else (op.arguments[0] if op.arguments else None)
                 if cvar is None:
@@ -5180,7 +5312,7 @@ class Flow:
         from slither.core.expressions import BinaryOperation, BinaryOperationType, CallExpression
         out = []
         for (node, v, op, kind) in fi.conds:
-            if kind == "try":
+            if kind in ("try", "split"):
                 continue
             if kind == "branch":
                 if node.type != NodeType.IF:
@@ -6041,7 +6173,7 @@ class Flow:
             return memo
         out = {}
         for (node, v, op, kind) in fi.conds:
-            if v is None or kind == "try":
+            if v is None or kind in ("try", "split"):
                 continue
             if kind == "branch":
                 t, f = self._if_sons(node)
@@ -6185,39 +6317,204 @@ class Flow:
             stack.extend(n.fathers)
         return seen
 
+    def _outside_site(self, cs):
+        site = Site(cs.fi, cs.node)
+        return f"OUTSIDE:{site.file}:{site.line}:{site.text[:60]}"
+
+    def _is_outside(self, cs):
+        """An outside call or an ETH transfer: a call leaving the protocol, a send or transfer, a
+        contract creation, a low-level or assembly call no protocol function receives, or any
+        call carrying value."""
+        return bool(cs.external or cs.kind in ("send", "new") or cs.value_vid
+                    or (cs.kind not in ("internal", "library") and not cs.callees and not cs.getters))
+
+    def _isolated_roots(self):
+        """Functions whose frame can revert without reverting the caller: the callee of a `try`,
+        and the callee of a low-level or assembly call whose success flag does not lead straight to
+        a revert (a `require(ok)`, or an `if` on it with an arm that aborts)."""
+        roots = set()
+        for fi in self.flist:
+            for cs in fi.calls:
+                if not cs.callees and not self.helper_sites.get(id(cs)):
+                    continue
+                if cs.ok_vid is not None and cs.kind not in ("yul-call", "yul-delegatecall", "yul-staticcall", "yul-callcode"):
+                    rethrow = False                 # a `try`: the catch clause runs on failure
+                elif cs.kind in ("low", "yul-call", "yul-delegatecall", "yul-staticcall", "yul-callcode"):
+                    flag = cs.ok_vid if cs.ok_vid is not None else (cs.lvals[0] if cs.lvals else None)
+                    rethrow = flag is not None and self._rethrows(fi, flag)
+                else:
+                    continue
+                if not rethrow:
+                    roots |= {g.fid for g in cs.callees}
+                    for inner in self.helper_sites.get(id(cs), ()):
+                        roots |= {g.fid for g in self.ctx_callees.get((id(inner), id(cs)), ())}
+        return roots
+
+    def _rethrows(self, fi, flag):
+        """The success flag is used only by conditions that revert when it is false."""
+        users, stack = {flag}, [flag]
+        rev = defaultdict(set)
+        for dst, srcs in fi.deps.items():
+            for x in srcs:
+                rev[x].add(dst)
+        while stack:
+            x = stack.pop()
+            for y in rev.get(x, ()):
+                if y not in users and self.Vk[y][0] in ("L", "T") and len(users) < 50:
+                    users.add(y)
+                    stack.append(y)
+        found = False
+        for (node, v, op, kind) in fi.conds:
+            if v not in users:
+                continue
+            if kind == "require":
+                found = True
+            elif kind == "branch" and node.type == NodeType.IF and any(
+                    self._aborts(sn, True) or self._branch_aborts(sn) for sn in node.sons):
+                found = True
+            else:
+                return False
+        return found
+
     def _controls(self, D):
-        """{index in D: (decision indices, storage written, unknown)} for branch, control and try
-        decisions: the decisions on nodes control-dependent on the branch (transitively, through
-        nested branches and through the whole call closure of every call on such a node), not
-        counting nodes that can only end in a revert. Unknown when the region makes an internal
-        function-pointer call."""
-        site_dec, fn_dec = defaultdict(set), defaultdict(set)
+        """{index in D: (decision indices, storage written, outside sites, unknown)} for branch,
+        control and require decisions:
+        - the region: decisions and writes on nodes control-dependent on the branch (transitively
+          through nested branches), and the whole call closure of every call on such a node, not
+          counting nodes that can only end in a revert; a `try` also controls its callee's
+          closure (its effects persist only on success);
+        - the values the branch decides: the forward closure of the condition over the value
+          graph (data, the conditions values are defined under, call arguments and the callee
+          parameters of calls made under it, results returned to every caller, memory arguments a
+          callee writes), stopping at storage (listed as written) and listing every decision with
+          an operand in it and every outside call or ETH transfer it reaches;
+        - an abort guard (a require, or a branch with an arm that aborts) in a frame that can revert
+          on its own (_isolated_roots) decides whether that frame's effects persist: everything in
+          the closure of every such frame containing it.
+        Unknown when any of these closures makes an internal function-pointer call. A control
+        decision that controls nothing is unknown too."""
+        site_dec, fn_dec, op_dec = defaultdict(set), defaultdict(set), defaultdict(set)
         for i, d in enumerate(D):
             for (fid, node) in d["sites"]:
                 site_dec[(fid, id(node))].add(i)
                 fn_dec[fid].add(i)
+            for x in d["operands"]:
+                op_dec[x].add(i)
         succ = self._succ_ctx()
         dyn = {fi.fid: any(cs.kind == "dynamic" for cs in fi.calls) for fi in self.flist}
-        clos, cunk = {}, {}
+        outs_fn = {fi.fid: {self._outside_site(cs) for cs in fi.calls if self._is_outside(cs)} for fi in self.flist}
+        clos, cunk, cout = {}, {}, {}
         for comp in self._sccs(succ):
-            sd, u = set(), False
+            sd, u, so = set(), False, set()
             for f in comp:
                 sd |= fn_dec[f]
                 u = u or dyn[f]
+                so |= outs_fn[f]
             for f in comp:
                 for g in succ[f]:
                     if g not in comp:
                         sd |= clos[g]
                         u = u or cunk[g]
-            sd = frozenset(sd)
+                        so |= cout[g]
+            sd, so = frozenset(sd), frozenset(so)
             for f in comp:
-                clos[f], cunk[f] = sd, u
+                clos[f], cunk[f], cout[f] = sd, u, so
+        # frames that can revert alone, and the functions inside each
+        roots = self._isolated_roots()
+        in_frames = defaultdict(set)
+        for r in roots:
+            seen, stack = {r}, [r]
+            while stack:
+                x = stack.pop()
+                in_frames[x].add(r)
+                for g in succ.get(x, ()):
+                    if g not in seen:
+                        seen.add(g)
+                        stack.append(g)
+        callers = self._callers_of()
+        fwd = self.fwd
+
+        def fid_of(x):
+            k = self.Vk[x]
+            return k[1] if k[0] in ("L", "T", "R") and isinstance(k[1], int) else None
+
+        def is_param(y):
+            k = self.Vk[y]
+            return k[0] == "L" and isinstance(k[1], int) and k[2] in self.flist[k[1]].params
+
+        def nexts(x, up):
+            """Successors of x with the mode each is reached in. Going down into a callee (an
+            argument to its parameter) never comes back up to every caller of that callee: its
+            effect on the calling site comes back through the site's summary edges. Only values of
+            the function the walk started in, or of a caller it went up to, go up (results to
+            every caller, a memory argument's writes to every caller's argument)."""
+            k = self.Vk[x]
+            fx = fid_of(x)
+            res = []
+            for y in fwd.get(x, ()):
+                fy = fid_of(y)
+                if fx is None or fy is None or fy == fx:
+                    res.append((y, up))
+                elif is_param(y):
+                    res.append((y, False))
+                elif up:
+                    res.append((y, True))
+            if not up:
+                return res
+            out_ = set()
+            if k[0] == "R":
+                for cs in callers.get(k[1], ()):
+                    if k[2] == "all" or cs.kind not in ("internal", "library", "high"):
+                        out_ |= set(cs.lvals)
+                    elif k[2] < len(cs.lvals):
+                        out_.add(cs.lvals[k[2]])
+            elif k[0] == "L" and isinstance(k[1], int):
+                g = self.flist[k[1]]
+                if k[2] in g.params:
+                    i = g.params.index(k[2])
+                    if i in g.outparams:
+                        for cs in callers.get(g.fid, ()):
+                            out_ |= {o for j, o in cs.outs if j == i}
+            return res + [(y, True) for y in out_]
+
+        outside_vals = defaultdict(set)
+        for fi in self.flist:
+            for cs in fi.calls:
+                if self._is_outside(cs):
+                    for x in {y for a in cs.args for y in a} | cs.target_vids | cs.value_vid:
+                        outside_vals[x].add(self._outside_site(cs))
+        memo = {}
+
+        def forward(start):
+            if start in memo:
+                return memo[start]
+            mode = {start: True}
+            stack = [(start, True)]
+            decs, writes, outs = set(), set(), set()
+            while stack:
+                x, up = stack.pop()
+                if mode.get(x) is not up:
+                    continue                  # since reached going up, which covers this visit
+                decs |= op_dec.get(x, set())
+                outs |= outside_vals.get(x, set())
+                if self.Vk[x][0] in ("S", "RS", "SV", "CD"):
+                    if self.Vk[x][0] == "S":
+                        writes.add(x)
+                    continue
+                for y, uy in nexts(x, up):
+                    cur = mode.get(y)
+                    if cur is None or (uy and cur is False):
+                        mode[y] = uy
+                        stack.append((y, uy))
+            memo[start] = (decs, writes, outs)
+            return memo[start]
+
         out = {}
         per_fn = {}
         for i, d in enumerate(D):
-            if d["kind"] not in ("branch", "control"):
+            if d["kind"] not in ("branch", "control", "require"):
                 continue
-            decs, writes, unk = set(), set(), False
+            decs, writes, outs, unk = set(), set(), set(), False
             for (fid, cnode) in d["sites"]:
                 fi = self.flist[fid]
                 info = per_fn.get(fid)
@@ -6238,6 +6535,8 @@ class Flow:
                             wr[w[4]] |= info_w["targets"]
                     info = per_fn[fid] = (dep, calls, wr)
                 dep, calls, wr = info
+                guard = d["kind"] == "require" or (cnode.type == NodeType.IF and any(
+                    self._aborts(sn, True) or self._branch_aborts(sn) for sn in cnode.sons))
                 region, stack = set(), [cnode]
                 while stack:
                     c = stack.pop()
@@ -6245,22 +6544,111 @@ class Flow:
                         if n not in region:
                             region.add(n)
                             stack.append(n)
+                try_calls = [cs for cs in fi.calls if cs.ok_vid is not None and cs.node is cnode
+                             and cs.kind in ("high", "low", "new")]
                 for n in region:
                     decs |= site_dec.get((fid, id(n)), set())
                     writes |= wr.get(n, set())
-                    for cs in calls.get(n, ()):
-                        if cs.kind == "dynamic":
-                            unk = True
-                        gs = [] if cs.ctx_dep else list(cs.callees)
-                        for inner in self.helper_sites.get(id(cs), ()):
-                            gs += list(self.ctx_callees.get((id(inner), id(cs)), ()))
-                        if cs.ctx_dep and not self.helper_sites.get(id(cs)):
-                            gs = list(cs.callees)   # inside the helper: every site's targets
-                        for g in gs:
-                            decs |= clos[g.fid]
-                            unk = unk or cunk[g.fid]
-                            writes |= self.Wna.get(g.fid, set())
-            out[i] = (decs, writes, unk)
+                for cs in [c_ for n in region for c_ in calls.get(n, ())] + try_calls:
+                    if cs.kind == "dynamic":
+                        unk = True
+                    if self._is_outside(cs):
+                        outs.add(self._outside_site(cs))
+                    gs = list(cs.callees)
+                    for inner in self.helper_sites.get(id(cs), ()):
+                        gs += list(self.ctx_callees.get((id(inner), id(cs)), ()))
+                    for g in gs:
+                        decs |= clos[g.fid]
+                        unk = unk or cunk[g.fid]
+                        outs |= cout[g.fid]
+                        writes |= self.Wna.get(g.fid, set())
+                for v in fi.cond_of.get(cnode, ()) if d["kind"] != "require" else [x for x in d["operands"]]:
+                    fd, fw, fo = forward(v)
+                    decs |= fd
+                    writes |= fw
+                    outs |= fo
+                if guard:
+                    for r in in_frames.get(fid, ()):
+                        decs |= clos[r]
+                        unk = unk or cunk[r]
+                        outs |= cout[r]
+                        writes |= self.Wna.get(r, set())
+            decs.discard(i)
+            if d["kind"] == "control" and not decs and not writes and not outs:
+                unk = True
+            out[i] = (decs, writes, outs, unk)
+        return out
+
+    def _roles(self, d, name_of):
+        """Inputs by role: a store's key and stored value, an index or slot decision's key, each
+        with the inputs mixed into word data on that side; "unknown" when a store's key and value
+        cannot be told apart."""
+        def side(ops):
+            bits = 0
+            for x in ops:
+                bits |= self._slice_bits(x)
+            return sorted(name_of(self._decode(bits))), sorted(name_of(self.mixed_inputs({"operands": set(ops)})))
+        if d["kind"] == "store":
+            if d.get("role_unknown"):
+                return {"key_inputs": "unknown", "key_mixed": "unknown", "value_inputs": "unknown", "value_mixed": "unknown"}
+            ki, km = side(d.get("keyops", ()))
+            vi, vm = side(d.get("valops", ()))
+            return {"key_inputs": ki, "key_mixed": km, "value_inputs": vi, "value_mixed": vm}
+        if d["kind"] in ("index", "slot"):
+            ki, km = side(d.get("keyops", ()))
+            return {"key_inputs": ki, "key_mixed": km}
+        return {}
+
+    def _write_leaves(self, input_names, entry_fi):
+        """{writer: {input: {"key": leaves, "value": leaves} or "unknown"}}: per entry and per input
+        it writes, the leaves of the key slices and of the value slices of every write of that input
+        in the entry's call closure."""
+        out = {}
+        for key, fi, c in self.entry_list:
+            name = f"{key}.{fi.f.full_name}"
+            res = {}
+            for fid in sorted(self.entry_closure(fi)):
+                g = self.flist[fid]
+                for w in g.writes:
+                    info = self._winfo.get(id(w))
+                    if info is None:
+                        continue
+                    tnames = {self.var_name(t) for t in info["targets"]} & input_names
+                    if not tnames:
+                        continue
+                    roles = self._write_roles(w)
+                    for tn in tnames:
+                        cur = res.setdefault(tn, {"key": set(), "value": set()})
+                        if cur == "unknown":
+                            continue
+                        if roles is None:
+                            res[tn] = "unknown"
+                            continue
+                        for part, ops in (("key", roles[0]), ("value", roles[1])):
+                            bits = 0
+                            for x in ops:
+                                bits |= self._slice_bits(x)
+                            cur[part] |= self._leaf_names(self._decode(bits), {fid}, entry_fi, name)
+            if res:
+                out[name] = {k: (v if v == "unknown" else {p: sorted(x) for p, x in v.items()}) for k, v in sorted(res.items())}
+        return out
+
+    def _leaf_names(self, leaves, fids, entry_fi, only_entry=None):
+        """Input names of slice leaves; calldata only of entries whose transaction can run fids
+        (with `only_entry`, only that entry's: a write runs in its writer's transaction)."""
+        out = set()
+        for v in leaves:
+            k = self.Vk[v]
+            if k[0] in ("S", "RS"):
+                out.add(self.var_name(v if k[0] == "S" else k[1]))
+            elif k[0] == "SV":
+                out.add("SV:" + k[1])
+            elif k[0] == "CD":
+                if only_entry is not None and k[1] != only_entry:
+                    continue
+                efi = entry_fi.get(k[1])
+                if efi is None or self.entry_closure(efi) & set(fids):
+                    out.add(f"CALLDATA:{k[1]}#{k[2]}")
         return out
 
     CMP_OPS = {BinaryType.EQUAL: "==", BinaryType.NOT_EQUAL: "!=", BinaryType.LESS: "<",
@@ -6290,11 +6678,12 @@ class Flow:
         data path, its taint level and whether word data reaches it through data edges."""
         x = self.val(fi, v)
         if x is None:
-            return {"const": True, "inputs": [], "mixed": [], "level": None, "word_data": False}
+            return {"const": True, "inputs": [], "mixed": [], "level": None, "word_data": False, "word_free": True}
         leaves = self._decode(self._slice_bits(x))
         mixed = self.mixed_inputs({"operands": {x}})
         return {"const": False, "inputs": sorted(name_of(leaves)), "mixed": sorted(name_of(mixed)),
-                "level": self.tainted.get(x), "word_data": x in self.data_tainted}
+                "level": self.tainted.get(x), "word_data": x in self.data_tainted,
+                "word_free": self.tainted.get(x) is None}
 
     def _operands(self, d, name_of):
         """Comparison sides of a branch, control or require decision, or "unknown" when a site's
@@ -6305,7 +6694,7 @@ class Flow:
         R = {None: 0, "Q": 1, "S": 2, "W": 3}
         for (fid, op, k) in d["condops"]:
             fi = self.flist[fid]
-            if k == "try":
+            if k in ("try", "split"):
                 return "unknown"
             cvar = op.value if isinstance(op, Condition) else (op.arguments[0] if op.arguments else None)
             r = self._cmp_of(fi, cvar) if cvar is not None else None
@@ -6325,6 +6714,7 @@ class Flow:
                 a["mixed"] = sorted(set(a["mixed"]) | set(b["mixed"]))
                 a["level"] = a["level"] if R[a["level"]] >= R[b["level"]] else b["level"]
                 a["word_data"] = a["word_data"] or b["word_data"]
+                a["word_free"] = a["word_free"] and b["word_free"]
         return merged
 
     def facts(self):
@@ -6359,7 +6749,7 @@ class Flow:
             base = f"{d['file']}::{d['function']}::{d['kind']}::{d['text']}"
             ids[base] += 1
             did = base if ids[base] == 1 else f"{base}#{ids[base]}"
-            id_of[index_of[id(d)]] = did
+            id_of[index_of[id(d)]] = len(decisions)     # position in the facts' decision list
 
             def name_of(leaves, d=d):
                 out_ = set()
@@ -6430,17 +6820,18 @@ class Flow:
                               "read_masks": {v: ("?" if m is None else f"{m:x}") for v, m in sorted(rmask.items())},
                               "containers": sorted(cont & names),
                               "operands_cmp": self._operands(d, name_of),
+                              **self._roles(d, name_of),
                               "_ctl": index_of[id(d)]})
         for e in decisions:
             i = e.pop("_ctl")
             c = ctl.get(i)
             if c is None:
                 e["controls"], e["controls_writes"] = [], []
-            elif c[2]:
+            elif c[3]:
                 e["controls"], e["controls_writes"] = "unknown", "unknown"
             else:
                 e["controls"] = sorted(id_of[j] for j in c[0])
-                e["controls_writes"] = sorted({self.var_name(v) for v in c[1]})
+                e["controls_writes"] = sorted({self.var_name(v) for v in c[1]} | c[2])
         self._stage("slices and windows")
         input_names = set(input_writers)
         tracked = {self.var_name(x) for x in self.side_tracked}
@@ -6485,6 +6876,7 @@ class Flow:
             "decisions": decisions,
             "inputs": {k: {"all": v["all"], "player": v["player"]} for k, v in sorted(input_writers.items())},
             "writer_facts": wfacts,
+            "write_leaves": self._write_leaves(input_names, entry_fi),
             "nocrank_writes": nocrank,
             "write_sides": wsides,
             "write_kinds": wkinds,

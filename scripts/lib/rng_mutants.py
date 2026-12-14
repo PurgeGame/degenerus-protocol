@@ -257,6 +257,15 @@ MUTANTS = [
       cf_decl("    uint256 internal mutantTrySrc;\n"
               "    function mutantSetTry(uint256 v) external { mutantTrySrc = v; }\n"
               "    function mutantTryPeek() external view { if (mutantTrySrc > 5) revert(); }\n")], ["mutantTrySrc"]),
+    ("T5", "a try with a ternary argument (Slither splits it) whose success chooses the coin result",
+     [(CF, WIN, "bool mutantOk2; try IMutantTry2(address(this)).mutantTryPeek2(epoch == 0 ? 1 : 2) { mutantOk2 = true; } "
+                "catch {} bool win = (rngWord & 1) == 1; if (mutantOk2) win = ((rngWord >> 1) & 1) == 1;"),
+      (CF, "abstract contract CoinflipCore {",
+       "interface IMutantTry2 { function mutantTryPeek2(uint256 k) external view; }\nabstract contract CoinflipCore {"),
+      cf_decl("    uint256 internal mutantTry2Src;\n"
+              "    function mutantSetTry2(uint256 v) external { mutantTry2Src = v; }\n"
+              "    function mutantTryPeek2(uint256 k) external view { if (mutantTry2Src > k) revert(); }\n")],
+     ["mutantTry2Src"]),
     ("T4", "a comparison of two word-free values guards a word-derived store",
      [(CF, WIN, WIN + " if (mutantCmpSrc == 3) mutantCmpDst = rngWord;"),
       cf_decl("    uint256 internal mutantCmpSrc;\n    uint256 internal mutantCmpDst;\n"
