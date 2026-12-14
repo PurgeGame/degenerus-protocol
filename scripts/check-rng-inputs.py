@@ -32,7 +32,8 @@ Manifest lines (scripts/rng-input-manifest.tsv):
      Every player writer other than the crank must write only the write side, unless pinned as
      exempt (its rows are then never buffer-proved).
   T  @<key>  <text>
-     the compact form's table: a reason or witness written once and referenced as `@<key>`.
+     the compact form's table: a reason or witness written once and referenced as `@<key>` (a
+     key defined twice fails, I-14).
      In the compact form an R decision column may also be `d:<12 hex of sha256(id)>` or a `|`
      list of them (exact decisions, resolved through the D lines; an unknown or ambiguous
      reference fails, I-14), and an R writer column a `|` list of writers. Both forms classify
@@ -352,6 +353,8 @@ def parse(path: Path):
     for n, line in enumerate(text, 1):
         if line.startswith("T\t"):
             c = line.split("\t", 2) + [""]
+            if c[1] in m["T"]:
+                m["errors"].append(f"line {n}: duplicate table key {c[1]}")
             m["T"][c[1]] = c[2]
 
     def txt(x, n):
@@ -508,6 +511,8 @@ class Gate:
         # every player writer other than the crank writes only the write side (exempt writers are
         # pinned on the B line; their rows are never buffer-proved)
         for var, b in self.m["B"].items():
+            if "?" in b["write"] | b["read"]:
+                out[var].append("lists the unknown side `?` as a write or read side")
             for w, sides in sorted(self.f.get("write_sides", {}).items()):
                 labs = set(sides.get(var, []))
                 if not labs or w in CRANK:
@@ -1686,8 +1691,8 @@ def amount_problem(g, line, d, v):
     word-free side and the branch controls only amounts; on an index, slot or target it is not
     mixed with word data."""
     dd = g.dec[d]
-    if v == "SV:msg.sender" or v.startswith("SV:block."):
-        return f"it cannot settle {v} (use CALLER-IDENTITY or TIME-GATE)"
+    if v.startswith("SV:") and v != "SV:msg.value":
+        return f"it cannot settle {v} (an ambient value: CALLER-IDENTITY, TIME-GATE or the gas ruling)"
     exempt = _key_exempt(g, line, d)
     if v in dd.get("selector_inputs", []) and not exempt:
         return f"{v} selects the key, slot or target of {d}"
@@ -3589,6 +3594,17 @@ def self_test():
             ("a compact line one of whose decisions matches nothing is stale for that decision",
              lambda t: t + "R\tAMOUNT-RULED\t" + dref("a.sol::F.amt()::branch::x > cap") + "|" + dref("a.sol::F.pay()::branch::win")
              + "\tG.cap\tGAME.setCap(uint256)\t\tx\n", "I-02"),
+            ("a duplicate table key fails", lambda t: t.replace("D\ta.sol::F.pick()", "T\t@1\tone\nT\t@1\ttwo\nD\ta.sol::F.pick()", 1), "I-14"),
+            ("a B line listing the unknown side fails",
+             lambda t: t.replace("\t_writeKey\t_readKey\t", "\t_writeKey\t_readKey|?\t"), "I-12"),
+            ("AMOUNT-RULED on the gas left fails",
+             lambda t: t.replace("\tQ\tG.cap\tAMOUNT-RULED\tquantity\t=", "\tQ\tG.cap SV:gasleft\tAMOUNT-RULED\tquantity\t="),
+             "I-05", lambda f: (f["decisions"][2].update(inputs=["G.cap", "SV:gasleft"]),
+                                f["inputs"].update({"SV:gasleft": {"player": ["ANY.caller-gas"]}}))),
+            ("AMOUNT-RULED on tx.origin fails",
+             lambda t: t.replace("\tQ\tG.cap\tAMOUNT-RULED\tquantity\t=", "\tQ\tG.cap SV:tx.origin\tAMOUNT-RULED\tquantity\t="),
+             "I-05", lambda f: (f["decisions"][2].update(inputs=["G.cap", "SV:tx.origin"]),
+                                f["inputs"].update({"SV:tx.origin": {"player": ["ANY.caller"]}}))),
             ("crank-only proof by the absence of a write is refused", lambda t: t, "I-10",
              lambda f: (f["nocrank_writes"].update({"GAME.setFlag(uint8)": []}),
                         f["write_kinds"].pop("GAME.setFlag(uint8)"))),
