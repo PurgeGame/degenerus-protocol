@@ -25,9 +25,11 @@ contract GiftQueueProbe is DegenerusGameStorage {
 ///         the requested day. After the request (before and after its word arrives, before the word
 ///         is consumed) a gifter places a Degenerette bet and a coinflip stake for that recipient.
 ///         Each gift lands: the bet in the write buffer, the stake on `requestedDailyIdx + 1`, the
-///         gifter pays. The identity records of the pending word are the same as in the twin without
-///         gifts, and the gifted bet resolves only under a later word. A GNRUS ticket donation after
-///         the request is held to the same standard.
+///         gifter pays. The identity records every protocol contract emits under the pending word
+///         are the same as in the twin without gifts. The gifted bets' resolutions and the gifted
+///         stake's day result are the same under another pending word and the bets' resolutions
+///         change with the later words. A GNRUS ticket donation after the request is held to the
+///         same standard as the gifts under the pending word.
 contract GiftBetsAndStakesAfterRequest is DeployProtocol {
     bytes32 private constant MINER_WORK_SIG = keccak256("MinerWork(address,uint8,uint256,uint256)");
     bytes32 private constant BET_PLACED_SIG = keccak256("DegeneretteBetPlaced(uint32,uint32,uint64,uint256)");
@@ -42,6 +44,7 @@ contract GiftBetsAndStakesAfterRequest is DeployProtocol {
     bytes32 private constant ENTRIES_SCALED_SIG = keccak256("EntriesQueuedScaled(uint32,uint24,uint32)");
     uint32 private constant GNRUS_WALLET_ID = 3;
     uint256 private constant DAILY_WORD = 0xD1CE5EED;
+    uint256 private constant OTHER_DAILY_WORD = 0xD1CE5EEF;
     uint256 private constant MIDDAY_WORD = 0x3ADD5EED;
     uint128 private constant GIFT_BET = 0.01 ether;
     uint256 private constant GIFT_STAKE = 1_000;
@@ -190,6 +193,8 @@ contract GiftBetsAndStakesAfterRequest is DeployProtocol {
         uint256 donorBefore = donor.balance;
         uint256 donorStakeBefore = coinflip.coinflipAmountById(donorId);
         uint24 targetLevel;
+        uint32[4] memory owedBefore;
+        for (uint24 l; l < 4; ++l) (owedBefore[l],) = _owed(l, GNRUS_WALLET_ID);
         vm.recordLogs();
         vm.prank(donor);
         game.purchaseOrderFor{value: price}(
@@ -211,8 +216,9 @@ contract GiftBetsAndStakesAfterRequest is DeployProtocol {
             coinflip.coinflipAmountById(donorId), donorStakeBefore,
             string.concat(window, ": the donor's commission joined its flip stake")
         );
+        assertLt(targetLevel, 4, "fixture: the donation's level is an early one");
         (uint32 writeOwed,) = _owed(targetLevel, GNRUS_WALLET_ID);
-        assertGt(writeOwed, 0, string.concat(window, ": GNRUS entries are on the write key"));
+        assertGt(writeOwed, owedBefore[targetLevel], string.concat(window, ": the donation added GNRUS entries on the write key"));
     }
 
     // ------------------------------------------------------------------------------------------
@@ -291,7 +297,8 @@ contract GiftBetsAndStakesAfterRequest is DeployProtocol {
         }
         assertTrue(placed, "the gifted bet is placed for the recipient");
         assertFalse(_isOwnBet(g.betIndex, g.betId), "the gifted bet is a new bet");
-        assertTrue(_ownIndexSealed(g.betIndex), "the gifted bet is in the write buffer, not the sealed one");
+        assertEq(g.betIndex, _writeBuffer(), "the gifted bet is in the write buffer");
+        assertTrue(g.betIndex != uint32(_lastOwnIndex), "the gifted bet is not in the sealed buffer of the recipient's own bet");
         assertGt(g.boonDay, 0, "the gifted bet enters the recipient in a boon draw");
         assertEq(ethBefore - gifter.balance, GIFT_BET, "the gifter paid the bet");
         assertEq(flipBefore - coin.balanceOf(gifter), GIFT_STAKE, "the gifter paid the stake");
@@ -307,10 +314,9 @@ contract GiftBetsAndStakesAfterRequest is DeployProtocol {
         return false;
     }
 
-    /// @dev True when `index` differs from the buffer of the recipient's latest own bet, which the
-    ///      pending request sealed.
-    function _ownIndexSealed(uint32 index) private view returns (bool) {
-        return uint32(_lastOwnIndex) != index;
+    /// @dev The Game's write buffer: bit 12 of the flag word in the top 16 bits of slot 0.
+    function _writeBuffer() private view returns (uint32) {
+        return uint32((uint256(vm.load(address(game), bytes32(0))) >> 252) & 1);
     }
 
     uint256 private _lastOwnIndex;
@@ -320,7 +326,40 @@ contract GiftBetsAndStakesAfterRequest is DeployProtocol {
     // ------------------------------------------------------------------------------------------
 
     bytes32[] private _heads;
+    address[] private _emitters;
+    bytes[] private _records;
     bytes32[] private _watched;
+    /// @dev The resolution record of each watched bet (amount word masked), in watch order.
+    bytes32[2] private _giftRec;
+    /// @dev The resolution record of the recipient's own bet under the pending word.
+    bytes32 private _ownRec;
+    uint256 private _laterSalt;
+
+    /// @dev Every request after the pending one is answered with a word of the run's salt.
+    function _laterWord(uint256 id) private view returns (uint256) {
+        return uint256(keccak256(abi.encode(id, "later", _laterSalt))) | 2;
+    }
+
+    /// @dev Counts and keeps a resolution of the recipient's bets. Its record drops the payout
+    ///      amount and keeps the result traits and every spin.
+    function _noteResolution(Vm.Log memory l, bool known) private {
+        if (l.topics.length < 4 || l.topics[0] != BET_RESOLVED_SIG || l.topics[1] != bytes32(uint256(rid))) return;
+        bytes32 key = keccak256(abi.encode(l.topics[2], l.topics[3]));
+        bytes memory kept = bytes.concat(l.data);
+        assembly ("memory-safe") { mstore(add(kept, 32), 0) }
+        bytes32 rec = keccak256(abi.encode(l.topics, kept));
+        for (uint256 i; i < _watched.length; ++i) {
+            if (_watched[i] != key) continue;
+            if (known) ++_giftResolvedKnown;
+            else ++_giftResolvedLater;
+            _giftRec[i] = rec;
+            return;
+        }
+        if (known && _isOwnBet(uint32(uint256(l.topics[2])), uint64(uint256(l.topics[3])))) {
+            ++_ownResolvedKnown;
+            _ownRec = rec;
+        }
+    }
     uint256 private _giftResolvedKnown;
     uint256 private _giftResolvedLater;
     uint256 private _ownResolvedKnown;
@@ -337,10 +376,12 @@ contract GiftBetsAndStakesAfterRequest is DeployProtocol {
         return false;
     }
 
-    function _identity(bytes32 topic0, bytes memory data) private pure returns (bytes memory kept) {
+    function _identity(address emitter, bytes32 topic0, bytes memory data) private view returns (bytes memory kept) {
         kept = bytes.concat(data);
         uint256 mask;
-        if (topic0 == keccak256("PrizePoolDailySnapshot(uint256,uint256,uint256,uint256,uint256,uint256,uint24)")) mask = 0x3f;
+        if (emitter != address(game)) {
+            mask = _otherAmountMask(emitter, topic0);
+        } else if (topic0 == keccak256("PrizePoolDailySnapshot(uint256,uint256,uint256,uint256,uint256,uint256,uint24)")) mask = 0x3f;
         else if (topic0 == keccak256("JackpotEthWin(uint32,uint24,uint16,uint256,uint256)")) mask = 0x1;
         for (uint256 w; (w + 1) * 32 <= kept.length && w < 8; ++w) {
             if (mask & (uint256(1) << w) == 0) continue;
@@ -352,6 +393,8 @@ contract GiftBetsAndStakesAfterRequest is DeployProtocol {
     ///      write cohort the gifts fed, under a word unknown at the gifts.
     function _finish(uint256 knownReq) private returns (bytes32 digest, uint256 count) {
         delete _heads;
+        delete _emitters;
+        delete _records;
         _giftResolvedKnown = 0;
         _giftResolvedLater = 0;
         _ownResolvedKnown = 0;
@@ -364,28 +407,24 @@ contract GiftBetsAndStakesAfterRequest is DeployProtocol {
             }
             uint256 id = mockVRF.lastRequestId();
             (,, bool fulfilled) = mockVRF.pendingRequests(id);
-            if (!fulfilled && !game.rngLocked()) mockVRF.fulfillRandomWords(id, uint256(keccak256(abi.encode(id, "later"))) | 2);
+            if (!fulfilled && !game.rngLocked()) mockVRF.fulfillRandomWords(id, _laterWord(id));
             bool known = mockVRF.lastRequestId() <= knownReq;
             vm.recordLogs();
             (bool ok,) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
             Vm.Log[] memory logs = vm.getRecordedLogs();
             for (uint256 j; j < logs.length; ++j) {
-                if (logs[j].emitter != address(game) || logs[j].topics.length == 0) continue;
-                bytes32 t0 = logs[j].topics[0];
-                if (t0 == MINER_WORK_SIG) continue;
-                if (t0 == BET_RESOLVED_SIG && logs[j].topics[1] == bytes32(uint256(rid))) {
-                    bytes32 key = keccak256(abi.encode(logs[j].topics[2], logs[j].topics[3]));
-                    if (_isWatched(key)) {
-                        if (known) ++_giftResolvedKnown;
-                        else ++_giftResolvedLater;
-                    } else if (known && _isOwnBet(uint32(uint256(logs[j].topics[2])), uint64(uint256(logs[j].topics[3])))) {
-                        ++_ownResolvedKnown;
-                    }
-                }
+                Vm.Log memory l = logs[j];
+                if (!_isProtocol(l.emitter) || l.topics.length == 0) continue;
+                bytes32 t0 = l.topics[0];
+                if (l.emitter == address(game) && t0 == MINER_WORK_SIG) continue;
+                if (l.emitter == address(game)) _noteResolution(l, known);
                 if (!known) continue;
-                if (t0 == BOON_AWARDED_SIG) ++_boonAwardsKnown;
-                digest = keccak256(abi.encode(digest, logs[j].topics, _identity(t0, logs[j].data)));
-                _heads.push(keccak256(abi.encode(logs[j].topics, _identity(t0, logs[j].data))));
+                if (l.emitter == address(game) && t0 == BOON_AWARDED_SIG) ++_boonAwardsKnown;
+                bytes32 h = keccak256(abi.encode(l.emitter, l.topics, _identity(l.emitter, t0, l.data)));
+                digest = keccak256(abi.encode(digest, h));
+                _heads.push(h);
+                _emitters.push(l.emitter);
+                _records.push(abi.encode(l.topics, l.data));
                 ++count;
             }
             if (!ok) break;
@@ -403,10 +442,13 @@ contract GiftBetsAndStakesAfterRequest is DeployProtocol {
         for (uint256 i; i < _heads.length && i < quietHeads.length; ++i) {
             if (_heads[i] != quietHeads[i]) {
                 emit log_named_uint("first differing identity record", i);
+                emit log_named_address("acted emitter", _emitters[i]);
+                emit log_named_bytes("acted record", _records[i]);
                 break;
             }
         }
-        assertEq(actedLogs, quietLogs, "the same number of Game records under the pending word");
+        assertGt(quietLogs, 0, "the pending word's session has records");
+        assertEq(actedLogs, quietLogs, "the same number of protocol records under the pending word");
         assertEq(acted, quiet, "the identity records of the pending word match with amount words masked");
     }
 
@@ -419,7 +461,7 @@ contract GiftBetsAndStakesAfterRequest is DeployProtocol {
             for (uint256 i; i < 400 && _giftResolvedLater < 2; ++i) {
                 uint256 id = mockVRF.lastRequestId();
                 (,, bool fulfilled) = mockVRF.pendingRequests(id);
-                if (!fulfilled) mockVRF.fulfillRandomWords(id, uint256(keccak256(abi.encode(id, "later"))) | 2);
+                if (!fulfilled) mockVRF.fulfillRandomWords(id, _laterWord(id));
                 bool later = mockVRF.lastRequestId() > knownReq;
                 vm.recordLogs();
                 (bool ok,) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
@@ -429,12 +471,112 @@ contract GiftBetsAndStakesAfterRequest is DeployProtocol {
                     if (logs[j].topics[0] != BET_RESOLVED_SIG || logs[j].topics[1] != bytes32(uint256(rid))) continue;
                     if (!_isWatched(keccak256(abi.encode(logs[j].topics[2], logs[j].topics[3])))) continue;
                     assertTrue(later, "a gifted bet resolves only under a request after the known one");
-                    ++_giftResolvedLater;
+                    _noteResolution(logs[j], false);
                 }
                 if (!ok || (game.rngComplete() && !game.advanceDue() && !game.rngLocked())) break;
             }
         }
         assertEq(_giftResolvedLater, 2, "both gifted bets resolve under a later word");
+    }
+
+    // ------------------------------------------------------------------------------------------
+    // Attribution of the gifts' records
+    // ------------------------------------------------------------------------------------------
+
+    /// The daily-request gifts run three times: under the pending word W and later words S (run 1),
+    /// with only the later words changed (run 2) and with only the pending word changed (run 3).
+    /// Each gifted bet's resolution (traits and spins) and the gifted stake's day result are the
+    /// same under another pending word; each gifted bet's resolution changes with the later words.
+    /// Another pending word changes the resolution of the recipient's own bet, so run 3 is real.
+    function testGiftRecordsFollowTheLaterWords() public pricedBlock {
+        _stageRecipient();
+        vm.warp(vm.getBlockTimestamp() + 1 days);
+        _mineToDailyRequest();
+        uint256 knownReq = mockVRF.lastRequestId();
+        uint256 snap = vm.snapshotState();
+        (bytes32[3] memory r1, bytes32 own1) = _giftRun(snap, knownReq, DAILY_WORD, 0);
+        (bytes32[3] memory r2,) = _giftRun(snap, knownReq, DAILY_WORD, 1);
+        (bytes32[3] memory r3, bytes32 own3) = _giftRun(snap, knownReq, OTHER_DAILY_WORD, 0);
+        for (uint256 k; k < 2; ++k) {
+            assertTrue(r1[k] != bytes32(0), "the gifted bet resolved");
+            assertEq(r3[k], r1[k], "a gifted bet resolves the same under another pending word");
+            assertTrue(r2[k] != r1[k], "a gifted bet's resolution changes with the later words");
+        }
+        assertEq(r3[2], r1[2], "the gifted stake's day result is the same under another pending word");
+        assertTrue(own1 != bytes32(0) && own3 != own1, "another pending word changes the recipient's own resolution");
+    }
+
+    function _giftRun(uint256 snap, uint256 knownReq, uint256 word, uint256 salt)
+        private
+        returns (bytes32[3] memory rec, bytes32 own)
+    {
+        assertTrue(vm.revertToState(snap));
+        _laterSalt = salt;
+        Gift memory g1 = _gift();
+        mockVRF.fulfillRandomWords(knownReq, word);
+        Gift memory g2 = _gift();
+        _watch(g1, g2);
+        _finish(knownReq);
+        assertEq(_giftResolvedKnown, 0, "no gifted bet resolves under the pending word");
+        own = _ownRec;
+        _driveUntilGiftsResolve(knownReq);
+        _driveUntilDayResolves(g1.stakeDay);
+        rec[0] = _giftRec[0];
+        rec[1] = _giftRec[1];
+        (uint16 pct, bool win) = coinflip.getCoinflipDayResult(g1.stakeDay);
+        assertGt(pct, 0, "the gifted stake's day resolved");
+        rec[2] = keccak256(abi.encode(pct, win));
+    }
+
+    /// @dev Amount words of other contracts' records, keyed by emitter and event: a coinflip stake
+    ///      update's credit and running total, and an sDGNRS transfer's amount. Their topics (the
+    ///      account, the day, the pool) are compared.
+    function _otherAmountMask(address emitter, bytes32 topic0) private pure returns (uint256) {
+        if (emitter == ContractAddresses.COINFLIP && topic0 == keccak256("CoinflipStakeUpdated(uint32,uint24,uint256,uint256)")) return 0x3;
+        if (emitter == ContractAddresses.SDGNRS && topic0 == keccak256("Transfer(address,address,uint256)")) return 0x1;
+        if (emitter == ContractAddresses.SDGNRS && topic0 == keccak256("PoolTransfer(uint8,address,uint256)")) return 0x1;
+        return 0;
+    }
+
+
+    /// @dev Drives later days, answering each request with a later word, until the coinflip day
+    ///      has its result.
+    function _driveUntilDayResolves(uint24 day) private {
+        for (uint256 d; d < 3; ++d) {
+            (uint16 pct,) = coinflip.getCoinflipDayResult(day);
+            if (pct != 0) return;
+            vm.warp(vm.getBlockTimestamp() + 1 days);
+            for (uint256 i; i < 400; ++i) {
+                uint256 id = mockVRF.lastRequestId();
+                (,, bool fulfilled) = mockVRF.pendingRequests(id);
+                if (!fulfilled) mockVRF.fulfillRandomWords(id, _laterWord(id));
+                (bool ok,) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
+                if (!ok || (game.rngComplete() && !game.advanceDue() && !game.rngLocked())) break;
+            }
+        }
+    }
+
+    function _isProtocol(address a) private pure returns (bool) {
+        address[41] memory set = [
+            ContractAddresses.CRAPS_LIFECYCLE_MODULE, ContractAddresses.GAME_ACTIONS_MODULE,
+            ContractAddresses.GAME_PURCHASE_MODULE, ContractAddresses.ICONS_32, ContractAddresses.GAME_MINT_MODULE,
+            ContractAddresses.GAME_ADVANCE_MODULE, ContractAddresses.GAME_WHALE_MODULE,
+            ContractAddresses.GAME_JACKPOT_MODULE, ContractAddresses.GAME_DECIMATOR_MODULE,
+            ContractAddresses.GAME_GAMEOVER_MODULE, ContractAddresses.GAME_LOOTBOX_MODULE,
+            ContractAddresses.GAME_BOON_MODULE, ContractAddresses.GAME_DEGENERETTE_MODULE,
+            ContractAddresses.GAME_BINGO_MODULE, ContractAddresses.GAME_AFKING_MODULE, ContractAddresses.COIN,
+            ContractAddresses.COINFLIP, ContractAddresses.VAULT, ContractAddresses.AFFILIATE,
+            ContractAddresses.JACKPOTS, ContractAddresses.QUESTS, ContractAddresses.GAME, ContractAddresses.SDGNRS,
+            ContractAddresses.DGNRS, ContractAddresses.ADMIN, ContractAddresses.DEITY_PASS, ContractAddresses.WWXRP,
+            ContractAddresses.GNRUS, ContractAddresses.GAME_FOILPACK_MODULE, ContractAddresses.AFKING_SUB_TOKEN,
+            ContractAddresses.PARIMUTUEL, ContractAddresses.RECORD_BOUNTY, ContractAddresses.CRAPS,
+            ContractAddresses.CRAPS_ENGINE, ContractAddresses.JACKPOT_BATTLE, ContractAddresses.GAME_TICKET_MODULE,
+            ContractAddresses.GAME_MINER_MODULE, ContractAddresses.GAME_RNG_MODULE,
+            ContractAddresses.GAME_JACKPOT_DRAW_MODULE, ContractAddresses.GAME_DEGENESIS_MODULE,
+            ContractAddresses.OWNER_GOVERNANCE
+        ];
+        for (uint256 i; i < set.length; ++i) if (set[i] == a) return true;
+        return false;
     }
 
     // ------------------------------------------------------------------------------------------

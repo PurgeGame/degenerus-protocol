@@ -22,9 +22,13 @@ import {CrapsBattleStorage} from "../../contracts/storage/CrapsBattleStorage.sol
 ///            logs, which the recorder keeps from the reverted burn. The Vault's balances right
 ///            after the seat call are equal in A and B. The only mask anywhere is MinerWork's
 ///            `executionGas`, the gas a crank call burned.
-///         2. Every record that differs between A and B is either a Craps record of day D or a
-///            balance log (Coinflip/FLIP/WWXRP) with a same-account, same-event counterpart in the
-///            same call of the other world. Each one is emitted by a call that runs on a word
+///         2. Every record that differs between A and B is a Craps record of day D; or a balance
+///            log (Coinflip/FLIP/WWXRP or a BAF flip score), a Craps pot funding record or a later day's opening (same
+///            terms, its quoted boost budgets aside) with a same-account (same-pot, same-day),
+///            same-event counterpart in the matching call of the other world (the same request
+///            count and session word before it, at the same position among such calls); or a
+///            balance log of an account that a day-D Craps payout in the same call names. Each one
+///            is emitted by a call that runs on a word
 ///            whose request was sent after the call that fixed the Vault's seat. When that request
 ///            is sent in the seat call itself, a window armed after the seat record whose buffer
 ///            has swapped by the end of the call shows that the request came later. Each of day D's
@@ -49,6 +53,7 @@ contract VaultSeatGiftAfterRequest is LogicalDaysFixture {
     bytes32 private constant COMPS_ACCRUED_SIG = keccak256("CrapsCompsAccrued(uint256,uint256)");
     bytes32 private constant ADVANCE_SIG = keccak256("Advance(uint8,uint24)");
     bytes32 private constant MINER_WORK_SIG = keccak256("MinerWork(address,uint8,uint256,uint256)");
+    bytes32 private constant BAF_FLIP_SIG = keccak256("BafFlipRecorded(uint32,uint24,uint256,uint256)");
     bytes32 private constant PRIZE_CREDITED_SIG = keccak256("PrizeCredited(uint32,uint256,uint256)");
 
     address internal gifter = address(0x61F7E4);
@@ -416,6 +421,7 @@ contract VaultSeatGiftAfterRequest is LogicalDaysFixture {
         if (t == COMPS_ACCRUED_SIG) return "CrapsCompsAccrued";
         if (t == PRIZE_CREDITED_SIG) return "PrizeCredited";
         if (t == CrapsBattleStorage.HighRollerReserveFunded.selector) return "HighRollerReserveFunded";
+        if (t == CrapsBattleStorage.CrapsProgressiveFunded.selector) return "CrapsProgressiveFunded";
         if (t == COIN_STAKE_SIG) return "CoinflipStakeUpdated";
         return "other";
     }
@@ -473,6 +479,7 @@ contract VaultSeatGiftAfterRequest is LogicalDaysFixture {
         emit log_named_uint("(1) crank calls on W0", a.firstNewWordCall);
         emit log_named_uint("(1) records on W0 without the Vault's entry, A", ra.length);
         emit log_named_uint("(1) records on W0 without the Vault's entry, B", rb.length);
+        assertGt(ra.length, 0, "(1) the calls on W0 log records");
         uint256 m = ra.length < rb.length ? ra.length : rb.length;
         uint256 bad;
         for (uint256 i; i < m; ++i) {
@@ -647,15 +654,17 @@ contract VaultSeatGiftAfterRequest is LogicalDaysFixture {
                 continue;
             }
             (bool known, uint256 d) = _crapsDay(r);
-            bool sameCallHasDayD = known || _callHasDayResult(w, r.call, day) || _sameIdentity(r, other);
+            bool sameCallHasDayD = known || _sameIdentity(r, w, other) || _paidByDayD(w, r, day);
             if (++shown <= 12 || !(known ? d == day : sameCallHasDayD)) {
                 emit log_named_string(string.concat("(2) differing, world ", label), _name(r.topic0));
+                emit log_named_bytes32("      topic0", r.topic0);
+                emit log_named_bytes("      data", r.data);
                 emit log_named_address("      emitter", r.emitter);
                 emit log_named_bytes32("      topic1", r.topic1);
                 emit log_named_uint("      call", r.call);
             }
             if (known) assertEq(d, uint256(day), "(2) a differing Craps record belongs to day D");
-            else assertTrue(sameCallHasDayD, "(2) a differing non-Craps record sits in a call settling day D");
+            else assertTrue(sameCallHasDayD, "(2) a differing record outside day D is a balance or pot log with a counterpart");
             uint256 id = _idOfWord(w, w.calls[r.call].wordBefore);
             assertGt(id, w.pendingId, "(2) a differing record's call runs on a word requested after the gift");
             uint256 issued = _issueCall(w, id);
@@ -669,24 +678,94 @@ contract VaultSeatGiftAfterRequest is LogicalDaysFixture {
         emit log_named_uint(string.concat("(2) world ", label, ": earliest request among their words"), minReq);
     }
 
-    /// @dev A non-Craps record (a Coinflip, FLIP or WWXRP balance log) whose counterpart in the
-    ///      other world sits in the same call with the same emitter and topics: the same account
-    ///      and event, so only its amounts differ, carried from day D's payouts (running totals,
-    ///      claim balances). Amount tier only, as the twin-amount ruling names.
-    function _sameIdentity(Rec memory r, World memory other) internal pure returns (bool) {
-        if (r.call >= other.nCalls) return false;
-        Call memory c = other.calls[r.call];
-        for (uint256 i = c.first; i < c.end; ++i) if (other.recs[i].key == r.key) return true;
+    /// @dev A balance log (Coinflip, FLIP, WWXRP, or a BAF flip score record), a Craps pot record (progressive or high-roller
+    ///      reserve funding) or a later day's opening (a high-roller day or a window) with the same
+    ///      terms, whose counterpart in the other world sits in the matching call with the
+    ///      same emitter and topics: the same account or pot and event, so only its amounts differ,
+    ///      carried from day D's payouts (running totals, claim balances, pot balances). Amount tier
+    ///      only, as the twin-amount ruling names.
+    function _sameIdentity(Rec memory r, World memory w, World memory other) internal view returns (bool) {
+        bool balanceLog = r.emitter == ContractAddresses.COINFLIP || r.emitter == address(coin) || r.emitter == ContractAddresses.WWXRP
+            || (r.emitter == ContractAddresses.JACKPOTS && r.topic0 == BAF_FLIP_SIG);
+        // The table's pot records: every data word is an amount, the day or slot is the topic.
+        bool potLog = r.emitter == address(crapsBattle)
+            && (r.topic0 == CrapsBattleStorage.CrapsProgressiveFunded.selector
+                || r.topic0 == CrapsBattleStorage.HighRollerReserveFunded.selector);
+        // A later day's openings: their terms are drawn from that day's word and must match; the
+        // budgets they quote are pot amounts (a high-roller day's two boost budgets, words 1-2; a
+        // window's boost, word 0).
+        uint256 amountWords;
+        if (r.emitter == address(crapsBattle) && r.topic0 == CrapsBattleStorage.CrapsHighRollerDayOpened.selector) amountWords = 0x6;
+        else if (r.emitter == address(crapsBattle) && r.topic0 == CrapsBattleStorage.CrapsBonusOpened.selector) amountWords = 0x1;
+        bool openLog = amountWords != 0;
+        if (!balanceLog && !potLog && !openLog) return false;
+        uint256 k = _counterpartCall(w, r.call, other);
+        if (k == NONE) return false;
+        Call memory c = other.calls[k];
+        for (uint256 i = c.first; i < c.end; ++i) {
+            if (other.recs[i].key != r.key) continue;
+            if (!openLog || _sameTerms(other.recs[i].data, r.data, amountWords)) return true;
+        }
         return false;
     }
 
-    function _callHasDayResult(World memory w, uint256 call, uint24 day) internal pure returns (bool) {
-        Call memory c = w.calls[call];
+    /// @dev A balance log of an account that a day-D Craps payout record of the same call names
+    ///      (its player topic): the credit that payout makes, whose presence follows day D's field.
+    function _paidByDayD(World memory w, Rec memory r, uint24 day) internal view returns (bool) {
+        bool balanceLog = r.emitter == ContractAddresses.COINFLIP || r.emitter == address(coin) || r.emitter == ContractAddresses.WWXRP;
+        if (!balanceLog) return false;
+        uint32 id = uint32(uint256(r.topic1));
+        Call memory c = w.calls[r.call];
         for (uint256 i = c.first; i < c.end; ++i) {
-            if (w.recs[i].topic0 != CrapsBattleStorage.CrapsBetSettled.selector) continue;
-            if ((uint256(w.recs[i].topic1) >> 64) >> 3 == day) return true;
+            Rec memory p = w.recs[i];
+            if (p.emitter != address(crapsBattle)) continue;
+            (bool known, uint256 d) = _crapsDay(p);
+            if (!known || d != day) continue;
+            bytes32 t = p.topic0;
+            uint32 payee;
+            if (t == CrapsBattleStorage.CrapsBetSettled.selector) payee = uint32(uint256(p.topic2));
+            else if (
+                t == CrapsBattleStorage.CrapsBattlePaid.selector || t == CrapsBattleStorage.CrapsHighRollerPaid.selector
+                    || t == CrapsBattleStorage.CrapsHottestShooterPaid.selector
+                    || t == CrapsBattleStorage.CrapsProgressivePaid.selector
+            ) payee = uint32(uint256(p.topic3));
+            else continue;
+            if (payee == id) return true;
         }
         return false;
+    }
+
+    /// @dev Equal data apart from the words in `amountWords`.
+    function _sameTerms(bytes memory a, bytes memory b, uint256 amountWords) internal pure returns (bool) {
+        if (a.length != b.length) return false;
+        for (uint256 k; (k + 1) * 32 <= a.length; ++k) {
+            if (amountWords & (uint256(1) << k) != 0) continue;
+            bytes32 x;
+            bytes32 y;
+            assembly ("memory-safe") {
+                x := mload(add(add(a, 32), mul(k, 32)))
+                y := mload(add(add(b, 32), mul(k, 32)))
+            }
+            if (x != y) return false;
+        }
+        return true;
+    }
+
+    /// @dev The call of `other` that matches call `call` of `w`: the same request count and session
+    ///      word before it, at the same position among the calls that share them; NONE when there
+    ///      is none.
+    function _counterpartCall(World memory w, uint256 call, World memory other) internal pure returns (uint256) {
+        Call memory c = w.calls[call];
+        uint256 ord;
+        for (uint256 k; k < call; ++k) {
+            if (w.calls[k].reqBefore == c.reqBefore && w.calls[k].wordBefore == c.wordBefore) ++ord;
+        }
+        for (uint256 k; k < other.nCalls; ++k) {
+            if (other.calls[k].reqBefore != c.reqBefore || other.calls[k].wordBefore != c.wordBefore) continue;
+            if (ord == 0) return k;
+            --ord;
+        }
+        return NONE;
     }
 
     /// @dev (3) Two worlds log the same records in the same order.

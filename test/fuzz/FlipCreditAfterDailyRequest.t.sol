@@ -3,6 +3,7 @@ pragma solidity 0.8.38;
 
 import {Vm} from "forge-std/Vm.sol";
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
+import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {CoinflipStakeSetter} from "../helpers/CoinflipStakeSetter.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
@@ -21,9 +22,11 @@ contract StakeLaneProbe is CoinflipStakeSetter {
 /// @notice Purchases through an affiliate code, a pass top-up, a lazy pass, a WWXRP draw claim and a
 ///         FLIP wager credit FLIP to the buyer and to the code's owner. After a daily request every
 ///         such credit sits in the stake ring of the day after the requested one; the requested
-///         day's stakes, its coinflip result, every claim of it and the Game logs of the day equal
-///         the twin without the actions, up to the certification of the daily read cohort (the pool
-///         snapshot compared on its day word). The entries the doors make after the request are
+///         day's stakes, its coinflip result, every claim of it (the code owner's uplines included)
+///         and every protocol log of the day equal the twin without the actions, up to the
+///         certification of the daily read cohort (the pool snapshot compared on its day word, the
+///         coinflip stake updates without their amounts). After it, every extra log is a named
+///         record of an account the doors used. The entries the doors make after the request are
 ///         resolved by a later request's word, never by the daily word. The deity pass and the lazy
 ///         pass are closed under the daily lock and the growth market is closed outside a jackpot
 ///         phase; each refusal is pinned to its selector. A second test covers the growth bet in a
@@ -372,37 +375,92 @@ contract FlipCreditAfterDailyRequest is DeployProtocol {
         h = keccak256(abi.encode(reward, win));
         address[7] memory who = [owner, buyer, holder, bettor, lazy0, lazy1, wx];
         for (uint256 i; i < 7; ++i) h = keccak256(abi.encode(h, coinflip.previewClaimCoinflips(who[i])));
+        // The code owner's uplines, which the purchases' affiliate shares also credit.
+        (uint32 up1, uint32 up2,) = affiliate.referrerIdsById(ownerId);
+        uint32[2] memory ups = [up1, up2];
+        for (uint256 k; k < 2; ++k) {
+            if (ups[k] != 0) h = keccak256(abi.encode(h, ups[k], coinflip.previewClaimCoinflipsById(ups[k])));
+        }
     }
 
-    /// @dev Game logs by identity: every topic and data word, dropping the mining crank's own
-    ///      bounty records.
+    /// @dev Protocol logs by identity: emitter, every topic and data word, dropping the mining
+    ///      crank's own bounty records.
     function _fold(bytes32 digest, Vm.Log[] memory logs) private returns (bytes32) {
         for (uint256 j; j < logs.length; ++j) {
-            if (logs[j].emitter != address(game) || logs[j].topics.length == 0) continue;
-            if (logs[j].topics[0] == MINER_WORK_SIG || logs[j].topics[0] == MINER_BOUNTY_SIG) continue;
-            bytes memory data = logs[j].data;
+            Vm.Log memory l = logs[j];
+            if (!_isProtocol(l.emitter) || l.topics.length == 0) continue;
+            bool fromGame = l.emitter == address(game);
+            if (fromGame && (l.topics[0] == MINER_WORK_SIG || l.topics[0] == MINER_BOUNTY_SIG)) continue;
+            bytes memory data = l.data;
             // The pool snapshot's six amount words move with the doors' ETH; its day word is
             // compared.
-            if (logs[j].topics[0] == SNAPSHOT_SIG) {
+            if (fromGame && l.topics[0] == SNAPSHOT_SIG) {
                 bytes32 dayWord;
                 assembly ("memory-safe") { dayWord := mload(add(data, 224)) }
                 data = abi.encode(dayWord);
             }
-            digest = keccak256(abi.encode(digest, logs[j].topics, data));
-            _trail.push(keccak256(abi.encode(logs[j].topics, data)));
-            _heads.push(logs[j].topics[0]);
-            _tops.push(keccak256(abi.encode(logs[j].topics)));
-            _t1.push(logs[j].topics.length > 1 ? logs[j].topics[1] : bytes32(0));
-            _datas.push(logs[j].data);
+            if (!fromGame) data = _zeroWords(data, _otherAmountMask(l.emitter, l.topics[0]));
+            bytes32 h = keccak256(abi.encode(l.emitter, l.topics, data));
+            digest = keccak256(abi.encode(digest, h));
+            _trail.push(h);
+            _heads.push(l.topics[0]);
+            _tops.push(keccak256(abi.encode(l.topics)));
+            _t1.push(l.topics.length > 1 ? l.topics[1] : bytes32(0));
+            _t2.push(l.topics.length > 2 ? l.topics[2] : bytes32(0));
+            _datas.push(l.data);
+            _emitters.push(l.emitter);
         }
         return digest;
+    }
+
+    /// @dev Amount words of other contracts' records, keyed by emitter and event: a coinflip stake
+    ///      update's credit and running total, and an sDGNRS transfer's amount. Their topics (the
+    ///      account, the day, the pool) are compared.
+    function _otherAmountMask(address emitter, bytes32 topic0) private pure returns (uint256) {
+        if (emitter == ContractAddresses.COINFLIP && topic0 == keccak256("CoinflipStakeUpdated(uint32,uint24,uint256,uint256)")) return 0x3;
+        if (emitter == ContractAddresses.SDGNRS && topic0 == keccak256("Transfer(address,address,uint256)")) return 0x1;
+        if (emitter == ContractAddresses.SDGNRS && topic0 == keccak256("PoolTransfer(uint8,address,uint256)")) return 0x1;
+        return 0;
+    }
+
+    function _zeroWords(bytes memory data, uint256 mask) private pure returns (bytes memory kept) {
+        kept = bytes.concat(data);
+        for (uint256 w; (w + 1) * 32 <= kept.length && w < 8; ++w) {
+            if (mask & (uint256(1) << w) == 0) continue;
+            assembly ("memory-safe") { mstore(add(add(kept, 32), mul(w, 32)), 0) }
+        }
+    }
+
+    function _isProtocol(address a) private pure returns (bool) {
+        address[41] memory set = [
+            ContractAddresses.CRAPS_LIFECYCLE_MODULE, ContractAddresses.GAME_ACTIONS_MODULE,
+            ContractAddresses.GAME_PURCHASE_MODULE, ContractAddresses.ICONS_32, ContractAddresses.GAME_MINT_MODULE,
+            ContractAddresses.GAME_ADVANCE_MODULE, ContractAddresses.GAME_WHALE_MODULE,
+            ContractAddresses.GAME_JACKPOT_MODULE, ContractAddresses.GAME_DECIMATOR_MODULE,
+            ContractAddresses.GAME_GAMEOVER_MODULE, ContractAddresses.GAME_LOOTBOX_MODULE,
+            ContractAddresses.GAME_BOON_MODULE, ContractAddresses.GAME_DEGENERETTE_MODULE,
+            ContractAddresses.GAME_BINGO_MODULE, ContractAddresses.GAME_AFKING_MODULE, ContractAddresses.COIN,
+            ContractAddresses.COINFLIP, ContractAddresses.VAULT, ContractAddresses.AFFILIATE,
+            ContractAddresses.JACKPOTS, ContractAddresses.QUESTS, ContractAddresses.GAME, ContractAddresses.SDGNRS,
+            ContractAddresses.DGNRS, ContractAddresses.ADMIN, ContractAddresses.DEITY_PASS, ContractAddresses.WWXRP,
+            ContractAddresses.GNRUS, ContractAddresses.GAME_FOILPACK_MODULE, ContractAddresses.AFKING_SUB_TOKEN,
+            ContractAddresses.PARIMUTUEL, ContractAddresses.RECORD_BOUNTY, ContractAddresses.CRAPS,
+            ContractAddresses.CRAPS_ENGINE, ContractAddresses.JACKPOT_BATTLE, ContractAddresses.GAME_TICKET_MODULE,
+            ContractAddresses.GAME_MINER_MODULE, ContractAddresses.GAME_RNG_MODULE,
+            ContractAddresses.GAME_JACKPOT_DRAW_MODULE, ContractAddresses.GAME_DEGENESIS_MODULE,
+            ContractAddresses.OWNER_GOVERNANCE
+        ];
+        for (uint256 i; i < set.length; ++i) if (set[i] == a) return true;
+        return false;
     }
 
     bytes32[] private _trail;
     bytes32[] private _heads;
     bytes32[] private _tops;
     bytes32[] private _t1;
+    bytes32[] private _t2;
     bytes[] private _datas;
+    address[] private _emitters;
     /// @dev Log count (plus one) when a request issued after the doors was answered.
     uint256 private _staleAt;
     /// @dev Number of folded logs when the daily read cohort was first seen certified.
@@ -414,6 +472,7 @@ contract FlipCreditAfterDailyRequest is DeployProtocol {
         bytes32[] tops;
         bytes32[] t1;
         bytes[] datas;
+        address[] emitters;
         uint256 cert;
         uint256 staleAt;
         /// @dev Trait entries held by the buyer and the holder at level 1 after the run.
@@ -426,6 +485,7 @@ contract FlipCreditAfterDailyRequest is DeployProtocol {
         t.tops = _tops;
         t.t1 = _t1;
         t.datas = _datas;
+        t.emitters = _emitters;
         t.cert = _certLen;
         t.staleAt = _staleAt;
     }
@@ -435,7 +495,9 @@ contract FlipCreditAfterDailyRequest is DeployProtocol {
         delete _heads;
         delete _tops;
         delete _t1;
+        delete _t2;
         delete _datas;
+        delete _emitters;
         _certLen = 0;
         _staleAt = 0;
     }
@@ -469,6 +531,7 @@ contract FlipCreditAfterDailyRequest is DeployProtocol {
     ///      on its topic and day word.
     function _assertDailySession(Trace memory q) private {
         assertTrue(q.cert != 0 && _certLen != 0, "the daily read cohort was certified in both twins");
+        assertGt(q.cert, 1, "the daily session has logs");
         assertEq(_certLen, q.cert, "the daily session has the same number of logs in both twins");
         for (uint256 i; i + 1 < q.cert; ++i) {
             assertEq(_trail[i], q.trail[i], "a log of the daily session equals the quiet twin's");
@@ -492,12 +555,47 @@ contract FlipCreditAfterDailyRequest is DeployProtocol {
         for (; j < _trail.length; ++j) _assertDoorLog(j);
     }
 
+    /// @dev An extra later-session log is one of the records the doors' entries make for their
+    ///      own account: the account is its first topic (an sDGNRS transfer's or pool transfer's
+    ///      recipient is its second).
     function _assertDoorLog(uint256 j) private {
+        emit log_named_address("extra later-session log emitter", _emitters[j]);
+        emit log_named_bytes32("extra later-session log event", _heads[j]);
+        if (
+            _emitters[j] == ContractAddresses.SDGNRS
+                && (_heads[j] == keccak256("Transfer(address,address,uint256)")
+                    || _heads[j] == keccak256("PoolTransfer(uint8,address,uint256)"))
+        ) {
+            address to = address(uint160(uint256(_t2[j])));
+            assertTrue(to == buyer || to == holder || to == bettor, "an extra sDGNRS transfer pays an account the doors used");
+            return;
+        }
         uint256 who = uint256(_t1[j]);
         assertTrue(
             who == buyerId || who == holderId || who == bettorId,
             "an extra later-session log belongs to an account the doors used"
         );
+        assertTrue(_doorEvent(_emitters[j], _heads[j]), "an extra later-session log is a door account's record");
+    }
+
+    /// @dev The records the doors' entries make for their own account in the later session.
+    function _doorEvent(address emitter, bytes32 head) private view returns (bool) {
+        if (emitter == address(game)) {
+            return head == TRAITS_GENERATED_SIG || head == keccak256("BoxSpin(uint32,uint64,uint256,uint256,uint256)")
+                || head == keccak256("LootBoxOpened(uint32,uint48,uint256,uint24,uint32,uint256,bool)")
+                || head == keccak256("LootBoxReward(uint32,uint8,uint256,uint256)")
+                || head == keccak256("PlayerCredited(uint32,uint256)")
+                || head == keccak256("LootBoxDgnrsBatch(uint32,uint256,uint256)")
+                || head == keccak256("EntriesQueued(uint32,uint24,uint32)")
+                || head == keccak256("EntriesQueuedScaled(uint32,uint24,uint32)")
+                || head == keccak256("DegeneretteResolved(uint32,uint32,uint64,uint256,uint32,bytes)");
+        }
+        if (emitter == ContractAddresses.WWXRP) return head == keccak256("PrizeCredited(uint32,uint256,uint256)");
+        if (emitter == ContractAddresses.COINFLIP) {
+            return head == keccak256("CoinflipStakeUpdated(uint32,uint24,uint256,uint256)")
+                || head == keccak256("CoinflipClaimState(uint32,uint128,uint128,uint24)");
+        }
+        return false;
     }
 
     /// @dev Crank one engine checkpoint at a time to quiescence, folding the Game logs of every
@@ -593,13 +691,13 @@ contract FlipCreditAfterDailyRequest is DeployProtocol {
     // Attribution of the later session's logs
     // ------------------------------------------------------------------------------------------
 
-    /// The same request is run seven times with the doors acting after it: with the daily word D
+    /// The same request is run six times with the doors acting after it: with the daily word D
     /// and the later word 777 (run 1), with only the later word changed to 778 (run 2), with
-    /// another daily word D' that meets the same WWXRP constraints (run 3), with the doors only
-    /// before the word (run 4) and with the doors only after it (run 5), the last also with D'
-    /// (run 6) and with 778 (run 7). Every log the doors' entries produce in the later session,
-    /// and every trait entry their batches generate, is the same under another daily word and
-    /// changes with the later word, in the run with both windows and in the run with the doors
+    /// another daily word D' that meets the same WWXRP constraints (run 3), and with the doors only
+    /// after the word was delivered (run 4), also with D' (run 5) and with 778 (run 6). Every log
+    /// the doors' entries produce in the later session, and every trait entry their batches
+    /// generate, is the same under another daily word (each run's door logs found in the other)
+    /// and changes with the later word, in the run with both windows and in the run with the doors
     /// only after the word was delivered.
     function test_AttributionOfTheLaterSessionLogs() public {
         vm.warp(vm.getBlockTimestamp() + 1 days);
@@ -609,11 +707,11 @@ contract FlipCreditAfterDailyRequest is DeployProtocol {
         uint256 d1 = _prizeWord(p1);
         uint256 d2 = _prizeWordAfter(p1, d1);
         uint256 snap = vm.snapshotState();
-        uint256[7] memory dailyWords = [d1, d1, d2, d1, d1, d2, d1];
-        uint256[7] memory laterWords = [uint256(777), 778, 777, 777, 777, 777, 778];
-        uint8[7] memory masks = [uint8(3), 3, 3, 1, 2, 2, 2];
-        Trace[7] memory t;
-        for (uint256 r; r < 7; ++r) {
+        uint256[6] memory dailyWords = [d1, d1, d2, d1, d2, d1];
+        uint256[6] memory laterWords = [uint256(777), 778, 777, 777, 777, 778];
+        uint8[6] memory masks = [uint8(3), 3, 3, 2, 2, 2];
+        Trace[6] memory t;
+        for (uint256 r; r < 6; ++r) {
             assertTrue(vm.revertToState(snap));
             t[r] = _runWritten(dailyWords[r], laterWords[r], masks[r]);
             assertGt(t[r].cert, 0, "the daily read cohort was certified");
@@ -622,7 +720,7 @@ contract FlipCreditAfterDailyRequest is DeployProtocol {
         // Both windows.
         _attribute(t[0], t[1], t[2]);
         // The doors after the word was delivered only.
-        _attribute(t[4], t[6], t[5]);
+        _attribute(t[3], t[5], t[4]);
         // Another daily word does change the daily session, so the comparisons above are real.
         uint256 diff;
         for (uint256 i; i + 1 < t[0].cert && i + 1 < t[2].cert; ++i) if (t[0].trail[i] != t[2].trail[i]) ++diff;
@@ -717,6 +815,19 @@ contract FlipCreditAfterDailyRequest is DeployProtocol {
             }
         }
         assertGt(doorLogs, 0, "the doors' entries produced logs in the later session");
+        // And the other way: every door log of the run under another daily word is in this run.
+        for (uint256 i = dailyAlt.cert - 1; i < dailyAlt.heads.length; ++i) {
+            if (!_isDoorAccount(dailyAlt.t1[i])) continue;
+            uint256 n;
+            for (uint256 k = dailyAlt.cert - 1; k < i; ++k) {
+                if (dailyAlt.heads[k] == dailyAlt.heads[i] && dailyAlt.t1[k] == dailyAlt.t1[i]) ++n;
+            }
+            assertEq(
+                _relation(dailyAlt, i, base, _find(base, dailyAlt.heads[i], dailyAlt.t1[i], n)),
+                0,
+                "a later-session log of a door account under another daily word is in the run"
+            );
+        }
         assertTrue(moved[0], "a buyer log of the later session depends on the later word");
         assertTrue(moved[1], "a holder log of the later session depends on the later word");
         assertTrue(moved[2], "a bettor log of the later session depends on the later word");
@@ -773,6 +884,7 @@ contract FlipCreditAfterDailyRequest is DeployProtocol {
         bytes32 quietDigest = _fold(bytes32(0), vm.getRecordedLogs());
         quietDigest = _finish(quietDigest);
         bytes32 quiet = _day(day);
+        Trace memory qt = _takeTrace();
 
         // Twin B: one bet before the word, one after it.
         assertTrue(vm.revertToState(snap));
@@ -794,7 +906,23 @@ contract FlipCreditAfterDailyRequest is DeployProtocol {
         assertEq(coin.balanceOf(who[1]), stakeBefore[1] - parimutuel.STAKE(), "the second bet burned its stake");
         writtenDigest = _finish(writtenDigest);
         assertEq(_day(day), quiet, "the requested day's result and claims equal the twin");
-        assertEq(writtenDigest, quietDigest, "every Game log of the day's mining equals the twin's");
+        if (writtenDigest != quietDigest) _logTraceDiff(qt);
+        assertEq(writtenDigest, quietDigest, "every protocol log of the day's mining equals the twin's");
+    }
+
+    function _logTraceDiff(Trace memory qt) private {
+        for (uint256 i; i < qt.trail.length && i < _trail.length; ++i) {
+            if (qt.trail[i] == _trail[i]) continue;
+            for (uint256 k = i; k < i + 4 && k < _trail.length && k < qt.trail.length; ++k) {
+                emit log_named_address("quiet emitter", qt.emitters[k]);
+                emit log_named_bytes32("quiet event", qt.heads[k]);
+                emit log_named_bytes("quiet data", qt.datas[k]);
+                emit log_named_address("written emitter", _emitters[k]);
+                emit log_named_bytes32("written event", _heads[k]);
+                emit log_named_bytes("written data", _datas[k]);
+            }
+            return;
+        }
     }
 
     function _placeBet(address who, uint32 id, uint24 round) private {

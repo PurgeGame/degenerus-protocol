@@ -15,7 +15,9 @@ import {RecyclingState} from "../helpers/RecyclingState.sol";
 /// @notice The game's flag word holds the nudge count, the redemption-window bit, the buffer
 ///         index and the completion state. Three player-reachable writers touch it: the Craps
 ///         table's `closeBattle`, `reverseFlip` and `redeemFlip`. After a request none of them
-///         moves what that request's word selects.
+///         moves what that request's word selects: every protocol log of the session (Craps
+///         settlements included) equals the twin's. The tests do not show where the tickets a
+///         redemption queues are rolled.
 contract RngFlagWritersAfterRequest is DeployProtocol {
     bytes32 private constant MINER_WORK_SIG = keccak256("MinerWork(address,uint8,uint256,uint256)");
     uint256 private constant FLAG_BIT_REDEEM_OPEN = 1 << 9;
@@ -43,6 +45,10 @@ contract RngFlagWritersAfterRequest is DeployProtocol {
     address private constant KEEPER = address(0xC0FFEE);
     address private constant ALICE = address(0xA11CE);
     address private constant BOB = address(0xB0B);
+    address private constant DAVE = address(0xDA7E);
+    bytes32 private constant BET_SETTLED_SIG = keccak256("CrapsBetSettled(uint256,uint32,uint256,uint256)");
+    bytes32 private constant DEGENERETTE_RESOLVED_SIG =
+        keccak256("DegeneretteResolved(uint32,uint32,uint64,uint256,uint32,bytes)");
 
     /// @dev Each isolated test transaction receives its own block environment; the mid-day request
     ///      is priced off the base fee.
@@ -148,46 +154,73 @@ contract RngFlagWritersAfterRequest is DeployProtocol {
     }
 
 
-    /// Closing a battle between a request and the end of its cohort arms the write buffer: the
-    /// flag word, the completion state and the certificate time are untouched and only the
-    /// write-side Craps pending bit is set. Completing the day gives the twin's certificate.
+    /// A battle closed before the daily request is settled by that request's word. Closing two more
+    /// between the request and the end of its cohort arms the write buffer: the flag word, the
+    /// completion state and the certificate time are untouched and only the write-side Craps
+    /// pending bit is set. The session's protocol logs, the earlier battle's settlement among them,
+    /// equal the twin's; the write buffer gets no word and the two later battles stay unsettled.
     function testCloseBattleAfterRequestLeavesGameFlagsUnchanged() public pricedBlock {
+        uint64 slotP = _battleWithEntrant(DAVE);
+        uint256 betP = lastBet;
         uint64 slotA = _battleWithEntrant(ALICE);
+        uint256 betA = lastBet;
         uint64 slotB = _battleWithEntrant(BOB);
+        uint256 betB = lastBet;
         uint64 slotC = _battleWithEntrant(KEEPER);
 
         vm.warp(block.timestamp + 1 days);
+        uint48 indexP = JackpotBattle(address(crapsBattle)).closeBattle(slotP);
         _mineToDailyRequest();
         assertTrue(game.rngLocked(), "the daily request is out");
         Obs memory atRequest = _obs();
         uint256 write = (atRequest.flags >> 12) & 1;
+        assertEq(indexP, write ^ 1, "the battle closed before the request is in the buffer the request sealed");
         uint256 snap = vm.snapshotState();
 
-        // Twin A: nothing is closed.
+        // Twin A: nothing is closed after the request.
         vm.recordLogs();
         _deliver(0xD1CE);
-        _finishDay();
         bytes32 quietDigest = _fold(bytes32(0), vm.getRecordedLogs());
+        vm.recordLogs();
+        _finishDay();
+        quietDigest = _fold(quietDigest, vm.getRecordedLogs());
         Obs memory quiet = _obs();
+        uint256 settledP = _countLogs(address(crapsBattle), BET_SETTLED_SIG, bytes32(betP));
+        assertGt(settledP, 0, "the battle closed before the request settles in the session");
+        assertTrue(crapsBattle.betOf(betP).settled, "the earlier battle's entrant is settled");
+        uint256 wordP = crapsBattle.wordAt(indexP);
 
         // Twin B: one battle closes with the word outstanding, one after it is delivered and before
-        // any mining call.
+        // any mining call. The closes' own records are not part of the session.
         assertTrue(vm.revertToState(snap));
-        vm.recordLogs();
+        delete _trail;
+        delete _heads;
+        delete _datas;
+        delete _emitters;
         uint48 index = JackpotBattle(address(crapsBattle)).closeBattle(slotA);
         assertEq(index, write, "the battle arms the write buffer");
         _assertOnlyWriteBitMoved(atRequest, _obs(), write);
 
+        vm.recordLogs();
         _deliver(0xD1CE);
+        bytes32 closedDigest = _fold(bytes32(0), vm.getRecordedLogs());
         Obs memory delivered = _obs();
         uint48 second = JackpotBattle(address(crapsBattle)).closeBattle(slotB);
         assertEq(second, write, "the second battle also arms the write buffer");
         _assertOnlyWriteBitMoved(delivered, _obs(), write);
+        vm.recordLogs();
         _finishDay();
-        bytes32 closedDigest = _fold(bytes32(0), vm.getRecordedLogs());
+        closedDigest = _fold(closedDigest, vm.getRecordedLogs());
         Obs memory closed = _obs();
-        assertEq(closedDigest, quietDigest, "every Game log of the day equals the twin's");
-        assertEq(closed.flags & ~uint16(0x1000), quiet.flags & ~uint16(0x1000), "the flag word ends as the twin's");
+        assertEq(_countLogs(address(crapsBattle), BET_SETTLED_SIG, bytes32(betP)), settledP, "the earlier battle settles the same");
+        assertEq(closedDigest, quietDigest, "every protocol log of the session equals the twin's");
+        assertEq(crapsBattle.wordAt(indexP), wordP, "the sealed buffer has the same word");
+        assertEq(crapsBattle.wordAt(uint48(write)), 0, "the session's word did not reach the write buffer");
+        assertEq(crapsBattle.bonusCursorOf(slotA), 0, "the first later battle is not settled");
+        assertEq(crapsBattle.bonusCursorOf(slotB), 0, "the second later battle is not settled");
+        assertFalse(crapsBattle.betOf(betA).settled, "the first later entrant is not settled");
+        assertFalse(crapsBattle.betOf(betB).settled, "the second later entrant is not settled");
+        assertEq(closed.flags, quiet.flags, "the flag word ends as the twin's");
         assertEq(closed.dailyComplete, quiet.dailyComplete, "dailyComplete ends as the twin's");
         assertEq(closed.completedAt, quiet.completedAt, "the certificate time is the twin's");
 
@@ -197,6 +230,13 @@ contract RngFlagWritersAfterRequest is DeployProtocol {
         uint48 third = JackpotBattle(address(crapsBattle)).closeBattle(slotC);
         assertEq(third, (mid.flags >> 12) & 1, "the battle arms the write buffer in a session");
         _assertOnlyWriteBitMoved(mid, _obs(), third);
+    }
+
+    /// @dev Folded logs of the current trace from `emitter` with this event and first topic.
+    function _countLogs(address emitter, bytes32 sig, bytes32 t1) private view returns (uint256 n) {
+        for (uint256 i; i < _heads.length; ++i) {
+            if (_emitters[i] == emitter && _heads[i] == sig && _t1s[i] == t1) ++n;
+        }
     }
 
     function _assertOnlyWriteBitMoved(Obs memory before, Obs memory after_, uint256 write) private pure {
@@ -224,9 +264,9 @@ contract RngFlagWritersAfterRequest is DeployProtocol {
         _mineToDailyRequest();
         assertTrue(game.rngLocked(), "the daily request is out");
         uint16 lockedFlags = _obs().flags;
-        _expectRefused();
+        _expectRefusedWithPoolOverTarget();
         _deliver(0xFEED);
-        _expectRefused();
+        _expectRefusedWithPoolOverTarget();
         assertEq(_obs().flags, lockedFlags, "refused writers leave the flag word alone");
         _finishDay();
 
@@ -243,17 +283,20 @@ contract RngFlagWritersAfterRequest is DeployProtocol {
         assertEq(requestFlags & FLAG_BIT_REDEEM_OPEN, 0, "the redemption window is closed at the request");
 
         (bytes32 digestA, bytes32 flagsA) = _mineThrough(false, 0xCAFE);
+        bytes32 bobId = bytes32(uint256(game.walletIdOf_g3120(BOB)));
+        assertGt(_countLogs(address(game), DEGENERETTE_RESOLVED_SIG, bobId), 0, "twin A: BOB's bet resolves in the session");
         assertTrue(vm.revertToState(snap));
         _resetRecord();
         (bytes32 digestB, bytes32 flagsB) = _crank(true, 0xCAFE);
         _logRecord("leg B");
+        assertGt(_countLogs(address(game), DEGENERETTE_RESOLVED_SIG, bobId), 0, "twin B: BOB's bet resolves in the session");
         // Each door landed in each window (the word outstanding, the word delivered before any
         // mining call, between mining calls).
         for (uint8 w; w < 3; ++w) {
             assertGt(landedBy[DOOR_NUDGE][w], 0, "the nudge landed in the window");
             assertGt(landedBy[DOOR_REDEEM][w], 0, "the redemption landed in the window");
         }
-        assertEq(digestB, digestA, "boxes, bets and Craps resolve the same with and without the writers");
+        assertEq(digestB, digestA, "every protocol log of the session (boxes, bets, Craps) is the same with and without the writers");
         assertEq(flagsB, flagsA, "the flag bits other than the writers' own match at every step");
 
         // Leg C: between the daily unlock and the end of the read consumers. The redemption here is
@@ -316,6 +359,15 @@ contract RngFlagWritersAfterRequest is DeployProtocol {
             }
             return;
         }
+    }
+
+    /// @dev The refusals with the next pool over its target, so the redemption's refusal is the
+    ///      lock's; the pool is put back after.
+    function _expectRefusedWithPoolOverTarget() private {
+        uint256 s0 = vm.snapshotState();
+        _seedNextPoolOverTarget();
+        _expectRefused();
+        assertTrue(vm.revertToState(s0));
     }
 
     function _expectRefused() private {
@@ -447,6 +499,8 @@ contract RngFlagWritersAfterRequest is DeployProtocol {
         delete _trail;
         delete _heads;
         delete _datas;
+        delete _emitters;
+        delete _t1s;
         bool windowOpen;
         bool write = mode != 0;
         for (uint256 i; i < 300 && !game.rngComplete(); ++i) {
@@ -471,18 +525,68 @@ contract RngFlagWritersAfterRequest is DeployProtocol {
     bytes32[] private _trail;
     bytes32[] private _heads;
     bytes[] private _datas;
+    address[] private _emitters;
+    bytes32[] private _t1s;
     uint256 private redeemQty = 4000;
 
+    /// @dev Every log of a protocol contract, by emitter, topics and data, dropping the mining
+    ///      crank's own bounty record.
     function _fold(bytes32 digest, Vm.Log[] memory logs) private returns (bytes32) {
         for (uint256 j; j < logs.length; ++j) {
-            if (logs[j].emitter != address(game) || logs[j].topics.length == 0) continue;
-            if (logs[j].topics[0] == MINER_WORK_SIG) continue;
-            digest = keccak256(abi.encode(digest, logs[j].topics, logs[j].data));
-            _trail.push(keccak256(abi.encode(logs[j].topics, logs[j].data)));
-            _heads.push(logs[j].topics[0]);
-            _datas.push(logs[j].data);
+            Vm.Log memory l = logs[j];
+            if (!_isProtocol(l.emitter) || l.topics.length == 0) continue;
+            if (l.emitter == address(game) && l.topics[0] == MINER_WORK_SIG) continue;
+            bytes memory shown = l.emitter == address(game) ? l.data : _zeroWords(l.data, _otherAmountMask(l.emitter, l.topics[0]));
+            bytes32 h = keccak256(abi.encode(l.emitter, l.topics, shown));
+            digest = keccak256(abi.encode(digest, h));
+            _trail.push(h);
+            _heads.push(l.topics[0]);
+            _datas.push(l.data);
+            _emitters.push(l.emitter);
+            _t1s.push(l.topics.length > 1 ? l.topics[1] : bytes32(0));
         }
         return digest;
+    }
+
+    /// @dev Amount words of other contracts' records, keyed by emitter and event: a coinflip stake
+    ///      update's credit and running total, and an sDGNRS transfer's amount. Their topics (the
+    ///      account, the day, the pool) are compared.
+    function _otherAmountMask(address emitter, bytes32 topic0) private pure returns (uint256) {
+        if (emitter == ContractAddresses.COINFLIP && topic0 == keccak256("CoinflipStakeUpdated(uint32,uint24,uint256,uint256)")) return 0x3;
+        if (emitter == ContractAddresses.SDGNRS && topic0 == keccak256("Transfer(address,address,uint256)")) return 0x1;
+        if (emitter == ContractAddresses.SDGNRS && topic0 == keccak256("PoolTransfer(uint8,address,uint256)")) return 0x1;
+        return 0;
+    }
+
+    function _zeroWords(bytes memory data, uint256 mask) private pure returns (bytes memory kept) {
+        kept = bytes.concat(data);
+        for (uint256 w; (w + 1) * 32 <= kept.length && w < 8; ++w) {
+            if (mask & (uint256(1) << w) == 0) continue;
+            assembly ("memory-safe") { mstore(add(add(kept, 32), mul(w, 32)), 0) }
+        }
+    }
+
+    function _isProtocol(address a) private pure returns (bool) {
+        address[41] memory set = [
+            ContractAddresses.CRAPS_LIFECYCLE_MODULE, ContractAddresses.GAME_ACTIONS_MODULE,
+            ContractAddresses.GAME_PURCHASE_MODULE, ContractAddresses.ICONS_32, ContractAddresses.GAME_MINT_MODULE,
+            ContractAddresses.GAME_ADVANCE_MODULE, ContractAddresses.GAME_WHALE_MODULE,
+            ContractAddresses.GAME_JACKPOT_MODULE, ContractAddresses.GAME_DECIMATOR_MODULE,
+            ContractAddresses.GAME_GAMEOVER_MODULE, ContractAddresses.GAME_LOOTBOX_MODULE,
+            ContractAddresses.GAME_BOON_MODULE, ContractAddresses.GAME_DEGENERETTE_MODULE,
+            ContractAddresses.GAME_BINGO_MODULE, ContractAddresses.GAME_AFKING_MODULE, ContractAddresses.COIN,
+            ContractAddresses.COINFLIP, ContractAddresses.VAULT, ContractAddresses.AFFILIATE,
+            ContractAddresses.JACKPOTS, ContractAddresses.QUESTS, ContractAddresses.GAME, ContractAddresses.SDGNRS,
+            ContractAddresses.DGNRS, ContractAddresses.ADMIN, ContractAddresses.DEITY_PASS, ContractAddresses.WWXRP,
+            ContractAddresses.GNRUS, ContractAddresses.GAME_FOILPACK_MODULE, ContractAddresses.AFKING_SUB_TOKEN,
+            ContractAddresses.PARIMUTUEL, ContractAddresses.RECORD_BOUNTY, ContractAddresses.CRAPS,
+            ContractAddresses.CRAPS_ENGINE, ContractAddresses.JACKPOT_BATTLE, ContractAddresses.GAME_TICKET_MODULE,
+            ContractAddresses.GAME_MINER_MODULE, ContractAddresses.GAME_RNG_MODULE,
+            ContractAddresses.GAME_JACKPOT_DRAW_MODULE, ContractAddresses.GAME_DEGENESIS_MODULE,
+            ContractAddresses.OWNER_GOVERNANCE
+        ];
+        for (uint256 i; i < set.length; ++i) if (set[i] == a) return true;
+        return false;
     }
 
     // ------------------------------------------------------------------------------------------
