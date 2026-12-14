@@ -10,7 +10,7 @@ import hashlib
 import json
 import re
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -338,6 +338,7 @@ def extract_evidence(traces, addresses: dict) -> dict:
     cheats = {selector(s): s for s in list(MOCK_CHEATS) + list(CLEAR_CHEATS) + list(SNAPSHOT_CHEATS)
               + list(ROLLBACK_CHEATS)}
     calls, events, cheat_rows, created, workers, markers = [], [], [], [], [], []
+    code_sha = {}
     seq = 0
     for phase, body in traces or []:
         arena = (body or {}).get("arena") or []
@@ -365,6 +366,7 @@ def extract_evidence(traces, addresses: dict) -> dict:
             out = (t.get("output") or "0x")[2:]
             if kind in ("CREATE", "CREATE2") and kept[i]:
                 created.append(to)
+                code_sha[to] = hashlib.sha256(bytes.fromhex(out[:len(out) // 2 * 2])).hexdigest()[:32]
             for lg in n.get("logs", []):
                 raw = lg.get("raw_log") or {}
                 topics = raw.get("topics") or []
@@ -394,6 +396,16 @@ def extract_evidence(traces, addresses: dict) -> dict:
                     row = {"seq": s, "cheat": sig.split("(")[0], "sig": sig, "target": target}
                     if sig in MOCK_CHEATS and MOCK_CHEATS[sig] is not None:
                         row["data4"] = data4
+                    if sig.startswith("etch("):
+                        # the etched code's digest: etching back the code the address was created
+                        # with changes nothing
+                        try:
+                            off = int(_word(data[8:], 1), 16) * 2
+                            n = int(data[8:][off:off + 64], 16)
+                            code = bytes.fromhex(data[8:][off + 64:off + 64 + 2 * n])
+                            row["code_sha"] = hashlib.sha256(code).hexdigest()[:32]
+                        except ValueError:
+                            pass
                     if sig in SNAPSHOT_CHEATS and len(out) >= 64:
                         row["id"] = int(out[:64], 16)
                     if sig in ROLLBACK_CHEATS and len(data) >= 72:
@@ -413,7 +425,7 @@ def extract_evidence(traces, addresses: dict) -> dict:
                 w = _word(data[8:], 3)
                 row["word"] = "0x" + w if len(w) == 64 else None
             calls.append(row)
-    return {"calls": calls, "events": events, "cheats": cheat_rows, "created": sorted(set(created)),
+    return {"calls": calls, "events": events, "cheats": cheat_rows, "created": sorted(set(created)), "code_sha": code_sha,
             "workers": workers, "markers": markers}
 
 
@@ -469,9 +481,10 @@ def window_problem(ev: dict, key: str, sel: str, crank, mode: str = "call", reve
     event carrying the fulfilled word. A writer call goes to the writer's deployed address (CREATEd
     by the test) with its selector, from outside the deployed contracts, with no mock or etch of
     that address before it (a mock whose calldata cannot match the selector excepted; clearMockedCalls
-    ends mocks). mode "call": the call and every frame around it succeed, no state rollback to a
-    snapshot taken before it runs before the window ends, and it lies after a request and before
-    that request's consumption (window "pre-fulfil": before its fulfilment). mode "refused": the
+    ends mocks). Windows are judged inside one state history (_branches: a rollback to a snapshot
+    starts another). mode "call": the call and every frame around it succeed and it lies after a
+    request and before that request's consumption in the same history (window "pre-fulfil": before
+    its fulfilment). mode "refused": the
     call itself reverts with the selector `revert`, after a request and before its consumption (if
     any). The test must have passed."""
     if not ev.get("passed"):
@@ -482,24 +495,11 @@ def window_problem(ev: dict, key: str, sel: str, crank, mode: str = "call", reve
     addr = addr.lower()
     if addr not in set(ev.get("created") or []):
         return f"the test never deployed {key} at {addr}"
-    calls = ev.get("calls") or []
-    req, ful = selector(REQUEST_SIG), selector(FULFIL_SIG)
-    reqs = [c for c in calls if c["sel"] == req and c["kept"] and c["from_keys"] and "request_id" in c]
-    if not reqs:
-        return "no coordinator request runs in the test"
-    crank_calls = [c for c in calls if c["kept"] and any(k in c["keys"] and c["sel"] == s for k, s in crank)]
-    events = [e for e in ev.get("events") or [] if e["kept"] and e["emitter_keys"]]
-    wins = []
-    for r in reqs:
-        f = next((c for c in calls if c["seq"] > r["seq"] and c["sel"] == ful and c["kept"] and c["to"] == r["from"]
-                  and c.get("request_id") == r["request_id"]), None)
-        cons = None
-        if f is not None:
-            cons = next((c for c in crank_calls if c["seq"] > f["seq"] and f.get("word") and any(
-                c["seq"] <= e["seq"] <= c["end"] and e["word"] and int(e["word"], 16) == int(f["word"], 16)
-                for e in events)), None)
-        wins.append((r, f, cons))
+    all_calls = ev.get("calls") or []
     cheats = ev.get("cheats") or []
+    req, ful = selector(REQUEST_SIG), selector(FULFIL_SIG)
+    if not any(c["sel"] == req and c["kept"] and c["from_keys"] and "request_id" in c for c in all_calls):
+        return "no coordinator request runs in the test"
 
     def mocked(c):
         live = False
@@ -510,50 +510,89 @@ def window_problem(ev: dict, key: str, sel: str, crank, mode: str = "call", reve
                 live = False
             elif x.get("sig") in MOCK_CHEATS and (x.get("target") or "").lower() == addr:
                 if x["cheat"] == "etch":
+                    if x.get("code_sha") and x["code_sha"] == (ev.get("code_sha") or {}).get(addr):
+                        continue         # the address's own created code etched back
                     return True          # the code at the address is replaced for good
                 d4 = x.get("data4")
                 if d4 is None or len(d4) < 10 or d4.lower() == sel.lower():
                     live = True
         return live
 
-    def rolled_back(c, end):
-        snaps = {x.get("id"): x["seq"] for x in cheats if x["cheat"] in ("snapshot", "snapshotState")}
-        for x in cheats:
-            if x["cheat"].startswith("revertTo") and c["seq"] < x["seq"] < end:
-                s = snaps.get(x.get("id"))
-                if s is None or s < c["seq"]:
-                    return True
-        return False
-
-    seen = False
-    for c in calls:
-        if addr != c["to"] or c["sel"] != sel or c["from_keys"]:
-            continue
-        seen = True
-        if mocked(c):
-            continue
-        if mode == "refused":
-            if c["ok"] or (c.get("revert") or "").lower() != (revert or "").lower():
+    stats = Counter()
+    for calls, events in _branches(ev):
+        reqs = [c for c in calls if c["sel"] == req and c["kept"] and c["from_keys"] and "request_id" in c]
+        crank_calls = [c for c in calls if c["kept"] and any(k in c["keys"] and c["sel"] == s_ for k, s_ in crank)]
+        events = [e for e in events if e["kept"] and e["emitter_keys"]]
+        wins = []
+        for r in reqs:
+            f = next((c for c in calls if c["seq"] > r["seq"] and c["sel"] == ful and c["kept"] and c["to"] == r["from"]
+                      and c.get("request_id") == r["request_id"]), None)
+            cons = None
+            if f is not None and f.get("word"):
+                cons = next((c for c in crank_calls if c["seq"] > f["seq"] and any(
+                    c["seq"] <= e["seq"] <= c["end"] and e["word"] and int(e["word"], 16) == int(f["word"], 16)
+                    for e in events)), None)
+            wins.append((r, f, cons))
+        stats["branches"] += 1
+        stats["requests"] += len(reqs)
+        stats["fulfilled"] += sum(1 for _r, f, _c in wins if f)
+        stats["applied"] += sum(1 for _r, _f, c in wins if c)
+        for c in calls:
+            if addr != c["to"] or c["sel"] != sel or c["from_keys"]:
                 continue
-            if any(r["seq"] < c["seq"] and (cons is None or c["seq"] < cons["seq"]) for r, _f, cons in wins):
-                return None
-            continue
-        if not c["kept"]:
-            continue
-        for r, f, cons in wins:
-            end = f if window == "pre-fulfil" else cons
-            if end is not None and r["seq"] < c["seq"] < end["seq"] and not rolled_back(c, end["seq"]):
-                return None
-    mine = [c for c in calls if addr == c["to"] and c["sel"] == sel and not c["from_keys"]]
-    seen_ = (f"{len(reqs)} requests, {sum(1 for _r, f, _c in wins if f)} fulfilled, "
-             f"{sum(1 for _r, _f, c in wins if c)} applied by the crank; {len(mine)} writer calls, "
-             f"{sum(1 for c in mine if c['kept'])} kept, {sum(1 for c in mine if mocked(c))} mocked")
-    if not seen:
+            stats["writer calls"] += 1
+            if mocked(c):
+                stats["mocked"] += 1
+                continue
+            if mode == "refused":
+                if c["ok"] or (c.get("revert") or "").lower() != (revert or "").lower():
+                    continue
+                if any(r["seq"] < c["seq"] and (cons is None or c["seq"] < cons["seq"]) for r, _f, cons in wins):
+                    return None
+                continue
+            if not c["kept"]:
+                continue
+            stats["kept"] += 1
+            for r, f, cons in wins:
+                end = f if window == "pre-fulfil" else cons
+                if end is not None and r["seq"] < c["seq"] < end["seq"]:
+                    return None
+    seen_ = ", ".join(f"{stats[k]} {k}" for k in ("branches", "requests", "fulfilled", "applied", "writer calls",
+                                                   "kept", "mocked"))
+    if not stats["writer calls"]:
         return f"no call to {key} {sel} from outside the protocol runs in the test ({seen_})"
     if mode == "refused":
         return f"no call to {key} {sel} reverts with {revert} inside a request window ({seen_})"
     return (f"no kept, unmocked call to {key} {sel} lies after a coordinator request and before "
             + ("its fulfilment" if window == "pre-fulfil" else "a crank call that applies its word") + f" ({seen_})")
+
+
+def _branches(ev: dict):
+    """The test's state histories as (calls, events) lists: a rollback to a snapshot ends the
+    history it discards (still a history the test ran, up to the rollback) and continues from the
+    history as it stood at the snapshot; a rollback to an unknown snapshot continues from nothing.
+    A window is judged inside one history, so a call whose effect a rollback discarded before the
+    word was applied never counts."""
+    items = sorted([(c["seq"], 0, "c", c) for c in ev.get("calls") or []]
+                   + [(e["seq"], 1, "e", e) for e in ev.get("events") or []]
+                   + [(x["seq"], 2, "x", x) for x in ev.get("cheats") or []
+                      if x["cheat"] in ("snapshot", "snapshotState") or x["cheat"].startswith("revertTo")],
+                   key=lambda t: (t[0], t[1]))
+    hist, snaps, out = [], {}, []
+    for _s, _o, kind, x in items:
+        if kind == "x":
+            if x["cheat"].startswith("revertTo"):
+                out.append(hist)
+                n = snaps.get(x.get("id"))
+                hist = list(hist[:n]) if n is not None else []
+                if x["cheat"].endswith("AndDelete"):
+                    snaps.pop(x.get("id"), None)
+            else:
+                snaps[x.get("id")] = len(hist)
+            continue
+        hist.append((kind, x))
+    out.append(hist)
+    return [([x for k, x in h if k == "c"], [x for k, x in h if k == "e"]) for h in out]
 
 
 # ---- synthetic traces (self-tests) ---------------------------------------------------------------
