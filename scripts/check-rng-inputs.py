@@ -132,7 +132,10 @@ Reviewed classes (lines only; a line whose reason starts with `auto:` never sett
                     upgradeDayWindows#day|id|periodMask, crapsComp#codes) by that entry.
                     RULED-COSMETIC-SEAT: checked: a seat-token decision in approve, transferFrom,
                     setSeatTraits, ownerOf, vaultMintSeats, mintSeatFor or a _mintSeat store or
-                    index (never consumeSeat), on seat serial, owner, approval or trait storage.
+                    index (never consumeSeat), on seat serial, owner, approval or trait storage,
+                    the calldata of approve, transferFrom, safeTransferFrom or setSeatTraits by that
+                    entry on a decision of those functions (not _mintSeat), or the caller on the
+                    _mintSeat trait store (never its owner or balance stores).
                     RULED-DEITY-MENU: checked: a deity menu decision, the writer giveBoon, its
                     calldata or storage. RULED-CHUNK-SPLIT: only SV:gasleft, the crank's
                     gasMultiplierBps and directAction's forwarded data on a crank decision, every gas
@@ -228,6 +231,8 @@ COSMETIC_SEAT_FNS = {"AFKingSubscriptionToken.approve", "AFKingSubscriptionToken
                      "AFKingSubscriptionToken.setSeatTraits", "AFKingSubscriptionToken.ownerOf",
                      "AFKingSubscriptionToken.vaultMintSeats", "AFKingSubscriptionToken.mintSeatFor"}
 COSMETIC_SEAT_MINT = "AFKingSubscriptionToken._mintSeat"
+COSMETIC_SEAT_ENTRIES = {"AFKING_SUB_TOKEN.approve", "AFKING_SUB_TOKEN.transferFrom", "AFKING_SUB_TOKEN.safeTransferFrom",
+                         "AFKING_SUB_TOKEN.setSeatTraits"}
 COSMETIC_SEAT_INPUTS = {"AFKING_SUB_TOKEN.nextSerial", "AFKING_SUB_TOKEN._owners", "AFKING_SUB_TOKEN._operatorApprovals",
                         "AFKING_SUB_TOKEN._tokenApprovals", "AFKING_SUB_TOKEN._traitWords"}
 DEITY_MENU_FNS = {"GameBoonActions._deityBoonForSlot", "GameBoonActions._issueDeityBoon"}
@@ -901,6 +906,17 @@ def _witness(facts, r, row, g):
         fn = dd["function"].split("(")[0]
         if not (fn in COSMETIC_SEAT_FNS or fn == COSMETIC_SEAT_MINT and dd["kind"] in ("store", "index")):
             return f"{d} is not a cosmetic seat-token decision (never consumeSeat or the subscribe path)"
+        if v.startswith("CALLDATA:"):
+            # the seat transfer, approval or trait entry's own calldata, on that entry's decisions
+            entry = v[len("CALLDATA:"):].split("#", 1)[0]
+            if fn in COSMETIC_SEAT_FNS and entry.split("(")[0] in COSMETIC_SEAT_ENTRIES and w == entry:
+                return None
+            return f"{v} by {w} is not a seat transfer, approval or trait entry's own calldata on its decision"
+        if v == "SV:msg.sender":
+            # the caller on a fresh seat's trait store (traits are cosmetic; the owner store is not)
+            if fn == COSMETIC_SEAT_MINT and dd["kind"] == "store" and dd.get("text", "").startswith("_traitWords["):
+                return None
+            return f"the caller on {d} is not the minted seat's trait store"
         if v not in COSMETIC_SEAT_INPUTS:
             return f"{v} is not seat-token serial, owner, approval or trait storage"
         return None
@@ -2910,6 +2926,16 @@ def self_test():
         def ext(fn):
             return lambda f: f["decisions"].append(dict(helper, id=f"a.sol::C.{fn}::branch::x", function=f"C.{fn}"))
 
+        def seatcase(label, code, fn, kind, text, v, w):
+            """A case: a RULED-COSMETIC-SEAT line on one seat-token decision."""
+            did = f"a.sol::AFKingSubscriptionToken.{fn}::{kind}::{text}"
+            mut = lambda t: t + f"D\t{did}\tW\t{v}\t-\t\t=\nR\tRULED-COSMETIC-SEAT\t{did}\t{v}\t{w}\t\tx\n"
+            fx_ = lambda f: (f["decisions"].append({"id": did, "level": "W", "kind": kind, "text": text,
+                                                    "function": f"AFKingSubscriptionToken.{fn}", "inputs": [v],
+                                                    "sides": {}, "windows": [""]}),
+                             f["inputs"].update({v: {"player": [w]}}))
+            return label, mut, code, fx_
+
         def extline(fn, witness):
             return lambda t: (t + f"D\ta.sol::C.{fn}::branch::x\tW\tG.stake\t-\t\t-\n"
                               f"R\tANALYSIS-ARTIFACT\tfn:C.{fn.split('(')[0]}\tG.stake\tCOINFLIP.deposit(uint256)\t"
@@ -3321,6 +3347,23 @@ def self_test():
                                                "function": "AFKingSubscriptionToken.transferFrom(address,address,uint256)",
                                                "inputs": ["AFKING_SUB_TOKEN._owners"], "sides": {}, "windows": [""]}),
                         f["inputs"].update({"AFKING_SUB_TOKEN._owners": {"player": ["GAME.subscribe(uint32)"]}}))),
+            seatcase("cosmetic-seat ruling on a transfer's own calldata passes", None,
+                     "transferFrom(address,address,uint256)", "store", "_balances[to] += 1",
+                       "CALLDATA:AFKING_SUB_TOKEN.safeTransferFrom(address,address,uint256)#to",
+                       "AFKING_SUB_TOKEN.safeTransferFrom(address,address,uint256)"),
+            seatcase("cosmetic-seat ruling on another entry's calldata fails", "I-05",
+                     "transferFrom(address,address,uint256)", "store", "_balances[to] += 1",
+                       "CALLDATA:GAME.subscribe(uint32)#id", "GAME.subscribe(uint32)"),
+            seatcase("cosmetic-seat ruling on a transfer's calldata in consumeSeat fails", "I-05",
+                     "consumeSeat(address,uint256)", "branch", "x",
+                       "CALLDATA:AFKING_SUB_TOKEN.transferFrom(address,address,uint256)#tokenId",
+                       "AFKING_SUB_TOKEN.transferFrom(address,address,uint256)"),
+            seatcase("cosmetic-seat ruling on the caller at a minted seat's trait store passes", None,
+                     "_mintSeat(address,uint8,uint24,uint24)", "store", "_traitWords[tokenId >> 2] |= t",
+                       "SV:msg.sender", "ANY.caller"),
+            seatcase("cosmetic-seat ruling on the caller at a minted seat's owner store fails", "I-05",
+                     "_mintSeat(address,uint8,uint24,uint24)", "store", "_owners[tokenId] = to",
+                       "SV:msg.sender", "ANY.caller"),
             ("deity menu ruling outside the menu decisions fails",
              lambda t: t + "R\tRULED-DEITY-MENU\ta.sol::F.pay()::branch::win\tG.stake\tCOINFLIP.deposit(uint256)\t\tx\n",
              "I-05"),
