@@ -1441,8 +1441,9 @@ MINER_ROLES = ("bounty", "loop-bound", "stop-control")
 def miner_held_problem(dd, held):
     """None when every value the miner itself carries across its dispatch (held: chunk-local values
     no worker holds) has, on this decision, a role in the reviewed chunk_miner_roles fact that
-    makes it chunk timing: "bounty" (defined only in failure arms swallow_arm shows break-only with
-    bounty effects: the miner's credit amount and events), "loop-bound" (the miner loop's counter
+    makes it chunk timing: "bounty" (every effect it reaches in the miner, by data or through the
+    branches it decides, is the miner's credit or its events, by data only their amount),
+    "loop-bound" (the miner loop's counter
     against a constant at its head) or "stop-control" (a miner branch whose arms write, emit and
     call nothing but the meter, view functions and the bounty, ending in a break, return or revert
     or feeding chunk conditions). Missing or other roles fail closed."""
