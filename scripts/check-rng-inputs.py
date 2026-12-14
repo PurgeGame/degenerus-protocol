@@ -1246,7 +1246,12 @@ def crank_write_problem(facts, w, v, dd=None):
     mine = wl.get(w) if isinstance(wl, dict) and isinstance(wl.get(w), dict) else None
     if mine is None:
         return f"no reviewed write facts (write_leaves) for {v} by the crank {w}"
-    seen, todo, leaves = set(), [v], set()
+    # leaves that reach a write only through a chunk condition (the miner's break-only failure
+    # branches, the meter's admission checks) move only where a chunk stops: the crank's gas may
+    # do that (owner ruling), so they are exempt from the ambient check while the miner's sites
+    # are reviewed break-only with bounty-only effects; otherwise they count as control leaves
+    chunk_ok = miner_sites_problem(facts) is None
+    seen, todo, leaves, chunk = set(), [v], set(), set()
     while todo:
         x = todo.pop()
         if x in seen:
@@ -1257,13 +1262,17 @@ def crank_write_problem(facts, w, v, dd=None):
             continue                  # storage the crank does not write: a leaf, not a hop
         if not isinstance(e, dict) or not all(isinstance(e.get(k_), list) for k_ in ("key", "value", "control")):
             return f"no reviewed write facts with key, value and control leaves for {x} by the crank {w}"
-        for y in e["key"] + e["value"] + e["control"]:
-            leaves.add(y)
+        ch = e.get("chunk", [])
+        if not isinstance(ch, list):
+            return f"no reviewed chunk leaves for {x} by the crank {w}"
+        for y in e["key"] + e["value"] + e["control"] + ch:
+            (chunk if (chunk_ok and y in ch and y not in e["key"] + e["value"] + e["control"]) else leaves).add(y)
             if not y.startswith(("SV:", "CALLDATA:")):
                 todo.append(y)
     bad = sorted({y for y in leaves if y in CRANK_AMBIENT or any(y.startswith(f"CALLDATA:{c}") for c in CRANK)})
     if bad:
         return f"the crank's write of {v} takes {bad[:3]} into its key, value or condition (through the crank's own writes)"
+    leaves |= chunk
     ins = set((dd or {}).get("inputs", []))
     stray = sorted(y for y in leaves - {v} if not y.startswith(("SV:", "CALLDATA:"))
                    and any(x2 not in CRANK and y in facts.get("nocrank_writes", {}).get(x2, [y])
@@ -1334,6 +1343,20 @@ def mineflip_sites(facts):
     return out
 
 
+def miner_sites_problem(facts):
+    """None when the reviewed swallow_arm facts show every swallow site of GameMiner._mineFlip
+    break-only with bounty-only effects; else why not (or ("SITE", tokens, why))."""
+    sw = trusted(facts, "swallow_arm")
+    sites = mineflip_sites(facts)
+    if not isinstance(sw, dict) or not sites:
+        return "no reviewed swallow_arm facts for the miner's dispatch sites (GameMiner._mineFlip)"
+    bad = sorted(tok for k_, tok in sites.items() if not isinstance(sw.get(k_), dict) or sw[k_].get("arm") != "break-only"
+                 or any(not str(e).startswith("bounty:") for e in sw[k_].get("effects", ["?"])))
+    if bad:
+        return ("SITE", bad, f"the miner's swallow sites {bad} are not break-only with bounty-only effects")
+    return None
+
+
 def chunk_progress_problem(facts, g, r, dd, v):
     """RULED-CHUNK-SPLIT on a crank decision whose input matters only through where a chunk stops
     (any input): settled only when (1) the reviewed chunk_break_inputs of the decision list v (every
@@ -1346,14 +1369,9 @@ def chunk_progress_problem(facts, g, r, dd, v):
     only a swallow site that is not break-only stands in the way."""
     if not dd.get("crank_reach"):
         return f"{v} is not gas, and {dd['id']} is not in the crank's closure"
-    sw = trusted(facts, "swallow_arm")
-    sites = mineflip_sites(facts)
-    if not isinstance(sw, dict) or not sites:
-        return "no reviewed swallow_arm facts for the miner's dispatch sites (GameMiner._mineFlip)"
-    bad = sorted(tok for k_, tok in sites.items() if not isinstance(sw.get(k_), dict) or sw[k_].get("arm") != "break-only"
-                 or any(not str(e).startswith("bounty:") for e in sw[k_].get("effects", ["?"])))
-    if bad:
-        return ("SITE", bad, f"the miner's swallow sites {bad} are not break-only with bounty-only effects")
+    why = miner_sites_problem(facts)
+    if why:
+        return why
     cbi = trusted(dd, "chunk_break_inputs")
     if not isinstance(cbi, list) or v not in cbi:
         return f"{v} is not in the reviewed chunk_break_inputs of {dd['id']}"

@@ -92,11 +92,13 @@ Stages (see docs/TESTING.md, "Randomness completeness gates"):
      or reaches the stored value, key or a condition over it; false is never claimed;
    - `operands_cmp`: for a branch, control or require decision whose condition is one comparison
      (through `!`, copies and single definitions; at every site the same operator), {"op",
-     "negated", "left", "right"} with per side "const", "inputs" (the side's identity inputs),
+     "negated", "left", "right"}; for a conjunction or disjunction the two operands are the sides
+     (op "&&" / "||"), and any other condition is a truth test of one value (op "truth", the value
+     on the left, a constant on the right); per side "const", "inputs" (the side's identity inputs),
      "mixed" (inputs a data edge brings into word-derived data on that side), "level" (its taint
      level), "word_data" (word data reaches it through data edges) and "word_free" (no word
-     reaches it at all: its level is null; only this one says word-free); "unknown" for anything
-     else (a conjunction, a stored flag, a call result, a `try`, a condition Slither split).
+     reaches it at all: its level is null; only this one says word-free); "unknown" for a `try`,
+     a condition Slither split, or sites with different operators.
    Top level, `write_leaves`: {writer: {input: {"key": leaves, "value": leaves, "control": leaves}
    or "unknown"}}, the leaves of the key and value slices of every write of the input in the
    writer's call closure, and of the conditions deciding whether such a write happens (see
@@ -3149,6 +3151,102 @@ class Flow:
                 acc[u] = acc[u] or memo[v]
         return memo[start]
 
+    def _admission_conds(self):
+        """{(fid, condition value id)}: the gas meter's admission checks, a branch on the result of
+        MineFlipGas.canRun (or its negation). Failing one stops the worker's chunk where it stands
+        (the miner's determinism witness covers that the stop point never changes a result)."""
+        if getattr(self, "_adm_memo", None) is not None:
+            return self._adm_memo
+        out = set()
+        for fi in self.flist:
+            res = set()
+            for cs in fi.calls:
+                fn = getattr(getattr(cs.op, "function", None), "name", None)
+                if fn == "canRun" and any(g.decl.startswith("MineFlipGas.") for g in cs.callees) and cs.lvals:
+                    res |= {x for x in cs.lvals if x is not None}
+            if not res:
+                continue
+            for vs in fi.cond_of.values():
+                for v in vs:
+                    k = self.Vk[v]
+                    if v in res:
+                        out.add((fi.fid, v))
+                        continue
+                    defs = fi.defs.get(k[2], []) if k[0] == "L" else []
+                    if len(defs) == 1 and isinstance(defs[0], Unary) and self.val(fi, defs[0].rvalue) in res:
+                        out.add((fi.fid, v))
+        self._adm_memo = out
+        return out
+
+    def _slice_bits_cut(self, start, conds, cut, memo, rmemo):
+        """Leaves backward-reachable from start with the edges in `cut` (control edges into the
+        conditions `conds`) removed; a start in `conds` reaches nothing."""
+        if start in conds:
+            return 0
+        if not conds or not self._reaches_set(start, conds, rmemo):
+            return self._slice_bits(start)
+        if start in memo:
+            return memo[start]
+        bwd = self.bwd
+
+        def succ(x):
+            return iter(()) if self._is_leaf(x) else iter([w for w in bwd.get(x, ()) if (x, w) not in cut])
+        index, low, onstack, st = {start: 0}, {start: 0}, {start}, [start]
+        counter = 1
+        acc = {start: 0}
+        work = [(start, succ(start))]
+        while work:
+            v, it = work[-1]
+            advanced = False
+            for w in it:
+                if w in memo:
+                    acc[v] |= memo[w]
+                    continue
+                if w not in index and not self._reaches_set(w, conds, rmemo):
+                    acc[v] |= self._slice_bits(w)
+                    continue
+                if w not in index:
+                    index[w] = low[w] = counter
+                    counter += 1
+                    st.append(w)
+                    onstack.add(w)
+                    acc[w] = 0
+                    work.append((w, succ(w)))
+                    advanced = True
+                    break
+                if w in onstack:
+                    low[v] = min(low[v], index[w])
+            if advanced:
+                continue
+            work.pop()
+            if work:
+                u = work[-1][0]
+                low[u] = min(low[u], low[v])
+            if low[v] == index[v]:
+                comp, bits = [], 0
+                while True:
+                    w = st.pop()
+                    onstack.discard(w)
+                    comp.append(w)
+                    bits |= acc[w]
+                    if w == v:
+                        break
+                for w in comp:
+                    memo[w] = bits
+            if work and v in memo:
+                u = work[-1][0]
+                acc[u] |= memo[v]
+        return memo[start]
+
+    def _reaches_set(self, start, C, memo):
+        """A member of C is backward-reachable from start in the identity graph (memoised per C)."""
+        saved = (self._rc_memo, self._chunk_C)
+        self._rc_memo, self._chunk_C = memo, C
+        try:
+            return self._reaches_chunk(start)
+        finally:
+            self._rc_memo, self._chunk_C = saved
+
     def _slice_bits_nc(self, start):
         """Leaves backward-reachable from start in the identity graph with the control edges out
         of every chunk condition cut (a chunk condition's data uses stay; bits aligned with
@@ -5203,6 +5301,10 @@ class Flow:
         # and which are data uses, so a chunk condition is cut as control and kept as data
         miner = {fi.fid for fi in self.flist if fi.decl.split("(")[0] == "GameMiner._mineFlip"} if not key else set()
         K = {v for fid in miner for vs in self.flist[fid].cond_of.values() for v in vs}
+        if not key:
+            adm = self._admission_conds()
+            miner |= {fid for fid, _v in adm}
+            K |= {v for _fid, v in adm}
         ctl_pairs, dat_pairs = set(), set()
         for fi in self.flist:
             mf = fi.fid in miner
@@ -5279,9 +5381,9 @@ class Flow:
                         if mf and efi.whole.get(x, x) in K:
                             dat_pairs.add((self._param_vids(gi)[i], efi.whole.get(x, x)))
         if not key:
-            # control-only edges into the miner's conditions (raw calldata, memory aliases and
-            # struct fields add data edges only between frames, buffers and references, never
-            # into a condition value)
+            # control-only edges into the miner's conditions and the meter admission checks (raw
+            # calldata, memory aliases and struct fields add data edges only between frames,
+            # buffers and references, never into a condition value)
             self._chunk_ctl_pairs = ctl_pairs - dat_pairs
         names = {fi.fid: f"{k}.{fi.f.full_name}" for k, fi, c in self.entry_list if c == "PLAYER"}
         for fid, ename in names.items():
@@ -7624,7 +7726,10 @@ class Flow:
                 if c in seen:
                     continue
                 seen.add(c)
-                cv = g.cond_of.get(c)
+                # a presence test (a word-exists check) leaves cond_of for the taint graph; it still
+                # decides here, through its own condition value
+                cv = g.cond_of.get(c) or {v for (n_, v, _op, k_) in g.conds
+                                          if n_ is c and v is not None and k_ in ("branch", "try", "split")}
                 if cv:
                     out |= cv
                 elif not any(isinstance(op, Condition) and isinstance(op.value, Constant) for op in c.irs):
@@ -7646,19 +7751,36 @@ class Flow:
             memo[g.fid] = out
         return memo[g.fid]
 
-    def _write_controls(self, fi):
-        """(bits of the abort conditions anywhere in the entry's closure, fid -> bits of the
-        conditions deciding whether a call path from the entry reaches fid, set of fids where one
-        is unknown, closure has a function-pointer call)."""
+    def _write_controls(self, fi, chunk=None):
+        """(abort bits, path_bits, closure has a function-pointer call): the bits of the abort
+        conditions anywhere in the entry's closure, and fid -> (bits of the conditions deciding
+        whether a call path from the entry reaches fid, one of them unknown). With `chunk` (the
+        crank: (conditions, cut edges, memo, reach memo)), each bit set is a pair (all leaves,
+        leaves with the chunk conditions dropped and the control edges into them cut)."""
         E = self.entry_closure(fi)
         rev = defaultdict(set)
         sites = defaultdict(list)
         pointer = False
-        abort_bits = 0
+
+        def bits_of(vs):
+            full = cut = 0
+            for v in vs:
+                b = self._slice_bits(v)
+                full |= b
+                if chunk is not None and v not in chunk[0]:
+                    cut |= self._slice_bits_cut(v, *chunk)
+            return full, (cut if chunk is not None else full)
+        abort_vs = set()
+        frames = self._abort_frames(E) if chunk is not None else {}
         for h in E:
             gi = self.flist[h]
-            for v in self._abort_cond_vids(gi):
-                abort_bits |= self._slice_bits(v)
+            if chunk is not None and frames.get(h) != "control":
+                # an abort in the crank's own frame reverts its whole transaction (changes
+                # nothing); one in a worker frame the miner's break-only site swallows stops the
+                # chunk: neither decides a write, both go to the chunk leaves
+                for v in self._abort_cond_vids(gi):
+                    chunk[0].add(v)
+            abort_vs |= self._abort_cond_vids(gi)
             for n in gi.nodes:
                 if any(isinstance(op, InternalDynamicCall) for op in n.irs):
                     pointer = True
@@ -7667,6 +7789,7 @@ class Flow:
                 for t in ts:
                     rev[t].add(h)
                 sites[h].append((cs, ts))
+        abort_bits = bits_of(abort_vs)
         memo = {}
 
         def path_bits(gfid):
@@ -7680,31 +7803,66 @@ class Flow:
                         anc.add(y)
                         stack.append(y)
             tgt = anc | {gfid}
-            bits, unknown = 0, False
+            vs, unknown = set(), False
             for h in anc:
                 gi = self.flist[h]
                 for cs, ts in sites[h]:
                     if ts & tgt:
                         cv, u = self._ctrl_cond_vids(gi, cs.node)
                         unknown = unknown or u
-                        for v in cv:
-                            bits |= self._slice_bits(v)
-            memo[gfid] = (bits, unknown)
+                        vs |= cv
+            memo[gfid] = (bits_of(vs), unknown)
             return memo[gfid]
-        return abort_bits, path_bits, pointer
+        return abort_bits, path_bits, pointer, bits_of
+
+    def _abort_frames(self, E):
+        """{fid in E: "control" | "chunk"}: "control" when the function runs inside a frame that
+        can revert alone (a `try` or low-level callee) other than a worker frame of a break-only
+        swallow site of GameMiner._mineFlip; there an abort decides which effects persist."""
+        roots = self._isolated_roots() & E
+        miner_roots = set()
+        for key, lst in self._swallow_arms.items():
+            if not all(fi_.decl.split("(")[0] == "GameMiner._mineFlip" for fi_, _c, _p in lst):
+                continue
+            for fi_, cs, _p in lst:
+                miner_roots |= {g.fid for g in cs.callees}
+                for inner in self.helper_sites.get(id(cs), ()):
+                    miner_roots |= {g.fid for g in self.ctx_callees.get((id(inner), id(cs)), ())}
+        succ = self._succ_ctx()
+        out = {h: "chunk" for h in E}
+        for r in roots - miner_roots:
+            seen, stack = {r}, [r]
+            while stack:
+                x = stack.pop()
+                out[x] = "control"
+                for y in succ.get(x, ()):
+                    if y in E and y not in seen:
+                        seen.add(y)
+                        stack.append(y)
+        return out
 
     def _write_leaves(self, input_names, entry_fi):
-        """{writer: {input: {"key": leaves, "value": leaves, "control": leaves} or "unknown"}}: per
-        entry and per input it writes, the leaves of the key slices and of the value slices of every
-        write of that input in the entry's call closure, and of the conditions that decide whether
-        such a write happens: the branches, loops and `try` clauses it runs under in its function,
-        those every call on a path from the entry to that function runs under, and every require
-        or aborting branch in the entry's closure. Reverts from checked arithmetic, out-of-gas and
-        outside calls are not conditions here. "control" is "unknown" when the closure makes a
-        function-pointer call or a deciding branch has no condition value."""
+        """{writer: {variable: {"key": leaves, "value": leaves, "control": leaves[, "chunk": leaves]}
+        or "unknown"}}: per entry and per input it writes (for the crank, every variable it writes),
+        the leaves of the key slices and of the value slices of every write of that variable in the
+        entry's call closure, and of the conditions that decide whether such a write happens: the
+        branches, loops and `try` clauses it runs under in its function, those every call on a path
+        from the entry to that function runs under, and every require or aborting branch in the
+        entry's closure. Reverts from checked arithmetic, out-of-gas and outside calls are not
+        conditions here. "control" is "unknown" when the closure makes a function-pointer call or a
+        deciding branch has no condition value. For the crank, the chunk conditions (those of the
+        miner's break-only swallow sites and the meter's admission checks, MineFlipGas.canRun) only
+        decide where a chunk stops: they are dropped from the deciding conditions and the control
+        edges into them are cut in every slice; the leaves that reach the write only through them
+        are listed apart as "chunk"."""
         out = {}
+        adm = {v for _f, v in self._admission_conds()}
+        WC = set(getattr(self, "_chunk_C", set())) | adm
+        wcut = {(x, c) for (x, c) in getattr(self, "_chunk_ctl_pairs", set()) if c in WC}
+        chunk = (WC, wcut, {}, {})
         for key, fi, c in self.entry_list:
             name = f"{key}.{fi.f.full_name}"
+            crank = name in self.CRANK_ENTRIES
             res = {}
             ctl_state = None
             for fid in sorted(self.entry_closure(fi)):
@@ -7713,37 +7871,46 @@ class Flow:
                     info = self._winfo.get(id(w))
                     if info is None:
                         continue
-                    tnames = {self.var_name(t) for t in info["targets"]} & input_names
+                    tnames = {self.var_name(t) for t in info["targets"]}
+                    if not crank:
+                        tnames &= input_names
                     if not tnames:
                         continue
                     roles = self._write_roles(w)
                     if ctl_state is None:
-                        ctl_state = self._write_controls(fi)
-                    abort_bits, path_bits, pointer = ctl_state
+                        ctl_state = self._write_controls(fi, chunk if crank else None)
+                    abort_bits, path_bits, pointer, bits_of = ctl_state
                     pb, pu = path_bits(fid)
                     cv, cu = self._ctrl_cond_vids(g, w[4])
-                    cbits = abort_bits | pb
-                    for x in cv:
-                        cbits |= self._slice_bits(x)
-                    cnames = "unknown" if (pointer or pu or cu) else self._leaf_names(self._decode(cbits), {fid}, entry_fi, name)
+                    wb = bits_of(cv)
+                    cfull = abort_bits[0] | pb[0] | wb[0]
+                    ccut = abort_bits[1] | pb[1] | wb[1]
+                    cnames = "unknown" if (pointer or pu or cu) else self._leaf_names(self._decode(ccut), {fid}, entry_fi, name)
+                    allfull, allcut = cfull, ccut
                     for tn in tnames:
-                        cur = res.setdefault(tn, {"key": set(), "value": set(), "control": set()})
+                        cur = res.setdefault(tn, {"key": set(), "value": set(), "control": set(), "chunk": set()})
                         if cur == "unknown":
                             continue
                         if roles is None:
                             res[tn] = "unknown"
                             continue
                         for part, ops in (("key", roles[0]), ("value", roles[1])):
-                            bits = 0
+                            bits = full = 0
                             for x in ops:
-                                bits |= self._slice_bits(x)
+                                full |= self._slice_bits(x)
+                                bits |= self._slice_bits_cut(x, *chunk) if crank else self._slice_bits(x)
+                            allfull |= full
+                            allcut |= bits
                             cur[part] |= self._leaf_names(self._decode(bits), {fid}, entry_fi, name)
                         if cnames == "unknown" or cur["control"] == "unknown":
                             cur["control"] = "unknown"
                         else:
                             cur["control"] |= cnames
+                        if crank:
+                            cur["chunk"] |= self._leaf_names(self._decode(allfull & ~allcut), {fid}, entry_fi, name)
             if res:
-                out[name] = {k: (v if v == "unknown" else {p: (x if x == "unknown" else sorted(x)) for p, x in v.items()})
+                out[name] = {k: (v if v == "unknown" else {p: (x if x == "unknown" else sorted(x)) for p, x in v.items()
+                                                           if p != "chunk" or crank})
                              for k, v in sorted(res.items())}
         return out
 
@@ -7787,10 +7954,29 @@ class Flow:
             return None if r is None else (r[0], r[1], r[2], not r[3])
         return None
 
+    def _logic_of(self, fi, var):
+        """("&&" or "||", left, right, negated) when var is one conjunction or disjunction (through
+        `!` and copies with a single definition); its sides are the two operands as wholes."""
+        name = getattr(var, "name", None)
+        if name is None or isinstance(var, (Constant, StateVariable)) or name in fi.params:
+            return None
+        defs = fi.defs.get(name, [])
+        if len(defs) != 1:
+            return None
+        d = defs[0]
+        if isinstance(d, Binary) and d.type in (BinaryType.ANDAND, BinaryType.OROR):
+            return ("&&" if d.type == BinaryType.ANDAND else "||", d.variable_left, d.variable_right, False)
+        if isinstance(d, Assignment):
+            return self._logic_of(fi, d.rvalue)
+        if isinstance(d, Unary) and str(d.type).endswith("BANG"):
+            r = self._logic_of(fi, d.rvalue)
+            return None if r is None else (r[0], r[1], r[2], not r[3])
+        return None
+
     def _side(self, fi, v, name_of):
         """Facts of one comparison operand: identity inputs, inputs mixed into word data on its
         data path, its taint level and whether word data reaches it through data edges."""
-        x = self.val(fi, v)
+        x = self.val(fi, v) if v is not None else None
         if x is None:
             return {"const": True, "inputs": [], "mixed": [], "level": None, "word_data": False, "word_free": True}
         leaves = self._decode(self._slice_bits(x))
@@ -7811,9 +7997,13 @@ class Flow:
             if k in ("try", "split"):
                 return "unknown"
             cvar = op.value if isinstance(op, Condition) else (op.arguments[0] if op.arguments else None)
-            r = self._cmp_of(fi, cvar) if cvar is not None else None
-            if r is None:
+            if cvar is None:
                 return "unknown"
+            r = self._cmp_of(fi, cvar) or self._logic_of(fi, cvar)
+            if r is None:
+                # a truth test of one value (a flag, a call's result, a stored bool): the value is
+                # the left side, the right a constant
+                r = ("truth", cvar, None, False)
             cur = {"op": r[0], "negated": r[3], "left": self._side(fi, r[1], name_of),
                    "right": self._side(fi, r[2], name_of)}
             if merged is None:
