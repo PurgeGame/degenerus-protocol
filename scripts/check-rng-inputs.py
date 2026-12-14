@@ -3500,7 +3500,7 @@ def _stall_structure_problem(prop, vote):
 
 def _seal_ok(root, name):
     """A function of that name is defined in contracts/ (comments and strings do not count)."""
-    return any(fname == name for (_c, fname) in _model(root)["fns"])
+    return bool(_fns_named(root, name))
 
 
 _WCLOS: dict = {}
@@ -3622,11 +3622,32 @@ def _writes_var(body, short):
     return bool(re.search(rf"\bsstore\s*\([^;]*\b{q}\.slot\b", body))
 
 
+_SEALW: dict = {}
+_FNS_BY_NAME: dict = {}
+
+
+def _fns_named(root, name):
+    key = str(root)
+    if key not in _FNS_BY_NAME:
+        idx = defaultdict(list)
+        for (_c, n_), xs in _model(root)["fns"].items():
+            idx[n_] += xs
+        _FNS_BY_NAME[key] = idx
+    return _FNS_BY_NAME[key].get(name, [])
+
+
 def _seal_writes(root, seal, keys):
     """The key variables (of `keys`) every function named `seal` writes, in its own body or a bare
     internal call of its own contract chain (three levels); a seal with no definition writes none."""
+    ck = (str(root), seal, frozenset(keys))
+    if ck not in _SEALW:
+        _SEALW[ck] = _seal_writes_uncached(root, seal, keys)
+    return _SEALW[ck]
+
+
+def _seal_writes_uncached(root, seal, keys):
     mdl = _model(root)
-    fns = [x for (c_, n_), xs in mdl["fns"].items() if n_ == seal for x in xs]
+    fns = _fns_named(root, seal)
     out = None
     for f in fns:
         bodies, todo, seen = [], [(f, 0)], set()
@@ -3678,7 +3699,7 @@ def seal_problem(facts, g, parts, d, v, w):
         return f"seal function missing ({seal})"
     # the seal's own properties first, then its tie to each request, then the line's naming (a
     # line that names nothing still reports a seal that no longer dominates a request)
-    fns = [x for (c_, n_), xs in _model(g.root)["fns"].items() if n_ == seal for x in xs]
+    fns = _fns_named(g.root, seal)
     if any(re.search(r"\b(?:view|pure)\b", x.head) for x in fns):
         return f"seal {seal} is a view or pure function: it writes nothing"
     if not keys:
