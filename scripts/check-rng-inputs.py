@@ -190,6 +190,12 @@ Reviewed classes (lines only; a line whose reason starts with `auto:` never sett
   UNSURE            not settled; fails (I-10) with its reason.
   FINDING           fails (I-04).
 
+Analysis fields under review (controls, controls_writes, operands_cmp, key_inputs, key_mixed,
+value_mixed, write_leaves) are credited only when listed in CREDIT_FIELDS; until their analysis
+passes review the checks that need them (RULED-OPEN-CRANK, AMOUNT-RULED on word branches, the
+caller-amount and keyed-store mixing forms, the crank-progress form of RULED-CHUNK-SPLIT) fail
+closed, as they do when a field is absent or "unknown".
+
 Failures: I-01 an unsettled row (no class), I-02 a stale line, I-03 an unknown class or ruling,
 I-04 a FINDING, I-05 a failed witness or proof re-check, I-06 a live decision without a D line,
 I-07 a D line whose inputs differ from the live slice, I-08 a D line whose level differs, I-09 an
