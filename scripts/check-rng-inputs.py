@@ -607,6 +607,7 @@ class Gate:
                 lookup[(spec, tuple(r["d" if k == "f" else k] for k in spec))].append(r)
         out = {}
         self.matched = defaultdict(int)
+        self.unreviewed = defaultdict(int)
         for row in live_rows(self.f):
             d, v, w = row
             pr = self.proof(d, v, w)
@@ -620,6 +621,7 @@ class Gate:
                     # D line marks reviewed: --write drops the mark when the input's mixing,
                     # sides or the decision's level change, so a drifted row is never laundered
                     if v not in rev:
+                        self.unreviewed[r["line"]] += 1
                         continue
                     if "w" not in spec and w not in _pinned(r):
                         continue
@@ -777,7 +779,9 @@ def check(facts, manifest: Path, root=ROOT, quiet=False):
             unsure[(v, w)].append((d, line["reason"]))
     for r in m["R"]:
         if not g.matched.get(r["line"]):
-            fail("I-02", f"stale pattern (matches no live row), line {r['line']}: {r['class']} {r['d']} | {r['v']} | {r['w']}")
+            why = ("matches only rows of inputs the D line does not mark reviewed: re-review them"
+                   if g.unreviewed.get(r["line"]) else "matches no live row")
+            fail("I-02", f"stale pattern ({why}), line {r['line']}: {r['class']} {r['d']} | {r['v']} | {r['w']}")
     for (v, w), ds in sorted(unsure.items()):
         reasons = sorted({x[1] for x in ds})
         fail("I-10", f"UNSURE {v} by {w}: {len(ds)} rows over {len({x[0] for x in ds})} decisions "
