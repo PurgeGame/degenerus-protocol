@@ -13,7 +13,8 @@ Manifest lines (scripts/rng-input-manifest.tsv):
      one per live decision. <inputs> (space separated) pins the slice, with the side labels of
      each buffered input's reads in braces, and <level> the taint level.
      <reviewed> lists the inputs whose rows a review has settled (`=` all of <inputs>, `-` none);
-     a class here covers the decision's rows of reviewed inputs.
+     a class here covers the decision's rows of reviewed inputs. Only AMOUNT-RULED, NO-INPUT,
+     UNSURE and FINDING may be D-line classes.
   R  <CLASS>  <decision or *>  <input or *>  <writer or *>  <witness>  <reason>
      a reviewed pattern; the most specific matching pattern classifies a row
      (decision+input+writer > decision+input > decision > input+writer > input > writer).
@@ -295,6 +296,9 @@ UNCHECKED_RULINGS = {f"RULED-{k}" for k in ("CLAIMANT-TIMING", "FOIL-CLAIM-TIMIN
                                             "REWARDS-UNCAPPED")}
 # the word of the request whose daily lock is set (FROZEN-LOCK freezes only that request's window)
 SESSION_WORD = {"GAME.rngWordCurrent"}
+# the classes a D line may carry (their checks need only the row: the AMOUNT-RULED key and
+# level rules, NO-INPUT's empty slice, UNSURE and FINDING); every other class needs an R line
+D_CLASSES = {"AMOUNT-RULED", "NO-INPUT", "UNSURE", "FINDING"}
 TIME_SV = {"SV:block.timestamp", "SV:block.number", "SV:block.basefee"}
 LENB = 1 << 256
 # the wallet table's length readers: _registerWallet turns it into the registering caller's own new
@@ -672,7 +676,7 @@ class Gate:
             if pr is not None and (line is None or line["class"] != "FINDING"):
                 out[row] = ("proof", pr, line)        # a proof settles the row; only a FINDING outranks it
                 continue
-            if dl and dl["class"] not in ("", "-") and v in rev and line is None:
+            if dl and dl["class"] in D_CLASSES and v in rev and line is None:
                 out[row] = ("D", dl["class"], dl)
                 continue
             if line is not None:
@@ -723,6 +727,12 @@ def check(facts, manifest: Path, root=ROOT, quiet=False):
                              f"not a D line ({did})", d=did)
             if dl["class"] == "ANALYSIS-ARTIFACT":
                 fail("I-05", f"ANALYSIS-ARTIFACT needs an R line with a typed witness, not a D line: {did}", d=did)
+            if dl["class"] not in D_CLASSES and dl["class"] not in UNCHECKED_RULINGS and dl["class"] != "ANALYSIS-ARTIFACT" \
+                    and _class_ok(dl["class"]):
+                # a D-line class skips every per-row witness and proof check: only classes whose
+                # check needs nothing but the row are allowed there
+                fail("I-05", f"{dl['class']} is not a D-line class (one of {sorted(D_CLASSES)}); use R lines, "
+                             f"whose checks run per row: {did}", d=did)
             if dl["class"] == "NO-INPUT" and d["inputs"]:
                 fail("I-05", f"NO-INPUT D line on a decision with inputs {did}", d=did)
             if dl["class"] == "FINDING":
@@ -3488,6 +3498,10 @@ def self_test():
              + "R\tRULED-OPEN-CRANK\ta.sol::F.pick()::index::q[i]\tCALLDATA:GAME.mineRun(uint32)#gasMultiplierBps\tGAME.mineRun(uint32)\t\tx\n",
              "I-05", lambda f: (f["decisions"][0].update(inputs=["G.queue", "G.cursor", "CALLDATA:GAME.mineRun(uint32)#gasMultiplierBps"]),
                                 f["inputs"].update({"CALLDATA:GAME.mineRun(uint32)#gasMultiplierBps": {"player": ["GAME.mineRun(uint32)"]}}))),
+            ("a checked class on a D line is refused (its checks run only on R lines)",
+             lambda t: t.replace("\tW\tG.stake\t-\t\t=", "\tW\tG.stake\tKEY-SEPARATED\tsep\t="), "I-05"),
+            ("a proof class on a D line is refused",
+             lambda t: t.replace("\tW\tG.stake\t-\t\t=", "\tW\tG.stake\tFROZEN-LOCK\tlock\t="), "I-05"),
             ("crank-only proof by the absence of a write is refused", lambda t: t, "I-10",
              lambda f: (f["nocrank_writes"].update({"GAME.setFlag(uint8)": []}),
                         f["write_kinds"].pop("GAME.setFlag(uint8)"))),
