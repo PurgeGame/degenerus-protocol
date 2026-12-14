@@ -1168,11 +1168,13 @@ def crank_write_problem(facts, w, v):
 
 
 def mix_problem(dd, v):
-    """None unless v is mixed with word data where it can steer a selection: in the operands of a
-    word or stored-selection index, slot or target, in the compared values of such a branch (or on
-    a comparison side the reviewed operand facts show carries word data), or in a store's key
-    (mixed and key-choosing, unless reviewed key facts leave it out of the key's mixing). Absent
-    mixing facts count as mixed."""
+    """None unless v may be mixed with word data where it can steer a selection or carry it: in the
+    operands of a word or stored-selection index, slot or target; in the compared values of such a
+    branch, control or require (the reviewed operand facts must show v only on sides that are
+    word_free and do not mix it; without them, or for a condition that is no single comparison,
+    it fails closed); in a store's key (mixed and key-choosing, unless reviewed key facts leave it
+    out of the key's mixing); and in a stored value or an outside call's argument (mixed, unless
+    reviewed value_mixed facts leave it out). Absent mixing facts count as mixed."""
     if dd["level"] not in ("W", "S"):
         return None
     mixed = v in dd.get("mixed_inputs", [v])
@@ -1183,13 +1185,24 @@ def mix_problem(dd, v):
         if mixed:
             return f"{v} is mixed with word data in the values {k} decision {dd['id']} compares"
         ops = trusted(dd, "operands_cmp")
-        if isinstance(ops, dict) and any(isinstance(ops.get(s_), dict) and v in ops[s_].get("inputs", [])
-                                         and ops[s_].get("level") is not None for s_ in ("left", "right")):
-            return f"{v} is on a word-carrying side of the comparison in {dd['id']}"
+        if not isinstance(ops, dict) or not all(isinstance(ops.get(s_), dict) for s_ in ("left", "right")):
+            return f"no reviewed operand facts show where {v} sits in the comparison of {dd['id']} (fails closed)"
+        sides = [s_ for s_ in ("left", "right") if v in ops[s_].get("inputs", [])]
+        if not sides:
+            return f"{v} reaches {dd['id']} outside its comparison operands"
+        for s_ in sides:
+            x = ops[s_]
+            if x.get("word_free") is not True or v in x.get("mixed", [v]):
+                return f"{v} is on the {s_} side of the comparison in {dd['id']}, which is not word-free or mixes it"
     if k == "store" and mixed and v in dd.get("selector_inputs", []):
         km = trusted(dd, "key_mixed")
         if km is None or v in km:
             return f"{v} is mixed with word data and chooses the store key of {dd['id']}"
+    if k in ("store", "outside-call-arg") and mixed:
+        vm = trusted(dd, "value_mixed")
+        if vm is None or v in vm:
+            return (f"{v} is mixed with word data into the {'stored value' if k == 'store' else 'argument'} of "
+                    f"{dd['id']} (no reviewed value_mixed facts leave it out)")
     return None
 
 
@@ -3770,7 +3783,7 @@ def self_test():
             """An ACCOUNT-KEY line on one synthetic decision of the given kind."""
             did = f"a.sol::C._helper(uint256,bool)::{kind}::isTerminal"
             star = "*" if v in kw.get("mixed_inputs", []) else ""
-            return (lambda t: t + hline.replace("\tG.stake\t", f"\t{v}{star}\t").replace("::branch::", f"::{kind}::") +
+            return (lambda t: t + hline.replace("\tW\t", f"\t{kw.get('level', 'W')}\t").replace("\tG.stake\t", f"\t{v}{star}\t").replace("::branch::", f"::{kind}::") +
                     f"R\tACCOUNT-KEY\t{did}\t{v}\t{w}\t{fn}\tx\n",
                     lambda f: (f["decisions"].append(dict(helper, id=did, kind=kind, inputs=[v], **kw)),
                                f["inputs"].update({v: {"player": [w]}})))
@@ -3960,9 +3973,9 @@ def self_test():
              "R\tTIME-GATE\t*\tSV:block.timestamp\tANY.block-producer\t\ttime\n", "I-05",
              lambda f: (f["decisions"][3].update(inputs=["G.flags", "SV:block.timestamp"], mixed_inputs=["SV:block.timestamp"]),
                         f["inputs"].update({"SV:block.timestamp": {"player": ["ANY.block-producer"]}}))),
-            ("block time deciding a word branch unmixed passes",
+            ("block time deciding a word branch unmixed fails while no reviewed operand facts place it",
              lambda t: t.replace("\tW\tG.flags\t-\t\t=", "\tW\tG.flags SV:block.timestamp\t-\t\t=") +
-             "R\tTIME-GATE\t*\tSV:block.timestamp\tANY.block-producer\t\ttime\n", None,
+             "R\tTIME-GATE\t*\tSV:block.timestamp\tANY.block-producer\t\ttime\n", "I-05",
              lambda f: (f["decisions"][3].update(inputs=["G.flags", "SV:block.timestamp"]),
                         f["inputs"].update({"SV:block.timestamp": {"player": ["ANY.block-producer"]}}))),
             ("block time choosing a store key fails",
@@ -4095,10 +4108,10 @@ def self_test():
                         f["decisions"][4].update(inputs=["GAME.walletIds", "SV:msg.sender"]),
                         f["inputs"].update({"SV:msg.sender": {"player": ["ANY.caller"]}}))),
             ("a line whose every row passes is accepted",
-             lambda t: t.replace("\tW\tG.flags\t-\t\t=", "\tW\tG.flags SV:msg.sender\t-\t\tSV:msg.sender")
+             lambda t: t.replace("\tW\tG.flags\t-\t\t=", "\tQ\tG.flags SV:msg.sender\t-\t\tSV:msg.sender")
              .replace("\tS\tGAME.walletIds\t-\t\t=", "\tS\tGAME.walletIds SV:msg.sender\t-\t\t=") +
              "R\tCALLER-IDENTITY\t*\tSV:msg.sender\tANY.caller\t\tcaller\n", None,
-             lambda f: (f["decisions"][3].update(inputs=["G.flags", "SV:msg.sender"]),
+             lambda f: (f["decisions"][3].update(level="Q", inputs=["G.flags", "SV:msg.sender"]),
                         f["decisions"][4].update(inputs=["GAME.walletIds", "SV:msg.sender"], selector_inputs=["SV:msg.sender"]),
                         f["inputs"].update({"SV:msg.sender": {"player": ["ANY.caller"]}}))),
         ]
@@ -4206,16 +4219,16 @@ def self_test():
                                                    calldata_reach=["CALLDATA:GAME.act(uint32,uint256)#amt"])),
                         f["inputs"].update({"CALLDATA:GAME.act(uint32,uint256)#amt": {"player": ["GAME.act(uint32,uint256)"]}}))),
             ("account key authorized first passes",
-             lambda t: t + hline.replace("\tG.stake\t", "\tCALLDATA:GAME.act(uint32,uint256)#id\t") +
+             lambda t: t + hline.replace("\tW\t", "\tQ\t").replace("\tG.stake\t", "\tCALLDATA:GAME.act(uint32,uint256)#id\t") +
              "R\tACCOUNT-KEY\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tCALLDATA:GAME.act(uint32,uint256)#id\t"
              "GAME.act(uint32,uint256)\tfn:C.act;param:id\tx\n", None,
-             lambda f: (f["decisions"].append(dict(helper, inputs=["CALLDATA:GAME.act(uint32,uint256)#id"])),
+             lambda f: (f["decisions"].append(dict(helper, level="Q", inputs=["CALLDATA:GAME.act(uint32,uint256)#id"])),
                         f["inputs"].update({"CALLDATA:GAME.act(uint32,uint256)#id": {"player": ["GAME.act(uint32,uint256)"]}}))),
             ("account key authorized in a tuple-form statement passes",
-             lambda t: t + hline.replace("\tG.stake\t", "\tCALLDATA:GAME.tup(uint32)#id\t") +
+             lambda t: t + hline.replace("\tW\t", "\tQ\t").replace("\tG.stake\t", "\tCALLDATA:GAME.tup(uint32)#id\t") +
              "R\tACCOUNT-KEY\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tCALLDATA:GAME.tup(uint32)#id\t"
              "GAME.tup(uint32)\tfn:C.tup;param:id\tx\n", None,
-             lambda f: (f["decisions"].append(dict(helper, inputs=["CALLDATA:GAME.tup(uint32)#id"])),
+             lambda f: (f["decisions"].append(dict(helper, level="Q", inputs=["CALLDATA:GAME.tup(uint32)#id"])),
                         f["inputs"].update({"CALLDATA:GAME.tup(uint32)#id": {"player": ["GAME.tup(uint32)"]}}))),
             ("account key with a helper that does not authorize fails",
              lambda t: t + hline.replace("\tG.stake\t", "\tCALLDATA:GAME.tup2(uint32)#id\t") +
@@ -4230,10 +4243,10 @@ def self_test():
              lambda f: (f["decisions"].append(dict(helper, inputs=["CALLDATA:GAME.spoof(uint32)#id"])),
                         f["inputs"].update({"CALLDATA:GAME.spoof(uint32)#id": {"player": ["GAME.spoof(uint32)"]}}))),
             ("account key in the if/else own-wallet form passes",
-             lambda t: t + hline.replace("\tG.stake\t", "\tCALLDATA:GAME.ifel(uint32)#id\t") +
+             lambda t: t + hline.replace("\tW\t", "\tQ\t").replace("\tG.stake\t", "\tCALLDATA:GAME.ifel(uint32)#id\t") +
              "R\tACCOUNT-KEY\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tCALLDATA:GAME.ifel(uint32)#id\t"
              "GAME.ifel(uint32)\tfn:C.ifel;param:id\tx\n", None,
-             lambda f: (f["decisions"].append(dict(helper, inputs=["CALLDATA:GAME.ifel(uint32)#id"])),
+             lambda f: (f["decisions"].append(dict(helper, level="Q", inputs=["CALLDATA:GAME.ifel(uint32)#id"])),
                         f["inputs"].update({"CALLDATA:GAME.ifel(uint32)#id": {"player": ["GAME.ifel(uint32)"]}}))),
             ("account key with a payee guard on the wrong variable fails",
              lambda t: t + hline.replace("\tG.stake\t", "\tCALLDATA:GAME.payee2(uint32)#id\t") +
@@ -4248,10 +4261,10 @@ def self_test():
              lambda f: (f["decisions"].append(dict(helper, inputs=["CALLDATA:GAME.rogue(uint32,address)#id"])),
                         f["inputs"].update({"CALLDATA:GAME.rogue(uint32,address)#id": {"player": ["GAME.rogue(uint32,address)"]}}))),
             ("account key in the `if (id != 0)` resolver form passes",
-             lambda t: t + hline.replace("\tG.stake\t", "\tCALLDATA:GAME.nz(uint32)#id\t") +
+             lambda t: t + hline.replace("\tW\t", "\tQ\t").replace("\tG.stake\t", "\tCALLDATA:GAME.nz(uint32)#id\t") +
              "R\tACCOUNT-KEY\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tCALLDATA:GAME.nz(uint32)#id\t"
              "GAME.nz(uint32)\tfn:C.nz;param:id\tx\n", None,
-             lambda f: (f["decisions"].append(dict(helper, inputs=["CALLDATA:GAME.nz(uint32)#id"])),
+             lambda f: (f["decisions"].append(dict(helper, level="Q", inputs=["CALLDATA:GAME.nz(uint32)#id"])),
                         f["inputs"].update({"CALLDATA:GAME.nz(uint32)#id": {"player": ["GAME.nz(uint32)"]}}))),
             ("account key in an `if (id != 0)` block without the revert fails",
              lambda t: t + hline.replace("\tG.stake\t", "\tCALLDATA:GAME.nz2(uint32)#id\t") +
@@ -4355,10 +4368,10 @@ def self_test():
                                                  mixed_inputs=["SV:msg.sender"], selector_inputs=["SV:msg.sender"]),
                         f["inputs"].update({"SV:msg.sender": {"player": ["ANY.caller"]}}))),
             ("account key forwarded on every path to an authorizing module passes",
-             lambda t: t + hline.replace("\tG.stake\t", "\tCALLDATA:GAME.fwd(uint32,uint256,bool)#id\t") +
+             lambda t: t + hline.replace("\tW\t", "\tQ\t").replace("\tG.stake\t", "\tCALLDATA:GAME.fwd(uint32,uint256,bool)#id\t") +
              "R\tACCOUNT-KEY\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tCALLDATA:GAME.fwd(uint32,uint256,bool)#id\t"
              "GAME.fwd(uint32,uint256,bool)\tfn:E.fwd;param:id\tx\n", None,
-             lambda f: (f["decisions"].append(dict(helper, inputs=["CALLDATA:GAME.fwd(uint32,uint256,bool)#id"])),
+             lambda f: (f["decisions"].append(dict(helper, level="Q", inputs=["CALLDATA:GAME.fwd(uint32,uint256,bool)#id"])),
                         f["inputs"].update({"CALLDATA:GAME.fwd(uint32,uint256,bool)#id": {"player": ["GAME.fwd(uint32,uint256,bool)"]}}))),
             ("account key with a forward path that skips authorization fails",
              lambda t: t + hline.replace("\tG.stake\t", "\tCALLDATA:GAME.skip(uint32,uint256,bool)#id\t") +
@@ -4713,7 +4726,7 @@ def self_test():
         st_ = lambda fn, txt: dict(function=f"C.{fn}(uint32,uint256)", text=txt, line=cline(txt + ";"),
                                    selector_inputs=[ak[0]], mixed_inputs=[ak[0]], data_inputs=[ak[0]])
         for label, (mut, fx_), code in [
-            ("account key through a literal-false flag ternary resolver passes", akrow(*wh("wh")), None),
+            ("account key through a literal-false flag ternary resolver passes", akrow(*wh("wh"), level="Q"), None),
             ("account key through a flag ternary with a non-literal flag fails",
              akrow("fn:C.whv;param:id", "CALLDATA:GAME.whv(uint32,uint256,bool)#id", "GAME.whv(uint32,uint256,bool)"), "I-05"),
             ("account key through a flag ternary with a literal true flag fails", akrow(*wh("wht")), "I-05"),
@@ -4912,9 +4925,9 @@ def self_test():
              lambda f: (f["decisions"][4].update(kind="store", inputs=["GAME.walletIds", "SV:msg.sender"],
                                                  key_inputs=["SV:msg.sender"], value_mixed=[]),
                         f["inputs"].update({"SV:msg.sender": {"player": ["ANY.caller"]}}))),
-            ("caller mixed into the value of a store keyed by the caller passes with reviewed key mixing facts",
+            ("caller mixed into the value of a store keyed by the caller fails without value facts leaving it out (no ruling names it)",
              lambda t: t.replace("\tS\tGAME.walletIds\t-\t\t=", "\tS\tGAME.walletIds SV:msg.sender*\t-\t\t=") +
-             "R\tCALLER-IDENTITY\t*\tSV:msg.sender\tANY.caller\t\tcaller\n", None,
+             "R\tCALLER-IDENTITY\t*\tSV:msg.sender\tANY.caller\t\tcaller\n", "I-05",
              lambda f: (f["decisions"][4].update(kind="store", inputs=["GAME.walletIds", "SV:msg.sender"],
                                                  mixed_inputs=["SV:msg.sender"], selector_inputs=["SV:msg.sender"],
                                                  key_mixed=[]),
@@ -4944,7 +4957,54 @@ def self_test():
         ksm = lambda wit: (lambda t: t + "Q\tR.mid()\tfresh\tmid\nR\tKEY-SEPARATED\ta.sol::F.pay()::branch::win\tG.stake\t"
                            f"COINFLIP.deposit(uint256)\t{wit}\tx\n")
         midreq = lambda f: f["requests"].update({"R.mid()": {"sealed_by": [], "sealed_in_tx": [], "facts": []}})
+        tg = lambda sv, w_, cls: (lambda t: t.replace("\tS\tGAME.walletIds\t-\t\t=", f"\tS\tGAME.walletIds {sv}*\t-\t\t=") +
+                                  f"R\t{cls}\t*\t{sv}\t{w_}\t\tx\n")
+        tgf = lambda sv, w_, kind="store", **kw: (lambda f: (f["decisions"][4].update(kind=kind, inputs=["GAME.walletIds", sv],
+                                                                                      mixed_inputs=[sv], **kw),
+                                                           f["inputs"].update({sv: {"player": [w_]}})))
+        cmpw = lambda sv, **side: (lambda t: t.replace("\tW\tG.flags\t-\t\t=", f"\tW\tG.flags {sv}\t-\t\t=") +
+                                   f"R\tTIME-GATE\t*\t{sv}\tANY.block-producer\t\ttime\n")
+        cmpf = lambda sv, left, right: (lambda f: (f["decisions"][3].update(inputs=["G.flags", sv], operands_cmp={
+            "op": "<", "negated": False, "left": left, "right": right}), f["inputs"].update({sv: {"player": ["ANY.block-producer"]}})))
+        wside = {"const": False, "inputs": ["G.flags"], "mixed": [], "level": "W", "word_data": True, "word_free": False}
         trusted_cases += [
+            ("block time mixed into a stored value (`stored = word ^ block.timestamp`) fails",
+             tg("SV:block.timestamp", "ANY.block-producer", "TIME-GATE"), "I-05",
+             tgf("SV:block.timestamp", "ANY.block-producer")),
+            ("block time in a store whose reviewed value facts leave it unmixed passes",
+             tg("SV:block.timestamp", "ANY.block-producer", "TIME-GATE"), None,
+             tgf("SV:block.timestamp", "ANY.block-producer", value_mixed=[], key_mixed=[])),
+            ("outside state mixed into a stored value fails",
+             tg("EXT.price", "ANY.outside-contract-state", "RULED-EXTERNAL-DEPENDENCY"), "I-05",
+             tgf("EXT.price", "ANY.outside-contract-state")),
+            ("outside state mixed into an outside call's argument fails",
+             tg("EXT.price", "ANY.outside-contract-state", "RULED-EXTERNAL-DEPENDENCY"), "I-05",
+             tgf("EXT.price", "ANY.outside-contract-state", kind="outside-call-arg")),
+            ("gas mixed into a stored value fails the chunk-split ruling",
+             tg("SV:gasleft", "ANY.caller-gas", "RULED-CHUNK-SPLIT"), "I-05", tgf("SV:gasleft", "ANY.caller-gas")),
+            ("block time on the word-free side of a reviewed comparison passes",
+             cmpw("SV:block.timestamp"), None,
+             cmpf("SV:block.timestamp", wside, {"const": False, "inputs": ["SV:block.timestamp"], "mixed": [], "level": None,
+                                                "word_data": False, "word_free": True})),
+            ("block time on a comparison side that carries word data fails",
+             cmpw("SV:block.timestamp"), "I-05",
+             cmpf("SV:block.timestamp", dict(wside, inputs=["G.flags", "SV:block.timestamp"]),
+                  {"const": True, "inputs": [], "mixed": [], "level": None, "word_data": False, "word_free": True})),
+            ("block time on a side marked word-free but mixing it fails",
+             cmpw("SV:block.timestamp"), "I-05",
+             cmpf("SV:block.timestamp", wside, {"const": False, "inputs": ["SV:block.timestamp"], "mixed": ["SV:block.timestamp"],
+                                                "level": None, "word_data": False, "word_free": True})),
+            ("block time outside a reviewed comparison's operands fails",
+             cmpw("SV:block.timestamp"), "I-05",
+             cmpf("SV:block.timestamp", wside, {"const": True, "inputs": [], "mixed": [], "level": None, "word_data": False,
+                                                "word_free": True})),
+            ("caller mixed into a store keyed by the caller passes only with reviewed key and value facts leaving it out",
+             lambda t: t.replace("\tS\tGAME.walletIds\t-\t\t=", "\tS\tGAME.walletIds SV:msg.sender*\t-\t\t=") +
+             "R\tCALLER-IDENTITY\t*\tSV:msg.sender\tANY.caller\t\tcaller\n", None,
+             lambda f: (f["decisions"][4].update(kind="store", inputs=["GAME.walletIds", "SV:msg.sender"],
+                                                 mixed_inputs=["SV:msg.sender"], selector_inputs=["SV:msg.sender"],
+                                                 key_mixed=[], value_mixed=[]),
+                        f["inputs"].update({"SV:msg.sender": {"player": ["ANY.caller"]}}))),
             ("key separation naming only the requests the reviewed window facts show passes",
              ksm("seal:_swap;requests:R.request();test:test/t.t.sol::test_sep"), None,
              lambda f: (midreq(f), f["decisions"][1].update(window_requests=["R.request()"]))),
