@@ -19,6 +19,8 @@ contract DecimatorBurnAfterCloseRequest is DeployProtocol {
     uint24 private constant DAY = 20;
     uint8 private constant DEITY_SYMBOL = 11;
     address private deity = address(0xDE17);
+    /// @dev The burn's own gate: the closing request has already shut the window.
+    bytes4 private constant NOT_DECIMATOR_WINDOW = bytes4(keccak256("NotDecimatorWindow()"));
 
     function setUp() public {
         _deployProtocol();
@@ -97,13 +99,13 @@ contract DecimatorBurnAfterCloseRequest is DeployProtocol {
         vm.prank(address(game));
         coin.mintForGame_g152734(fresh, 5000);
         vm.prank(fresh);
-        vm.expectRevert();
+        vm.expectRevert(NOT_DECIMATOR_WINDOW);
         coin.decimatorBurn(0, 2000, 0);
         address entrant = address(0xD000 + 3);
         vm.prank(address(game));
         coin.mintForGame_g152734(entrant, 5000);
         vm.prank(entrant);
-        vm.expectRevert();
+        vm.expectRevert(NOT_DECIMATOR_WINDOW);
         coin.decimatorBurn(0, 2000, 0);
         assertEq(_round(), roundAtRequest, "the refused burns left the round alone");
 
