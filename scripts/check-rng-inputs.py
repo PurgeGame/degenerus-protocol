@@ -4609,7 +4609,64 @@ def self_test():
         hit = any(f["code"] == "I-11" and "gasleft" in f["text"] for f in fails)
         print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: regeneration keeps the O lines")
         ok = ok and hit
+    ok = _witness_leg_self_test() and ok
     CREDIT_FIELDS = saved0
+    return ok
+
+
+def _witness_leg_self_test():
+    """The witness leg's verdict: a compile failure or an unfinished batch is an ERROR, a broken
+    base-passing witness is RED, slot-hardcoded witnesses do not count under a layout shift."""
+    ok = True
+    totals = "Ran 3 test suites in 1.2s (3.0s CPU time): 5 tests passed, 0 failed, 0 skipped (5 total tests)"
+    base = {"test/a.t.sol::test_x": True, "test/b.t.sol::test_y": True, "test/c.t.sol::test_z": False}
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        (root / "test/utils").mkdir(parents=True)
+        (root / "test/utils/Slots.sol").write_text("library Slots { function f() internal { vm.load(a, b); } }\n")
+        (root / "test/a.t.sol").write_text('import {Slots} from "./utils/Slots.sol";\ncontract A { }\n')
+        (root / "test/b.t.sol").write_text('import "./utils/None.sol";\ncontract B { // vm.store(x, y)\n }\n')
+        cases = [
+            ("witness leg: a broken base-passing witness is RED",
+             witness_verdict(base, {"test/a.t.sol::test_x": False, "test/b.t.sol::test_y": True}, None)[0] == "RED"),
+            ("witness leg: a witness that did not run is RED",
+             witness_verdict(base, {"test/b.t.sol::test_y": True}, None)[0] == "RED"),
+            ("witness leg: a witness failing on the base too does not make a bug red",
+             witness_verdict(base, {"test/a.t.sol::test_x": True, "test/b.t.sol::test_y": True}, None)[0] == "NOT RED"),
+            ("witness leg: a tree that fails to compile is an ERROR, not RED",
+             witness_verdict(base, {}, witness_run_error([("runner", ""), ("b1.log", "Compiler run failed:\nError (7576): x")]))[0]
+             == "ERROR"),
+            ("witness leg: a batch without Forge totals is an ERROR",
+             witness_run_error([("runner", ""), ("b1.log", totals), ("b2.log", "solc exited with signal 9")]) is not None),
+            ("witness leg: a run with no batch log is an ERROR", witness_run_error([("runner", "running")]) is not None),
+            ("witness leg: a clean run is judged", witness_run_error([("runner", ""), ("b1.log", totals)]) is None),
+            ("witness leg: a failing test's logged `Error:` line is no compile failure",
+             witness_run_error([("runner", ""), ("b1.log", "[FAIL] test_x()\n  Error: a == b not satisfied\n" + totals)]) is None),
+            ("witness leg: a witness importing a slot reader hard-codes slots", slot_hardcoded(root, "test/a.t.sol")),
+            ("witness leg: a slot call inside a comment does not count", not slot_hardcoded(root, "test/b.t.sol")),
+            ("witness leg: an added state variable shifts the layout",
+             shifts_layout([("x.sol", "    }\n", "    }\n    uint32 internal mutantA; uint32 internal mutantB;\n")])),
+            ("witness leg: an added constant or function does not shift the layout",
+             not shifts_layout([("x.sol", "    }\n", "    }\n    uint256 internal constant K = 1;\n"
+                                 "    function f() external { uint256 internal_x; }\n")])),
+            ("witness leg: under a layout shift a slot-hardcoded break is excluded (not RED alone)",
+             witness_verdict(base, {"test/a.t.sol::test_x": False, "test/b.t.sol::test_y": True}, None,
+                             ["test/a.t.sol::test_x"])[:2] == ("NOT RED", [])),
+            ("witness leg: W1 is a witness bug the leg must turn red", any(m_ == "W1" for m_, *_ in WITNESS_MUTANTS)),
+        ]
+        import rng_mutants as rm_
+        (root / "M1").mkdir()
+        try:
+            rm_.gates(root / "M1" / "facts.json", root / "M1", "pass1", False)
+            refused = False
+        except SystemExit:
+            refused = True
+        cases.append(("gate leg: a mutant without its own tree's gate scripts is refused (never this checkout's)", refused))
+        cases.append(("gate leg: the mutant tree carries scripts/ and test/",
+                      "scripts" in rm_.COPY and "test" in rm_.COPY + rm_.LINK and "scripts/layout/golden" not in rm_.COPY))
+    for label, hit in cases:
+        print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: {label}")
+        ok = ok and hit
     return ok
 
 
@@ -4622,12 +4679,96 @@ WITNESS_MUTANTS = [
 ]
 
 
+_STATE_DECL = re.compile(r"\b(?:internal|private|public)\s+(?!(?:constant|immutable|override|view|pure|returns|virtual|"
+                         r"payable|external)\b)\w+\s*[;=]")
+
+
+def shifts_layout(edits):
+    """A seeded bug that adds or removes a state variable declaration (a visibility keyword and a
+    name, never a constant or immutable): storage slots after it move."""
+    return any(len(_STATE_DECL.findall(_strip_comments(new))) != len(_STATE_DECL.findall(_strip_comments(old)))
+               for _rel, old, new in edits)
+
+
+def slot_hardcoded(root: Path, rel: str, _seen=None):
+    """The witness source, or a test/ source it imports (transitively), reads or writes raw storage
+    slots (vm.load / vm.store): a storage layout shift can break it without any selection changing."""
+    seen = _seen if _seen is not None else set()
+    p = (Path(root) / rel).resolve()
+    if p in seen or not p.is_file():
+        return False
+    seen.add(p)
+    text = _strip_comments(p.read_text(errors="replace"))
+    if re.search(r"\bvm\s*\.\s*(?:load|store)\s*\(", text):
+        return True
+    raw = p.read_text(errors="replace")
+    for m_ in re.finditer(r'\bimport\s+(?:[^"\';]*?\bfrom\s+)?["\']([^"\']+)["\']', raw):
+        imp = m_.group(1)
+        cand = (p.parent / imp) if imp.startswith(".") else (Path(root) / imp)
+        try:
+            r2 = cand.resolve().relative_to(Path(root).resolve())
+        except ValueError:
+            continue
+        if r2.parts and r2.parts[0] == "test" and slot_hardcoded(root, str(r2), seen):
+            return True
+    return False
+
+
+_FORGE_TOTALS = re.compile(r"Ran \d+ test suites? in .*?: \d+ tests? passed, \d+ failed, \d+ skipped")
+
+
+def witness_run_error(log_texts):
+    """Why a witness run cannot be judged, or None: a compile failure, or a batch that ended without
+    Forge's final totals (killed, out of memory). Such a run is an ERROR, never a RED."""
+    batches = [(name, t) for name, t in log_texts if name != "runner"]
+    for name, t in log_texts:
+        if re.search(r"Compiler run failed|^Error \(\d+\):", t, re.M):
+            return f"compile failure ({name})"
+    if not batches:
+        return "no Forge batch log (the runner did not run the witnesses)"
+    for name, t in batches:
+        if not _FORGE_TOTALS.search(t):
+            return f"batch {name} ended without Forge totals"
+    return None
+
+
+def witness_verdict(base, got, err, excluded=()):
+    """(status, broken witnesses, excluded ones): ERROR when the run cannot be judged, RED when a
+    witness that passes on the unmodified tree fails or does not run (`excluded` witnesses, which
+    hard-code slots under a layout-shifting bug, do not count), else NOT RED."""
+    if err:
+        return "ERROR", [], []
+    broke = sorted(k for k, x in base.items() if x and not got.get(k, False))
+    kept = [k for k in broke if k not in set(excluded)]
+    return ("RED" if kept else "NOT RED"), kept, sorted(set(broke) - set(kept))
+
+
+def _tree_digest(root: Path, manifest: Path):
+    """Digest of what a witness run depends on: contracts/, test/, scripts/, the build settings and
+    the manifest naming the witnesses (BASE is reused only while this is unchanged)."""
+    h = hashlib.sha256()
+    files = []
+    for d in ("contracts", "test", "scripts"):
+        files += [p for p in sorted((root / d).rglob("*")) if p.is_file()
+                  and not set(p.relative_to(root).parts) & {"__pycache__", ".audit-test-logs"}]
+    files += [root / x for x in ("foundry.toml", "remappings.txt", "package.json", "Makefile") if (root / x).is_file()]
+    for p in files + [manifest]:
+        h.update(str(p.relative_to(root) if p.is_relative_to(root) else p).encode() + b"\0")
+        h.update(hashlib.sha256(p.read_bytes()).digest())
+    return h.hexdigest()
+
+
 def witness_campaign(work: Path, only=None):
     """The witness leg of the seeded-bug campaign (slow: every tree compiles every witness source
     via IR). For the unmodified tree and each seeded bug, run scripts/run-rng-witness-tests.py on
-    the tree with the checked-in manifest's witnesses; a bug is RED when a witness that passes on
-    the unmodified tree fails or does not run. Trees build under the heavy lock (RNG_HEAVY_LOCK)
-    in their own systemd scopes. Writes <work>/witness-summary.json."""
+    the tree with the checked-in manifest's witnesses. A bug is RED when a witness that passes on
+    the unmodified tree fails or does not run; a tree that fails to compile, or a batch without
+    Forge's totals, is an ERROR (never RED). Under a bug that shifts the storage layout, witnesses
+    that hard-code slots (vm.load / vm.store, in their source or a test/ source it imports) are
+    excluded from its verdict, with that reason. BASE is reused from an earlier run only while the
+    digest of contracts/, test/, scripts/ and the manifest is unchanged. Exit 1 unless every
+    WITNESS_MUTANTS bug run is RED, BASE ran cleanly and no tree is an ERROR. Trees build under the
+    heavy lock (RNG_HEAVY_LOCK) in their own systemd scopes. Writes <work>/witness-summary.json."""
     import os
     import shutil
     import subprocess
@@ -4637,35 +4778,62 @@ def witness_campaign(work: Path, only=None):
     sfile = work / "witness-summary.json"
     summary = json.loads(sfile.read_text()) if sfile.is_file() else {}
     manifest = ROOT / "scripts" / "rng-input-manifest.tsv"
+    digest = _tree_digest(ROOT, manifest)
 
     def run(mid, edits):
         tree = rm.prepare(work, mid, edits)
-        shutil.copytree(ROOT / "scripts", tree / "scripts", dirs_exist_ok=True)
+        if (tree / "test").is_symlink():
+            (tree / "test").unlink()
         shutil.copytree(ROOT / "test", tree / "test", symlinks=True)
         for rel in ("package.json", "Makefile"):
             if (ROOT / rel).is_file():
                 shutil.copy2(ROOT / rel, tree / rel)
         out = work / mid / "witness.json"
+        if out.exists():
+            out.unlink()
         cmd = ["systemd-run", "--user", "--scope", "-q", f"--unit=rngwit-{mid.lower()}-{os.getpid()}", "-p", "MemoryMax=14G",
                sys.executable, str(tree / "scripts" / "run-rng-witness-tests.py"), "--root", str(tree),
                "--manifest", str(manifest), "--json-out", str(out)]
-        with (work / mid / "witness.log").open("w") as fh:
+        wlog = work / mid / "witness.log"
+        with wlog.open("w") as fh:
             rm.heavy(cmd, cwd=tree, stdout=fh, stderr=subprocess.STDOUT)
-        got = json.loads(out.read_text()) if out.is_file() else {}
+        logs = [("runner", wlog.read_text(errors="replace"))]
+        logs += [(str(p_.relative_to(tree)), p_.read_text(errors="replace"))
+                 for p_ in sorted((tree / ".audit-test-logs" / "rng-witness").rglob("*.log"))
+                 if p_.name != "address-patch.log"]
+        got = json.loads(out.read_text()) if out.is_file() else None
+        err = witness_run_error(logs) if got is not None else "the runner wrote no results"
+        hard = sorted(k for k in (got or {}) if slot_hardcoded(tree, k.split("::", 1)[0]))
         shutil.rmtree(tree, ignore_errors=True)
-        return got
-    base = summary.get("BASE", {}).get("results") or run("BASE", [])
-    summary["BASE"] = {"results": base, "failing": sorted(k for k, x in base.items() if not x)}
+        return got or {}, err, hard
+    prev = summary.get("BASE", {})
+    if prev.get("digest") == digest and prev.get("results") and not prev.get("error"):
+        base, berr, bhard = prev["results"], None, prev.get("slot_hardcoded", [])
+    else:
+        base, berr, bhard = run("BASE", [])
+    summary["BASE"] = {"digest": digest, "results": base, "error": berr, "slot_hardcoded": bhard,
+                       "failing": sorted(k for k, x in base.items() if not x)}
     sfile.write_text(json.dumps(summary, indent=1))
+    if berr:
+        print(f"BASE ERROR (witness leg): {berr}", flush=True)
+        return 1
+    rc = 0
+    wids = {m for m, *_ in WITNESS_MUTANTS}
     for mid, label, edits, _tokens in rm.MUTANTS + WITNESS_MUTANTS:
         if only and mid not in only:
             continue
-        got = run(mid, edits)
-        broke = sorted(k for k, x in base.items() if x and not got.get(k, False))
-        summary[mid] = {"label": label, "red": bool(broke), "broken_witnesses": broke}
+        got, err, hard = run(mid, edits)
+        shift = shifts_layout(edits)
+        status, broke, excl = witness_verdict(base, got, err, hard if shift else ())
+        summary[mid] = {"label": label, "status": status, "red": status == "RED", "error": err,
+                        "broken_witnesses": broke, "layout_shift": shift,
+                        "excluded": {k: "hard-codes storage slots under a layout-shifting bug" for k in excl}}
         sfile.write_text(json.dumps(summary, indent=1))
-        print(f"{mid} {'RED' if broke else 'not red'} (witness leg): {label}; {broke[:3]}", flush=True)
-    return 0
+        print(f"{mid} {status} (witness leg): {label}; {err or broke[:3]}"
+              + (f"; excluded {len(excl)} slot-hardcoded" if excl else ""), flush=True)
+        if status == "ERROR" or (mid in wids and status != "RED"):
+            rc = 1
+    return rc
 
 
 def main():

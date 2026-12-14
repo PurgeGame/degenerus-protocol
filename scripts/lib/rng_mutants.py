@@ -2,7 +2,9 @@
 
 Each mutant copies the contracts tree into a work directory, applies one source edit that makes a
 selection depend on something a player can move after the request (or removes a protection),
-builds it, runs the analysis and checks the manifests against the mutant's facts. The unmodified
+builds it, runs the analysis and checks the manifests against the mutant's facts with the gate
+scripts and manifests copied into the mutant tree, so every source-text check reads the mutant's
+sources (a gate run from this checkout would read the unmodified contracts). The unmodified
 tree runs first as the baseline. A mutant is RED only when both gates, run twice (with the
 manifests as they are, and again after `--write` regenerates them as a careless maintainer
 would), report a failure that the baseline does not have and that names one of the mutant's
@@ -280,8 +282,10 @@ MUTANTS = [
      ["stall threshold"]),
 ]
 
-COPY = ["contracts", "deployments", "foundry.toml", "remappings.txt", "scope.txt", "scripts/layout/golden"]
-LINK = ["lib", "node_modules"]
+# the gates run from the tree's own scripts/ (manifests, gate scripts, deployment profiles, gas pins)
+# and read its contracts/ and test/ (witness bindings); test/ is never edited by a seeded bug
+COPY = ["contracts", "deployments", "foundry.toml", "remappings.txt", "scope.txt", "scripts"]
+LINK = ["lib", "node_modules", "test"]
 
 
 def heavy(cmd, **kw):
@@ -320,7 +324,7 @@ def prepare(work: Path, mid: str, edits):
         dst = tree / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
         if src.is_dir():
-            shutil.copytree(src, dst)
+            shutil.copytree(src, dst, ignore=shutil.ignore_patterns("__pycache__", ".audit-test-logs"))
         else:
             shutil.copy2(src, dst)
     for rel in LINK:
@@ -388,7 +392,7 @@ def analyse(tree: Path, out: Path, mid: str) -> Path:
         facts.unlink()
     code = ("import sys; sys.path.insert(0, %r); import rng_flow; from pathlib import Path; "
             "rng_flow.compute_facts(Path(%r), Path(%r), cache=Path(%r))"
-            % (str(ROOT / "scripts" / "lib"), str(out), str(tree), str(facts)))
+            % (str(tree / "scripts" / "lib"), str(out), str(tree), str(facts)))
     cmd = ["systemd-run", "--user", "--scope", "-q", f"--unit=rngflow-mut-{mid.lower()}-slither", "-p", "MemoryMax=14G",
            sys.executable, "-c", code]
     log = tree.parent / "analysis.log"
@@ -399,10 +403,17 @@ def analyse(tree: Path, out: Path, mid: str) -> Path:
     return facts
 
 
-def gates(facts: Path, work: Path, tag: str, regenerate: bool):
-    """Failure records of both gates; with `regenerate`, on manifests rewritten by --write."""
-    entries = ROOT / "scripts" / "rng-entry-manifest.tsv"
-    inputs = ROOT / "scripts" / "rng-input-manifest.tsv"
+def gates(facts: Path, work: Path, tag: str, regenerate: bool, tree: Path | None = None):
+    """Failure records of both gates; with `regenerate`, on manifests rewritten by --write. The
+    gates are the tree's own copies (default: the `tree` beside the facts), run from the tree, so
+    their source checks read the mutant's contracts; a tree without them is an error, never a
+    silent fall-back to this checkout."""
+    tree = Path(tree) if tree is not None else Path(facts).parent / "tree"
+    for rel in ("check-rng-entries.py", "check-rng-inputs.py", "rng-entry-manifest.tsv", "rng-input-manifest.tsv"):
+        if not (tree / "scripts" / rel).is_file():
+            raise SystemExit(f"gates: {tree / 'scripts' / rel} is missing (the gate must run on the mutant tree)")
+    entries = tree / "scripts" / "rng-entry-manifest.tsv"
+    inputs = tree / "scripts" / "rng-input-manifest.tsv"
     if regenerate:
         e2, i2 = work / f"{tag}-entries.tsv", work / f"{tag}-inputs.tsv"
         shutil.copy2(entries, e2)
@@ -414,11 +425,11 @@ def gates(facts: Path, work: Path, tag: str, regenerate: bool):
     dlines = set()
     for gate, man in (("check-rng-entries.py", entries), ("check-rng-inputs.py", inputs)):
         out = work / f"{tag}-{gate}.json"
-        cmd = [sys.executable, str(ROOT / "scripts" / gate), "--facts", str(facts), "--manifest", str(man),
+        cmd = [sys.executable, str(tree / "scripts" / gate), "--facts", str(facts), "--manifest", str(man),
                "--json-out", str(out)]
         if regenerate:
             cmd.append("--write")
-        r = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
+        r = subprocess.run(cmd, cwd=tree, capture_output=True, text=True)
         exits[gate] = r.returncode
         if out.is_file():
             data = json.loads(out.read_text())
