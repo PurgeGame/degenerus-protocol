@@ -2511,7 +2511,8 @@ def writer_closure(root, w):
     (every overload of that name in the caller's chain), library calls, `this.` calls, and calls
     or selector dispatch on a receiver bound to ContractAddresses.K (`I(ContractAddresses.K).f(`,
     a constant or immutable bound so, `abi.encodeWithSelector(I.f.selector` in a statement naming
-    ContractAddresses.K), resolved in the contracts deployed at K. Unbound receivers are not
+    ContractAddresses.K), resolved in the contracts deployed at K, and a forward of the whole
+    calldata to one such address (the entry's own function there). Unbound receivers are not
     followed, so the closure under-approximates (a seal it misses fails closed)."""
     key = (str(root), w)
     if key in _WCLOS:
@@ -2520,7 +2521,8 @@ def writer_closure(root, w):
     m_ = re.fullmatch(r"(\w+)\.(\w+)\((.*)\)", w)
     names, todo, seen = set(), [], set()
     if m_:
-        for c in sorted(mods.get(m_.group(1), ())):
+        # a deployment key, or (for a request function) the contract itself
+        for c in sorted(mods.get(m_.group(1), ())) or ([m_.group(1)] if m_.group(1) in mdl["contracts"] else []):
             f = resolve_fn(root, f"{c}.{m_.group(2)}({m_.group(3)})")
             if f is not None:
                 todo.append(f)
@@ -2559,6 +2561,15 @@ def writer_closure(root, w):
             for sm in re.finditer(r"\b\w+\s*\.\s*(\w+)\s*\.\s*selector\b", st):
                 for k_ in ks:
                     todo += named(sorted(mods.get(k_, ())), sm.group(1))
+        # a forward of the whole calldata (`delegatecall(msg.data)`, or assembly calldatacopy and
+        # delegatecall) to one protocol address runs the entry's own function there
+        if m_ and re.search(r"\bdelegatecall\b", body) and (re.search(r"\bcalldatacopy\b", body) or "msg.data" in body):
+            ks = set(re.findall(r"ContractAddresses\.(\w+)", body)) | {consts[x] for x in re.findall(r"\b(\w+)\b", body) if x in consts}
+            if len(ks) == 1:
+                for c in sorted(mods.get(ks.pop(), ())):
+                    f2 = resolve_fn(root, f"{c}.{m_.group(2)}({m_.group(3)})")
+                    if f2 is not None:
+                        todo.append(f2)
         # using-for library calls `x.f(` on any receiver
         for cm in re.finditer(r"\.\s*(\w+)\s*\(", body):
             todo += [g_ for lb in libs for g_ in mdl["fns"].get((lb, cm.group(1)), [])]
@@ -2568,14 +2579,17 @@ def writer_closure(root, w):
 
 def seal_problem(facts, g, seal, d, v, w):
     """None when a KEY-SEPARATED seal is tied to the row: it runs on a coordinator request's path
-    (it dominates a live request, runs in a request's transaction, or is a request function), or
+    (it dominates a live request, runs in a request's transaction (the facts, or the request
+    function's source closure across contracts), or is a request function), or
     the row's writer runs it (writer_closure), and it is not the writer's own entry function."""
     if not seal or not _seal_ok(g.root, seal):
         return f"seal function missing ({seal})"
     reqs = facts.get("requests", {})
     on_path = {x for r in reqs.values() for x in r.get("sealed_by", []) + r.get("sealed_in_tx", [])}
     on_path |= {rq.split("(")[0].split(".")[-1] for rq in reqs}
-    if seal in on_path:
+    if seal in on_path or any(seal in writer_closure(g.root, rq) for rq in sorted(reqs)):
+        # dominates a request, or runs in a request's transaction (the request function's own
+        # closure, across contracts)
         return None
     if w.startswith("ANY."):
         return f"seal {seal} is on no coordinator request's path (an ambient writer has no closure to run it)"
@@ -2915,7 +2929,9 @@ def self_test():
         (root / "scripts/lib/deploymentProfiles.js").write_text('export const PROFILES = { "t": { "x": [ {\n      "key": "GAME_X_MODULE",\n      "contract": "ModX",\n      "aliases": [\n        "GAME_X_MODULE"\n      ]\n    }, {\n      "key": "PROD",\n      "contract": "Prod",\n      "aliases": [\n        "PROD"\n      ]\n    } ] } };\n')
         (root / "contracts/Prod.sol").write_text(
             "contract ProdCore {\n    function play(uint32 id, uint32 chips, uint16 m) public virtual returns (uint256) { _guardKey(id); return 1; }\n"
-            "    function _guardKey(uint32 id) internal pure {}\n    function _idle(uint32 id) internal pure {}\n}\n"
+            "    function _guardKey(uint32 id) internal pure {}\n    function _idle(uint32 id) internal pure {}\n"
+            "    function sealPeer() external {}\n    function farPeer() external {}\n}\n"
+            "contract R {\n    function request() external { IProd(ContractAddresses.PROD).sealPeer(); }\n}\n"
             "contract Prod is ProdCore {}\n")
         (root / "contracts/interfaces").mkdir()
         (root / "contracts/interfaces/I.sol").write_text("enum Kind {\n    A,\n    B\n}\nstruct Thing {\n    uint8 x;\n}\n"
@@ -3573,6 +3589,10 @@ def self_test():
              ks("seal:play;test:test/t.t.sol::test_harness", "PROD.play(uint32,uint32,uint16)"), "I-05",
              kw_("PROD.play(uint32,uint32,uint16)")),
             ("key separation without a seal fails", ks("test:test/t.t.sol::test_sep"), "I-05"),
+            ("key separation with a seal the request function runs in another contract passes",
+             ks("seal:sealPeer;test:test/t.t.sol::test_sep"), None),
+            ("key separation with a seal of that contract the request never runs fails",
+             ks("seal:farPeer;test:test/t.t.sol::test_sep"), "I-05"),
             ("a witness that is not a test or invariant function fails", ks("seal:_swap;test:test/t.t.sol::helperSep"), "I-05"),
             ("an invariant witness passes", ks("seal:_swap;test:test/t.t.sol::invariant_sep"), None),
             ("a sealed-before witness that is not a test function fails",
