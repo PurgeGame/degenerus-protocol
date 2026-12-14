@@ -1373,7 +1373,10 @@ def chunk_progress_problem(facts, g, r, dd, v):
     effects are `bounty:` sinks; (3) the line names the differential determinism witness
     (test:test/fuzz/MineFlipDeterminism.t.sol::<test*|invariant*> of MineFlipDeterminism) and it calls
     a crank entry; (4) that witness has trace evidence of crank calls stopping at different workers
-    across its variants. Absent or "unknown" facts fail closed. Returns ("SITE", tokens, why) when
+    across its variants; (5) no chunk-local value reaches the decision by data (chunk_local_reach);
+    (6) per row: a variant stops at a worker holding a chunk condition the decision's slice crosses
+    and a later call of that variant runs the decision's function (chunk_row_evidence_problem).
+    Absent or "unknown" facts fail closed. Returns ("SITE", tokens, why) when
     only a swallow site that is not break-only stands in the way."""
     if not dd.get("crank_reach"):
         return f"{v} is not gas, and {dd['id']} is not in the crank's closure"
@@ -1404,7 +1407,45 @@ def chunk_progress_problem(facts, g, r, dd, v):
     stops = {json.dumps(x.get("stopped_at"), sort_keys=True) for x in (ev or {}).get("variants", []) if isinstance(x, dict)}
     if len(stops - {"null"}) < 2:
         return f"no trace evidence that {ref}'s crank calls stopped at different workers across variants"
-    return None
+    # the stop point must not reach a selection by data: a chunk-local value (a fresh counter, a
+    # literal start) that reaches this decision makes where the chunk stopped part of the selection
+    cl = dd.get("chunk_local_reach")
+    if not isinstance(cl, list):
+        return f"no chunk-local facts for {dd['id']} (fails closed)"
+    if cl:
+        return f"a chunk-local value ({cl[0]}) reaches {dd['id']} by data: where the chunk stops reaches the selection"
+    return chunk_row_evidence_problem(ev, dd, ref)
+
+
+def _sel(x):
+    return str(x or "").lower().removeprefix("0x")[:8]
+
+
+def chunk_row_evidence_problem(ev, dd, ref):
+    """None when the witness evidence shows, for this decision, a variant in which one crank call
+    stopped at a worker holding a chunk condition the decision's slice crosses (chunk_stop_workers;
+    `*` for one of the miner's own conditions: any stop) and a later call of the same variant ran a
+    worker whose closure runs the decision's function (chunk_run_workers). The test passed (the
+    evidence holds only passing tests), so the variants' results matched its reference."""
+    sw = dd.get("chunk_stop_workers")
+    rw = dd.get("chunk_run_workers")
+    if not isinstance(sw, list) or not isinstance(rw, list) or not sw or not rw:
+        return f"no chunk crossing facts (chunk_stop_workers, chunk_run_workers) for {dd['id']} (fails closed)"
+    any_stop = "*" in sw
+    want_stop = {_sel(x) for x in sw if x != "*"}
+    want_run = {_sel(x) for x in rw}
+    for var in (ev or {}).get("variants", []):
+        calls = var.get("calls") if isinstance(var, dict) else None
+        if not isinstance(calls, list):
+            continue
+        for i, c in enumerate(calls):
+            st = _sel(c.get("stop"))
+            if not st or st == "-" or not (any_stop or st in want_stop):
+                continue
+            if any(want_run & {_sel(x) for x in (later.get("ran") or [])} for later in calls[i + 1:]):
+                return None
+    return (f"no variant of {ref} stops on {dd['id']}'s path (at {sorted(sw)[:3]}) and then runs its function "
+            f"(in {sorted(rw)[:3]}) in a later call")
 
 
 # -- ANALYSIS-ARTIFACT: typed witnesses checked against the facts and the source ---------------
@@ -5461,17 +5502,24 @@ def self_test():
                                f"test:test/fuzz/MineFlipDeterminism.t.sol::{test}\tprogress\n")
         site = lambda n: f"contracts/modules/GameMiner.sol:{n}:GameMiner._mineFlip(uint32):(ok,result) = target.call(callData)"
 
-        def cfx(cbi=None, arm214="break-only", eff213=None, evidence=True, stops=("0x1", "0x2"), crank=True):
+        full_calls = [{"stop": "0xaaaaaaaa", "ran": ["0xaaaaaaaa"]}, {"stop": "-", "ran": ["0xbbbbbbbb"]}]
+
+        def cfx(cbi=None, arm214="break-only", eff213=None, evidence=True, stops=("0x1", "0x2"), crank=True,
+                local=(), calls=None):
+            local = list(local)
+            calls = full_calls if calls is None else calls
             def fx_(f):
                 f["swallow_sites"] = {site(213): {}, site(214): {}, "contracts/X.sol:9:X.f():y.call()": {}}
                 f["swallow_arm"] = {site(213): {"arm": "break-only", "effects": eff213 or ["bounty:a.sol:1"]},
                                     site(214): {"arm": arm214, "effects": ["bounty:a.sol:2"]}}
-                f["decisions"][3].update(crank_reach=crank, chunk_break_inputs=["G.flags"] if cbi is None else cbi)
+                f["decisions"][3].update(crank_reach=crank, chunk_break_inputs=["G.flags"] if cbi is None else cbi,
+                                         chunk_local_reach=local, chunk_stop_workers=["0xaaaaaaaa"],
+                                         chunk_run_workers=["0xbbbbbbbb"])
                 f["write_kinds"]["GAME.setFlag(uint8)"]["G.flags"].update(mask="1ff")
                 CHUNK_EVIDENCE.clear()
                 if evidence:
                     CHUNK_EVIDENCE["test/fuzz/MineFlipDeterminism.t.sol::test_det"] = {
-                        "variants": [{"stopped_at": x} for x in stops]}
+                        "variants": [{"stopped_at": x, "calls": calls} for x in stops]}
             return fx_
         gasrow = lambda t: (chunk2("test_det")(t).replace("\tW\tG.flags\t-\t\t=", "\tW\tG.flags SV:gasleft\t-\t\t=") +
                             "R\tRULED-CHUNK-SPLIT\ta.sol::F.flag()::branch::f & 1\tSV:gasleft\tANY.caller-gas\t"
@@ -5540,6 +5588,12 @@ def self_test():
             ("chunk-split progress form whose variants all stopped at one worker fails", chunk2("test_det"), "I-05",
              cfx(stops=["0x1", "0x1"])),
             ("chunk-split progress form outside the crank fails", chunk2("test_det"), "I-05", cfx(crank=False)),
+            ("chunk-split progress form whose evidence never stops on the row's path fails", chunk2("test_det"), "I-05",
+             cfx(calls=[{"stop": "0xcccccccc", "ran": ["0xcccccccc"]}, {"stop": "-", "ran": ["0xbbbbbbbb"]}])),
+            ("chunk-split progress form whose decision never runs after a stop on its path fails", chunk2("test_det"),
+             "I-05", cfx(calls=[{"stop": "-", "ran": ["0xbbbbbbbb"]}, {"stop": "0xaaaaaaaa", "ran": ["0xaaaaaaaa"]}])),
+            ("chunk-split progress form on a decision a chunk-local value reaches by data fails", chunk2("test_det"),
+             "I-05", cfx(local=["W._work:processed"])),
             ("the open-crank proof with the crank's gas only among chunk-only leaves passes under break-only miner sites",
              lambda t: t, None,
              lambda f: (arms()(f), f["write_leaves"]["GAME.mineRun(uint32)"]["G.cursor"].update(
@@ -5695,6 +5749,23 @@ def self_test():
             print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: {label}")
             if not hit:
                 print("   ", why)
+            ok = ok and hit
+        # per-row chunk evidence from trace evidence: the runner's per-call stops and runs
+        sel_ = "0x12345678"
+        evx = {"passed": True, "markers": [{"seq": 0, "kept": True, "variant": "a"}], "cheats": [],
+               "calls": [{"seq": 1, "end": 5, "keys": ["GAME"], "sel": sel_, "ok": True},
+                         {"seq": 6, "end": 9, "keys": ["GAME"], "sel": sel_, "ok": True}],
+               "workers": [{"seq": 2, "end": 3, "ok": True, "keys": ["GAME_X"], "sel": "0xaaaaaaaa", "data_sha": "d"},
+                           {"seq": 7, "end": 8, "ok": True, "keys": ["GAME_Y"], "sel": "0xbbbbbbbb", "data_sha": "e"}]}
+        varx = {"variants": rng_gates.chunk_variants(evx, [("GAME", sel_)])}
+        for label, dd_, want in [
+            ("trace evidence: a stop on the row's path followed by a run of its function passes",
+             {"id": "d", "chunk_stop_workers": ["0xaaaaaaaa"], "chunk_run_workers": ["0xbbbbbbbb"]}, True),
+            ("trace evidence: the decision's function runs only before the stop fails",
+             {"id": "d", "chunk_stop_workers": ["0xbbbbbbbb"], "chunk_run_workers": ["0xaaaaaaaa"]}, False),
+            ("trace evidence without crossing facts fails", {"id": "d"}, False)]:
+            hit = (chunk_row_evidence_problem(varx, dd_, "t") is None) == want
+            print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: {label}")
             ok = ok and hit
         # the coordinator swap's stall guard, enforced in the source (variants of the Admin)
         for label, old_, new_, want in [

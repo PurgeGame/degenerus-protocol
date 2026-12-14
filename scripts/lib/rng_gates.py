@@ -437,7 +437,8 @@ def extract_evidence(traces, addresses: dict) -> dict:
 
 def chunk_variants(ev: dict, crank) -> list:
     """The crank's stop points per marked variant of a test's evidence: [{"variant": k,
-    "stopped_at": "<stop>|<stop>|..", "stops": [...], "failed_calls": n}], one stop per crank call
+    "stopped_at": "<stop>|<stop>|..", "stops": [...], "failed_calls": n, "calls": [{"stop": <worker
+    selector or ->, "broke": bool, "ran": [worker selectors]}]}], one stop per crank call
     (crank: [(key, selector)], outermost calls only) that succeeded and was not rolled back inside
     the variant (a probe: a rollback, before the next marker, to a snapshot taken after the
     variant's marker and before the call). A stop is `KEY.selector:calldata-digest` of the worker
@@ -458,7 +459,7 @@ def chunk_variants(ev: dict, crank) -> list:
     out = []
     for j, m in enumerate(marks):
         hi = marks[j + 1]["seq"] if j + 1 < len(marks) else float("inf")
-        stops, failed = [], 0
+        stops, failed, calls = [], 0, []
         for c in outer:
             if not m["seq"] < c["seq"] < hi:
                 continue
@@ -472,7 +473,12 @@ def chunk_variants(ev: dict, crank) -> list:
             broke = next((w for w in inner if not w["ok"]), None)
             w = broke or (max((w for w in inner if w["ok"]), key=lambda w: w["seq"]) if inner else None)
             stops.append("-" if w is None else f"{w['keys'][0]}.{w['sel']}:{w['data_sha']}" + ("!" if broke else ""))
-        out.append({"variant": m["variant"], "stopped_at": "|".join(stops), "stops": stops, "failed_calls": failed})
+            # per call: the worker it stopped at and every worker it ran (function-level, from the
+            # call trace), so a gate can ask whether a stop on a row's path precedes a run of the row
+            calls.append({"stop": "-" if w is None else w["sel"], "broke": bool(broke),
+                          "ran": [x["sel"] for x in inner if x["ok"]]})
+        out.append({"variant": m["variant"], "stopped_at": "|".join(stops), "stops": stops, "failed_calls": failed,
+                    "calls": calls})
     return out
 
 

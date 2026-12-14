@@ -439,6 +439,23 @@ MUTANTS = [
        "                (bool progressed, bool done,) = abi.decode(result, (bool, bool, uint256));\n"
        "                if (done && mutantFirstDone == 0) mutantFirstDone = uint256(action) + 1;\n"),
       (JD, WALK, "walk.position = ((entropy >> 128) + mutantFirstDone) % len;")], ["mutantFirstDone"]),
+    ("Mi", "a worker picks a word winner by how many entries this call processed (`ids[word % processed]`)",
+     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
+       "    uint256[][2] internal degeneretteQueue;\n    uint32 internal mutantPicked;\n"),
+      ("contracts/modules/DegenerusGameDegenesisModule.sol", "        uint256 queued;\n        uint256 orders;\n",
+       "        uint256 queued;\n        uint256 orders;\n        uint256 mutantProcessed;\n"),
+      ("contracts/modules/DegenerusGameDegenesisModule.sol", "            active += uint256(1) << GA_CURSOR_SHIFT;\n",
+       "            ++mutantProcessed;\n            active += uint256(1) << GA_CURSOR_SHIFT;\n"),
+      ("contracts/modules/DegenerusGameDegenesisModule.sol", "        if (queued != 0) {\n",
+       "        if (mutantProcessed != 0) mutantPicked = ids[uint256(g.word) % mutantProcessed];\n        if (queued != 0) {\n")],
+     ["mutantPicked", "mutantProcessed"]),
+    ("Mn", "control: a word pick keyed by the resume cursor the worker loads from storage and stores back (stays green)",
+     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
+       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantPicked2;\n"),
+      ("contracts/modules/DegenerusGameDegenesisModule.sol", "        if (queued != 0) {\n",
+       "        mutantPicked2 = degenesisOrders[(g.day << 32) | (uint256(keccak256(abi.encode(g.word, cursor))) % 3)];\n"
+       "        if (queued != 0) {\n")],
+     ["mutantPicked2"]),
     ("W8", "the miner's failure arm folds word data into the unpaid gas the bounty is sized from",
      [(GM, "            if (!ok) {\n                unpaidAttemptGas = MineFlipGas.consumed(beforeCall, gasleft());\n",
        "            if (!ok) {\n                unpaidAttemptGas = MineFlipGas.consumed(beforeCall, gasleft()) "

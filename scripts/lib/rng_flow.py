@@ -3422,6 +3422,183 @@ class Flow:
         self._meter_memo = out
         return out
 
+    def _chunk_local_facts(self, D):
+        """{"heads": {label: "chunk-local" | "resume-anchored"}, "reach": {D index: chunk-local labels},
+        "stops": {D index: worker selectors}, "runs": {D index: worker selectors}}.
+        A cut head (a value defined under a chunk condition's control) is resume-anchored when every
+        root its data comes from inside its function (through locals) is a storage slot the worker
+        that runs it writes (the cursor it resumes from); otherwise chunk-local (a literal start, a
+        fresh counter or accumulator, a parameter or a call result). `reach`: the word and
+        stored-selection decisions a chunk-local head reaches through data alone (not through
+        storage or another chunk condition), other than chunk conditions themselves, the meter
+        library and amount sinks: there the stop point itself reaches a selection. `stops`: the
+        worker entries (selectors of the miner's dispatch targets) holding a chunk condition the
+        decision's slice crosses (`*` for one of the miner's own); `runs`: the worker entries whose
+        call closure runs the decision's function."""
+        C = self._chunk_C
+        heads = defaultdict(set)
+        for (x, c) in self._chunk_cut:
+            if c in C:
+                heads[c].add(x)
+        allh = set().union(*heads.values()) if heads else set()
+        # worker entries: the callees of the miner's swallow sites
+        workers = {}
+        for key, lst in self._swallow_arms.items():
+            for fi_, cs, _p in lst:
+                if fi_.decl.split("(")[0] != "GameMiner._mineFlip":
+                    continue
+                gs = list(cs.callees)
+                for inner in self.helper_sites.get(id(cs), ()):
+                    gs += list(self.ctx_callees.get((id(inner), id(cs)), ()))
+                for g in gs:
+                    sel = getattr(g.f, "solidity_signature", None)
+                    if sel:
+                        workers[g.fid] = f"{self.selector(sel):08x}"
+        succ = self._succ_ctx()
+        in_worker = defaultdict(set)
+        wwrites = {}
+        for r, sel in workers.items():
+            seen, stack = {r}, [r]
+            while stack:
+                x = stack.pop()
+                in_worker[x].add(sel)
+                for y in succ.get(x, ()):
+                    if y not in seen:
+                        seen.add(y)
+                        stack.append(y)
+            wwrites[sel] = set()
+            for x in seen:
+                wwrites[sel] |= self.Wna.get(x, set())
+        miner = {fi.fid for fi in self.flist if fi.decl.split("(")[0] == "GameMiner._mineFlip"}
+        # classify the heads
+        lab, cls = {}, {}
+        for x in allh:
+            k = self.Vk[x]
+            if k[0] != "L" or not isinstance(k[1], int):
+                cls[x] = "chunk-local"
+                lab[x] = str(k)
+                continue
+            fi = self.flist[k[1]]
+            lab[x] = f"{fi.decl.split('(')[0]}:{k[2]}"
+            clo = self._local_closure(fi, {x}, 4000)
+            roots = set()
+            fresh = False
+            for y in clo:
+                ky = self.Vk[y]
+                if ky[0] in ("S", "RS"):
+                    roots.add(y if ky[0] == "S" else ky[1])
+                elif ky[0] in ("SV", "CD") or (ky[0] == "L" and isinstance(ky[1], int) and ky[2] in fi.params):
+                    fresh = True
+                elif y in self._outside_lvals_all() or self._is_call_result(y):
+                    fresh = True
+            # a literal start: a definition outside every loop of the function that is a constant
+            # (a reset inside the loop, `pos = 0` for the next queue, is not the start)
+            cyc = self._cycle_nodes(fi)
+            for nm in {k[2]} | {self.Vk[y][2] for y in clo if self.Vk[y][0] == "L" and self.Vk[y][1] == fi.fid}:
+                for d in fi.defs.get(nm, []):
+                    if isinstance(getattr(d, "rvalue", None), Constant) and getattr(d, "node", None) not in cyc:
+                        fresh = True
+            ws = set().union(*(wwrites.get(sel, set()) for sel in in_worker.get(fi.fid, ()))) if in_worker.get(fi.fid) \
+                else self.Wclos.get(fi.fid, set())
+            cls[x] = "resume-anchored" if roots and not fresh and roots <= ws else "chunk-local"
+        # chunk-local reach by data alone
+        rev = defaultdict(set)
+        for dst, srcs in self.bwd_data.items():
+            for y in srcs:
+                rev[y].add(dst)
+        opd = defaultdict(set)
+        for i, d in enumerate(D):
+            for x in d["operands"]:
+                opd[x].add(i)
+        mlib = {fi.fid for fi in self.flist if fi.decl.startswith(("MineFlipGas.", "BoundedCall."))}
+        reach = defaultdict(set)
+        for x in allh:
+            if cls[x] != "chunk-local":
+                continue
+            seen, stack = {x}, [x]
+            while stack:
+                y = stack.pop()
+                for i in opd.get(y, ()):
+                    d = D[i]
+                    if d["level"] in ("W", "S") and not (set(d["operands"]) & C) \
+                            and not any(fid in mlib for (fid, _n) in d["sites"]):
+                        reach[i].add(lab[x])
+                for z in rev.get(y, ()):
+                    if z in seen or z in C or self.Vk[z][0] in ("S", "RS"):
+                        continue
+                    seen.add(z)
+                    stack.append(z)
+        # crossing: which workers' chunk conditions a decision's slice crosses (identity graph)
+        rbwd = defaultdict(set)
+        for dst, srcs in self.bwd.items():
+            for y in srcs:
+                rbwd[y].add(dst)
+        cond_fid = {}
+        for fi in self.flist:
+            for vs in fi.cond_of.values():
+                for v in vs:
+                    if v in C:
+                        cond_fid[v] = fi.fid
+        groups = defaultdict(set)
+        for c, hs in heads.items():
+            f_ = cond_fid.get(c)
+            labs_ = {"*"} if f_ is None or f_ in miner else (in_worker.get(f_) or {"*"})
+            for g_ in labs_:
+                groups[g_] |= hs
+        stops = defaultdict(set)
+        for g_, hs in groups.items():
+            seen, stack = set(hs), list(hs)
+            while stack:
+                y = stack.pop()
+                for i in opd.get(y, ()):
+                    stops[i].add(g_)
+                if self._is_leaf(y):
+                    continue
+                for z in rbwd.get(y, ()):
+                    if z not in seen:
+                        seen.add(z)
+                        stack.append(z)
+        runs = defaultdict(set)
+        for i, d in enumerate(D):
+            for fid in d["fids"]:
+                runs[i] |= in_worker.get(fid, set())
+        return {"heads": {lab[x]: cls[x] for x in sorted(allh, key=lambda y: lab[y])}, "reach": reach,
+                "stops": stops, "runs": runs}
+
+    def _cycle_nodes(self, fi):
+        """The nodes of fi that lie on a CFG cycle (inside a loop)."""
+        memo = self.__dict__.setdefault("_cyc_memo", {})
+        if fi.fid in memo:
+            return memo[fi.fid]
+        out = set()
+        for n in fi.nodes:
+            seen, stack = set(), list(n.sons)
+            while stack:
+                m = stack.pop()
+                if m is n:
+                    out.add(n)
+                    break
+                if m in seen:
+                    continue
+                seen.add(m)
+                stack.extend(m.sons)
+        memo[fi.fid] = out
+        return out
+
+    def _is_call_result(self, y):
+        memo = getattr(self, "_callres_memo", None)
+        if memo is None:
+            memo = self._callres_memo = {x for fi in self.flist for cs in fi.calls
+                                         for x in list(cs.lvals) + [cs.ok_vid, cs.asmret] if x is not None}
+        return y in memo
+
+    def _outside_lvals_all(self):
+        memo = getattr(self, "_outside_lvals", None)
+        if memo is None:
+            memo = self._outside_lvals = {x for fi in self.flist for cs in fi.calls
+                                          if cs.external or self._is_outside(cs) for x in cs.lvals if x is not None}
+        return memo
+
     def _meter_sinks(self, D):
         """Positions in D of the decisions a meter value reaches through data alone (the data
         graph: no condition edges, callee summaries of data only), stopping at the chunk
@@ -8442,6 +8619,7 @@ class Flow:
         ctl = self._controls(D)
         arms = self._swallow_arm_facts()
         msink_dec, msink_store = self._meter_sinks(D)
+        clocal = self._chunk_local_facts(D)
         self._stage("swallow arms")
         req_keys = sorted(reqs)
         index_of = {id(d): i for i, d in enumerate(D)}
@@ -8550,6 +8728,11 @@ class Flow:
             if e["kind"] == "store" and e.get("amount_sink") is True and conts[j] & wread:
                 e["amount_sink"] = "unknown"
         meter_sinks = {"decisions": sorted(id_of[i] for i in msink_dec), "storage": msink_store}
+        for i, e in enumerate(D):
+            pe = decisions[id_of[i]]
+            pe["chunk_local_reach"] = sorted(clocal["reach"].get(i, ()))
+            pe["chunk_stop_workers"] = sorted(clocal["stops"].get(i, ()))
+            pe["chunk_run_workers"] = sorted(clocal["runs"].get(i, ()))
         for e in decisions:
             i = e.pop("_ctl")
             c = ctl.get(i)
@@ -8620,6 +8803,7 @@ class Flow:
             "swallow_arm": arms,
             "chunk_stop_arms": self._stop_arms,
             "meter_sinks": meter_sinks,
+            "chunk_heads": clocal["heads"],
             "nocrank_writes": nocrank,
             "write_sides": wsides,
             "write_kinds": wkinds,
