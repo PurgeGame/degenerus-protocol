@@ -132,8 +132,9 @@ Reviewed classes (lines only; a line whose reason starts with `auto:` never sett
   AMOUNT-RULED witnesses that lift its key rule (R lines): const-arm:<Contract.fn>;var:<v> (the
                     key variable has one non-constant definition, in an `if` arm, every other a
                     literal) and append:<Contract.fn>;array:<a>;cursor:<e> (a memory array written
-                    only at the cursor, never read by an index); that the input reaches the key
-                    only that way is review.
+                    only at the cursor, never read by an index); both tied to the row: the decision
+                    is in that function and v is its key operand (or its text writes a[e]); that
+                    the input reaches the key only that way is review.
   RULED-<name>      an owner ruling from RULINGS (RULED-EXTERNAL-DEPENDENCY: an outside contract's
                     state; checked: the writer is ANY.outside-contract-state and no decision of the
                     row is an index or a raw slot. RULED-VRF-COORDINATOR-SWAP: checked: the writer is
@@ -141,7 +142,8 @@ Reviewed classes (lines only; a line whose reason starts with `auto:` never sett
                     configuration with an early exit reading GAME.lastVrfProcessedTimestamp on every
                     path to each write; also the vote's re-issue state and retry bit, and sDGNRS
                     stake read by the swap governance functions. RULED-NON-VRF-HASH: checked: block
-                    time through the ruled affiliate roll, the only hash of an ambient value.
+                    time on a decision inside the ruled affiliate roll, the only hash of an ambient
+                    value.
                     RULED-PUBLIC-TERMS: checked: a window-terms decision, and the window pick of a
                     join, upgrade or comp path (enterBattle#slot, amendSlip#betId, throwCraps#period,
                     upgradeDayWindows#day|id|periodMask, crapsComp#codes) by that entry.
@@ -872,6 +874,8 @@ def _witness(facts, r, row, g):
         fn = parts.get("fn")
         if fn not in NON_VRF_HASH_FNS:
             return f"fn:{fn} is not a ruled non-VRF hash"
+        if g.dec[d]["function"].split("(")[0] != fn:
+            return f"{d} is not in the ruled roll {fn}"
         stray = sorted({o["function"] for o in facts.get("other_entropy", [])
                         if o["function"].split("(")[0] not in NON_VRF_HASH_FNS})
         if stray:
@@ -1021,7 +1025,8 @@ def artifact_problem(g, r, d, v, w):
                              `bool v = p ==|!= <literal>` declared once, neither v nor p
                              assigned again).
       selector-binding       fn calls .<member>( on a receiver that is one of its own parameters
-                             (an unknown receiver bound by selector).
+                             (an unknown receiver bound by selector), and the decision is in fn or
+                             in a function fn runs (fn_closure).
       struct-whole           fn is the decision's function and declares the memory struct
                              variable or parameter.
     Only the named function and parameter are checked where the flow itself cannot be; the rest
@@ -1136,6 +1141,9 @@ def artifact_problem(g, r, d, v, w):
             if why:
                 return why
     if kind == "selector-binding":
+        # per row: the decision is in fn, or in a function fn's call closure runs
+        if not in_fn and g.dec[d]["function"].split("(")[0].split(".")[-1] not in fn_closure(g.root, fn):
+            return f"{d} is neither in {fn} nor in a function it runs"
         member = parts.get("call", "")
         names = {p_.split()[-1] for p_ in params}
         hits = [m_.group(1) for m_ in re.finditer(rf"\b(\w+)\s*\)?\s*\.\s*{re.escape(member)}\s*\(", body)] if member else []
@@ -1515,7 +1523,7 @@ def amount_problem(g, line, d, v):
     dd = g.dec[d]
     if v == "SV:msg.sender" or v.startswith("SV:block."):
         return f"it cannot settle {v} (use CALLER-IDENTITY or TIME-GATE)"
-    exempt = _key_exempt(g, line)
+    exempt = _key_exempt(g, line, d)
     if v in dd.get("selector_inputs", []) and not exempt:
         return f"{v} selects the key, slot or target of {d}"
     if dd["level"] in ("W", "S"):
@@ -1602,15 +1610,35 @@ def append_ok(root, fn, arr, cursor):
     return None
 
 
-def _key_exempt(g, line):
+def _key_exempt(g, line, d):
     """An AMOUNT-RULED R line whose witness shows the input's key role is no selection:
-    const-arm:<Contract.fn>;var:<name> or append:<Contract.fn>;array:<name>;cursor:<expr>."""
+    const-arm:<Contract.fn>;var:<name> or append:<Contract.fn>;array:<name>;cursor:<expr>, tied
+    to the row: the decision is in that function, and the variable is the decision's key operand
+    (inside the key brackets of an index or store, in the text of a slot or a condition), or the
+    decision's text writes `<array>[<cursor>]`."""
     if not line or line.get("kind") == "D" or not line.get("witness"):
         return False
     parts = _parts(line["witness"])
+    dd = g.dec[d]
+    text = dd.get("text", "")
+    norm = lambda x: re.sub(r"\s+", "", x)
     if "const-arm" in parts and "var" in parts:
+        f = resolve_fn(g.root, parts["const-arm"])
+        if f is None or resolve_fn(g.root, dd["function"]) is not f:
+            return False
+        q = re.escape(parts["var"])
+        if dd["kind"] in ("index", "store"):
+            if not re.search(rf"\[[^\[\]]*(?<![\w.]){q}\b[^\[\]]*\]", text):
+                return False
+        elif not re.search(rf"(?<![\w.]){q}\b", text):
+            return False
         return const_arm_ok(g.root, parts["const-arm"], parts["var"]) is None
     if "append" in parts and "array" in parts and "cursor" in parts:
+        f = resolve_fn(g.root, parts["append"])
+        if f is None or resolve_fn(g.root, dd["function"]) is not f:
+            return False
+        if norm(f"{parts['array']}[{parts['cursor']}]") not in norm(text):
+            return False
         return append_ok(g.root, parts["append"], parts["array"], parts["cursor"]) is None
     return False
 
@@ -2629,15 +2657,32 @@ def writer_closure(root, w):
     key = (str(root), w)
     if key in _WCLOS:
         return _WCLOS[key]
-    mdl, mods = _model(root), _module_map(root)
+    mdl = _model(root)
     m_ = re.fullmatch(r"(\w+)\.(\w+)\((.*)\)", w)
-    names, todo, seen = set(), [], set()
+    todo = []
+    mods = _module_map(root)
     if m_:
         # a deployment key, or (for a request function) the contract itself
         for c in sorted(mods.get(m_.group(1), ())) or ([m_.group(1)] if m_.group(1) in mdl["contracts"] else []):
             f = resolve_fn(root, f"{c}.{m_.group(2)}({m_.group(3)})")
             if f is not None:
                 todo.append(f)
+    _WCLOS[key] = _closure(root, todo, m_)
+    return _WCLOS[key]
+
+
+def fn_closure(root, spec):
+    """Names of the functions the resolved function `spec` can run (see writer_closure)."""
+    key = (str(root), "fn:" + spec)
+    if key not in _WCLOS:
+        f = resolve_fn(root, spec)
+        _WCLOS[key] = _closure(root, [f] if f is not None else [], None)
+    return _WCLOS[key]
+
+
+def _closure(root, todo, m_):
+    mdl, mods = _model(root), _module_map(root)
+    names, seen = set(), set()
     libs = {c for c, i in mdl["contracts"].items() if i["kind"] == "library"}
 
     def named(cs, n):
@@ -2685,7 +2730,6 @@ def writer_closure(root, w):
         # using-for library calls `x.f(` on any receiver
         for cm in re.finditer(r"\.\s*(\w+)\s*\(", body):
             todo += [g_ for lb in libs for g_ in mdl["fns"].get((lb, cm.group(1)), [])]
-    _WCLOS[key] = names
     return names
 
 
@@ -3018,6 +3062,8 @@ def self_test():
             "    function _st(uint32 id, uint256 w) internal {\n        bal[id] += 1;\n    }\n"
             "    function _st2(uint32 id, uint256 w) internal {\n        bal[id] = id + w;\n    }\n"
             "    function _st3(uint32 id, uint256 w) internal {\n        bal[id] = 1 + id;\n    }\n"
+            "    function _bind(IToken t, uint256 a) internal { t.balanceOf(a); _near(a); }\n"
+            "    function _near(uint256 a) internal { a = 1; }\n    function _far(uint256 a) internal { a = 2; }\n"
             "    IGame private constant game = IGame(ContractAddresses.GAME);\n}\n")
         cl_ = (root / "contracts/C.sol").read_text().splitlines()
         cline = lambda txt: next(i + 1 for i, x in enumerate(cl_) if txt in x)
@@ -3137,6 +3183,22 @@ def self_test():
             ("lock proof on a word decision reading the session word passes",
              lambda t: t.replace("\tW\tG.stake\t-", "\tW\tG.stake GAME.rngWordCurrent\t-"), None,
              lambda f: f["decisions"][1].update(reads_word=False, inputs=["G.stake", "GAME.rngWordCurrent"])),
+            ("the non-VRF hash ruling on a decision in the ruled roll passes",
+             lambda t: t + "D\ta.sol::DegenerusAffiliate._purchaseWinner(bytes32)::branch::r\tW\tSV:block.timestamp\t-\t\t=\n"
+             "R\tRULED-NON-VRF-HASH\ta.sol::DegenerusAffiliate._purchaseWinner(bytes32)::branch::r\tSV:block.timestamp\t"
+             "ANY.block-producer\tfn:DegenerusAffiliate._purchaseWinner\troll\n", None,
+             lambda f: (f["decisions"].append({"id": "a.sol::DegenerusAffiliate._purchaseWinner(bytes32)::branch::r", "level": "W",
+                                               "kind": "branch", "function": "DegenerusAffiliate._purchaseWinner(bytes32)",
+                                               "inputs": ["SV:block.timestamp"], "sides": {}, "windows": [""]}),
+                        f["inputs"].update({"SV:block.timestamp": {"player": ["ANY.block-producer"]}}))),
+            ("the non-VRF hash ruling on a decision outside the ruled roll fails",
+             lambda t: t + "D\ta.sol::DegenerusAffiliate._referrerOf(uint32)::index::w\tW\tSV:block.timestamp\t-\t\t=\n"
+             "R\tRULED-NON-VRF-HASH\ta.sol::DegenerusAffiliate._referrerOf(uint32)::index::w\tSV:block.timestamp\t"
+             "ANY.block-producer\tfn:DegenerusAffiliate._purchaseWinner\troll\n", "I-05",
+             lambda f: (f["decisions"].append({"id": "a.sol::DegenerusAffiliate._referrerOf(uint32)::index::w", "level": "W",
+                                               "kind": "index", "function": "DegenerusAffiliate._referrerOf(uint32)",
+                                               "inputs": ["SV:block.timestamp"], "sides": {}, "windows": [""]}),
+                        f["inputs"].update({"SV:block.timestamp": {"player": ["ANY.block-producer"]}}))),
             ("an unchecked ruling on an exact decision passes",
              lambda t: t + "R\tRULED-CLAIMANT-TIMING\ta.sol::F.amt()::branch::x > cap\tG.cap\tGAME.setCap(uint256)\t\tx\n", None),
             ("an unchecked ruling on every decision (`*`) fails",
@@ -3406,7 +3468,18 @@ def self_test():
             ("amount whose key role is a constant-arm branch passes",
              lambda t: t + hline + "R\tAMOUNT-RULED\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tG.stake\t"
              "COINFLIP.deposit(uint256)\tconst-arm:C._gate;var:winnerId\tx\n", None,
-             lambda f: f["decisions"].append(dict(helper, selector_inputs=["G.stake"], kind="store"))),
+             lambda f: f["decisions"].append(dict(helper, selector_inputs=["G.stake"], kind="store",
+                                                  function="C._gate(uint256)", text="w[winnerId] = 1"))),
+            ("a constant-arm witness on a decision outside its function fails",
+             lambda t: t + hline + "R\tAMOUNT-RULED\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tG.stake\t"
+             "COINFLIP.deposit(uint256)\tconst-arm:C._gate;var:winnerId\tx\n", "I-05",
+             lambda f: f["decisions"].append(dict(helper, selector_inputs=["G.stake"], kind="store",
+                                                  text="w[winnerId] = 1"))),
+            ("a constant-arm witness whose variable is not the decision's key fails",
+             lambda t: t + hline + "R\tAMOUNT-RULED\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tG.stake\t"
+             "COINFLIP.deposit(uint256)\tconst-arm:C._gate;var:winnerId\tx\n", "I-05",
+             lambda f: f["decisions"].append(dict(helper, selector_inputs=["G.stake"], kind="store",
+                                                  function="C._gate(uint256)", text="w[x] = winnerId"))),
             ("amount choosing between two non-constant arms fails",
              lambda t: t + hline + "R\tAMOUNT-RULED\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tG.stake\t"
              "COINFLIP.deposit(uint256)\tconst-arm:C._gate2;var:winnerId\tx\n", "I-05",
@@ -3414,7 +3487,13 @@ def self_test():
             ("amount whose key role is an append cursor passes",
              lambda t: t + hline + "R\tAMOUNT-RULED\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tG.stake\t"
              "COINFLIP.deposit(uint256)\tappend:C._batch;array:ids;cursor:count\tx\n", None,
-             lambda f: f["decisions"].append(dict(helper, selector_inputs=["G.stake"], kind="store"))),
+             lambda f: f["decisions"].append(dict(helper, selector_inputs=["G.stake"], kind="store",
+                                                  function="C._batch(uint256,uint256)", text="ids[count] = uint32(i)"))),
+            ("an append witness on a decision that does not write at the cursor fails",
+             lambda t: t + hline + "R\tAMOUNT-RULED\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tG.stake\t"
+             "COINFLIP.deposit(uint256)\tappend:C._batch;array:ids;cursor:count\tx\n", "I-05",
+             lambda f: f["decisions"].append(dict(helper, selector_inputs=["G.stake"], kind="store",
+                                                  function="C._batch(uint256,uint256)", text="ids[i] = 1"))),
             ("appended list later indexed by word % count stays key-selecting",
              lambda t: t + hline + "R\tAMOUNT-RULED\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tG.stake\t"
              "COINFLIP.deposit(uint256)\tappend:C._batch2;array:ids;cursor:count\tx\n", "I-05",
@@ -3649,6 +3728,16 @@ def self_test():
                         f["decisions"][3].update(view_only=True))),
             ("artifact: literal argument at every call passes", art("kind:literal-arg;fn:C._helper;param:isTerminal"),
              None, add_helper),
+            ("artifact: selector binding on a decision in the bound function passes",
+             extline("_bind(IToken,uint256)", "kind:selector-binding;fn:C._bind;call:balanceOf"), None, ext("_bind(IToken,uint256)")),
+            ("artifact: selector binding on a decision in a function the bound one runs passes",
+             (lambda t: t + "D\ta.sol::C._near(uint256)::branch::x\tW\tG.stake\t-\t\t=\n"
+              "R\tANALYSIS-ARTIFACT\ta.sol::C._near(uint256)::branch::x\tG.stake\tCOINFLIP.deposit(uint256)\t"
+              "kind:selector-binding;fn:C._bind;call:balanceOf\tartifact\n"), None, ext("_near(uint256)")),
+            ("artifact: selector binding on a decision the bound function never runs fails",
+             (lambda t: t + "D\ta.sol::C._far(uint256)::branch::x\tW\tG.stake\t-\t\t=\n"
+              "R\tANALYSIS-ARTIFACT\ta.sol::C._far(uint256)::branch::x\tG.stake\tCOINFLIP.deposit(uint256)\t"
+              "kind:selector-binding;fn:C._bind;call:balanceOf\tartifact\n"), "I-05", ext("_far(uint256)")),
             ("artifact: a live input mislabeled as a literal argument fails",
              art("kind:literal-arg;fn:C._helper;param:a"), "I-05", add_helper),
             ("artifact: parameter union of an internal helper passes",
