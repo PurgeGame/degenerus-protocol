@@ -1763,6 +1763,32 @@ def amount_problem(g, line, d, v):
             km = trusted(dd, "key_mixed")
             if ki is None or km is None or v in ki or v in km:
                 return f"{v} is mixed with word data on the operands of {dd['kind']} decision {d}"
+        elif dd["kind"] in ("store", "outside-call-arg"):
+            why = amount_value_problem(g, dd, v)
+            if why:
+                return why
+    return None
+
+
+def amount_value_problem(g, dd, v):
+    """AMOUNT-RULED on a word or stored-selection store or outside-call argument: when the input
+    reaches the stored value or the argument (the reviewed value_inputs, else the data slice;
+    absent facts count as reaching), the reviewed facts must show an amount: amount_sink on a store
+    (an accumulation or a product or quotient of live amounts, never an address, id, key, flag,
+    owner, bool or enum) whose stored variable chooses no key anywhere, amount_arg on an argument.
+    An input that only guards whether the write runs passes."""
+    vi = trusted(dd, "value_inputs") if dd["kind"] == "store" else None
+    reaches = (v in vi) if isinstance(vi, list) else (v in dd.get("data_inputs", [v]))
+    if not reaches:
+        return None
+    field = "amount_sink" if dd["kind"] == "store" else "amount_arg"
+    if trusted(dd, field) is not True:
+        return (f"{v} reaches the {'stored value' if dd['kind'] == 'store' else 'argument'} of {dd['id']}, and no "
+                f"reviewed {field} fact shows it is an amount (not a key, owner, flag or identity)")
+    if dd["kind"] == "store":
+        keyish = sorted(set(dd.get("containers", ["?"])) & (_key_vars(g) | {"?"}))
+        if keyish or not dd.get("containers"):
+            return f"the store {dd['id']} writes {keyish or 'an unknown variable'}, which chooses a key elsewhere"
     return None
 
 
@@ -4057,9 +4083,9 @@ def self_test():
              "GAME.buy(bytes32)\tfn:C._ref3;param:code\tx\n", "I-05",
              lambda f: (f["decisions"].append(dict(helper, inputs=["CALLDATA:GAME.buy(bytes32)#code"])),
                         f["inputs"].update({"CALLDATA:GAME.buy(bytes32)#code": {"player": ["GAME.buy(bytes32)"]}}))),
-            ("amount whose key role is a constant-arm branch passes",
+            ("amount whose key role is a constant-arm branch fails while no reviewed value facts leave it out of the stored value",
              lambda t: t + hline + "R\tAMOUNT-RULED\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tG.stake\t"
-             "COINFLIP.deposit(uint256)\tconst-arm:C._gate;var:winnerId\tx\n", None,
+             "COINFLIP.deposit(uint256)\tconst-arm:C._gate;var:winnerId\tx\n", "I-05",
              lambda f: f["decisions"].append(dict(helper, selector_inputs=["G.stake"], kind="store",
                                                   function="C._gate(uint256)", text="w[winnerId] = 1"))),
             ("a constant-arm witness on a decision outside its function fails",
@@ -4076,9 +4102,9 @@ def self_test():
              lambda t: t + hline + "R\tAMOUNT-RULED\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tG.stake\t"
              "COINFLIP.deposit(uint256)\tconst-arm:C._gate2;var:winnerId\tx\n", "I-05",
              lambda f: f["decisions"].append(dict(helper, selector_inputs=["G.stake"]))),
-            ("amount whose key role is an append cursor passes",
+            ("amount whose key role is an append cursor fails while no reviewed value facts leave it out of the stored value",
              lambda t: t + hline + "R\tAMOUNT-RULED\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tG.stake\t"
-             "COINFLIP.deposit(uint256)\tappend:C._batch;array:ids;cursor:count\tx\n", None,
+             "COINFLIP.deposit(uint256)\tappend:C._batch;array:ids;cursor:count\tx\n", "I-05",
              lambda f: f["decisions"].append(dict(helper, selector_inputs=["G.stake"], kind="store",
                                                   function="C._batch(uint256,uint256)", text="ids[count] = uint32(i)"))),
             ("an append witness on a decision that does not write at the cursor fails",
@@ -4248,6 +4274,7 @@ def self_test():
                                                "inputs": ["CALLDATA:GAME.giveBoon(uint32,uint32,uint8)#slot",
                                                           "CALLDATA:GAME.other(uint32)#x",
                                                           "CALLDATA:OWNER_GOVERNANCE.directAction(bytes,address[])#data"],
+                                               "data_inputs": ["CALLDATA:GAME.giveBoon(uint32,uint32,uint8)#slot"],
                                                "sides": {}, "windows": [""]}),
                         f["inputs"].update({"CALLDATA:GAME.giveBoon(uint32,uint32,uint8)#slot": {"player": ["GAME.giveBoon(uint32,uint32,uint8)"]},
                                             "CALLDATA:GAME.other(uint32)#x": {"player": ["GAME.other(uint32)"]},
@@ -4632,7 +4659,7 @@ def self_test():
                 print("   ", [f["code"] + " " + f["text"][:140] for f in fails[:4]])
             ok = ok and hit
         # checks that credit reviewed key, value and control facts (item 8)
-        allf8 = allf | {"value_mixed", "key_inputs", "window_requests"}
+        allf8 = allf | {"value_mixed", "key_inputs", "window_requests", "value_inputs", "amount_sink", "amount_arg"}
         cflag = lambda ctl, cw: (lambda f: (f["decisions"][3].update(crank_reach=True, controls=ctl, controls_writes=cw),
                                             f["write_kinds"]["GAME.setFlag(uint8)"]["G.flags"].update(mask="1ff")))
         chunk = lambda test: (lambda t: t + "R\tRULED-CHUNK-SPLIT\ta.sol::F.flag()::branch::f & 1\tG.flags\tGAME.setFlag(uint8)\t"
@@ -4695,6 +4722,37 @@ def self_test():
             ("key separation omitting a request the reviewed window facts list fails",
              ksm("seal:_swap;requests:R.request();test:test/t.t.sol::test_sep"), "I-05",
              lambda f: (midreq(f), f["decisions"][1].update(window_requests=["R.request()", "R.mid()"]))),
+        ]
+        amr = lambda kind="store": (lambda t: t + hline.replace("::branch::", f"::{kind}::") +
+                                    f"R\tAMOUNT-RULED\ta.sol::C._helper(uint256,bool)::{kind}::isTerminal\tG.stake\t"
+                                    "COINFLIP.deposit(uint256)\t\tsizes\n")
+        amf = lambda kind="store", **kw: (lambda f: f["decisions"].append(
+            dict(helper, id=f"a.sol::C._helper(uint256,bool)::{kind}::isTerminal", kind=kind, **kw)))
+        trusted_cases += [
+            ("amount reaching a stored amount sink of a variable keying nothing passes", amr(), None,
+             amf(data_inputs=["G.stake"], amount_sink=True, containers=["G.pay"])),
+            ("amount reaching a stored value with no amount-sink fact fails (a flag, owner or id)", amr(), "I-05",
+             amf(data_inputs=["G.stake"], containers=["G.pay"])),
+            ("amount reaching a stored value whose amount-sink fact is false fails", amr(), "I-05",
+             amf(data_inputs=["G.stake"], amount_sink=False, containers=["G.pay"])),
+            ("amount reaching a stored value whose amount-sink fact is unknown fails", amr(), "I-05",
+             amf(data_inputs=["G.stake"], amount_sink="unknown", containers=["G.pay"])),
+            ("amount stored into a variable that chooses a key elsewhere fails", amr(), "I-05",
+             amf(data_inputs=["G.stake"], amount_sink=True, containers=["G.slot"])),
+            ("amount only guarding whether a store runs passes", amr(), None,
+             amf(data_inputs=["G.other"], amount_sink=False, containers=["G.won"])),
+            ("amount kept out of the stored value by reviewed value facts passes", amr(), None,
+             amf(data_inputs=["G.stake"], value_inputs=[], containers=["G.won"])),
+            ("amount as an outside call's argument without an amount-argument fact fails", amr("outside-call-arg"), "I-05",
+             amf("outside-call-arg", data_inputs=["G.stake"])),
+            ("amount as an outside call's amount argument passes", amr("outside-call-arg"), None,
+             amf("outside-call-arg", data_inputs=["G.stake"], amount_arg=True)),
+            ("amount whose key role is a constant-arm branch passes with value facts leaving it out of the value",
+             lambda t: t + hline + "R\tAMOUNT-RULED\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tG.stake\t"
+             "COINFLIP.deposit(uint256)\tconst-arm:C._gate;var:winnerId\tx\n", None,
+             lambda f: f["decisions"].append(dict(helper, selector_inputs=["G.stake"], kind="store", value_inputs=[],
+                                                  key_inputs=["G.stake"], key_mixed=[],
+                                                  function="C._gate(uint256)", text="w[winnerId] = 1"))),
         ]
         for label, mutate, code, fxm in trusted_cases:
             CREDIT_FIELDS = allf8
