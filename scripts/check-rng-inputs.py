@@ -5457,6 +5457,12 @@ def self_test():
                     CHUNK_EVIDENCE["test/fuzz/MineFlipDeterminism.t.sol::test_det"] = {
                         "variants": [{"stopped_at": x} for x in stops]}
             return fx_
+        def arms(a214="break-only"):
+            def fx_(f):
+                f["swallow_sites"] = {site(213): {}, site(214): {}}
+                f["swallow_arm"] = {site(213): {"arm": "break-only", "effects": ["bounty:a.sol:1"]},
+                                    site(214): {"arm": a214, "effects": ["bounty:a.sol:2"]}}
+            return fx_
         sid8 = "a.sol::F.flag()::store::cur = 1"
         addq = lambda f: f["decisions"].append({"id": sid8, "level": "Q", "kind": "store", "function": "F.flag()",
                                                  "inputs": [], "sides": {}, "windows": [""], "mixed_inputs": []})
@@ -5502,6 +5508,18 @@ def self_test():
             ("chunk-split progress form whose variants all stopped at one worker fails", chunk2("test_det"), "I-05",
              cfx(stops=["0x1", "0x1"])),
             ("chunk-split progress form outside the crank fails", chunk2("test_det"), "I-05", cfx(crank=False)),
+            ("the open-crank proof with the crank's gas only among chunk-only leaves passes under break-only miner sites",
+             lambda t: t, None,
+             lambda f: (arms()(f), f["write_leaves"]["GAME.mineRun(uint32)"]["G.cursor"].update(
+                 chunk=["SV:gasleft", "CALLDATA:GAME.mineRun(uint32)#gasMultiplierBps"]))),
+            ("the open-crank proof with chunk-only gas leaves is withheld when a miner site is not break-only",
+             lambda t: t, "I-10",
+             lambda f: (arms("unknown")(f), f["write_leaves"]["GAME.mineRun(uint32)"]["G.cursor"].update(
+                 chunk=["SV:gasleft"]))),
+            ("the open-crank proof with the crank's caller both a chunk and a value leaf is withheld",
+             lambda t: t, "I-10",
+             lambda f: (arms()(f), f["write_leaves"]["GAME.mineRun(uint32)"]["G.cursor"].update(
+                 value=["SV:msg.sender"], chunk=["SV:msg.sender"]))),
         ]
         ksm = lambda wit: (lambda t: t + "Q\tR.mid()\tfresh\tmid\nR\tKEY-SEPARATED\ta.sol::F.pay()::branch::win\tG.stake\t"
                            f"COINFLIP.deposit(uint256)\t{wit}\tx\n")
