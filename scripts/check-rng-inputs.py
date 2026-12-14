@@ -109,7 +109,9 @@ Reviewed classes (lines only; a line whose reason starts with `auto:` never sett
                     facts leave it out), and a caller sizing a store outside its key passes only
                     with reviewed key_inputs and value_mixed facts; review: a stored caller lands
                     under its own key or record.
-  ACCOUNT-KEY       an entry's account parameter: checked: its first statement in the named function
+  ACCOUNT-KEY       an entry's account parameter: checked: the named function belongs to the entry's
+                    contract (deployed at its address or one of its delegate modules); its first
+                    statement in the named function
                     authorizes it against msg.sender (a resolver on the Game, an own-wallet branch,
                     `if (p != 0)`, if/else, a payee check, a nested resolver call; a forward,
                     including a module delegatecall by selector, authorizes on every path; a
@@ -1161,13 +1163,16 @@ def artifact_problem(g, r, d, v, w):
     (selector-binding) or struct:<name> (struct-whole).
       param-union            fn is the decision's function, has the parameter, is called from at
                              least two sites, and is internal or private, or external or public
-                             behind a revert unless msg.sender is a protocol contract. The claim
+                             behind a top-level `if (msg.sender != <protocol> [&& ...]) revert`
+                             (nothing else in the condition) or such a modifier. The claim
                              that the input does not reach the parameter at the call sites whose
                              context carries a word rests on the line's reason and its review.
       storage-pointer-union  as param-union, and the parameter is a storage pointer.
-      literal-arg            fn is the decision's function, and every call of fn passes a literal
-                             (a number, true, false, an ALL_CAPS or qualified constant, an enum
-                             member, or a cast of one) for the parameter.
+      literal-arg            fn is the decision's function, internal or private (or external behind a
+                             top-level sender guard), never dispatched by selector, and every call of
+                             fn passes a literal (a number, true, false, an ALL_CAPS or qualified
+                             constant, an enum member, or a type cast of one; never a call) for the
+                             parameter.
       context                the input is that parameter's calldata of the entry fn, and the facts
                              show it does not reach the decision inside the entry's call closure.
       dead-branch            fn is the decision's function (or a callee whose every call site lies
@@ -1175,7 +1180,9 @@ def artifact_problem(g, r, d, v, w):
                              call from that caller; that the row's context comes through it is
                              review) passes `literal:` for the parameter, and the decision's line
                              lies in a block that `if (p)`, `if (!p)` or `if (p ==|!= X)` makes
-                             dead at that literal (or `if (v)` / `if (!v)` for a local
+                             dead at that literal (numbers compared by value; the parameter never
+                             written in fn, no inline assembly; same site rules as literal-arg)
+                             (or `if (v)` / `if (!v)` for a local
                              `bool v = p ==|!= <literal>` declared once, neither v nor p
                              assigned again).
       selector-binding       fn calls .<member>( on a receiver that is one of its own parameters
@@ -1227,7 +1234,7 @@ def artifact_problem(g, r, d, v, w):
         for _i in range(4):
             # an external or public function joins the chain only behind a sender guard that
             # limits its callers to protocol contracts, whose call sites are all in contracts/
-            if vis not in ("internal", "private") and not (SYSTEM_GUARD.search(body) or modifier_guard(g.root, fn)):
+            if vis not in ("internal", "private") and not (system_guarded(body) or modifier_guard(g.root, fn)):
                 break
             sites = call_sites(g.root, fn)
             if not sites or len(sites) != 1:
@@ -1239,7 +1246,7 @@ def artifact_problem(g, r, d, v, w):
                 break
             fobj, params, body, vis, fn = up, up.params, up.body, up.vis, up.spec
             decl = next(p_ for p_ in params if p_.split()[-1] == pname)
-        if vis in ("external", "public") and not (SYSTEM_GUARD.search(body) or modifier_guard(g.root, fn)
+        if vis in ("external", "public") and not (system_guarded(body) or modifier_guard(g.root, fn)
                                                    or is_view(g.root, fn)):
             return f"{fn} is {vis}, writes state, and no revert guard or modifier limits msg.sender to protocol contracts"
         sites = call_sites(g.root, fn)
@@ -1247,6 +1254,10 @@ def artifact_problem(g, r, d, v, w):
             return f"{fn} has fewer than two call sites (or a same-arity overload makes them ambiguous)"
         if kind == "storage-pointer-union" and " storage " not in f" {decl} ":
             return f"parameter {pname} of {fn} is not a storage pointer"
+    if kind in ("literal-arg", "dead-branch"):
+        why = _sites_complete(g.root, fobj)
+        if why:
+            return why
     if kind == "literal-arg":
         i = [p_.split()[-1] for p_ in params].index(pname)
         sites = call_sites(g.root, fn)
@@ -1861,6 +1872,8 @@ def dead_block_problem(root, f, pname, lit, line):
                 and not re.search(r"\bassembly\b", body) and \
                 not re.search(rf"\bbool\s+{re.escape(v_)}\b[^;]*;[\s\S]*\bbool\s+{re.escape(v_)}\b", body):
             alias = (v_, "true" if vv else "false")
+    if _writes_of(body, pname) or re.search(r"\bassembly\b", body):
+        return f"{pname} is written in {f.spec} (or the function has inline assembly): the literal may not hold at the branch"
     for m_ in re.finditer(r"\bif\s*\(", body):
         at = m_.end() - 1
         end = _balanced(body, at)
@@ -1898,7 +1911,11 @@ def _eval_cond(cond, pname, lit):
         return None if b is None else not b
     m_ = re.fullmatch(rf"{re.escape(pname)}(==|!=)(\w+(?:\.\w+)*)", cond)
     if m_:
-        eq = m_.group(2) == lit.replace(" ", "")
+        a, b = m_.group(2), lit.replace(" ", "")
+        num = lambda x: int(x.replace("_", ""), 0) if re.fullmatch(r"\d[\d_]*|0x[0-9a-fA-F_]+", x) else None
+        if (num(a) is None) != (num(b) is None):
+            return None            # a number against a name: not decided by the text
+        eq = num(a) == num(b) if num(a) is not None else a == b
         return eq if m_.group(1) == "==" else not eq
     return None
 
@@ -2346,6 +2363,9 @@ def account_key_problem(g, r, d, v, w):
     f = resolve_fn(g.root, fn)
     if f is None:
         return f"function {fn} not found in contracts/, or overloaded without a signature"
+    why = _entry_owns(g.root, v[len("CALLDATA:"):].split(".")[0], f)
+    if why:
+        return why
     names = [x.split()[-1] if x.split() else "" for x in f.params]
     m_ = re.search(r"##p(\d+)$", v)
     if m_:
@@ -2369,6 +2389,26 @@ def account_key_problem(g, r, d, v, w):
     if dd["kind"] not in ("store", "outside-call-arg"):
         return mix_problem(dd, v)
     return None
+
+
+def _entry_owns(root, key, f):
+    """None when f belongs to the entry's contract: f's contract is in the chain of a contract a
+    deployment profile deploys at the entry's address key, or of a contract deployed at a module
+    key (ContractAddresses.K) that one of those contracts names (its delegate modules); a
+    same-named function of an unrelated contract fails."""
+    mods, mdl, texts = _module_map(root), _model(root), _sources(root)
+    home = sorted(mods.get(key, ()))
+    if any(f.contract in _chain(root, c) for c in home):
+        return None
+    ks = set()
+    for c in home:
+        for cc in _chain(root, c):
+            info = mdl["contracts"].get(cc)
+            if info:
+                ks |= set(re.findall(r"ContractAddresses\.(\w+)", texts[info["rel"]][info["start"]:info["end"]]))
+    if any(f.contract in _chain(root, c) for k_ in ks for c in mods.get(k_, ())):
+        return None
+    return f"{f.spec} is not in a contract deployed at {key} nor in one of its delegate modules"
 
 
 _STORE_LHS = r"[\w.()]+(?:\[[^\[\]]*\])+"
@@ -2396,8 +2436,20 @@ def _literal_store(root, dd):
     return None
 
 
-LITERAL = re.compile(rf"{_LIT}|{_CONST}|\w+\(\s*(?:{_LIT}|{_CONST})\s*\)")
+LITERAL = re.compile(rf"{_LIT}|{_CONST}|(?:u?int\d*|bytes\d*|address|bool|[A-Z]\w*)\(\s*(?:{_LIT}|{_CONST})\s*\)")
 # an external function whose callers are protocol contracts: a revert unless msg.sender is one
+_SG_K = r"(?:ContractAddresses\.[A-Z_]+|address\(this\))"
+_SG_COND = rf"\s*msg\.sender\s*!=\s*{_SG_K}\s*(?:&&\s*msg\.sender\s*!=\s*{_SG_K}\s*)*"
+_SG_STMT = re.compile(rf"if\s*\({_SG_COND}\)\s*(?:revert\b[^;{{}}]*;|\{{\s*revert\b[^;{{}}]*;\s*\}})", re.S)
+
+
+def system_guarded(body):
+    """A top-level statement of the body (or modifier body) reverts unless msg.sender is a
+    protocol contract: `if (msg.sender != A [&& msg.sender != B ...]) revert ...;`, nothing else in
+    the condition (a guard nested in a branch, or weakened by another && or || term, counts not)."""
+    return any(_SG_STMT.fullmatch(st) for st, _o in _statements(body))
+
+
 SYSTEM_GUARD = re.compile(r"msg\.sender\s*!=\s*(?:ContractAddresses\.[A-Z_]+|address\(this\))[^;{]*\)\s*revert"
                           r"|if\s*\(\s*msg\.sender\s*!=\s*(?:ContractAddresses\.[A-Z_]+|address\(this\))")
 
@@ -2707,6 +2759,18 @@ def _call_sites_of(root, f):
     return out
 
 
+def _sites_complete(root, f):
+    """None when call_sites can be the whole set of f's calls: f is internal or private (or external
+    behind a revert unless msg.sender is a protocol contract), and no
+    source dispatches its name by selector (`.f.selector`, encodeCall(X.f, encodeWithSignature("f(")."""
+    if f.vis not in ("internal", "private") and not (system_guarded(f.body) or modifier_guard(root, f.spec)):
+        return f"{f.spec} is {f.vis} with no sender guard: outside callers pass any value"
+    for text in _sources(root).values():
+        if re.search(rf"\.\s*{re.escape(f.name)}\s*\.\s*selector\b|encodeCall\s*\(\s*[\w.]*\.{re.escape(f.name)}\s*,", text):
+            return f"{f.name} is dispatched by selector somewhere: its call sites are not all visible"
+    return None
+
+
 def is_view(root, fn):
     f = resolve_fn(root, fn)
     return bool(f) and bool(re.search(r"\b(?:view|pure)\b", f.head))
@@ -2723,8 +2787,9 @@ def modifier_guard(root, fn):
         if name in _KW:
             continue
         body = next((mods[(c, name)] for c in _chain(root, f.contract) if (c, name) in mods), None)
-        if body and (SYSTEM_GUARD.search(body) or re.search(
-                r"require\s*\(\s*msg\.sender\s*==\s*(?:ContractAddresses\.[A-Z_]+|address\(this\))", body)):
+        if body and (system_guarded(body) or any(re.fullmatch(
+                r"require\s*\(\s*msg\.sender\s*==\s*(?:ContractAddresses\.[A-Z_]+|address\(this\))\s*(?:,[^;]*)?\)\s*;", st)
+                for st, _o in _statements(body))):
             return True
     return False
 
@@ -3274,6 +3339,22 @@ def self_test():
             "    function _st3(uint32 id, uint256 w) internal {\n        bal[id] = 1 + id;\n    }\n"
             "    function _bind(IToken t, uint256 a) internal { t.balanceOf(a); _near(a); }\n"
             "    function _near(uint256 a) internal { a = 1; }\n    function _far(uint256 a) internal { a = 2; }\n"
+            "    function _lit(uint256 a) internal { a = 1; }\n"
+            "    function lc1() external { _lit(_mk(5)); }\n    function lc2() external { _lit(uint256(7)); }\n"
+            "    function _hx(uint256 a, uint256 k) internal {\n        if (k == 0x1) {\n            a = 22;\n        }\n    }\n"
+            "    function hx1() external { _hx(1, 1); }\n    function hx2() external { _hx(2, 1); }\n"
+            "    function _rw(uint256 a, bool t) internal {\n        t = false;\n        if (!t) {\n            a = 23;\n        }\n    }\n"
+            "    function rw1() external { _rw(1, true); }\n    function rw2() external { _rw(2, true); }\n"
+            "    function pub(uint256 a, bool fl) external { a = 1; }\n"
+            "    function pb1() external { this.pub(1, true); }\n    function pb2() external { this.pub(2, true); }\n"
+            "    function _sel(uint256 a, bool fl) internal { a = 1; }\n"
+            "    function sl1() external { _sel(1, true); bytes4 x = IX._sel.selector; }\n    function sl2() external { _sel(2, true); }\n"
+            "    function ext3(uint32 id) external {\n        if (id > 9) {\n            if (msg.sender != ContractAddresses.GAME) revert E();\n        }\n        id = id;\n    }\n"
+            "    function _mid5(uint32 id) internal { this.ext3(id); }\n"
+            "    function c9() external { _mid5(1); }\n    function c10(uint32 x) external { _mid5(x); }\n"
+            "    function ext4(uint32 id) external {\n        if (msg.sender != ContractAddresses.GAME && id > 5) revert E();\n        id = id;\n    }\n"
+            "    function _mid6(uint32 id) internal { this.ext4(id); }\n"
+            "    function c11() external { _mid6(1); }\n    function c12(uint32 x) external { _mid6(x); }\n"
             "    IGame private constant game = IGame(ContractAddresses.GAME);\n}\n")
         cl_ = (root / "contracts/C.sol").read_text().splitlines()
         cline = lambda txt: next(i + 1 for i, x in enumerate(cl_) if txt in x)
@@ -3286,10 +3367,10 @@ def self_test():
                     f"R\tACCOUNT-KEY\t{did}\t{v}\t{w}\t{fn}\tx\n",
                     lambda f: (f["decisions"].append(dict(helper, id=did, kind=kind, inputs=[v], **kw)),
                                f["inputs"].update({v: {"player": [w]}})))
-        (root / "contracts/D.sol").write_text('contract D {\n    function _al(uint256 payerId, uint256 a) internal {\n        bool payInCoin = payerId == 0;\n        if (!payInCoin) {\n            a = 1;\n        }\n        a = 2;\n    }\n    function al1() external { _al(0, 5); }\n    function _al2(uint256 payerId, uint256 a) internal {\n        bool payInCoin = payerId == 0;\n        payInCoin = true;\n        if (!payInCoin) {\n            a = 1;\n        }\n    }\n    function al2() external { _al2(0, 5); }\n    function _al3(uint256 payerId, uint256 a, uint256 k) internal {\n        bool payInCoin = payerId == k;\n        if (!payInCoin) {\n            a = 1;\n        }\n    }\n    function al3() external { _al3(0, 5, 0); }\n    function _al4(uint256 payerId, uint256 a) internal {\n        bool payInCoin = payerId == 0;\n        payerId = 7;\n        if (!payInCoin) {\n            a = 1;\n        }\n    }\n    function al4() external { _al4(0, 5); }\n    function _al5(uint256 payerId, uint256 a) internal {\n        bool payInCoin = payerId == 0;\n        uint256 x;\n        (payInCoin, x) = _pair();\n        if (!payInCoin) {\n            a = 1;\n        }\n    }\n    function al5() external { _al5(0, 5); }\n    function _al6(uint256 payerId, uint256 a) internal {\n        bool payInCoin = payerId == 0;\n        assembly { a := 7 }\n        if (!payInCoin) {\n            a = 1;\n        }\n    }\n    function al6() external { _al6(0, 5); }\n}\n')
+        (root / "contracts/D.sol").write_text('contract D {\n    function _al(uint256 payerId, uint256 a) internal {\n        bool payInCoin = payerId == 0;\n        if (!payInCoin) {\n            a = 1;\n        }\n        a = 2;\n    }\n    function al1() external { _al(0, 5); }\n    function _al2(uint256 payerId, uint256 a) internal {\n        bool payInCoin = payerId == 0;\n        payInCoin = true;\n        if (!payInCoin) {\n            a = 1;\n        }\n    }\n    function al2() external { _al2(0, 5); }\n    function _al3(uint256 payerId, uint256 a, uint256 k) internal {\n        bool payInCoin = payerId == k;\n        if (!payInCoin) {\n            a = 1;\n        }\n    }\n    function al3() external { _al3(0, 5, 0); }\n    function _al4(uint256 payerId, uint256 a) internal {\n        bool payInCoin = payerId == 0;\n        payerId = 7;\n        if (!payInCoin) {\n            a = 1;\n        }\n    }\n    function al4() external { _al4(0, 5); }\n    function _al5(uint256 payerId, uint256 a) internal {\n        bool payInCoin = payerId == 0;\n        uint256 x;\n        (payInCoin, x) = _pair();\n        if (!payInCoin) {\n            a = 1;\n        }\n    }\n    function al5() external { _al5(0, 5); }\n    function _al6(uint256 payerId, uint256 a) internal {\n        bool payInCoin = payerId == 0;\n        assembly { a := 7 }\n        if (!payInCoin) {\n            a = 1;\n        }\n    }\n    function al6() external { _al6(0, 5); }\n}\ncontract Other2 {\n    function act(uint32 id, uint256 amt) external { id = _resolveAccountId(id); amt = amt + id; }\n    function _resolveAccountId(uint32 id) internal view returns (uint32) {\n        if (id == 0) return _walletIdOf(msg.sender);\n        (, , bool authorized) = _account(id, msg.sender);\n        if (!authorized) revert NotApproved();\n        return id;\n    }\n}\n')
         (root / "contracts/E.sol").write_text('contract ModX {\n    function buy(uint32 id, uint256 q) external { _buyCore(id, q); }\n    function _buyCore(uint32 id, uint256 q) internal { id = _reg(_resolveAccountId(id), q); }\n    function _reg(uint32 id, uint256 q) internal returns (uint32) {\n        if (id != 0) return id;\n        (id, ) = _registerWallet(msg.sender, q);\n        return id;\n    }\n    function _resolveAccountId(uint32 id) internal view returns (uint32) {\n        if (id == 0) return _walletIdOf(msg.sender);\n        (, , bool authorized) = _account(id, msg.sender);\n        if (!authorized) revert NotApproved();\n        return id;\n    }\n    function free(uint32 id, uint256 q) external { q = id; }\n}\ncontract E {\n    function fwd(uint32 id, uint256 q, bool f) external {\n        if (f) {\n            (bool ok, bytes memory data) = ContractAddresses.GAME_X_MODULE.delegatecall(abi.encodeWithSelector(IX.buy.selector, id, q));\n            if (!ok) revert Err();\n        } else {\n            _local(id, q);\n        }\n    }\n    function _local(uint32 id, uint256 q) internal { _componentDelegate(ContractAddresses.GAME_X_MODULE, abi.encodeWithSelector(IX.buy.selector, id, q)); }\n    function _componentDelegate(address module, bytes memory data) private { (bool ok, ) = module.delegatecall(data); if (!ok) revert Err(); }\n    function skip(uint32 id, uint256 q, bool f) external {\n        if (f) {\n            (bool ok, bytes memory data) = ContractAddresses.GAME_X_MODULE.delegatecall(abi.encodeWithSelector(IX.buy.selector, id, q));\n        } else {\n            (bool ok, bytes memory data) = ContractAddresses.GAME_X_MODULE.delegatecall(abi.encodeWithSelector(IX.free.selector, id, q));\n        }\n    }\n    function unchk(uint32 id, uint256 q) external {\n        (bool ok, bytes memory data) = ContractAddresses.GAME_X_MODULE.delegatecall(abi.encodeWithSelector(IX.buy.selector, id, q));\n        id = id;\n    }\n    function _resolveAccountId(uint32 id) internal view returns (uint32) {\n        if (id == 0) return _walletIdOf(msg.sender);\n        (, , bool authorized) = _account(id, msg.sender);\n        if (!authorized) revert NotApproved();\n        return id;\n    }\n    function _regBad(uint32 id, uint256 q) internal returns (uint32) { return id + 1; }\n    function nestbad(uint32 id, uint256 q) external { id = _regBad(_resolveAccountId(id), q); }\n    function chg(uint32 id, uint256 q) external {\n        (bool ok, bytes memory data) = ContractAddresses.GAME_X_MODULE.delegatecall(abi.encodeWithSelector(IX.buy.selector, id + 1, q));\n    }\n}\n')
         (root / "scripts/lib").mkdir(parents=True)
-        (root / "scripts/lib/deploymentProfiles.js").write_text('export const PROFILES = { "t": { "x": [ {\n      "key": "GAME_X_MODULE",\n      "contract": "ModX",\n      "aliases": [\n        "GAME_X_MODULE"\n      ]\n    }, {\n      "key": "PROD",\n      "contract": "Prod",\n      "aliases": [\n        "PROD"\n      ]\n    }, {\n      "key": "ADMIN",\n      "contract": "DegenerusAdmin",\n      "aliases": [\n        "ADMIN"\n      ]\n    } ] } };\n')
+        (root / "scripts/lib/deploymentProfiles.js").write_text('export const PROFILES = { "t": { "x": [ {\n      "key": "GAME_X_MODULE",\n      "contract": "ModX",\n      "aliases": [\n        "GAME_X_MODULE"\n      ]\n    }, {\n      "key": "PROD",\n      "contract": "Prod",\n      "aliases": [\n        "PROD"\n      ]\n    }, {\n      "key": "ADMIN",\n      "contract": "DegenerusAdmin",\n      "aliases": [\n        "ADMIN"\n      ]\n    }, {\n      "key": "GAME",\n      "contract": "C",\n      "aliases": [\n        "GAME"\n      ]\n    }, {\n      "key": "GAME",\n      "contract": "E",\n      "aliases": [\n        "GAME"\n      ]\n    } ] } };\n')
         admin_src = (
             "contract DegenerusAdmin {\n"
             "    IDegenerusGameAdmin internal constant gameAdmin =\n        IDegenerusGameAdmin(ContractAddresses.GAME);\n"
@@ -4048,6 +4129,24 @@ def self_test():
              (lambda t: t + "D\ta.sol::C._far(uint256)::branch::x\tW\tG.stake\t-\t\t=\n"
               "R\tANALYSIS-ARTIFACT\ta.sol::C._far(uint256)::branch::x\tG.stake\tCOINFLIP.deposit(uint256)\t"
               "kind:selector-binding;fn:C._bind;call:balanceOf\tartifact\n"), "I-05", ext("_far(uint256)")),
+            ("artifact: a call passed as an argument is not a literal",
+             extline("_lit(uint256)", "kind:literal-arg;fn:C._lit;param:a"), "I-05", ext("_lit(uint256)")),
+            ("artifact: a number compared by value, not by text (`k == 0x1` at literal 1 is live)",
+             extline("_hx(uint256,uint256)", "kind:dead-branch;fn:C._hx;param:k;literal:1"), "I-05",
+             lambda f: f["decisions"].append(dict(helper, id="a.sol::C._hx(uint256,uint256)::branch::x",
+                                                  function="C._hx(uint256,uint256)", line=cline("a = 22;")))),
+            ("artifact: a dead branch whose parameter is reassigned first fails",
+             extline("_rw(uint256,bool)", "kind:dead-branch;fn:C._rw;param:t;literal:true"), "I-05",
+             lambda f: f["decisions"].append(dict(helper, id="a.sol::C._rw(uint256,bool)::branch::x",
+                                                  function="C._rw(uint256,bool)", line=cline("a = 23;")))),
+            ("artifact: a literal argument of an unguarded external function fails",
+             extline("pub(uint256,bool)", "kind:literal-arg;fn:C.pub;param:fl"), "I-05", ext("pub(uint256,bool)")),
+            ("artifact: a literal argument of a function dispatched by selector fails",
+             extline("_sel(uint256,bool)", "kind:literal-arg;fn:C._sel;param:fl"), "I-05", ext("_sel(uint256,bool)")),
+            ("artifact: param union behind a sender guard nested in a branch fails",
+             extline("ext3(uint32)", "kind:param-union;fn:C.ext3;param:id"), "I-05", ext("ext3(uint32)")),
+            ("artifact: param union behind a sender guard weakened by && fails",
+             extline("ext4(uint32)", "kind:param-union;fn:C.ext4;param:id"), "I-05", ext("ext4(uint32)")),
             ("artifact: a live input mislabeled as a literal argument fails",
              art("kind:literal-arg;fn:C._helper;param:a"), "I-05", add_helper),
             ("artifact: parameter union of an internal helper passes",
@@ -4133,6 +4232,8 @@ def self_test():
             ("account key on an index's key unmixed passes",
              akrow("fn:C.act;param:id", *ak, kind="index", data_inputs=[ak[0]], selector_inputs=[ak[0]],
                    mixed_inputs=[]), None),
+            ("account key named on a same-named function of a contract not at the entry's address fails",
+             akrow("fn:Other2.act;param:id", *ak), "I-05"),
             ("account key in an index's data slice outside its key fails",
              akrow("fn:C.act;param:id", *ak, kind="index", data_inputs=[ak[0]], selector_inputs=[]), "I-05"),
             ("account key with no data slice in the facts fails closed on an index",
