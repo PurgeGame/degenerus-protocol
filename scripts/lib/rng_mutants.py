@@ -304,6 +304,13 @@ MUTANTS = [
        "uint256(game.extsload_g2807007(bytes32(WalletTableLib.OWNERS_SLOT))) <= accountId) return (0, 0);",
        "uint256(game.extsload_g2807007(bytes32(WalletTableLib.OWNERS_SLOT))) < accountId) return (0, 0);")],
      ["pinned by use"]),
+    # red only through execution evidence: the witness test's low-level calls swallow the revert,
+    # so the static binding still holds; the gate leg must collect --witness-evidence on the tree
+    ("V1", "reverseFlip refuses while a request session is open, so its witness test's in-window nudges revert unseen",
+     [("contracts/modules/GameActions.sol", "        if (rngLockedFlag) revert RngLocked();\n        // A nudge adds one",
+       "        if (rngLockedFlag) revert RngLocked();\n        if (_rngRequestActive()) revert RngLocked();\n"
+       "        // A nudge adds one")],
+     ["reverseFlip"]),
 ]
 
 # the gates run from the tree's own scripts/ (manifests, gate scripts, deployment profiles, gas pins)
