@@ -67,8 +67,13 @@ Reviewed classes (lines only; a line whose reason starts with `auto:` never sett
                     guard's own decision, not key selection).
   KEY-SEPARATED     the writer writes another key than the decision reads during the window.
                     Witness: seal:<function> and test:<path::fn>; the test is run by
-                    `make check-rng-witness-tests`.
-  SEALED-BEFORE     the input is copied at the request. Witness: test:<path::fn> (run as above).
+                    `make check-rng-witness-tests`. Checked: the test calls the row's writer
+                    within its closure (its helpers and typed receivers' functions of the call's
+                    argument count; a local shadows a state variable), or calls it internally
+                    inside a test harness that inherits the contract deployed at the writer's
+                    address and resolves the call to the writer's signature (_calls_writer).
+  SEALED-BEFORE     the input is copied at the request. Witness: test:<path::fn> (run and
+                    checked as above).
   REGISTRY-PERMANENT the writer's writes of the input are appends, writes to an element whose lane
                     a dominating exit requires to be zero, or bits the decision does not read, and
                     the decision does not read a length the writer appends to, except the wallet
@@ -1086,11 +1091,14 @@ _TMODEL: dict = {}
 _TCLOS: dict = {}
 _TCALL: dict = {}
 _TENV: dict = {}
+_THARN: dict = {}
+_ENUMS: dict = {}
 _WRITERS: dict = {}
 
 
 def _test_model(root):
-    """Contracts of test/ (comments blanked, strings kept): name -> (bases, {fn: [bodies]})."""
+    """Contracts of test/ (comments blanked, strings kept): name -> (bases, {fn: [bodies]}, file,
+    text, {fn: [(parameter types, body, parameter list text)]}, text outside every function)."""
     key = str(root)
     if key not in _TMODEL:
         out = {}
@@ -1101,22 +1109,55 @@ def _test_model(root):
                 cb = _balanced(text, ob, "{", "}")
                 seg = text[ob:cb]
                 bases = [b_.strip().split("(")[0].strip() for b_ in (m_.group(2) or "")[2:].split(",") if b_.strip()]
-                fns = defaultdict(list)
-                for fm in re.finditer(r"\bfunction\s+(\w+)\s*\(", seg):
+                fns, sigs, spans = defaultdict(list), defaultdict(list), []
+                for fm in re.finditer(r"\b(?:function|modifier|constructor)\b\s*(\w*)\s*\(", seg):
                     hb, semi = seg.find("{", fm.end()), seg.find(";", fm.end())
-                    if hb >= 0 and not (0 <= semi < hb):
-                        fns[fm.group(1)].append(seg[hb:_balanced(seg, hb, "{", "}")])
-                out.setdefault(m_.group(1), (bases, fns, str(pf.relative_to(root)), seg))
+                    ptxt = seg[fm.end():_balanced(seg, fm.end() - 1) - 1]
+                    end = _balanced(seg, hb, "{", "}") if hb >= 0 and not (0 <= semi < hb) else semi + 1
+                    spans.append((fm.start(), end))
+                    if hb >= 0 and not (0 <= semi < hb) and fm.group(0).startswith("function"):
+                        body = seg[hb:end]
+                        fns[fm.group(1)].append(body)
+                        sigs[fm.group(1)].append(([_ptype(x) for x in _split_args(ptxt) if x.strip()], body, ptxt))
+                outer, last = [], 0
+                for a_, b_ in spans:
+                    if a_ >= last:
+                        outer.append(seg[last:a_])
+                        last = b_
+                outer.append(seg[last:])
+                out.setdefault(m_.group(1), (bases, fns, str(pf.relative_to(root)), seg, sigs, "".join(outer)))
         _TMODEL[key] = out
     return _TMODEL[key]
 
 
+def _test_chain(root, c0):
+    """c0 and its base contracts defined under test/, most derived first."""
+    mdl = _test_model(root)
+    chain, stack = [], [c0]
+    while stack:
+        c = stack.pop(0)
+        if c in chain or c not in mdl:
+            continue
+        chain.append(c)
+        stack.extend(mdl[c][0])
+    return chain
+
+
+def _decl_types(text):
+    """name -> declared contract-like types (capitalised) in declarations of text."""
+    types = defaultdict(set)
+    for dm in re.finditer(r"\b([A-Z]\w*)\s+(?:(?:public|internal|private|immutable|memory|storage|calldata)\s+)*(\w+)\s*(?=[;=,)])", text):
+        types[dm.group(2)].add(dm.group(1))
+    return types
+
+
 def _test_closure(root, ref):
-    """Text of the test function and every helper it reaches by name among the functions of its
-    contract and that contract's in-repo base contracts (test/), and, through a receiver whose
-    declared type (state variable, local, parameter or `x = new T(..)`) is one contract defined
-    under test/, that contract's same-named functions, helpers and bases. Untyped, cast-only or
-    ambiguous receivers and interfaces are not walked."""
+    """Text of the test function and every helper it reaches by name and argument count among
+    the functions of its contract and that contract's in-repo base contracts (test/), and, through
+    a receiver whose declared type (state variable, local, parameter or `x = new T(..)`) is one
+    contract defined under test/, that contract's same-named functions of the call's argument
+    count, their helpers and bases. Untyped, cast-only or ambiguous receivers and interfaces are
+    not walked. The (contract walked, body) pairs are kept for the harness rule (_calls_writer)."""
     key = (str(root), ref)
     if key not in _TCLOS:
         rel, fn = ref.split("::", 1)
@@ -1124,47 +1165,49 @@ def _test_closure(root, ref):
         home = [c for c, v_ in mdl.items() if v_[2] == rel and fn in v_[1]]
 
         def chain_of(c0):
-            chain, stack = [], [c0]
-            while stack:
-                c = stack.pop(0)
-                if c in chain or c not in mdl:
-                    continue
-                chain.append(c)
-                stack.extend(mdl[c][0])
-            fns = defaultdict(list)
+            chain = _test_chain(root, c0)
+            sigs = defaultdict(list)
             for c in chain:
-                for n, bs in mdl[c][1].items():
-                    fns[n].extend(bs)
-            # receivers typed by declaration: state variables, locals, parameters, `x = new T(`
-            types = defaultdict(set)
-            text = "\n".join(mdl[c][3] for c in chain)
-            for dm in re.finditer(r"\b([A-Z]\w*)\s+(?:(?:public|internal|private|immutable|memory|storage)\s+)*(\w+)\s*(?=[;=,)])", text):
-                types[dm.group(2)].add(dm.group(1))
-            for dm in re.finditer(r"(?<![\w.])(\w+)\s*=\s*new\s+([A-Z]\w*)\s*\(", text):
+                for n, bs in mdl[c][4].items():
+                    sigs[n].extend(bs)
+            # receivers typed by declaration: state variables (declared outside every function),
+            # and `x = new T(` anywhere in the chain
+            types = _decl_types("\n".join(mdl[c][5] for c in chain))
+            for dm in re.finditer(r"(?<![\w.])(\w+)\s*=\s*new\s+([A-Z]\w*)\s*\(", "\n".join(mdl[c][3] for c in chain)):
                 types[dm.group(1)].add(dm.group(2))
-            return fns, types
+            return sigs, types
 
-        seen, parts = set(), []
+        def nargs(body, at):
+            return len([a_ for a_ in _split_args(body[at + 1:_balanced(body, at) - 1]) if a_.strip()])
+
+        seen, parts, pairs = set(), [], []
         todo = [(home[0], fn, None)] if home else []
         while todo:
             c0, n, arity = todo.pop()
             if (c0, n, arity) in seen:
                 continue
             seen.add((c0, n, arity))
-            fns, types = chain_of(c0)
-            for body in fns.get(n, []):
-                if arity is not None:
-                    pass
+            sigs, types = chain_of(c0)
+            for ptypes, body, ptxt in sigs.get(n, []):
+                if arity is not None and len(ptypes) != arity:
+                    continue
                 parts.append(body)
+                pairs.append((c0, body))
+                # a parameter or local of this function shadows a state variable of the same name
+                local = _decl_types(ptxt + "\n" + body)
+                for dm in re.finditer(r"(?<![\w.])(\w+)\s*=\s*new\s+([A-Z]\w*)\s*\(", body):
+                    if dm.group(1) in local:
+                        local[dm.group(1)].add(dm.group(2))
                 for cm in re.finditer(r"(?<![\w.])(\w+)\s*\(", body):
-                    if cm.group(1) in fns:
-                        todo.append((c0, cm.group(1), None))
+                    if cm.group(1) in sigs:
+                        todo.append((c0, cm.group(1), nargs(body, cm.end() - 1)))
                 for cm in re.finditer(r"(?<![\w.])(\w+)\s*\.\s*(\w+)\s*(?:\{[^}]*\}\s*)?\(", body):
-                    ts = types.get(cm.group(1), set())
+                    ts = local[cm.group(1)] if cm.group(1) in local else types.get(cm.group(1), set())
                     if len(ts) == 1 and next(iter(ts)) in mdl:
-                        todo.append((next(iter(ts)), cm.group(2), None))
+                        todo.append((next(iter(ts)), cm.group(2), nargs(body, cm.end() - 1)))
         # declarations (state variables and parameters) of every contract walked, for argument types
         _TENV[key] = "\n".join(mdl[c][3] for c in {x[0] for x in seen} if c in mdl)
+        _THARN[key] = pairs
         _TCLOS[key] = "\n".join(parts)
     return _TCLOS[key]
 
@@ -1186,10 +1229,12 @@ def _type_ok(arg, t, env):
 
 def _calls_writer(root, ref, writer, overloaded):
     """The test's closure calls the writer: a typed call `.name(`, abi.encodeWithSelector with
-    `.name.selector`, abi.encodeCall(I.name, (..)), or abi.encodeWithSignature("name(types)").
+    `.name.selector`, abi.encodeCall(I.name, (..)), abi.encodeWithSignature("name(types)"), or
+    an internal call inside a test harness that inherits the writer's contract (_harness_calls).
     The receiver's contract type is not resolved: a call matches by name and argument count
-    (encodeWithSignature by exact signature); when the writer's name is overloaded, every
-    argument's type must be known (a literal, a cast, `new T[]`, or a declared local) and match."""
+    (encodeWithSignature by exact signature, an enum declared in contracts/ read as its ABI type
+    uint8 on both sides); when the writer's name is overloaded, every argument's type must be
+    known (a literal, a cast, `new T[]`, or a declared local) and match."""
     key = (str(root), ref, writer, overloaded)
     if key in _TCALL:
         return _TCALL[key]
@@ -1207,8 +1252,10 @@ def _calls_writer(root, ref, writer, overloaded):
         args = [a_ for a_ in args if a_.strip()]
         return len(args) == len(types) and (not overloaded or all(_type_ok(a_, t_, env) for a_, t_ in zip(args, types)))
     ok = False
+    enums = _enum_names(root)
     for sm in re.finditer(r'abi\.encodeWithSignature\(\s*"(\w+)\(([^"]*)\)"', text):
-        if sm.group(1) == name and [x.strip() for x in sm.group(2).split(",") if x.strip()] == types:
+        if sm.group(1) == name and [_abi_type(x, enums) for x in sm.group(2).split(",") if x.strip()] == \
+                [_abi_type(t_, enums) for t_ in types]:
             ok = True
     for cm in re.finditer(rf"\.\s*{re.escape(name)}\s*(?:\{{[^}}]*\}}\s*)?\(", text):
         if not ok and fits(_split_args(text[cm.end():_balanced(text, cm.end() - 1) - 1])):
@@ -1224,8 +1271,68 @@ def _calls_writer(root, ref, writer, overloaded):
             tup = args[1].strip()
             inner = _split_args(tup[1:-1]) if tup.startswith("(") and tup.endswith(")") else [tup]
             ok = ok or fits(inner)
+    ok = ok or _harness_calls(root, ref, writer, name, types)
     _TCALL[key] = ok
     return ok
+
+
+def _enum_names(root):
+    """Enum names declared anywhere in contracts/ (interfaces included) and declared as no other
+    type (struct, contract, library, interface, user-defined value type)."""
+    key = str(root)
+    if key not in _ENUMS:
+        enums, others = set(), set()
+        for pf in sorted((Path(root) / "contracts").rglob("*.sol")):
+            text = _strip_comments(pf.read_text(errors="replace"))
+            enums |= set(re.findall(r"\benum\s+(\w+)\s*\{", text))
+            others |= set(re.findall(r"\b(?:struct|contract|library|interface)\s+(\w+)", text))
+            others |= set(re.findall(r"\btype\s+(\w+)\s+is\b", text))
+        _ENUMS[key] = enums - others
+    return _ENUMS[key]
+
+
+def _abi_type(t, enums):
+    """A signature type with an enum of contracts/ (possibly qualified, possibly an array) read as
+    uint8, its ABI type; any other type unchanged."""
+    t = t.strip().replace(" ", "")
+    m_ = re.fullmatch(r"([\w.]+)((?:\[\d*\])*)", t)
+    if m_ and m_.group(1).split(".")[-1] in enums:
+        return "uint8" + m_.group(2)
+    return t
+
+
+def _harness_calls(root, ref, writer, name, wtypes):
+    """A function body the test's closure walked through a test contract H (a typed receiver, or
+    the test contract itself) makes a bare internal call `name(..)` where H inherits a contract a
+    deployment profile deploys at the writer's address constant (scripts/lib/deploymentProfiles.js),
+    and the call resolves by argument count to the writer's signature as that contract defines it:
+    no test contract of H's chain defines `name` with that many parameters, no contract outside
+    the deployed contract's chain does, and inside it every such function has the writer's types."""
+    prods = _module_map(root).get(writer.split(".")[0], set())
+    pfns = [(P, f) for P in sorted(prods) for f in [resolve_fn(root, f"{P}.{name}({','.join(wtypes)})")] if f is not None]
+    if not pfns:
+        return False
+    mdl, M = _test_model(root), _model(root)
+    for c0, body in _THARN.get((str(root), ref), []):
+        tchain = _test_chain(root, c0)
+        cchain = []
+        for b_ in [b_ for c in tchain for b_ in mdl[c][0] if b_ not in mdl]:
+            cchain += [x for x in _chain(root, b_) if x not in cchain]
+        for P, pf in pfns:
+            if P not in cchain:
+                continue
+            pch = set(_chain(root, P))
+            for cm in re.finditer(rf"(?<![\w.]){re.escape(name)}\s*\(", body):
+                at = cm.end() - 1
+                k = len([a_ for a_ in _split_args(body[at + 1:_balanced(body, at) - 1]) if a_.strip()])
+                if k != len(pf.params):
+                    continue
+                tests = [x[0] for c in tchain for x in mdl[c][4].get(name, []) if len(x[0]) == k]
+                outside = [f for c in cchain if c not in pch for f in M["fns"].get((c, name), []) if len(f.params) == k]
+                inside = {tuple(f.types) for c in cchain if c in pch for f in M["fns"].get((c, name), []) if len(f.params) == k}
+                if not tests and not outside and inside == {tuple(pf.types)}:
+                    return True
+    return False
 
 
 def _binding_problem(facts, g, ref, d, v, w):
@@ -2666,7 +2773,13 @@ def self_test():
         (root / "contracts/D.sol").write_text('contract D {\n    function _al(uint256 payerId, uint256 a) internal {\n        bool payInCoin = payerId == 0;\n        if (!payInCoin) {\n            a = 1;\n        }\n        a = 2;\n    }\n    function al1() external { _al(0, 5); }\n    function _al2(uint256 payerId, uint256 a) internal {\n        bool payInCoin = payerId == 0;\n        payInCoin = true;\n        if (!payInCoin) {\n            a = 1;\n        }\n    }\n    function al2() external { _al2(0, 5); }\n    function _al3(uint256 payerId, uint256 a, uint256 k) internal {\n        bool payInCoin = payerId == k;\n        if (!payInCoin) {\n            a = 1;\n        }\n    }\n    function al3() external { _al3(0, 5, 0); }\n    function _al4(uint256 payerId, uint256 a) internal {\n        bool payInCoin = payerId == 0;\n        payerId = 7;\n        if (!payInCoin) {\n            a = 1;\n        }\n    }\n    function al4() external { _al4(0, 5); }\n    function _al5(uint256 payerId, uint256 a) internal {\n        bool payInCoin = payerId == 0;\n        uint256 x;\n        (payInCoin, x) = _pair();\n        if (!payInCoin) {\n            a = 1;\n        }\n    }\n    function al5() external { _al5(0, 5); }\n    function _al6(uint256 payerId, uint256 a) internal {\n        bool payInCoin = payerId == 0;\n        assembly { a := 7 }\n        if (!payInCoin) {\n            a = 1;\n        }\n    }\n    function al6() external { _al6(0, 5); }\n}\n')
         (root / "contracts/E.sol").write_text('contract ModX {\n    function buy(uint32 id, uint256 q) external { _buyCore(id, q); }\n    function _buyCore(uint32 id, uint256 q) internal { id = _reg(_resolveAccountId(id), q); }\n    function _reg(uint32 id, uint256 q) internal returns (uint32) {\n        if (id != 0) return id;\n        (id, ) = _registerWallet(msg.sender, q);\n        return id;\n    }\n    function _resolveAccountId(uint32 id) internal view returns (uint32) {\n        if (id == 0) return _walletIdOf(msg.sender);\n        (, , bool authorized) = _account(id, msg.sender);\n        if (!authorized) revert NotApproved();\n        return id;\n    }\n    function free(uint32 id, uint256 q) external { q = id; }\n}\ncontract E {\n    function fwd(uint32 id, uint256 q, bool f) external {\n        if (f) {\n            (bool ok, bytes memory data) = ContractAddresses.GAME_X_MODULE.delegatecall(abi.encodeWithSelector(IX.buy.selector, id, q));\n            if (!ok) revert Err();\n        } else {\n            _local(id, q);\n        }\n    }\n    function _local(uint32 id, uint256 q) internal { _componentDelegate(ContractAddresses.GAME_X_MODULE, abi.encodeWithSelector(IX.buy.selector, id, q)); }\n    function _componentDelegate(address module, bytes memory data) private { (bool ok, ) = module.delegatecall(data); if (!ok) revert Err(); }\n    function skip(uint32 id, uint256 q, bool f) external {\n        if (f) {\n            (bool ok, bytes memory data) = ContractAddresses.GAME_X_MODULE.delegatecall(abi.encodeWithSelector(IX.buy.selector, id, q));\n        } else {\n            (bool ok, bytes memory data) = ContractAddresses.GAME_X_MODULE.delegatecall(abi.encodeWithSelector(IX.free.selector, id, q));\n        }\n    }\n    function unchk(uint32 id, uint256 q) external {\n        (bool ok, bytes memory data) = ContractAddresses.GAME_X_MODULE.delegatecall(abi.encodeWithSelector(IX.buy.selector, id, q));\n        id = id;\n    }\n    function _resolveAccountId(uint32 id) internal view returns (uint32) {\n        if (id == 0) return _walletIdOf(msg.sender);\n        (, , bool authorized) = _account(id, msg.sender);\n        if (!authorized) revert NotApproved();\n        return id;\n    }\n    function _regBad(uint32 id, uint256 q) internal returns (uint32) { return id + 1; }\n    function nestbad(uint32 id, uint256 q) external { id = _regBad(_resolveAccountId(id), q); }\n    function chg(uint32 id, uint256 q) external {\n        (bool ok, bytes memory data) = ContractAddresses.GAME_X_MODULE.delegatecall(abi.encodeWithSelector(IX.buy.selector, id + 1, q));\n    }\n}\n')
         (root / "scripts/lib").mkdir(parents=True)
-        (root / "scripts/lib/deploymentProfiles.js").write_text('export const PROFILES = { "t": { "x": [ {\n      "key": "GAME_X_MODULE",\n      "contract": "ModX",\n      "aliases": [\n        "GAME_X_MODULE"\n      ]\n    } ] } };\n')
+        (root / "scripts/lib/deploymentProfiles.js").write_text('export const PROFILES = { "t": { "x": [ {\n      "key": "GAME_X_MODULE",\n      "contract": "ModX",\n      "aliases": [\n        "GAME_X_MODULE"\n      ]\n    }, {\n      "key": "PROD",\n      "contract": "Prod",\n      "aliases": [\n        "PROD"\n      ]\n    } ] } };\n')
+        (root / "contracts/Prod.sol").write_text(
+            "contract ProdCore {\n    function play(uint32 id, uint32 chips, uint16 m) public virtual returns (uint256) { return 1; }\n}\n"
+            "contract Prod is ProdCore {}\n")
+        (root / "contracts/interfaces").mkdir()
+        (root / "contracts/interfaces/I.sol").write_text("enum Kind {\n    A,\n    B\n}\nstruct Thing {\n    uint8 x;\n}\n"
+                                                         "// enum Fake { C }\n")
         (root / "test").mkdir()
         (root / "test/t.t.sol").write_text(
             "contract Base {\n    function _dep() internal { coinflip.deposit(1); }\n}\n"
@@ -2680,7 +2793,34 @@ def self_test():
             "    function test_hnoop() public { h.act(); }\n"
             "    function test_untyped() public { hx.doCap(); }\n}\n"
             "contract Handler {\n    function doCap() external { game.setCap(1); }\n    function act() external { }\n}\n"
-            "contract Other {\n    function act() external { game.setCap(2); }\n}\n")
+            "contract Other {\n    function act() external { game.setCap(2); }\n}\n"
+            "contract Harness is Prod {\n"
+            "    function play(uint32 chips, uint16 m) external returns (uint256) { return play(0, chips, m); }\n"
+            "    function noop(uint32 chips, uint16 m) external returns (uint256) { return 0; }\n}\n"
+            "contract Fake {\n"
+            "    function play(uint32 chips, uint16 m) external returns (uint256) { return play(0, chips, m); }\n"
+            "    function play(uint32 a, uint32 b, uint16 c) public returns (uint256) { return 0; }\n}\n"
+            "contract Harness2 is Prod {\n    function go(uint32 c) external { play(0, c, 1); }\n"
+            "    function go(uint32 c, uint16 m) external { }\n}\n"
+            "contract Harness3 is Prod {\n"
+            "    function play(uint32 a, uint32 b, uint16 c) public override returns (uint256) { return 0; }\n"
+            "    function go(uint32 c) external { play(0, c, 1); }\n}\n"
+            "contract Plain {\n    function doCap() external { }\n}\n"
+            "contract HB {\n    function _use(Other hy) internal { }\n}\n"
+            "contract HT2 is HB {\n    Handler hy;\n    Handler hz;\n"
+            "    function test_scoped() public { hy.doCap(); }\n"
+            "    function test_shadow() public {\n        Plain hz = Plain(address(1));\n        hz.doCap();\n    }\n}\n"
+            "contract HT {\n    Harness hh;\n    Fake ff;\n    Harness2 h2;\n    Harness3 h3;\n"
+            "    function test_harness() public { hh.play(1, 2); }\n"
+            "    function test_hnoop2() public { hh.noop(1, 2); }\n"
+            "    function test_fake() public { ff.play(1, 2); }\n"
+            "    function test_h2() public { h2.go(1, 2); }\n"
+            "    function test_h3() public { h3.go(1); }\n"
+            "    function test_enum() public {\n"
+            "        x.call(abi.encodeWithSignature(\"buyk(uint32,uint8)\", 1, 0));\n"
+            "        x.call(abi.encodeWithSignature(\"buyu(uint32,Kind)\", 1, 0));\n"
+            "        x.call(abi.encodeWithSignature(\"buys(uint32,uint8)\", 1, 0));\n"
+            "        x.call(abi.encodeWithSignature(\"buyf(uint32,uint8)\", 1, 0));\n    }\n}\n")
         base = HEADER + "\n".join([
             "D\ta.sol::F.pick()::index::q[i]\tW\tG.cursor G.queue{_readKey}\t-\t\t-",
             "D\ta.sol::F.pay()::branch::win\tW\tG.stake\t-\t\t-",
@@ -3202,6 +3342,30 @@ def self_test():
             ("artifact: a function pattern on another class is refused",
              art("kind:param-union;fn:C._helper;param:a", cls="AMOUNT-RULED"), "I-05", add_helper),
         ]
+        for label, test, writer, code in [
+            ("witness through an internal call of a harness inheriting the writer's contract passes",
+             "test_harness", "PROD.play(uint32,uint32,uint16)", None),
+            ("witness through a harness function that never calls the writer fails",
+             "test_hnoop2", "PROD.play(uint32,uint32,uint16)", "I-05"),
+            ("witness through a harness that does not inherit the writer's contract fails",
+             "test_fake", "PROD.play(uint32,uint32,uint16)", "I-05"),
+            ("witness through a harness overload of another argument count fails",
+             "test_h2", "PROD.play(uint32,uint32,uint16)", "I-05"),
+            ("witness through a harness that overrides the writer fails",
+             "test_h3", "PROD.play(uint32,uint32,uint16)", "I-05"),
+            ("witness through a state receiver another function's parameter shares a name with passes",
+             "test_scoped", "GAME.setCap(uint256)", None),
+            ("witness through a local that shadows a state receiver of the writer's handler fails",
+             "test_shadow", "GAME.setCap(uint256)", "I-05"),
+            ("witness signature with uint8 for an enum of contracts/ passes", "test_enum", "PROD.buyk(uint32,Kind)", None),
+            ("witness signature with an enum name for a uint8 parameter passes", "test_enum", "PROD.buyu(uint32,uint8)", None),
+            ("witness signature with uint8 for a struct fails", "test_enum", "PROD.buys(uint32,Thing)", "I-05"),
+            ("witness signature with uint8 for a name declared enum only in a comment fails", "test_enum",
+             "PROD.buyf(uint32,Fake)", "I-05"),
+        ]:
+            cases.append((label, lambda t, test=test, writer=writer: t + f"R\tKEY-SEPARATED\ta.sol::F.pay()::branch::win\tG.stake\t"
+                          f"{writer}\tseal:_swap;test:test/t.t.sol::{test}\tx\n", code,
+                          lambda f, writer=writer: f["inputs"]["G.stake"].update(player=[writer])))
         wh = lambda e: (f"fn:C.{e};param:id", f"CALLDATA:GAME.{e}(uint32,uint256)#id", f"GAME.{e}(uint32,uint256)")
         ak = "CALLDATA:GAME.act(uint32,uint256)#id", "GAME.act(uint32,uint256)"
         st_ = lambda fn, txt: dict(function=f"C.{fn}(uint32,uint256)", text=txt, line=cline(txt + ";"),
