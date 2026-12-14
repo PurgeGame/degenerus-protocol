@@ -266,6 +266,16 @@ MUTANTS = [
               "    function mutantSetTry2(uint256 v) external { mutantTry2Src = v; }\n"
               "    function mutantTryPeek2(uint256 k) external view { if (mutantTry2Src > k) revert(); }\n")],
      ["mutantTry2Src"]),
+    ("T6", "a crank worker's catch swallows an empty revert (no gas re-raise) and makes a word-derived store",
+     [(CF, WIN, WIN + " try IMutantGas(address(this)).mutantGasPeek() {} catch { mutantSwallowed = rngWord; }"),
+      (CF, "abstract contract CoinflipCore {",
+       "interface IMutantGas { function mutantGasPeek() external view; }\nabstract contract CoinflipCore {"),
+      cf_decl("    uint256 internal mutantGasSrc;\n    uint256 internal mutantSwallowed;\n"
+              "    function mutantSetGas(uint256 v) external { mutantGasSrc = v; }\n"
+              "    function mutantGasPeek() external view {\n"
+              "        uint256 acc;\n"
+              "        unchecked { for (uint256 i; i < mutantGasSrc; ++i) acc += i; }\n"
+              "    }\n")], ["mutantGasSrc"]),
     ("T4", "a comparison of two word-free values guards a word-derived store",
      [(CF, WIN, WIN + " if (mutantCmpSrc == 3) mutantCmpDst = rngWord;"),
       cf_decl("    uint256 internal mutantCmpSrc;\n    uint256 internal mutantCmpDst;\n"

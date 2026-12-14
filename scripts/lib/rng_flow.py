@@ -26,7 +26,14 @@ Stages (see docs/TESTING.md, "Randomness completeness gates"):
    being the input `CALLDATA:<entry>##raw`. Whether a call reverts: every value its callee closure
    reads (dispatch helpers resolved per calling site), with the gas left and outside state; a
    `try` is a branch on that outcome whose clauses depend on it, and the success flag of a
-   low-level or assembly call and a `send` result carry it;
+   low-level or assembly call and a `send` result carry it. Where every failure arm first calls
+   MineFlipGas.rethrowGasFailure on the revert data (out-of-gas and the work-bound refusals are
+   re-raised), the outcome carries only the callee's explicit revert summary instead: the
+   conditions of requires and aborting branches, the operands of operations that panic, outside
+   calls, the checked outcomes of its own low-level calls, through its callees. Top-level
+   `swallow_sites` lists every call whose failure the caller can survive:
+   {"<file>:<line>:<function>:<text>": {"gas_reraise": "full" | "refusal-only" | "none",
+   "summary": "explicit" | "coarse", "admitted_budget": "unknown"}};
 4. decisions: branches, indexes, raw slots, call targets, outside-call arguments and stores that a
    tainted value reaches, and untainted branches that control a word-derived definition, store,
    return or call; each with its windows (the guard facts on every path to it) and its identity
@@ -2492,6 +2499,8 @@ class Flow:
             for fid in comp:
                 rev[fid] = D
         self.RevDeps = rev
+        explicit = self._explicit_summaries(succ)
+        self.swallow = {}
         gas = self.vid(("SV", "gasleft"))
         for fi in self.flist:
             for cs in fi.calls:
@@ -2503,14 +2512,143 @@ class Flow:
                     tgt = cs.lvals[0]
                 else:
                     continue
-                D = {gas} | {x for a in cs.args for x in a} | set(cs.target_vids)
+                info = self._swallow_kind(fi, cs, tgt)
+                exact = info is not None and info["summary"] == "explicit"
+                D = {x for a in cs.args for x in a} | set(cs.target_vids)
+                if not exact:
+                    D.add(gas)
                 for g in cs.callees:
-                    D |= self._subst_reads(rev[g.fid], cs, g)
+                    D |= self._subst_reads((explicit if exact else rev)[g.fid], cs, g)
                 D |= set(cs.getters)
                 if cs.external or not cs.callees or cs.kind == "send":
                     D.add(self.vid(("S", "EXT", getattr(cs, "ext_label", None) or cs.kind)))
                 D.discard(None)
-                fi.deps[tgt] |= D
+                fi.deps[tgt] |= {self._tracked_leaf(x) for x in D}
+
+    def _tracked_leaf(self, x):
+        """A plain storage leaf of a double-buffered variable becomes a read node of unknown side
+        (a summary does not keep the side its reads used)."""
+        if self.Vk[x][0] == "S" and x in getattr(self, "side_tracked", ()):
+            rs = self.vid(("RS", x, ("?",)))
+            self.rs_base[rs] = x
+            return rs
+        return x
+
+    PANIC_OPS = (BinaryType.ADDITION, BinaryType.SUBTRACTION, BinaryType.MULTIPLICATION, BinaryType.POWER,
+                 BinaryType.DIVISION, BinaryType.MODULO, BinaryType.LEFT_SHIFT)
+
+    def _explicit_summaries(self, succ):
+        """Per function, the leaves an explicit revert (not out-of-gas) can depend on: the
+        conditions of requires, asserts and aborting branches, the operands of operations that
+        panic (checked arithmetic, division and modulo, array indexes, decoding), outside calls
+        (their arguments, target and outside state), the outcomes the function checks of its own
+        low-level calls (with their full revert summaries), and the explicit summaries of its
+        callees. Values are followed through the function's data, conditions and callee returns."""
+        local = {}
+        for fi in self.flist:
+            roots = set()
+            for (node, v, op, kind) in fi.conds:
+                if v is None:
+                    continue
+                if kind == "require" or any(self._aborts(sn, True) or self._branch_aborts(sn) for sn in node.sons):
+                    roots.add(v)
+            for n in fi.nodes:
+                checked = getattr(getattr(n, "scope", None), "is_checked", True)
+                for op in n.irs:
+                    if isinstance(op, Binary) and op.type in self.PANIC_OPS:
+                        if checked or op.type in (BinaryType.DIVISION, BinaryType.MODULO):
+                            roots |= {self.val(fi, op.variable_left), self.val(fi, op.variable_right)}
+                    elif isinstance(op, Index) and type(getattr(op.variable_left, "type", None)).__name__ == "ArrayType":
+                        roots |= {self.val(fi, op.variable_left), self.val(fi, op.variable_right)}
+                    elif isinstance(op, (TypeConversion, Unary)) or (isinstance(op, SolidityCall) and
+                                                                      op.function.name.startswith(("abi.decode", "assert"))):
+                        roots |= {self.val(fi, r) for r in (getattr(op, "read", None) or [])}
+            D = set()
+            for cs in fi.calls:
+                if self._is_outside(cs) or cs.external:
+                    roots |= {x for a in cs.args for x in a} | cs.target_vids | cs.value_vid
+                    D.add(self.vid(("S", "EXT", getattr(cs, "ext_label", None) or cs.kind)))
+            roots.discard(None)
+            seen, stack = set(roots), list(roots)
+            while stack:
+                x = stack.pop()
+                if self.Vk[x][0] in ("S", "SV", "RS"):
+                    D.add(x)
+                    continue
+                nxt = set(fi.deps.get(x, ())) | fi.cdeps.get(x, set())
+                for cs, cpos in self._lval_site.get(x, ()):
+                    nxt |= self._site_srcs(cs, cpos, D)
+                for y in nxt:
+                    if y is not None and y not in seen:
+                        seen.add(y)
+                        stack.append(y)
+            local[fi.fid] = {d for d in D if d is not None}
+        ex = {}
+        for comp in self._sccs(succ):
+            D = set()
+            for f in comp:
+                D |= local[f]
+                for g in succ[f]:
+                    if g not in comp:
+                        D |= ex[g]
+            for f in comp:
+                ex[f] = D
+        self.ExplicitDeps = ex
+        return ex
+
+    RETHROW = {"rethrowGasFailure": "full", "rethrowGasRefusal": "refusal-only"}
+
+    def _swallow_kind(self, fi, cs, flag):
+        """How a call whose failure the caller can survive treats a gas failure. "full": every
+        failure arm first calls MineFlipGas.rethrowGasFailure on the revert data (empty data, an
+        out-of-gas, and the work-bound refusals are re-raised; what is swallowed is an explicit
+        revert). "refusal-only": rethrowGasRefusal (empty data is swallowed). "none": anything else.
+        Only "full" takes the explicit summary; the admission of a whole budget is not proven
+        ("unknown"). None for a call whose failure always reverts the caller."""
+        try_arms = None
+        if cs.kind in ("high", "low", "new") and cs.ok_vid is not None and cs.ok_vid == flag:
+            anchors = getattr(fi, "split_anchor", {}).get(cs.node) or [cs.node]
+            catches = [sn for a in anchors for sn in a.sons if sn.type == NodeType.CATCH]
+            try_arms = catches[1:] if len(catches) > 1 else []     # the first clause is the success one
+        elif self._rethrows(fi, flag):
+            return None
+        data = {x for x in cs.lvals[1:]} if try_arms is None else None
+        arms = []
+        if try_arms is not None:
+            arms = [a.sons[0] if a.sons else a for a in try_arms]
+        else:
+            # the arm an `if (!ok)` / `if (ok)` takes on failure (the flag or its negation, directly)
+            for (node, v, op, kind) in fi.conds:
+                if kind != "branch" or node.type != NodeType.IF or not isinstance(op, Condition):
+                    continue
+                t, f_ = self._if_sons(node)
+                cv = op.value
+                defs = fi.defs.get(getattr(cv, "name", None), [])
+                def is_flag(x):
+                    # the flag itself or a plain copy of it (`(bool ok, ) = ...` unpacks it)
+                    return x is not None and (x == flag or fi.deps.get(x) == {flag})
+                if is_flag(self.val(fi, cv)):
+                    arms.append(f_)
+                elif len(defs) == 1 and isinstance(defs[0], Unary) and str(defs[0].type).endswith("BANG") \
+                        and is_flag(self.val(fi, defs[0].rvalue)):
+                    arms.append(t)
+                elif v is not None and flag in self._local_closure(fi, {v}, 200):
+                    arms.append(None)            # a condition mixing the flag: not recognised
+        kinds = set()
+        for a in arms:
+            k = "none"
+            for op in (a.irs if a is not None else []):
+                if isinstance(op, (InternalCall, LibraryCall)) and isinstance(op.function, Function) \
+                        and op.function.name in self.RETHROW:
+                    arg = self.val(fi, op.arguments[0]) if op.arguments else None
+                    if data is None or (arg is not None and self._local_closure(fi, {arg}, 50) & data):
+                        k = self.RETHROW[op.function.name]
+            kinds.add(k)
+        g = kinds.pop() if len(kinds) == 1 else "none"
+        site = Site(fi, cs.node)
+        info = {"gas_reraise": g, "summary": "explicit" if g == "full" else "coarse", "admitted_budget": "unknown"}
+        self.swallow[f"{site.file}:{site.line}:{site.decl}:{site.text[:80]}"] = info
+        return info
 
     def _succ_ctx(self):
         """{fid: callee fids} with dispatch helpers resolved per calling site: a helper's own
@@ -6877,6 +7015,7 @@ class Flow:
             "inputs": {k: {"all": v["all"], "player": v["player"]} for k, v in sorted(input_writers.items())},
             "writer_facts": wfacts,
             "write_leaves": self._write_leaves(input_names, entry_fi),
+            "swallow_sites": dict(sorted(self.swallow.items())),
             "nocrank_writes": nocrank,
             "write_sides": wsides,
             "write_kinds": wkinds,
