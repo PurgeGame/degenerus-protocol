@@ -3663,14 +3663,21 @@ class Flow:
                         continue
                     after.add(n)
                     stack.extend(n.sons)
-                names = {name for name, ds in fi.defs.items() for d in ds if getattr(d, "node", None) in L
+                # carried variables: defined in the loop, or on an exit path a chunk condition
+                # decides (a stage set on the stop arm merges at the loop exit)
+                exit_arm = {n for n in after if any(c in cnodes for c in fi.ctrl.get(n, ()))}
+                names = {name for name, ds in fi.defs.items() for d in ds if getattr(d, "node", None) in (L | exit_arm)
                          and self.V.get(("L", fi.fid, name)) is not None and not name.startswith(("TMP_", "REF_", "TUPLE_"))}
                 for name in sorted(names):
                     entry = [d for d in fi.defs[name] if getattr(d, "node", None) not in L
                              and getattr(d, "node", None) not in after]
+                    if not any(getattr(d, "node", None) in L for d in fi.defs[name]):
+                        resume_ok = False       # set only on an exit arm: the merge carries the stop
+                    else:
+                        resume_ok = True
                     if not entry:
                         continue            # defined fresh in each iteration: not carried
-                    resume = all(not isinstance(getattr(d, "rvalue", None), Constant)
+                    resume = resume_ok and all(not isinstance(getattr(d, "rvalue", None), Constant)
                                  and not isinstance(d, (InternalCall, LibraryCall, HighLevelCall, LowLevelCall))
                                  and all(self._storage_rooted(fi, r, ws, frozenset({name}))
                                          for r in (getattr(d, "read", None) or []))
