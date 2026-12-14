@@ -73,9 +73,7 @@ Stages (see docs/TESTING.md, "Randomness completeness gates"):
      checks whose arms `chunk_stop_arms` shows stop-only, less any condition another site
      shares) as conditions, or through a memory-argument edge that only merges other callers'
      arguments (a callee that never writes the argument, or whose writes the site's out summary
-     carries; the gas meter handed to every helper is the main one), or through a callee summary
-     whose return depends on an argument only through a chunk condition (summaries recomputed
-     with those control edges dropped), and where an equality test on a constant-return selector
+     carries; the gas meter handed to every helper is the main one), and where an equality test on a constant-return selector
      (`action == MinerAction.X`, every return of the callee an enum constant) takes only the
      guards of X's return sites: the
      inputs of a second slice over the graph with the control edges out of those conditions cut
@@ -2444,7 +2442,6 @@ class Flow:
         storage, block and outside values that reach it."""
         self.P_ret = defaultdict(set)
         self.RetDeps = defaultdict(set)
-        drop = getattr(self, "_summary_drop", None)
         lval_site = {}
         for fi in self.flist:
             for cs in fi.calls:
@@ -2481,18 +2478,14 @@ class Flow:
                             D.add(x)
                             continue
                         nxt = set(fi.deps.get(x, ())) | fi.sdeps.get(x, set())
-                        ctl_ = set()
                         if self.mode["local_ctrl"] is True:
-                            ctl_ = fi.cdeps.get(x, set())
+                            nxt |= fi.cdeps.get(x, set())
                         elif self.mode["local_ctrl"] == "untainted" and not self.tainted.get(x):
-                            ctl_ = fi.cdeps.get(x, set())
+                            nxt |= fi.cdeps.get(x, set())
                         elif self.mode["local_ctrl"] == "slice":
-                            ctl_ = self._slice_conds(fi, x, lval_site)
+                            nxt |= self._slice_conds(fi, x, lval_site)
                         elif self.mode["local_ctrl"] == "keysel" and self._multi_def(fi, x):
-                            ctl_ = fi.cdeps.get(x, set())
-                        # the chunk summaries (_chunk_summary_cut) drop the control edges out of
-                        # chunk conditions, as the chunk slice does inside a function
-                        nxt |= (ctl_ - drop) if drop else ctl_
+                            nxt |= fi.cdeps.get(x, set())
                         for cs, cpos in lval_site.get(x, ()):
                             nxt |= self._site_srcs(cs, cpos, D)
                         for y in nxt:
@@ -3126,9 +3119,6 @@ class Flow:
         # arguments (a callee that never writes the argument, or whose writes the site's out summary
         # carries): the gas meter passed to every helper is the main one
         self._chunk_cut |= getattr(self, "_spurious_back", set())
-        # call results whose callee returns them only through chunk conditions (a worker's
-        # progress output) take those arguments only by chunk timing
-        self._chunk_cut |= self._chunk_summary_cut()
         # an equality test on a constant-return selector's result takes only the guards of that
         # constant's return sites (_selector_edges): the other values' guards are cut
         self._chunk_extra = {}
@@ -3461,45 +3451,6 @@ class Flow:
         decs = {i for i, d in enumerate(D) if any(x in reached for x in d["operands"])}
         store = sorted({self.var_name(x) for x in reached if self.Vk[x][0] == "S"})
         return decs, store
-
-    def _chunk_summary_cut(self):
-        """{(call result, source)}: the call-site edges a callee summary adds only because the
-        callee's return (or what it leaves in a memory argument) depends on the source through a
-        chunk condition's control edges: recomputed with those edges dropped, the summaries no
-        longer carry them."""
-        C = set(getattr(self, "_chunk_C", set()))
-        if not C:
-            return set()
-        saved = (self.P_ret, self.RetDeps, dict(self.mode), getattr(self, "_summary_drop", None))
-        self.mode["local_ctrl"] = True if self.slice_ctrl in ("all", "returns") else "slice"
-
-        def sources():
-            out = {}
-            for fi in self.flist:
-                for cs in fi.calls:
-                    for pos, lv in list(enumerate(cs.lvals)) + [(("out", i), o) for i, o in cs.outs]:
-                        D = set()
-                        srcs = self._site_srcs(cs, pos, D)
-                        out[(id(cs), pos)] = (lv, {y for y in srcs | D if y is not None})
-            return out
-        try:
-            self._summary_drop = None
-            self._summaries()
-            full = sources()
-            self._summary_drop = C
-            self._summaries()
-            part = sources()
-        finally:
-            self.P_ret, self.RetDeps, mode, self._summary_drop = saved
-            self.mode.clear()
-            self.mode.update(mode)
-        cut = set()
-        for k, (lv, ys) in full.items():
-            if lv is None:
-                continue
-            for y in ys - part.get(k, (lv, set()))[1]:
-                cut.add((lv, y))
-        return cut
 
     def _selector_edges(self):
         """{(comparison value, compared variable): guard condition ids} for `x == K` / `x != K`
