@@ -15,6 +15,7 @@ import {RngTwinHandler} from "./handlers/RngTwinHandler.sol";
 import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
 import {MockVRFCoordinator} from "../../contracts/mocks/MockVRFCoordinator.sol";
 import {MockStETH} from "../../contracts/mocks/MockStETH.sol";
+import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
 
 interface IMineEntries {
     function mineRun(uint32 gasMultiplierBps) external;
@@ -85,6 +86,28 @@ contract MineFlipStakeSlots is Coinflip {
     }
 }
 
+/// @dev The storage locations of the Game's trait buckets (DegenerusGameStorage): the two parity
+///      buffers' headers, their live bitmaps, the stale stamps and the buffer levels.
+contract MineFlipTraitSlots is DegenerusGameStorage {
+    function slots() external pure returns (uint256[6] memory s) {
+        uint256 entry;
+        uint256 live;
+        uint256 staleSlot;
+        uint256 staleOff;
+        uint256 levelsSlot;
+        uint256 levelsOff;
+        assembly ("memory-safe") {
+            entry := lvlTraitEntry.slot
+            live := traitBucketLive.slot
+            staleSlot := traitBucketStale.slot
+            staleOff := traitBucketStale.offset
+            levelsSlot := ticketBufferLevels.slot
+            levelsOff := ticketBufferLevels.offset
+        }
+        s = [entry, live, staleSlot, staleOff, levelsSlot, levelsOff];
+    }
+}
+
 /// @dev The identity tier of the twin-world campaign (RngTwinHandler._idSpec): for each record
 ///      that names a selection, a key of its selection fields.
 contract MineFlipIdProbe is RngTwinHandler {
@@ -119,9 +142,13 @@ contract MineFlipIdProbe is RngTwinHandler {
 ///         A protocol frame that fails inside a successful call (a declined unit rolled back at
 ///         its checkpoint) leaves its logs in the recording; that call's committed logs are
 ///         re-derived at the largest lower gas at which nothing fails (`cleanStep`).
-///         The interleaved variant runs player doors between mining calls from the daily request
-///         to the next request; its identity records (RngTwinHandler._idSpec) must match the
-///         reference in order, and its amount differences are listed.
+///         In the minimum-gas run every list worker of a staged day must resume mid-list in a
+///         later call (`_assertResumes`), so a worker that restarts its list each call diverges.
+///         The interleaved variant runs player doors from the daily request to the read
+///         certificate, while the request waits for its word and between mining calls after it.
+///         Its identity records (RngTwinHandler._idSpec) must match the reference in order and
+///         the Game's trait buckets at the certificate must equal the reference's; its amount
+///         differences are listed. A control run under other words must differ in both.
 ///         Each run starts with `log_named_uint("rng-chunk-variant", k)` (0 for a reference).
 contract MineFlipDeterminism is DeployProtocol {
 
@@ -246,6 +273,16 @@ contract MineFlipDeterminism is DeployProtocol {
         uint256 firsts;
         uint256 stopKinds;
         uint256 doors;
+        uint256 doorsPending;
+        uint256 doorsWord;
+        uint256 entriesOk;
+        uint256[24] resumes;
+        uint256[32] landed;
+        bytes32 traitOpen;
+        bytes32 traitClose;
+        uint256 traitOccOpen;
+        uint256 traitOccClose;
+        bytes32[] traitHeads;
     }
 
     MineFlipHostile[3] private hostile;
@@ -266,6 +303,11 @@ contract MineFlipDeterminism is DeployProtocol {
     bool private debugIds;
     uint256 private dayBase;
     uint256 private freshGame;
+    /// @dev Nonzero only in the interleaved test's control run: every word then differs.
+    uint256 private wordSalt;
+    /// @dev The trait-bucket storage locations (MineFlipTraitSlots); set when `traitCheck` is on.
+    uint256[6] private traitSlots;
+    bool private traitCheck;
 
     // =====================================================================================
     // Fixture
@@ -374,8 +416,9 @@ contract MineFlipDeterminism is DeployProtocol {
         emit log_named_uint("fixture: growth phase day", phaseDay);
     }
 
-    function _word(uint256 request) private pure returns (uint256) {
-        return uint256(keccak256(abi.encode(WORD_SEED, request))) | 2;
+    function _word(uint256 request) private view returns (uint256) {
+        if (wordSalt == 0) return uint256(keccak256(abi.encode(WORD_SEED, request))) | 2;
+        return uint256(keccak256(abi.encode(WORD_SEED, wordSalt, request))) | 2;
     }
 
     function _pending() private view returns (bool) {
@@ -447,9 +490,12 @@ contract MineFlipDeterminism is DeployProtocol {
             _door(11, actors[i], address(parimutuel), 0, abi.encodeWithSignature(
                 "placeBet(uint32,bool)", uint32(0), (day + i) % 2 == 0));
         }
-        _door(12, actors[6], address(game), 0, abi.encodeWithSignature(
-            "borrow(uint32,uint24,uint256,uint256)", uint32(0), uint24(game.currentLvl() + 1), type(uint256).max,
-            uint256(0)));
+        // Several loans due at the next level, so their seizure spans calls at minimum gas.
+        for (uint256 b; b < 3; ++b) {
+            _door(12, actors[b == 0 ? 6 : (b == 1 ? 0 : 3)], address(game), 0, abi.encodeWithSignature(
+                "borrow(uint32,uint24,uint256,uint256)", uint32(0), uint24(game.currentLvl() + 1), type(uint256).max,
+                uint256(0)));
+        }
         _door(13, actors[2], address(game), 0, abi.encodeWithSignature(
             "borrow(uint32,uint24,uint256,uint256)", uint32(0), uint24(game.currentLvl() + 2), type(uint256).max,
             uint256(0)));
@@ -578,9 +624,6 @@ contract MineFlipDeterminism is DeployProtocol {
         if (o.swallowed != 0) _reportSwallowed(acc);
     }
 
-    /// @dev Calls of a successful step that failed while the protocol frame that made them went
-    ///      on: a protocol frame that swallowed a failure (a try/catch, a low-level call, a
-    ///      bounded dependency call). Frames of harness accounts (hostile hooks) are left out.
     /// @dev Diagnostics for the interleaved variant: every identity record of a step, and the
     ///      door each door step ran.
     function _debugLogs(Spec memory s, StepOut memory o, Vm.Log[] memory logs) private {
@@ -625,6 +668,9 @@ contract MineFlipDeterminism is DeployProtocol {
         for (uint256 i; i < h.length; ++i) h[i] = d[i];
     }
 
+    /// @dev Calls of a successful step that failed while the protocol frame that made them went
+    ///      on: a protocol frame that swallowed a failure (a try/catch, a low-level call, a
+    ///      bounded dependency call). Frames of harness accounts (hostile hooks) are left out.
     function _swallowed(Vm.AccountAccess[] memory acc) private view returns (uint256 n) {
         for (uint256 i; i < acc.length; ++i) {
             if (!acc[i].reverted || acc[i].depth < 2 || harness[acc[i].account]) continue;
@@ -682,8 +728,9 @@ contract MineFlipDeterminism is DeployProtocol {
     ///      - CoinflipStakeUpdated: one per credit batch; Craps and jackpot settlements credit
     ///        a batch per chunk (Coinflip.creditFlipBatch); key: wallet and day, sum: amount.
     ///      - CrapsCompsAccrued: one per sweep chunk (JackpotBattle); sum: amount.
-    ///      - PlayerCredited and the token Transfer of a credit: Degenerette flushes per owner
-    ///        run within a chunk (DegeneretteModule); key: wallet or (from, to), sum: amount.
+    ///      - PlayerCredited and every ERC-20 Transfer (three topics, one data word, any
+    ///        emitter): Degenerette flushes credits per owner run within a chunk
+    ///        (DegeneretteModule); key: emitter and wallet or (from, to), sum: amount.
     ///      - GrowthWinnersPaid: one per paid run (Parimutuel._payRun); key: round, outcome and the
     ///        per-winner payout, sum: count (the run's first index is left out).
     ///      - CrapsPassesCredited: one per batch; key: wallet and lane, sum: count.
@@ -1203,18 +1250,37 @@ contract MineFlipDeterminism is DeployProtocol {
         return sel == NO_WORK || sel == RNG_NOT_READY || sel == INSUFFICIENT || sel == WORK_GAS_BOUND;
     }
 
+    /// @dev Player doors until `want` land or `tries` run; returns how many landed.
+    function _doorBurst(Outcome memory o, uint256 tries, uint256 want) private returns (uint256 landed) {
+        for (uint256 k; k < tries && landed < want; ++k) {
+            if (_step(o, Spec(OP_DOOR, 0, address(0), 0, 0, _rand())).ok) ++landed;
+        }
+        o.doors += landed;
+    }
+
+    /// @dev A resumption: a successful mining call whose first action is the first action of the
+    ///      day's previous successful mining call, after which that action was still next. The
+    ///      worker stopped inside its list and the later call carried on from its cursor.
     function _crankDay(Outcome memory o, uint8 kind) private {
         uint256 fails;
         uint256 firstRequest = mockVRF.lastRequestId();
+        uint8 prevFirst = 255;
+        uint8 prevStop = 255;
         for (uint256 i; ; ++i) {
             require(i < 30_000, "harness: crank did not finish");
+            // Doors while the daily request waits for its word.
+            if (kind == K_INTERLEAVE && _pending() && _inWindow(o, firstRequest)) {
+                o.doorsPending += _doorBurst(o, 24, 4);
+            }
             if (_pending() && (kind != K_MINERS && kind != K_BOUNTY || fails > 2 || _rand() % 3 != 0)) {
                 _step(o, Spec(OP_FULFIL, 0, address(0), 0, 0, 0));
             }
             if (game.nextMinerAction() == 0 && !_pending()) break;
-            bool inWindow = _inWindow(o, firstRequest);
-            for (uint256 k; kind == K_INTERLEAVE && inWindow && k < 3; ++k) {
-                if (_step(o, Spec(OP_DOOR, 0, address(0), 0, 0, _rand())).ok) ++o.doors;
+            // Doors between mining calls once the word is in, until the read certificate.
+            if (kind == K_INTERLEAVE && _inWindow(o, firstRequest)) {
+                uint256 landed = _doorBurst(o, 3, 3);
+                if (_pending()) o.doorsPending += landed;
+                else o.doorsWord += landed;
             }
             if ((kind == K_MINERS || kind == K_BOUNTY) && _rand() % 4 == 0) {
                 _step(o, Spec(OP_NOOP, 0, _miner(kind, 0), 0, 0, _rand()));
@@ -1232,7 +1298,14 @@ contract MineFlipDeterminism is DeployProtocol {
                 ++o.calls;
                 fails = 0;
                 o.stops[o.stopCount++] = o.recCount;
-                o.stopKinds |= uint256(1) << game.nextMinerAction();
+                uint8 stop = game.nextMinerAction();
+                o.stopKinds |= uint256(1) << stop;
+                o.entriesOk |= uint256(1) << s.entry;
+                if (st.first != 255) {
+                    if (st.first == prevFirst && prevStop == st.first) ++o.resumes[st.first];
+                    prevFirst = st.first;
+                    prevStop = stop;
+                }
             } else {
                 ++o.failed;
                 ++fails;
@@ -1242,23 +1315,57 @@ contract MineFlipDeterminism is DeployProtocol {
                 }
             }
         }
-        if (o.windowEnd == 0) o.windowEnd = o.recCount;
+        if (o.windowEnd == 0) _closeWindow(o);
     }
 
     /// @dev The interleaved window: from the day's first request (the daily) until its read
     ///      cohort is certified or another request goes out, whichever comes first. Its end is
-    ///      fixed the first time it is seen closed.
+    ///      fixed the first time it is seen closed. With `traitCheck`, the trait buckets are
+    ///      read when it opens and when it closes.
     function _inWindow(Outcome memory o, uint256 firstRequest) private view returns (bool) {
         uint256 last = mockVRF.lastRequestId();
 
         if (last <= firstRequest || o.windowEnd != 0) return false;
         bool complete = game.rngComplete();
         if ((o.windowOpened && complete) || last > firstRequest + 1) {
-            o.windowEnd = o.recCount;
+            _closeWindow(o);
             return false;
         }
+        if (!o.windowOpened && traitCheck) (o.traitOpen, o.traitOccOpen,) = _traitState(false);
         o.windowOpened = true;
         return true;
+    }
+
+    function _closeWindow(Outcome memory o) private view {
+        o.windowEnd = o.recCount;
+        if (traitCheck && o.windowOpened) (o.traitClose, o.traitOccClose, o.traitHeads) = _traitState(true);
+    }
+
+    /// @dev A digest of the Game's trait buckets: the two buffer levels and, for every live
+    ///      bucket of either parity buffer, its header (occurrence count and tail lanes) and
+    ///      every complete occurrence word (eight wallet IDs each), in bucket order. `occ` is the
+    ///      total occurrence count; `heads` (with `withHeads`) holds each bucket's digest at
+    ///      parity * 256 + trait.
+    function _traitState(bool withHeads) private view returns (bytes32 h, uint256 occ, bytes32[] memory heads) {
+        uint256[6] memory t = traitSlots;
+        if (withHeads) heads = new bytes32[](512);
+        uint256 stale = uint256(vm.load(address(game), bytes32(t[2]))) >> (t[3] * 8);
+        h = keccak256(abi.encode((uint256(vm.load(address(game), bytes32(t[4]))) >> (t[5] * 8)) & type(uint48).max));
+        for (uint256 p; p < 2; ++p) {
+            uint256 bits = (stale >> p) & 1 != 0 ? 0 : uint256(vm.load(address(game), bytes32(t[1] + p)));
+            for (uint256 trait; trait < 256; ++trait) {
+                if (bits & (uint256(1) << trait) == 0) continue;
+                uint256 elem = t[0] + p * 256 + trait;
+                uint256 header = uint256(vm.load(address(game), bytes32(elem)));
+                uint256 len = header & type(uint32).max;
+                uint256 words = uint256(keccak256(abi.encode(elem)));
+                bytes32 th = keccak256(abi.encode(p, trait, header));
+                for (uint256 w; w < len / 8; ++w) th = keccak256(abi.encode(th, vm.load(address(game), bytes32(words + w))));
+                occ += len;
+                h = keccak256(abi.encode(h, th));
+                if (withHeads) heads[p * 256 + trait] = th;
+            }
+        }
     }
 
     function _label(uint8 kind) private pure returns (string memory) {
@@ -1268,10 +1375,12 @@ contract MineFlipDeterminism is DeployProtocol {
     }
 
     function _run(uint8 kind, uint256 entropy, uint256 dayCount) private returns (Outcome memory o) {
-        // The evidence loader groups crank calls by this marker (0 = the reference).
-        emit log_named_uint("rng-chunk-variant", kind);
+        // The evidence loader groups crank calls by this marker (0 = the reference; 200 and up =
+        // a control run under other words).
+        emit log_named_uint("rng-chunk-variant", wordSalt == 0 ? kind : 200 + kind);
         emit log_string(_label(kind));
         o = _newOutcome();
+        uint256[32] memory landedBefore = doorLanded;
         edgeProbes = 0;
         edgeSwallowed = 0;
         edgeCalls = 0;
@@ -1283,6 +1392,7 @@ contract MineFlipDeterminism is DeployProtocol {
             _crankDay(o, kind);
         }
         _finish(o);
+        for (uint256 k; k < 32; ++k) o.landed[k] = doorLanded[k] - landedBefore[k];
     }
 
     function _finish(Outcome memory o) private view {
@@ -1528,6 +1638,15 @@ contract MineFlipDeterminism is DeployProtocol {
         emit log_named_uint("  edge probes that committed with a swallowed failure", o.edgeSwallowed);
         emit log_named_uint("  first actions (bit per MinerAction)", o.firsts);
         emit log_named_uint("  next actions after each call (bit per MinerAction)", o.stopKinds);
+        emit log_named_uint("  player doors while a request waited for its word", o.doorsPending);
+        emit log_named_uint("  player doors after the word", o.doorsWord);
+        emit log_named_uint("  entries with a successful call (bit per entry)", o.entriesOk);
+        for (uint256 k; k < 24; ++k) {
+            if (o.resumes[k] != 0) emit log_named_uint(string.concat("  resumptions of MinerAction ", vm.toString(k)), o.resumes[k]);
+        }
+        for (uint256 k; k < 32; ++k) {
+            emit log_named_uint(string.concat("  door kind ", vm.toString(k), " landed"), o.landed[k]);
+        }
     }
 
     function _differential(uint8 kind, uint256 entropy, uint256 dayCount)
@@ -1567,6 +1686,13 @@ contract MineFlipDeterminism is DeployProtocol {
     ///      covers it on its own window.
     uint256 private constant REQUIRED_KINDS =
         ((uint256(1) << 20) - 1) & ~uint256(7) & ~(uint256(1) << 13) & ~(uint256(1) << 18);
+    /// @dev The list workers of REQUIRED_KINDS. Left out: Publish (3), DailyApply (5),
+    ///      RequestDaily (16) and RequestMidday (17), one unit each by construction (GameMiner
+    ///      dispatches them without an allowance, and a request ends the call); Maintenance (15),
+    ///      the Craps schedule walk, which the staged days finish in one unit, so this test does
+    ///      not witness a resumption of it.
+    uint256 private constant REQUIRED_RESUMES = REQUIRED_KINDS & ~(uint256(1) << 3) & ~(uint256(1) << 5)
+        & ~(uint256(1) << 15) & ~(uint256(1) << 16) & ~(uint256(1) << 17);
 
     /// @dev Every work kind that a staged day reaches, as MinerAction bits.
     function _assertKinds(uint256 firsts, uint256 required) private {
@@ -1576,6 +1702,18 @@ contract MineFlipDeterminism is DeployProtocol {
         }
     }
 
+    /// @dev Every work kind in `required` resumed mid-list in a later call of `o` at least once
+    ///      (see `_crankDay`). A worker that keys its entries by a per-call counter rereads its
+    ///      first entries in that call, which the reference (one call per list) never does.
+    function _assertResumes(Outcome memory o, uint256 required) private {
+        string memory missing;
+        for (uint256 k; k < 24; ++k) {
+            if (required & (uint256(1) << k) == 0 || o.resumes[k] != 0) continue;
+            missing = string.concat(missing, " ", vm.toString(k));
+        }
+        assertEq(bytes(missing).length, 0, string.concat("work kinds never resumed in a later call:", missing));
+    }
+
     function _assertChunkedElsewhere(Outcome memory v, Outcome memory r) private {
         assertGt(v.calls, r.calls, "the variant split the work into more calls");
         assertTrue(_stoppedElsewhere(v, r), "some variant call stopped at an item no reference call stopped at");
@@ -1583,13 +1721,15 @@ contract MineFlipDeterminism is DeployProtocol {
     }
 
     /// Each call carries the least gas it needs to succeed (bisected to the unit) at a random
-    /// multiplier, so every call runs only its mandatory first unit.
+    /// multiplier, so every call runs only its mandatory first unit, and every list worker of
+    /// the staged days resumes inside its list in a later call.
     /// forge-config: default.fuzz.runs = 2
     function testFuzz_MinimumGasCallsMatchTheReference(uint256 entropy) public {
         (Outcome memory v, Outcome memory r, uint256 diffs) = _differential(K_MIN_GAS, entropy, MIN_DAYS);
         assertEq(diffs, 0, "minimum-gas calls diverged from the large-call reference");
         _assertChunkedElsewhere(v, r);
         _assertKinds(v.firsts, REQUIRED_KINDS);
+        _assertResumes(v, REQUIRED_RESUMES);
     }
 
     /// The day that seals a growth round with winners, at minimum gas: the growth settlement
@@ -1622,16 +1762,19 @@ contract MineFlipDeterminism is DeployProtocol {
         _assertChunkedElsewhere(v, r);
     }
 
-    /// Random miners and entries (walletless and wallet-holding EOAs, sDGNRS.gameAdvance, hostile
-    /// contracts that revert, burn gas or re-enter in their hooks and also play), no-op calls,
-    /// and late VRF answers, at random gas and multiplier. The base fee is zero, so no bounty is
-    /// paid and nothing is allowlisted beyond the per-call bookkeeping.
+    /// Random miners and entries (walletless and wallet-holding EOAs, sDGNRS.gameAdvance, and
+    /// hostile contracts as miners and players), no-op calls, and late VRF answers, at random gas
+    /// and multiplier; every entry mines at least once. The hostile hooks (revert, burn gas,
+    /// re-enter) fire only where a protocol path calls the contract; the staged days pay these
+    /// players nothing during the crank, so the count is logged, not required. The base fee is
+    /// zero, so no bounty is paid and nothing is allowlisted beyond the per-call bookkeeping.
     /// forge-config: default.fuzz.runs = 2
     function testFuzz_MinersEntriesAndOrderMatchTheReference(uint256 entropy) public {
         (Outcome memory v, Outcome memory r, uint256 diffs) = _differential(K_MINERS, entropy, DAYS);
         assertEq(diffs, 0, "miner, entry or order changed an outcome");
         _assertChunkedElsewhere(v, r);
         assertGt(v.noops, 0, "no-op calls ran");
+        assertEq(v.entriesOk & 0x1f, 0x1f, "every entry (mineRun, gameAdvance, the three hostile routes) mined");
     }
 
     /// With a 1 gwei base fee, paid miners earn the FLIP bounty. Only the bounty records and
@@ -1763,23 +1906,66 @@ contract MineFlipDeterminism is DeployProtocol {
         _shrink(tops_, n);
     }
 
+    /// @dev The control run of the interleaved test: the reference again from `snap`, under
+    ///      other words. Returns its trait buckets at the certificate and its identity records.
+    function controlRun(uint256 snap) external returns (bytes32 traits, uint256 occ, bytes32 idHash, uint256 idCount) {
+        require(msg.sender == address(this), "self only");
+        assertTrue(vm.revertToState(snap));
+        wordSalt = 0xC0;
+        Outcome memory c = _run(K_REFERENCE, 0, 1);
+        wordSalt = 0;
+        (bytes32[] memory ci,) = _identities(c);
+        emit log_named_uint("control run: identity records in the window", ci.length);
+        emit log_named_uint("control run: trait occurrences at the certificate", c.traitOccClose);
+        return (c.traitClose, c.traitOccClose, keccak256(abi.encode(ci)), ci.length);
+    }
+
+    function _reportTraitBuckets(Outcome memory v, Outcome memory r) private returns (uint256 differing) {
+        if (v.traitHeads.length != 512 || r.traitHeads.length != 512) {
+            emit log_string("a run's read window never opened or closed");
+            return 512;
+        }
+        for (uint256 i; i < 512; ++i) {
+            if (v.traitHeads[i] == r.traitHeads[i]) continue;
+            if (differing < 10) emit log_named_uint("trait bucket differs (parity * 256 + trait)", i);
+            ++differing;
+        }
+    }
+
     /// One staged day, with player doors (purchases, coinflip deposits and claims, AFKing
-    /// deposits, Degenerette bets, sDGNRS burns, claimable claims, WWXRP entries) landing
-    /// between mining calls from the daily request to the read certificate, at random gas and
-    /// multiplier. Every identity record of that window (RngTwinHandler._idSpec: winners,
-    /// recipients, traits, buckets, entry indexes, rolls, tiers, win flags) matches the
-    /// reference in order. Amount differences are listed, not failed: the doors move live
-    /// balances that settlements read.
+    /// deposits, Degenerette bets, sDGNRS burns, claimable claims, WWXRP entries) landing while
+    /// the daily request waits for its word and between mining calls after it, until the read
+    /// certificate, at random gas and multiplier. Every identity record of that window
+    /// (RngTwinHandler._idSpec: winners, recipients, traits, buckets, entry indexes, rolls,
+    /// tiers, win flags) matches the reference in order, and the Game's trait buckets (every
+    /// occurrence's wallet ID, in order, in both parity buffers) at the certificate equal the
+    /// reference's. The doors' own call logs are not compared (the reference runs no doors).
+    /// Amount differences are listed, not failed: the doors move live balances that
+    /// settlements read. A control run of the reference under other words must give other
+    /// identity records and other trait buckets, so both comparisons see what the word selects.
     /// forge-config: default.fuzz.runs = 2
     function testFuzz_InterleavedPlayerDoorsKeepTheWordsIdentities(uint256 entropy) public {
         idProbe = address(new MineFlipIdProbe(game, mockVRF, mockStETH, actors,
             vm.computeCreateAddress(address(vault), 1), vm.computeCreateAddress(address(vault), 2)));
         harness[idProbe] = true;
+        traitSlots = new MineFlipTraitSlots().slots();
+        traitCheck = true;
         _toWindow();
         uint256 snap = vm.snapshotState();
+        // The control first, as a self-call, so its run's memory is freed before the twins run.
+        bytes32 cTraits;
+        bytes32 cIds;
+        uint256 cIdCount;
+        try this.controlRun(snap) returns (bytes32 t_, uint256, bytes32 i_, uint256 n_) {
+            (cTraits, cIds, cIdCount) = (t_, i_, n_);
+        } catch (bytes memory e) {
+            emit log_named_bytes("the control run reverted", e);
+            revert("the control run reverted");
+        }
+        assertTrue(vm.revertToState(snap));
         debugIds = vm.envOr("MFD_DEBUG_IDS", false);
         Outcome memory v = _run(K_INTERLEAVE, entropy, 1);
-        assertTrue(vm.revertToStateAndDelete(snap));
+        assertTrue(vm.revertToState(snap));
         debugIds = vm.envOr("MFD_DEBUG_IDS", false);
         Outcome memory r = _run(K_REFERENCE, 0, 1);
         _summary("interleaved variant", v);
@@ -1788,6 +1974,9 @@ contract MineFlipDeterminism is DeployProtocol {
         (bytes32[] memory ri, bytes32[] memory rt) = _identities(r);
         emit log_named_uint("identity records in the window (reference)", ri.length);
         emit log_named_uint("identity records in the window (variant)", vi.length);
+        emit log_named_uint("trait occurrences when the window opens (reference)", r.traitOccOpen);
+        emit log_named_uint("trait occurrences at the certificate (reference)", r.traitOccClose);
+        emit log_named_uint("trait occurrences at the certificate (variant)", v.traitOccClose);
         uint256 idDiffs;
         for (uint256 i; i < vi.length && i < ri.length; ++i) {
             if (vi[i] == ri[i]) continue;
@@ -1807,9 +1996,17 @@ contract MineFlipDeterminism is DeployProtocol {
             ++amountDiffs;
         }
         emit log_named_uint("records that differ in amount", amountDiffs);
-        assertGt(v.doors, 0, "player doors landed between mining calls");
+        uint256 bucketDiffs = _reportTraitBuckets(v, r);
+        vm.deleteStateSnapshot(snap);
+        assertGt(v.doorsPending, 0, "player doors landed while the daily request waited for its word");
+        assertGt(v.doorsWord, 0, "player doors landed between mining calls after the word");
         assertGt(ri.length, 0, "the window produced identity records");
+        assertGt(r.traitOccClose, r.traitOccOpen, "the daily word rolled traits inside the window");
         assertEq(idDiffs, 0, "a player door between mining calls changed an identity the word selects");
+        assertEq(bucketDiffs, 0, "a player door changed the trait buckets the word rolled");
+        assertEq(v.traitClose, r.traitClose, "the trait buckets at the certificate match the reference");
+        assertTrue(cTraits != r.traitClose, "control: other words roll other trait buckets");
+        assertTrue(cIdCount != ri.length || cIds != keccak256(abi.encode(ri)), "control: other words select other identities");
         assertTrue(_stoppedElsewhere(v, r), "some variant call stopped at an item no reference call stopped at");
         assertTrue(v.stopKinds & ~r.stopKinds != 0, "some variant call stopped before a worker no reference call stopped before");
     }
