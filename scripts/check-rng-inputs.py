@@ -44,7 +44,10 @@ Manifest lines (scripts/rng-input-manifest.tsv):
 
 Classes proved by the gate from the facts (no line needed; a line naming one is re-checked):
   RULED-OPEN-CRANK  the writer is the permissionless crank (owner ruling); a storage input only:
-                    the crank's own calldata and gas are inputs that must not select.
+                    the crank's own calldata and gas are inputs that must not select (a line on them
+                    is refused); and the reviewed write facts (write_leaves) show the crank's writes
+                    of the input take neither its caller, its gas nor crank calldata into their key
+                    or value (crank_write_problem; absent or unreviewed facts prove nothing).
   CRANK-ONLY-WRITE  the writer writes the input (its write kinds list it) and reaches every such
                     write only through the crank; a writer with no recorded write proves nothing.
   FROZEN-LOCK       a word-level decision reading the session word (GAME.rngWordCurrent or the
@@ -521,7 +524,7 @@ class Gate:
         if w.startswith("ANY.") or v.startswith(("SV:", "CALLDATA:")):
             return None          # the crank's gas and calldata may only move chunk boundaries
         if w in CRANK:
-            return "RULED-OPEN-CRANK"
+            return "RULED-OPEN-CRANK" if crank_write_problem(self.f, w, v) is None else None
         f = self.f
         if not f.get("writer_complete", {}).get(w, False):
             return None
@@ -868,8 +871,12 @@ def _witness(facts, r, row, g):
         if why:
             return why
         return None
-    if c == "RULED-OPEN-CRANK" and w not in CRANK:
-        return f"{w} is not the permissionless crank"
+    if c == "RULED-OPEN-CRANK":
+        if w not in CRANK:
+            return f"{w} is not the permissionless crank"
+        if v.startswith(("CALLDATA:", "SV:")):
+            return f"{v} is the crank's own calldata, caller or gas, which must not select (not ruled by OPEN-CRANK)"
+        return crank_write_problem(facts, w, v)
     if c == "RULED-VRF-COORDINATOR-SWAP":
         fn = g.dec[d]["function"].split("(")[0]
         if v in SWAP_STAKE and fn in SWAP_GOVERNANCE_FNS:
@@ -1049,6 +1056,25 @@ def _witness(facts, r, row, g):
         if dd["kind"] == "store" and v in dd.get("selector_inputs", []):
             return f"outside state chooses the store key of {d}"
         return mix_problem(dd, v)
+    return None
+
+
+CRANK_AMBIENT = ("SV:msg.sender", "SV:tx.origin", "SV:gasleft")
+
+
+def crank_write_problem(facts, w, v):
+    """None when the reviewed write facts (write_leaves[w][v] = {"key": [...], "value": [...]}) show
+    the crank's writes of v take neither the crank's caller, its gas nor any crank entry's
+    calldata into their key or value; the ruling covers who calls first, not what the caller
+    chooses. Fails closed when the field is absent, unknown or not reviewed."""
+    wl = facts.get("write_leaves") if "write_leaves" in CREDIT_FIELDS else None
+    x = wl.get(w, {}).get(v) if isinstance(wl, dict) and isinstance(wl.get(w), dict) else None
+    if not isinstance(x, dict) or not isinstance(x.get("key"), list) or not isinstance(x.get("value"), list):
+        return f"no reviewed write facts (write_leaves) for {v} by the crank {w}"
+    bad = sorted({y for y in x["key"] + x["value"] if y in CRANK_AMBIENT or any(
+        y.startswith(f"CALLDATA:{c}") for c in CRANK)})
+    if bad:
+        return f"the crank's write of {v} takes {bad[:3]} into its key or value"
     return None
 
 
@@ -3065,6 +3091,11 @@ def unsure_summary(facts, summary, path: Path):
 
 
 def self_test():
+    global CREDIT_FIELDS
+    saved0 = CREDIT_FIELDS
+    # the fixture's crank writes carry reviewed write facts; cases that test unreviewed facts
+    # set CREDIT_FIELDS themselves
+    CREDIT_FIELDS = frozenset({"write_leaves"})
     ok = True
     facts = {
         "decisions": [
@@ -3103,6 +3134,8 @@ def self_test():
         "sources": [{"entry": "GAME.cb(uint256)", "param": "w"}], "other_entropy": [],
         "entropy_storage": ["GAME.word"], "selection_storage": [],
         "entries": [{"entry": "GAME.buy(uint32)", "signature": "buy(uint32)", "contract": "GAME"}],
+        "write_leaves": {"GAME.mineRun(uint32)": {"G.queue": {"key": ["G.cursor"], "value": []},
+                                                  "G.cursor": {"key": [], "value": ["G.cursor"]}}},
     }
     with tempfile.TemporaryDirectory() as d:
         root = Path(d)
@@ -3438,6 +3471,20 @@ def self_test():
              "test:test/t.t.sol::test_chunks\tprogress\n", "I-05",
              lambda f: (f["decisions"][3].update(crank_reach=True, controls=[], controls_writes=["G.cursor"]),
                         f["write_kinds"]["GAME.setFlag(uint8)"]["G.flags"].update(mask="1ff"))),
+            ("the open-crank proof without write facts is withheld", lambda t: t, "I-10",
+             lambda f: f["write_leaves"].pop("GAME.mineRun(uint32)")),
+            ("the open-crank proof on a write that stores the crank's caller is withheld", lambda t: t, "I-10",
+             lambda f: f["write_leaves"]["GAME.mineRun(uint32)"]["G.cursor"].update(value=["G.cursor", "SV:msg.sender"])),
+            ("the open-crank proof on a write keyed by the crank's gas multiplier is withheld", lambda t: t, "I-10",
+             lambda f: f["write_leaves"]["GAME.mineRun(uint32)"]["G.queue"].update(
+                 key=["CALLDATA:GAME.mineRun(uint32)#gasMultiplierBps"])),
+            ("the open-crank proof with unknown write facts is withheld", lambda t: t, "I-10",
+             lambda f: f["write_leaves"]["GAME.mineRun(uint32)"].update({"G.cursor": "unknown"})),
+            ("an open-crank line on the crank's own calldata is refused",
+             lambda t: t.replace("\tW\tG.cursor G.queue{_readKey}\t", "\tW\tCALLDATA:GAME.mineRun(uint32)#gasMultiplierBps G.cursor G.queue{_readKey}\t")
+             + "R\tRULED-OPEN-CRANK\ta.sol::F.pick()::index::q[i]\tCALLDATA:GAME.mineRun(uint32)#gasMultiplierBps\tGAME.mineRun(uint32)\t\tx\n",
+             "I-05", lambda f: (f["decisions"][0].update(inputs=["G.queue", "G.cursor", "CALLDATA:GAME.mineRun(uint32)#gasMultiplierBps"]),
+                                f["inputs"].update({"CALLDATA:GAME.mineRun(uint32)#gasMultiplierBps": {"player": ["GAME.mineRun(uint32)"]}}))),
             ("crank-only proof by the absence of a write is refused", lambda t: t, "I-10",
              lambda f: (f["nocrank_writes"].update({"GAME.setFlag(uint8)": []}),
                         f["write_kinds"].pop("GAME.setFlag(uint8)"))),
@@ -4165,7 +4212,6 @@ def self_test():
                 print("   ", [f["code"] + " " + f["text"][:120] for f in (f0 or fails)[:4]])
             ok = ok and hit
         # AMOUNT-RULED on a word branch: credited only from reviewed comparison and control facts
-        global CREDIT_FIELDS
         saved = CREDIT_FIELDS
         rid, sid, xid = "a.sol::F.roll()::branch::r < s", "a.sol::F.roll()::store::pay = x", "a.sol::F.roll()::index::q[k]"
         word_side = {"const": False, "inputs": [], "mixed": [], "level": "W", "word_data": True}
@@ -4189,7 +4235,7 @@ def self_test():
             if extra:
                 extra(f)
             return f
-        allf = frozenset({"controls", "controls_writes", "operands_cmp", "key_inputs", "key_mixed"})
+        allf = frozenset({"controls", "controls_writes", "operands_cmp", "key_inputs", "key_mixed", "write_leaves"})
         amt_cases = [
             ("amount on a word branch fails while the comparison facts are not reviewed", frozenset(), amt_facts(), rid),
             ("amount on a word-free side of a word branch controlling only amounts passes", allf, amt_facts(), None),
@@ -4324,6 +4370,7 @@ def self_test():
         hit = any(f["code"] == "I-11" and "gasleft" in f["text"] for f in fails)
         print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: regeneration keeps the O lines")
         ok = ok and hit
+    CREDIT_FIELDS = saved0
     return ok
 
 
