@@ -165,7 +165,8 @@ Reviewed classes (lines only; a line whose reason starts with `auto:` never sett
   TIME-GATE         a block time value decides only when something may happen; checked: no block
                     value enters a hash or modulo outside the ruled affiliate roll, the value does
                     not reach an index, slot or target or choose a store key, and it is not mixed
-                    with word data (mix_problem, the stored value included).
+                    with word data nor compared with a word-carrying value (mix_problem, the
+                    stored value included).
   ANALYSIS-ARTIFACT (R lines only, an exact decision or `fn:<Contract.function>` in the decision
                     column, never `*`) a row the analysis's over-approximation creates. Witness
                     kind:<k>;fn:<Contract.function> plus param:, call: or struct:, checked per row
@@ -1287,9 +1288,10 @@ def mix_problem(dd, v):
     """None unless v may be mixed with word data where it can steer a selection or carry it: in the
     operands of a word or stored-selection index, slot or target; in the compared values of such a
     branch, control or require (the reviewed operand facts must show v only on sides that are
-    word_free and do not mix it; without them, or for a condition that is no single comparison,
-    it fails closed); in a store's key (mixed and key-choosing, unless reviewed key facts leave it
-    out of the key's mixing); and in a stored value or an outside call's argument (mixed, unless
+    word_free and do not mix it, with both sides word-free: an input compared with a side that
+    carries the word is a threshold the word is measured against; without them, or for a condition
+    that is no single comparison, it fails closed); in a store's key (mixed and key-choosing,
+    unless reviewed key facts leave it out of the key's mixing); and in a stored value or an outside call's argument (mixed, unless
     reviewed value_mixed facts leave it out). Absent mixing facts count as mixed."""
     if dd["level"] not in ("W", "S"):
         return None
@@ -1310,6 +1312,12 @@ def mix_problem(dd, v):
             x = ops[s_]
             if x.get("word_free") is not True or v in x.get("mixed", [v]):
                 return f"{v} is on the {s_} side of the comparison in {dd['id']}, which is not word-free or mixes it"
+        # the F1 rule: with the word on the other side (by data or by control), v is a threshold
+        # the word is measured against, so moving it moves the outcome
+        wordy = [s_ for s_ in ("left", "right") if ops[s_].get("word_free") is not True]
+        if wordy:
+            return (f"{v} is compared in {dd['id']} with the {wordy[0]} side, which is not word-free: "
+                    f"the word is measured against {v}")
     if k == "store" and mixed and v in dd.get("selector_inputs", []):
         km = trusted(dd, "key_mixed")
         if km is None or v in km:
@@ -5549,10 +5557,20 @@ def self_test():
              tgf("EXT.price", "ANY.outside-contract-state", kind="outside-call-arg")),
             ("gas mixed into a stored value fails the chunk-split ruling",
              tg("SV:gasleft", "ANY.caller-gas", "RULED-CHUNK-SPLIT"), "I-05", tgf("SV:gasleft", "ANY.caller-gas")),
-            ("block time on the word-free side of a reviewed comparison passes",
+            ("block time in a reviewed comparison carrying no word passes (`block.timestamp >= deadline` under a word branch)",
              cmpw("SV:block.timestamp"), None,
+             cmpf("SV:block.timestamp", dict(wside, level=None, word_data=False, word_free=True),
+                  {"const": False, "inputs": ["SV:block.timestamp"], "mixed": [], "level": None,
+                   "word_data": False, "word_free": True})),
+            ("block time as the threshold a word-derived time is compared with fails (`wordTime < block.timestamp`)",
+             cmpw("SV:block.timestamp"), "I-05",
              cmpf("SV:block.timestamp", wside, {"const": False, "inputs": ["SV:block.timestamp"], "mixed": [], "level": None,
                                                 "word_data": False, "word_free": True})),
+            ("block time compared with a side that carries the word only through a condition fails",
+             cmpw("SV:block.timestamp"), "I-05",
+             cmpf("SV:block.timestamp", dict(wside, level="S", word_data=False, word_free=False),
+                  {"const": False, "inputs": ["SV:block.timestamp"], "mixed": [], "level": None,
+                   "word_data": False, "word_free": True})),
             ("block time on a comparison side that carries word data fails",
              cmpw("SV:block.timestamp"), "I-05",
              cmpf("SV:block.timestamp", dict(wside, inputs=["G.flags", "SV:block.timestamp"]),
