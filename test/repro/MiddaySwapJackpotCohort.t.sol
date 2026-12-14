@@ -9,7 +9,7 @@ import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
-import {GameSlots} from "../helpers/GameSlots.sol";
+import {GameSlots, GameSlotKeys} from "../helpers/GameSlots.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
@@ -211,25 +211,43 @@ abstract contract MiddaySwapHarness is DeployProtocol {
         game.depositAfkingFunding{value: 5 ether}(2);
     }
 
-    /// @dev Deliver the word and crank to game over; a digest of every Game log from there on.
-    function _finishTerminal() internal returns (bytes32 digest, uint256 count, uint256 left) {
-        vm.recordLogs();
-        for (uint256 i; i < 300 && !game.gameOver(); ++i) {
-            _fulfillPending();
-            (bool ok, ) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
-            if (!ok) break;
+    /// @dev One mining call of one unit: the smallest gas of a ladder that succeeds at the maximum
+    ///      calibration.
+    function _mineOneUnit() internal returns (bool ok) {
+        uint256[7] memory ladder = [uint256(2_700_000), 4_500_000, 6_000_000, 9_000_000, 16_777_216, 30_000_000,
+            60_000_000];
+        for (uint256 r; r < ladder.length && !ok; ++r) {
+            bytes memory err;
+            (ok, err) = address(game).call{gas: ladder[r]}(abi.encodeWithSignature("mineRun(uint32)", type(uint32).max));
+            if (!ok && bytes4(err) != MineFlipGas.InsufficientExecutionGas.selector) return false;
         }
-        assertTrue(game.gameOver(), "the ending ran to game over");
-        Vm.Log[] memory logs = vm.getRecordedLogs();
+    }
+
+    /// @dev Deliver the word and crank to game over in one-unit calls; a digest of every Game log
+    ///      from there on. With `tryWriters`, every ticket writer is tried (and must be refused)
+    ///      between two mining calls of the drain; `tries` counts those rounds.
+    function _finishTerminal(bool tryWriters) internal returns (bytes32 digest, uint256 count, uint256 left, uint256 tries) {
         delete _trail;
         delete _heads;
-        for (uint256 i; i < logs.length; ++i) {
-            if (logs[i].emitter != address(game)) continue;
-            digest = keccak256(abi.encode(digest, logs[i].topics, logs[i].data));
-            _trail.push(keccak256(abi.encode(logs[i].topics, logs[i].data)));
-            _heads.push(logs[i].topics.length == 0 ? bytes32(0) : logs[i].topics[0]);
-            ++count;
+        for (uint256 i; i < 600 && !game.gameOver(); ++i) {
+            vm.recordLogs();
+            _fulfillPending();
+            bool ok = _mineOneUnit();
+            Vm.Log[] memory logs = vm.getRecordedLogs();
+            for (uint256 j; j < logs.length; ++j) {
+                if (logs[j].emitter != address(game)) continue;
+                digest = keccak256(abi.encode(digest, logs[j].topics, logs[j].data));
+                _trail.push(keccak256(abi.encode(logs[j].topics, logs[j].data)));
+                _heads.push(logs[j].topics.length == 0 ? bytes32(0) : logs[j].topics[0]);
+                ++count;
+            }
+            if (!ok) break;
+            if (tryWriters && !game.gameOver()) {
+                assertEq(_tryEveryWriter(), 12, "every writer is refused between two calls of the drain");
+                ++tries;
+            }
         }
+        assertTrue(game.gameOver(), "the ending ran to game over");
         left = _queueLen(_level() + 1) + _queueLen((_level() + 1) | TICKET_SLOT_BIT);
     }
 
@@ -268,6 +286,8 @@ abstract contract MiddaySwapHarness is DeployProtocol {
         }
         // The Vault owner's direct route to the same purchase.
         if (_vaultDirectRefused()) ++refused;
+        // The redemption claim, refused until game over.
+        if (_claimRedemptionIsRefused()) ++refused;
         vm.getRecordedLogs();
         // The foil leg of an order: a foil pack alone, and tickets with a foil pack. Neither moves
         // the foil write counter.
@@ -312,6 +332,12 @@ abstract contract MiddaySwapHarness is DeployProtocol {
 
     /// @dev directAction forwarding a Vault ticket purchase is refused like the player's own.
     function _vaultDirectRefused() internal returns (bool) {
+        (bool ok, bytes memory err) = _vaultDirect();
+        return _refusedWith(ok, err, E_GATE, 8);
+    }
+
+    /// @dev The Vault owner's directAction forwarding a Vault purchase of ten tickets.
+    function _vaultDirect() internal returns (bool ok, bytes memory err) {
         address owner = ContractAddresses.CREATOR;
         DegenerusVaultShare token = ownerGovernance.dgve();
         uint256 amount = token.balanceOf(owner);
@@ -330,9 +356,93 @@ abstract contract MiddaySwapHarness is DeployProtocol {
             uint32(0), uint256(4000), uint256(0), bytes32(0), uint8(0), false);
         bytes memory action = abi.encodeCall(vault.playerAction, (address(game), purchase, 10 ether));
         vm.prank(owner);
-        (bool ok, bytes memory err) = address(ownerGovernance).call(
-            abi.encodeCall(ownerGovernance.directAction, (action, owners)));
-        return _refusedWith(ok, err, E_GATE, 8);
+        (ok, err) = address(ownerGovernance).call(abi.encodeCall(ownerGovernance.directAction, (action, owners)));
+    }
+
+    bytes4 internal constant SDGNRS_NOT_GAME_OVER = bytes4(keccak256("NotGameOver()"));
+
+    /// @dev SDGNRS.claimRedemption on the open batch: refused before game over by its own gate.
+    function _claimRedemptionIsRefused() internal returns (bool) {
+        (bool okState, bytes memory state) = address(sdgnrs).staticcall(abi.encodeWithSignature("redemptionBatchState()"));
+        require(okState, "harness: batch state");
+        (uint32 openBatch,,,) = abi.decode(state, (uint32, uint32, uint32, uint256));
+        vm.prank(buyer);
+        (bool ok, bytes memory err) = address(sdgnrs).call(
+            abi.encodeWithSignature("claimRedemption(uint32,uint32)", uint32(0), openBatch));
+        assertFalse(ok, "claimRedemption is refused before game over");
+        assertEq(bytes4(err), SDGNRS_NOT_GAME_OVER, "claimRedemption is refused by its game-over gate");
+        return !ok && bytes4(err) == SDGNRS_NOT_GAME_OVER;
+    }
+
+    /// @dev Half-passes owed to `id`, written into its wallet element (a vm.store).
+    function _seedHalfPasses(uint32 id, uint256 n) internal {
+        bytes32 slot = GameSlotKeys.walletElement(id);
+        uint256 element = uint256(vm.load(address(game), slot));
+        vm.store(address(game), slot, bytes32((element & ((uint256(1) << 192) - 1)) | (n << 192)));
+    }
+
+    /// @dev `who`'s whole owed entries on the read side and on the write side of the near keys of
+    ///      levels `lo`..`lo + 4`, on the far-future keys of `lo`..`lo + 100`, and the read-side
+    ///      queue lengths of those near keys.
+    function _sidesOf(address who, uint24 lo)
+        internal
+        view
+        returns (uint256 readOwed, uint256 writeOwed, uint256 farOwed, uint256 readLen)
+    {
+        for (uint24 l = lo; l <= lo + 4; ++l) {
+            readOwed += _owedOf(_readKeyOf(l), who);
+            writeOwed += _owedOf(_writeKeyOf(l), who);
+            readLen += _queueLen(_readKeyOf(l));
+        }
+        for (uint24 l = lo; l <= lo + 100; ++l) farOwed += _owedOf(l | TICKET_FAR_FUTURE_BIT, who);
+    }
+
+    /// @dev One writer call by `who`: whether it landed. A refusal must carry `refusal` (zero:
+    ///      the writer must land) and is logged as refusal-only.
+    function _writer(string memory name, address who, uint256 value, bytes memory data, bytes4 refusal)
+        internal
+        returns (bool landed)
+    {
+        vm.prank(who);
+        bytes memory err;
+        (landed, err) = address(game).call{value: value}(data);
+        if (landed) return true;
+        emit log_named_bytes(string.concat(name, " refused (refusal only here)"), err);
+        assertTrue(refusal != bytes4(0), string.concat(name, " lands after the request"));
+        assertEq(bytes4(err), refusal, string.concat(name, " is refused by its pinned gate"));
+    }
+
+    /// @dev The cited ticket writers other than the player's own purchase, each by its own
+    ///      account, right after a request: purchaseWhalePass, claimWhalePass (half-passes seeded
+    ///      by `_seedHalfPasses`), with `withFlip` redeemFlip (FLIP minted to the account), the
+    ///      Vault's purchase through OWNER_GOVERNANCE.directAction, and SDGNRS.claimRedemption,
+    ///      which is refused before game over (refusal only). A pass writer may be refused only
+    ///      with `passRefusal`. Returns a bit per account that wrote (0xB4A2, 0xB4A3, 0xB4A4,
+    ///      the Vault).
+    function _otherWritersAfterRequest(bool withFlip, bytes4 passRefusal) internal returns (uint256 wrote) {
+        address whale = address(0xB4A2);
+        address claimant = address(0xB4A3);
+        address flipper = address(0xB4A4);
+        vm.deal(whale, 100 ether);
+        _giveWalletId(whale);
+        if (_writer("purchaseWhalePass", whale, 10 ether,
+            abi.encodeWithSignature("purchaseWhalePass(uint32,uint256,bytes32)", uint32(0), uint256(1), bytes32(0)),
+            passRefusal)) wrote |= 1;
+        _seedHalfPasses(_giveWalletId(claimant), 6);
+        if (_writer("claimWhalePass", claimant, 0, abi.encodeWithSignature("claimWhalePass(uint32)", uint32(0)),
+            passRefusal)) wrote |= 2;
+        if (withFlip) {
+            _giveWalletId(flipper);
+            vm.prank(address(game));
+            coin.mintForGame_g152734(flipper, 100_000_000);
+            if (_writer("redeemFlip", flipper, 0,
+                abi.encodeWithSignature("redeemFlip(uint32,uint256)", uint32(0), uint256(4000)), bytes4(0))) wrote |= 4;
+        }
+        (bool okVault, bytes memory errVault) = _vaultDirect();
+        if (!okVault) emit log_named_bytes("directAction refused", errVault);
+        assertTrue(okVault, "the Vault's purchase through directAction lands after the request");
+        wrote |= 8;
+        assertTrue(_claimRedemptionIsRefused(), "claimRedemption is refused");
     }
 
     /// @dev Terminal end-state: the PAYOUT key is fully drained on both parities and
@@ -983,7 +1093,12 @@ contract MiddaySwapJackpotCohort is MiddaySwapHarness {
 
     /// A buy placed AFTER the mid-day request lands on the write side and stays there
     /// through the whole mid-day drain — the request's word can never reach it — and the
-    /// cohort still materializes by the end of the phase (no strand).
+    /// cohort still materializes by the end of the phase (no strand). On a branch, every other
+    /// cited writer (purchaseWhalePass, claimWhalePass, redeemFlip, the Vault's purchase through
+    /// directAction) stages on the write side after the request and the drain leaves it there;
+    /// SDGNRS.claimRedemption is refused before game over. After the phase, a FLIP ticket buy
+    /// following a purchase-phase mid-day request meets its pool gate (refused with the target
+    /// unmet, admitted over it) and stages on the write side of level + 1.
     function testBuyAfterMiddayRequestIsFrozenOutOfThatWord() public {
         vm.pauseGasMetering();
         _driveToJackpotPhase();
@@ -1009,9 +1124,51 @@ contract MiddaySwapJackpotCohort is MiddaySwapHarness {
         // Post-request buy: must land on the (fresh) write side of the routed level.
         uint24 frozenKey = _writeKeyOf(L);
         uint256 lenBefore = _queueLen(frozenKey);
+        uint256 owedBefore = _owedOf(frozenKey, buyer);
+        uint256 readOwedBefore = _owedOf(committedKey, buyer);
         _buyTickets();
         uint256 lenAfter = _queueLen(frozenKey);
+        uint256 owedAfter = _owedOf(frozenKey, buyer);
         assertGt(lenAfter, lenBefore, "the post-request buy must stage on the write side");
+        assertGt(owedAfter, owedBefore, "the post-request buy's entries are owed on the write side");
+        assertEq(_owedOf(committedKey, buyer), readOwedBefore, "the post-request buy leaves the read side alone");
+
+        // Every other cited writer, on a branch from here: each stages on the write side, the read
+        // side keeps what the request committed, and the mid-day drain leaves the writers' entries
+        // at the keys they staged on (a drain that completes may swap parity again, so the keys
+        // are fixed before it).
+        {
+            uint256 branch = vm.snapshotState();
+            address[4] memory who = [address(0xB4A2), address(0xB4A3), address(0xB4A4), address(vault)];
+            uint24[5] memory wkeys;
+            for (uint24 l; l < 5; ++l) wkeys[l] = _writeKeyOf(L + l);
+            uint256[4] memory readBefore;
+            uint256[4] memory stagedBefore;
+            uint256 readLenBefore;
+            for (uint256 k; k < 4; ++k) (readBefore[k], stagedBefore[k],, readLenBefore) = _sidesOf(who[k], L);
+            uint256 wrote = _otherWritersAfterRequest(true, bytes4(0));
+            assertEq(wrote, 15, "every writer landed");
+            uint256[4] memory staged;
+            uint256[4] memory far;
+            for (uint256 k; k < 4; ++k) {
+                (uint256 readOwed, uint256 writeOwed, uint256 farOwed, uint256 readLen) = _sidesOf(who[k], L);
+                far[k] = farOwed;
+                string memory tag = vm.toString(k);
+                assertEq(readLen, readLenBefore, string.concat("writer ", tag, ": the read side's queues are unchanged"));
+                assertEq(readOwed, readBefore[k], string.concat("writer ", tag, ": nothing new is owed on the read side"));
+                assertGt(writeOwed, stagedBefore[k], string.concat("writer ", tag, ": its entries stage on the write side"));
+                staged[k] = writeOwed;
+            }
+            _drainMidday();
+            for (uint256 k; k < 4; ++k) {
+                uint256 kept;
+                for (uint256 l; l < 5; ++l) kept += _owedOf(wkeys[l], who[k]);
+                assertEq(kept, staged[k], string.concat("writer ", vm.toString(k), ": the mid-day drain leaves its entries"));
+                (,, uint256 farAfter,) = _sidesOf(who[k], L);
+                assertEq(farAfter, far[k], string.concat("writer ", vm.toString(k), ": the mid-day drain leaves its far-future entries"));
+            }
+            assertTrue(vm.revertToStateAndDelete(branch));
+        }
 
         _drainMidday();
         assertEq(
@@ -1019,6 +1176,7 @@ contract MiddaySwapJackpotCohort is MiddaySwapHarness {
             lenAfter,
             "the mid-day drain must never consume the write side: the post-request buy is frozen out of the word"
         );
+        assertEq(_owedOf(frozenKey, buyer), owedAfter, "the post-request buy's entries stay owed through the drain");
         // Completing this cohort may request its successor and swap parity again.
         assertEq(_queueLen(committedKey), 0, "while the committed read side fully drains");
 
@@ -1032,6 +1190,53 @@ contract MiddaySwapJackpotCohort is MiddaySwapHarness {
             0,
             "the post-request cohort must materialize by the end of the phase"
         );
+
+        // The FLIP ticket buy after a purchase-phase mid-day request (GamePurchase._redeemFlipFor):
+        // with the prize target unmet its gate refuses; with the pool over the target (seeded, a
+        // vm.store) the tickets stage on the write side of level + 1 and the drain leaves them.
+        require(!game.jackpotPhase(), "harness: the purchase phase follows");
+        _buyTickets();
+        require(_middayRequest(), "harness: the purchase-phase flip must fire");
+        uint24 next = _level() + 1;
+        address flipper = address(0xB4A5);
+        _giveWalletId(flipper);
+        vm.prank(address(game));
+        coin.mintForGame_g152734(flipper, 100_000_000);
+        uint256 readLenNext = _queueLen(_readKeyOf(next));
+        emit log_named_uint("next pool before the FLIP buy", game.nextPrizePoolView());
+        emit log_named_uint("prize target", game.prizePoolTargetView());
+        if (game.nextPrizePoolView() <= game.prizePoolTargetView()) {
+            vm.prank(flipper);
+            (bool okShut, bytes memory errShut) = address(game).call(
+                abi.encodeWithSignature("redeemFlip(uint32,uint256)", uint32(0), uint256(4000)));
+            assertFalse(okShut, "the FLIP buy is refused while the prize target is unmet");
+            assertEq(bytes4(errShut), E_GATE, "the FLIP buy is refused by its pool gate");
+            _seedNextPrizePool(game.prizePoolTargetView() + 25 ether);
+        } else {
+            // The pool is over the target already: empty the next pool for one attempt (a
+            // vm.store), which the gate refuses, then restore it.
+            bytes32 poolSlot = bytes32(GameSlots.PRIZE_POOLS_PACKED);
+            bytes32 pools = vm.load(address(game), poolSlot);
+            vm.store(address(game), poolSlot, bytes32(uint256(pools) & ~((uint256(1) << 128) - 1)));
+            vm.prank(flipper);
+            (bool okShut, bytes memory errShut) = address(game).call(
+                abi.encodeWithSignature("redeemFlip(uint32,uint256)", uint32(0), uint256(4000)));
+            assertFalse(okShut, "the FLIP buy is refused while the prize target is unmet");
+            assertEq(bytes4(errShut), E_GATE, "the FLIP buy is refused by its pool gate");
+            vm.store(address(game), poolSlot, pools);
+        }
+        vm.prank(flipper);
+        (bool okFlip, bytes memory errFlip) = address(game).call(
+            abi.encodeWithSignature("redeemFlip(uint32,uint256)", uint32(0), uint256(4000)));
+        if (!okFlip) emit log_named_bytes("redeemFlip refused", errFlip);
+        assertTrue(okFlip, "the FLIP buy lands once the pool is over the target");
+        uint256 flipStaged = _owedOf(_writeKeyOf(next), flipper);
+        assertGt(flipStaged, 0, "the FLIP buy's entries stage on the write side of level + 1");
+        assertEq(_owedOf(_readKeyOf(next), flipper), 0, "the FLIP buy owes nothing on the read side");
+        assertEq(_queueLen(_readKeyOf(next)), readLenNext, "the FLIP buy leaves the read side's queue alone");
+        uint24 flipKey = _writeKeyOf(next);
+        _drainMidday();
+        assertEq(_owedOf(flipKey, flipper), flipStaged, "the mid-day drain leaves the FLIP buy's entries");
     }
 
     // ---------------------------------------------------------------------
@@ -1253,6 +1458,10 @@ contract MiddaySwapJackpotCohort is MiddaySwapHarness {
         _listDifferences(plainTrail, plainHeads);
         assertEq(fundedLogs, plainLogs, "word present: the funded run logs the same events");
         assertEq(funded, plain, "word present: the same draw, recipients and traits (amount words excepted)");
+        for (uint256 i; i < plainHeads.length; ++i) {
+            assertTrue(plainHeads[i] != keccak256("DeadVrfPayoutFixed(uint24,uint256,uint256,uint256,uint256)"),
+                "word present: the ending does not take the dead path");
+        }
 
         // No word: the request is never answered; past the dead timeout both runs end the same way.
         assertTrue(vm.revertToState(snap));
@@ -1264,35 +1473,45 @@ contract MiddaySwapJackpotCohort is MiddaySwapHarness {
         (bytes32 deadFunded, uint256 deadFundedLogs) = _terminalRun(true);
         _listDifferences(plainTrail, plainHeads);
         assertGt(deadPlainLogs, 0, "the dead ending logged its work");
+        bytes32 deadPayout = keccak256("DeadVrfPayoutFixed(uint24,uint256,uint256,uint256,uint256)");
+        uint256 deadPlainPayouts;
+        uint256 deadFundedPayouts;
+        for (uint256 i; i < plainHeads.length; ++i) if (plainHeads[i] == deadPayout) ++deadPlainPayouts;
+        for (uint256 i; i < _heads.length; ++i) if (_heads[i] == deadPayout) ++deadFundedPayouts;
+        assertGt(deadPlainPayouts, 0, "no word: the ending took the dead path (DeadVrfPayoutFixed)");
+        assertGt(deadFundedPayouts, 0, "no word, funded: the ending took the dead path (DeadVrfPayoutFixed)");
         assertEq(deadFundedLogs, deadPlainLogs, "no word: the same events");
         assertEq(deadFunded, deadPlain, "no word: the dead ending is the same with sDGNRS funded (amount words excepted)");
     }
 
     /// The terminal entry latches the ending before it swaps and sends its request. From that
-    /// request until game over, every ticket writer is refused, so the cohort the terminal word
-    /// resolves is the one the latch found: the terminal drain and draw match a run with no
-    /// attempts.
+    /// request until game over (before the word, after it, and between two calls of the drain)
+    /// every ticket writer is refused, so the cohort the terminal word resolves is the one the
+    /// latch found: the terminal drain and draw match a run with no attempts. Both runs drain in
+    /// one-unit calls, so the drain spans several calls.
     function testTerminalWritersClosedFromTheLatch() public {
         uint24 L = _toTerminalRequest();
         uint256 snap = vm.snapshotState();
 
         // Twin A: no attempts.
-        (bytes32 baseline, uint256 baselineLogs, uint256 baselineLeft) = _finishTerminal();
+        (bytes32 baseline, uint256 baselineLogs, uint256 baselineLeft,) = _finishTerminal(false);
         assertGt(baselineLogs, 0, "the terminal draw logged its work");
 
         // Twin B: every writer is tried before and after the word, and each is refused.
         assertTrue(vm.revertToState(snap));
         uint256 lenBefore = _queueLen(_writeKeyOf(L + 1)) + _queueLen(_readKeyOf(L + 1));
         uint256 refused = _tryEveryWriter();
-        assertEq(refused, 11, "every writer is refused before the word");
+        assertEq(refused, 12, "every writer is refused before the word");
         assertEq(
             _queueLen(_writeKeyOf(L + 1)) + _queueLen(_readKeyOf(L + 1)),
             lenBefore,
             "the attempts leave the queues alone"
         );
         _fulfillPending();
-        assertEq(_tryEveryWriter(), 11, "every writer is refused after the word");
-        (bytes32 attempted, uint256 attemptedLogs, uint256 attemptedLeft) = _finishTerminal();
+        assertEq(_tryEveryWriter(), 12, "every writer is refused after the word");
+        (bytes32 attempted, uint256 attemptedLogs, uint256 attemptedLeft, uint256 tries) = _finishTerminal(true);
+        emit log_named_uint("writer rounds between two calls of the drain", tries);
+        assertGt(tries, 0, "the writers were tried between two calls of the drain");
         assertEq(attemptedLogs, baselineLogs, "the terminal draw logs the same events");
         assertEq(attempted, baseline, "the terminal drain and draw match the no-attempt run");
         assertEq(attemptedLeft, baselineLeft, "the payout key ends in the same state");
@@ -1310,7 +1529,10 @@ contract MiddaySwapJackpotCohort is MiddaySwapHarness {
     /// for the promoted level L (= programLevel + 1) is observably active, the
     /// (L + 1) far key must already be WHOLE-drained, and from there on routing never
     /// sends a target <= the (now-near) ceiling back to that far-future key, so it
-    /// never holds content again.
+    /// never holds content again. On a branch, every cited writer (a ticket purchase,
+    /// purchaseWhalePass, claimWhalePass, the Vault's purchase through directAction, and
+    /// SDGNRS.claimRedemption, refused before game over) runs while the level-promoting request
+    /// waits for its word: none writes the far key that word drains, and the key drains whole.
     function testFarFutureBarrierCrossesWholeAndNeverRefills() public {
         vm.pauseGasMetering();
 
@@ -1330,6 +1552,52 @@ contract MiddaySwapJackpotCohort is MiddaySwapHarness {
             "the last-purchase seal must not promote the purchase level");
         assertGt(_queueLen(ffKey), 0,
             "the ordinary target-met daily jackpot leaves the future pool waiting at its seal");
+
+        // Every cited writer while the level-promoting request waits for its word, on a branch:
+        // none writes the far key that word drains, each writes elsewhere, and the key still
+        // drains whole before the jackpot phase.
+        {
+            uint256 branch = vm.snapshotState();
+            _buyTickets();
+            simTime += 1 days + 1;
+            vm.warp(simTime);
+            for (uint256 i; i < 300 && !game.rngLocked(); ++i) {
+                _fulfillPending();
+                (bool okMine,) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
+                if (!okMine) break;
+            }
+            require(game.rngLocked(), "harness: the level-promoting request is in flight");
+            assertEq(_level(), programLevel + 1, "harness: the request promoted the level");
+            uint256 ffLen = _queueLen(ffKey);
+            address[5] memory who = [buyer, address(0xB4A2), address(0xB4A3), address(0xB4A4), address(vault)];
+            uint256[5] memory ffOwed;
+            uint256[5] memory elsewhere;
+            for (uint256 k; k < 5; ++k) {
+                ffOwed[k] = _owedOf(ffKey, who[k]);
+                (uint256 r_, uint256 w_, uint256 f_,) = _sidesOf(who[k], programLevel + 1);
+                elsewhere[k] = r_ + w_ + f_;
+            }
+            _buyTicketsUnchecked();
+            // Bits by `who` index: the buyer always writes; the pass writers may meet the daily lock.
+            uint256 wrote = (_otherWritersAfterRequest(false, RNG_LOCKED) << 1) | 1;
+            emit log_named_uint("writers that landed under the daily lock (bit per account)", wrote);
+            assertEq(_queueLen(ffKey), ffLen, "no post-request writer adds to the far key the pending word drains");
+            for (uint256 k; k < 5; ++k) {
+                string memory tag = vm.toString(k);
+                assertEq(_owedOf(ffKey, who[k]), ffOwed[k], string.concat("writer ", tag, ": nothing new is owed at the far key"));
+                if (wrote & (uint256(1) << k) == 0) continue; // refused under the daily lock
+                (uint256 r_, uint256 w_, uint256 f_,) = _sidesOf(who[k], programLevel + 1);
+                assertGt(r_ + w_ + f_, elsewhere[k], string.concat("writer ", tag, ": its entries land on other keys"));
+            }
+            for (uint256 i; i < 300 && !game.jackpotPhase(); ++i) {
+                _fulfillPending();
+                (bool okMine,) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
+                if (!okMine) break;
+            }
+            require(game.jackpotPhase(), "harness: the branch reached the jackpot phase");
+            assertEq(_queueLen(ffKey), 0, "with the post-request writers, the far key still drains whole");
+            assertTrue(vm.revertToStateAndDelete(branch));
+        }
 
         // With no intervening mid-day request, the fresh level-promoting request must
         // still drain that mandatory frozen cohort before entering the jackpot phase.
