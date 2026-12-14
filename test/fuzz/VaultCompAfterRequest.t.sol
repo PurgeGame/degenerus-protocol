@@ -10,8 +10,11 @@ import {CrapsBattleStorage} from "../../contracts/storage/CrapsBattleStorage.sol
 /// @notice On the real wiring, with a daily request out and its word delivered but not applied, the
 ///         Vault owner and a comp delegate try every placement kind of `VAULT.crapsComp` on the
 ///         sealed targets: a window, a day seat, future days up to the requested day, an upgrade, and a
-///         window ahead on a worded day. Each is refused; the comp allowance and the recipient's passes
-///         are unchanged, and the day settles exactly as in a twin without the calls.
+///         window ahead on a worded day. The seat holder is tried with every kind; a second recipient
+///         with no seat on the requested day is tried with the day seat, future days and the window
+///         ahead, so the refusal cannot be the one-seat rule. Each kind is refused with the one
+///         selector of the table's own gate; the comp allowance and both recipients' passes are
+///         unchanged, and the day settles exactly as in a twin without the calls.
 contract VaultCompAfterRequest is LogicalDaysFixture {
     uint256 internal constant KIND_WINDOW = 0;
     uint256 internal constant KIND_DAY = 1;
@@ -22,6 +25,7 @@ contract VaultCompAfterRequest is LogicalDaysFixture {
 
     address internal delegate = address(0xDE1E6A7E);
     address internal player = address(0xA11CE);
+    address internal fresh = address(0xB0B5EA7);
 
     function _code(uint256 kind, uint32 to, bool high, uint256 arg, uint256 count) internal pure returns (uint256) {
         return uint256(to) | (kind << 160) | (high ? (uint256(1) << 168) : 0) | (arg << 176) | (count << 200);
@@ -36,7 +40,28 @@ contract VaultCompAfterRequest is LogicalDaysFixture {
         sel = err.length >= 4 ? bytes4(err) : bytes4(0);
     }
 
-    function _sealedCalls(uint24 day, uint32 playerId) internal returns (uint256 refused) {
+    /// @dev The seal's own gate for each placement kind once the daily request is out and its word
+    ///      is not applied: the window is not opened (BonusPeriodSpent), a day seat needs the day's
+    ///      word (RngNotReady), and a day that is the requested one, or any day not strictly ahead
+    ///      of it, is not reservable (DayNotReservable), for a run, a window ahead and an upgrade of
+    ///      a reservation that has not opened.
+    function _expected(uint256 kind) internal pure returns (bytes4) {
+        if (kind == KIND_WINDOW || kind == KIND_UPGRADE) return CrapsBattleStorage.BonusPeriodSpent.selector;
+        if (kind == KIND_DAY) return bytes4(keccak256("RngNotReady()"));
+        return CrapsBattleStorage.DayNotReservable.selector;
+    }
+
+    function _refuse(address caller, uint256 kind, uint256 code) internal returns (uint256) {
+        (bool ok, bytes4 sel) = _tryComp(caller, code);
+        assertFalse(ok, "a sealed target accepted a comp");
+        assertEq(sel, _expected(kind), "the refusal is the table's own gate for this kind");
+        return 1;
+    }
+
+    /// @dev Six kinds for the seat holder, and the kinds that name a day or a window again for a
+    ///      recipient with no seat on the requested day, so no refusal can be the one-seat rule.
+    function _sealedCalls(uint24 day, uint32 playerId, uint32 freshId) internal returns (uint256 refused) {
+        uint256[6] memory kinds = [KIND_WINDOW, KIND_DAY, KIND_FUTURE_DAYS, KIND_UPGRADE, KIND_WINDOW_AHEAD, KIND_FUTURE_DAYS];
         uint256[6] memory codes = [
             _code(KIND_WINDOW, playerId, false, 0, 1),
             _code(KIND_DAY, playerId, false, 0, 1),
@@ -45,19 +70,16 @@ contract VaultCompAfterRequest is LogicalDaysFixture {
             _code(KIND_WINDOW_AHEAD, playerId, false, day, 1) | (uint256(2) << 208),
             _code(KIND_FUTURE_DAYS, playerId, true, day, 1)
         ];
+        uint256[3] memory freshKinds = [KIND_DAY, KIND_FUTURE_DAYS, KIND_WINDOW_AHEAD];
+        uint256[3] memory freshCodes = [
+            _code(KIND_DAY, freshId, false, 0, 1),
+            _code(KIND_FUTURE_DAYS, freshId, false, day, 1),
+            _code(KIND_WINDOW_AHEAD, freshId, false, day, 1) | (uint256(2) << 208)
+        ];
         address[2] memory callers = [ContractAddresses.OWNER_GOVERNANCE, delegate];
         for (uint256 c; c < 2; ++c) {
-            for (uint256 i; i < codes.length; ++i) {
-                (bool ok, bytes4 sel) = _tryComp(callers[c], codes[i]);
-                assertFalse(ok, "a sealed target accepted a comp");
-                assertTrue(
-                    sel == CrapsBattleStorage.BonusPeriodSpent.selector || sel == CrapsBattleStorage.DayNotReservable.selector
-                        || sel == CrapsBattleStorage.BetLocked.selector || sel == CrapsBattleStorage.AlreadyInBonus.selector
-                        || sel == bytes4(keccak256("RngNotReady()")),
-                    "the refusal names the table's own gate"
-                );
-                ++refused;
-            }
+            for (uint256 i; i < codes.length; ++i) refused += _refuse(callers[c], kinds[i], codes[i]);
+            for (uint256 i; i < freshCodes.length; ++i) refused += _refuse(callers[c], freshKinds[i], freshCodes[i]);
         }
     }
 
@@ -82,6 +104,7 @@ contract VaultCompAfterRequest is LogicalDaysFixture {
         _nextLogical(777);
         _nextLogical(779);
         uint32 playerId = _giveWalletId(player);
+        uint32 freshId = _giveWalletId(fresh);
         crapsBattle.setPassCredits(player, 22, 0);
         vm.prank(ContractAddresses.OWNER_GOVERNANCE);
         vault.setCrapsCompAllowance(delegate, 5_000_000);
@@ -99,18 +122,22 @@ contract VaultCompAfterRequest is LogicalDaysFixture {
         assertEq(crapsBattle.dailyWordAt(day), 0, "fixture: word not applied");
         uint256 allowance = vault.crapsCompAllowanceOf(delegate);
         (uint256 n0, uint256 h0) = crapsBattle.passCreditsOf(player);
+        (uint256 fn0, uint256 fh0) = crapsBattle.passCreditsOf(fresh);
         uint256 snap = vm.snapshotState();
 
         (bytes32 quiet, uint256 quietLogs) = _digest();
         assertGt(quietLogs, 0, "the day settled and logged");
 
         assertTrue(vm.revertToState(snap));
-        uint256 refused = _sealedCalls(day, playerId);
-        assertEq(refused, 12, "every comp kind was refused for the owner and for the delegate");
+        uint256 refused = _sealedCalls(day, playerId, freshId);
+        assertEq(refused, 18, "nine comps were refused for the owner and for the delegate each");
         assertEq(vault.crapsCompAllowanceOf(delegate), allowance, "the delegate allowance is unchanged");
         (uint256 n1, uint256 h1) = crapsBattle.passCreditsOf(player);
         assertEq(n1, n0, "the recipient's normal passes are unchanged");
         assertEq(h1, h0, "the recipient's high passes are unchanged");
+        (uint256 fn1, uint256 fh1) = crapsBattle.passCreditsOf(fresh);
+        assertEq(fn1, fn0, "the seatless recipient's normal passes are unchanged");
+        assertEq(fh1, fh0, "the seatless recipient's high passes are unchanged");
         (bytes32 acted, uint256 actedLogs) = _digest();
         assertEq(actedLogs, quietLogs, "the same events settle the day");
         assertEq(acted, quiet, "the day's Craps and Game logs equal the twin's");
