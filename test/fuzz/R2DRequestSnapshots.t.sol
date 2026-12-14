@@ -174,6 +174,10 @@ contract R2DAffiliateRequestSnapshots is DeployProtocol {
         _finishTheDay();
         (,,, uint256 laterRewards) = _readRewardEvents(1);
         assertEq(laterRewards, 0, "no second level 1 reward");
+        (uint32 topFinal,) = affiliate.affiliateTop(1);
+        assertEq(topFinal, aliceId, "the leader of level 1 is still alice after the word");
+        assertEq(affiliate.affiliateScore(1, bobId), bobScoreOne, "level 1 scores of bob stay frozen through the day");
+        assertEq(affiliate.totalAffiliateScore(1), totalOne, "level 1 total stays frozen through the day");
     }
 
     function _buyWithCode(bytes32 code) private {
