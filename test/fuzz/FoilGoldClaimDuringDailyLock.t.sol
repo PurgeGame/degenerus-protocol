@@ -4,12 +4,15 @@ pragma solidity 0.8.38;
 import {Vm} from "forge-std/Vm.sol";
 import {GoldenTicketFoilClaimFreezeTest} from "./GoldenTicketCommitmentFreeze.t.sol";
 import {BingoStakeProbe} from "./FlipCreditDuringDailyLock.t.sol";
+import {DegenerusTraitUtils} from "../../contracts/DegenerusTraitUtils.sol";
 
 /// @title FoilGoldClaimDuringDailyLock -- a golden-ticket claim under the daily lock.
 /// @notice A cohort pack with three or more golds is generated on one day's word. With the next day's
 ///         request out and its word not applied, the gold claim credits its FLIP to the stake ring
 ///         of the day after the requested one: the requested day's stake, its coinflip result, the
-///         claim preview and the day's Game logs equal the twin without the claim.
+///         claim preview and the day's Game logs equal the twin without the claim. Every pack the
+///         word gives three golds at the smallest foil multiplier claims; every other pack's claim
+///         lands or is refused with `NoGoldenTicket`.
 contract FoilGoldClaimDuringDailyLock is GoldenTicketFoilClaimFreezeTest {
     bytes32 private constant MINER_WORK_SIG = keccak256("MinerWork(address,uint8,uint256,uint256)");
 
@@ -43,9 +46,26 @@ contract FoilGoldClaimDuringDailyLock is GoldenTicketFoilClaimFreezeTest {
         assertTrue(done && !game.rngLocked(), "the next day's chain completed");
     }
 
+    /// @dev Every cohort pack's gold claim, in its own frame: a pack with three golds at the smallest multiplier lands,
+    ///      any other lands or is refused with `NoGoldenTicket`.
+    function claimUnderLock(uint256 word) external returns (uint256 claimed) {
+        require(msg.sender == address(this));
+        uint256[7] memory cut = DegenerusTraitUtils.foilCuts(20_000);
+        for (uint256 i; i < COHORT; ++i) {
+            (uint256 golds,) = _packGold(word, packId[i], cut);
+            vm.prank(cohort[i]);
+            (bool ok, bytes memory err) =
+                address(game).call(abi.encodeCall(game.claimGoldenTicket, (packId[i], packLevel)));
+            if (ok) ++claimed;
+            else assertEq(bytes4(err), bytes4(keccak256("NoGoldenTicket()")), "a refused claim is NoGoldenTicket");
+            if (golds >= 3) assertTrue(ok, "a pack with three golds claims under the daily lock");
+        }
+    }
+
     function test_GoldTicketClaimDuringDailyLockLandsOnNextDay() public {
         // The cohort's packs are generated on a word that gives some pack three golds.
-        _deliver(_goldWord(0));
+        uint256 word = _goldWord(0);
+        _deliver(word);
         (, uint256 generated) = _finishDay(false, 0);
         assertEq(generated, COHORT, "every cohort pack generated");
         // The next daily request is out and unanswered.
@@ -63,14 +83,7 @@ contract FoilGoldClaimDuringDailyLock is GoldenTicketFoilClaimFreezeTest {
         for (uint256 i; i < COHORT; ++i) previewA += coinflip.previewClaimCoinflips(cohort[i]);
 
         assertTrue(vm.revertToState(snap));
-        uint256 claimed;
-        for (uint256 i; i < COHORT; ++i) {
-            vm.prank(cohort[i]);
-            try game.claimGoldenTicket(packId[i], packLevel) {
-                ++claimed;
-            } catch {}
-        }
-        assertGt(claimed, 0, "a gold claim landed under the daily lock");
+        assertGt(this.claimUnderLock(word), 0, "a gold claim landed under the daily lock");
         assertEq(_lanes(day), atRequest, "the requested day's stakes did not move");
         assertGt(_lanes(day + 1), nextBefore, "the gold credit sits on the next day");
         (bytes32 acted, uint256 actedLogs) = _finishNextDay();

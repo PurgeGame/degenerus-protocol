@@ -1038,6 +1038,34 @@ contract ParimutuelGrowthBetTest is DeployProtocol {
         require(game.jackpotPhase() && !game.rngLocked(), "harness: the next jackpot phase must open");
     }
 
+    /// @dev `_driveToNextJackpotPhase`, attempting `who`'s bet after every engine call. An attempt
+    ///      is refused with `MarketClosed` until the next round opens; the first one that lands ends
+    ///      the attempts. Returns the attempts made with `req` answered, and whether one landed.
+    function _driveAttempting(address who, uint256 req, uint24 round1) internal returns (uint256 afterWord, bool landed) {
+        uint256 days_;
+        for (uint256 i; i < 6000 && !(game.jackpotPhase() && !game.rngLocked()); ++i) {
+            _fulfillVrfIfPending();
+            (bool ok, ) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
+            if (!ok) {
+                require(++days_ < 60, "harness: no jackpot phase within 60 days");
+                simTime += 1 days + 1;
+                vm.warp(simTime);
+            }
+            if (landed) continue;
+            vm.prank(who);
+            (bool placed, bytes memory err) = address(parimutuel).call(abi.encodeCall(parimutuel.placeBet, (uint32(0), true)));
+            (,, bool answered) = mockVRF.pendingRequests(req);
+            if (answered) ++afterWord;
+            if (placed) {
+                landed = true;
+                assertEq(game.currentLvl(), round1, "a landed bet is on the next round's level");
+                continue;
+            }
+            assertEq(bytes4(err), bytes4(keccak256("MarketClosed()")), "a refused bet is MarketClosed");
+        }
+        require(game.jackpotPhase() && !game.rngLocked(), "harness: the next jackpot phase must open");
+    }
+
     function _driveUntilPaid(address who, uint24 round) internal {
         for (uint256 i; i < 20; ++i) {
             (, , , , , bool paid, , ) = parimutuel.marketState(who, round);
@@ -1047,8 +1075,9 @@ contract ParimutuelGrowthBetTest is DeployProtocol {
         revert("harness: the winner was never paid");
     }
 
-    /// A bet after the sealing request is refused until the next round opens, then books on that
-    /// round; the sealed round's counts, outcome and winner credits are those of a run without it.
+    /// A bet after the sealing request is refused until the next round opens (attempted before the
+    /// word, after it, and after every mining call), then books on that round; the sealed round's
+    /// counts, outcome and winner credits are those of a run without it.
     function testBetAfterTheSealingRequestBooksTheNextRound() public {
         vm.pauseGasMetering();
         uint24 round = _driveToLiveJackpotPhase();
@@ -1089,10 +1118,12 @@ contract ParimutuelGrowthBetTest is DeployProtocol {
         vm.expectRevert(abi.encodeWithSignature("MarketClosed()"));
         parimutuel.placeBet(0, true);
 
-        _driveToNextJackpotPhase();
+        (uint256 afterWord, bool landed) = _driveAttempting(carol, mockVRF.lastRequestId(), round + 1);
+        emit log_named_uint("attempts after the word", afterWord);
+        assertGt(afterWord, 0, "the bet was attempted after the word");
         uint24 nextRound = game.currentLvl();
         assertEq(nextRound, round + 1, "the next jackpot phase belongs to the next round");
-        _bet(carol, true);
+        if (!landed) _bet(carol, true);
         (, uint128 overNext, , , uint8 carolSide, , , ) = parimutuel.marketState(carol, nextRound);
         assertEq(overNext, 1, "carol's bet books on the next round");
         assertEq(carolSide, 1, "carol's side is recorded on the next round");

@@ -12,8 +12,10 @@ import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 /// @notice The x5 Decimator round draws its generated entries under the daily lock; the originals and the
 ///         payments run after the lock lifts, in the consumer stage that follows. The deity table is not
 ///         locked then, so deity passes are bought for the symbols of the day's winning traits between the
-///         stage's mining calls. The round's events, winners, stored generated owners, heap and payouts
-///         equal a twin that buys nothing.
+///         stage's mining calls (a winning symbol of 0 or 6 belongs to the Vault or sDGNRS: its purchase
+///         is refused with `SymbolTaken`, and another symbol is bought in its place). At least one
+///         winning trait's symbol is bought. The round's events, winners, stored generated owners, heap
+///         and payouts equal a twin that buys nothing.
 contract DeityPurchaseDuringDecimatorStage is DeployProtocol {
     DegenerusGameLens private lens;
     uint256 private constant WORD = 777;
@@ -26,6 +28,8 @@ contract DeityPurchaseDuringDecimatorStage is DeployProtocol {
     uint256 internal boughtInPhase1;
     uint256 internal boughtInPhase2;
     uint256 internal stageCalls;
+    uint256 internal boughtWinning;
+    uint256 internal refusedReserved;
 
     function setUp() public {
         _deployProtocol();
@@ -107,6 +111,8 @@ contract DeityPurchaseDuringDecimatorStage is DeployProtocol {
         boughtInPhase1 = 0;
         boughtInPhase2 = 0;
         stageCalls = 0;
+        boughtWinning = 0;
+        refusedReserved = 0;
         uint256 q;
         for (uint256 calls; calls < 2000; ++calls) {
             uint8 phase = lens.decBattleRoundOf(address(game), 5).phase;
@@ -116,8 +122,13 @@ contract DeityPurchaseDuringDecimatorStage is DeployProtocol {
             // The winning traits' symbols come first, then other unowned symbols.
             if (buy && ((phase == 1 && boughtInPhase1 < 2) || (phase == 2 && boughtInPhase2 < 2))) {
                 uint8 symbol = q < 4 ? _symbolOf(q) : uint8(9 + q);
+                if (symbol == 0 || symbol == 6) {
+                    _reservedRefused(symbol);
+                    symbol = uint8(9 + q);
+                }
+                if (q < 4 && symbol == _symbolOf(q)) ++boughtWinning;
                 ++q;
-                if (symbol != 0 && symbol != 6) _buyDeity(symbol, phase);
+                _buyDeity(symbol, phase);
             }
             vm.recordLogs();
             game.mineRun{gas: 700_000}(0);
@@ -127,6 +138,19 @@ contract DeityPurchaseDuringDecimatorStage is DeployProtocol {
         assertEq(lens.decBattleRoundOf(address(game), 5).phase, 3, "the round finished");
         logs = digest;
         state = _stateParts();
+    }
+
+    /// @dev The Vault's and sDGNRS's symbols are taken: the purchase is refused and writes nothing.
+    function _reservedRefused(uint8 symbol) internal {
+        address buyer = address(uint160(0xDE1700 + symbol));
+        vm.deal(buyer, 2_000 ether);
+        vm.prank(buyer);
+        (bool ok, bytes memory err) = address(game).call{value: 100 ether}(
+            abi.encodeCall(game.purchaseDeityPass, (uint32(0), symbol, bytes32(0)))
+        );
+        assertFalse(ok, "a reserved symbol's purchase is refused");
+        assertEq(bytes4(err), bytes4(keccak256("SymbolTaken()")), "refused with SymbolTaken");
+        ++refusedReserved;
     }
 
     function _buyDeity(uint8 symbol, uint8 phase) internal {
@@ -161,6 +185,9 @@ contract DeityPurchaseDuringDecimatorStage is DeployProtocol {
         assertGt(boughtInPhase1, 0, "a deity pass was bought while the originals ran");
         assertGt(boughtInPhase2, 0, "a deity pass was bought while the payments ran");
         emit log_named_uint("passes bought", bought);
+        emit log_named_uint("winning traits' symbols bought", boughtWinning);
+        emit log_named_uint("reserved winning symbols refused", refusedReserved);
+        assertGt(boughtWinning, 0, "a winning trait's symbol was bought");
         emit log_named_uint("bought in phase 1", boughtInPhase1);
         emit log_named_uint("bought in phase 2", boughtInPhase2);
         assertEq(logCount, quietLogs, "the stage logs the same events");

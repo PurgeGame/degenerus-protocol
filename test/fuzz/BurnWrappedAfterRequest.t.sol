@@ -5,8 +5,9 @@ import {Vm} from "forge-std/Vm.sol";
 
 /// @notice A wrapped burn after a request joins the next batch.
 /// @dev The request fixes the open batch's price, roll and word. A holder who burns DGNRS (the
-///      wrapped token) between the request and the settlement joins the batch after it: the
-///      committed batch keeps its base, its awards and its roll, and the next batch keeps roll 0.
+///      wrapped token) between the request and the settlement, before the word arrives or after it,
+///      joins the batch after it: the committed batch keeps its base, its awards and its roll, and
+///      the next batch keeps roll 0.
 contract BurnWrappedAfterRequestTest is RedemptionFixture {
     uint256 private constant OWNERS = 10;
     function _owner(uint256 i) private pure returns (address) { return address(uint160(0xB1AD00 + i)); }
@@ -18,11 +19,9 @@ contract BurnWrappedAfterRequestTest is RedemptionFixture {
             _burn(_owner(i), 500_000_000e12);
         }
     }
-    function _publish(uint256 word, bool delayed) private {
+    function _request() private {
         vm.warp(vm.getBlockTimestamp() + 1 days);
         assertTrue(_runUntilNewRequestOrIdle());
-        if (delayed) vm.warp(vm.getBlockTimestamp() + 2 days);
-        _fulfillPending(word);
     }
     function _awardDigest(Vm.Log[] memory logs, uint32 id) private view returns (bytes32 digest) {
         // Ignore miner rewards and request lifecycle events; compare every redemption's
@@ -71,14 +70,16 @@ contract BurnWrappedAfterRequestTest is RedemptionFixture {
         for (uint256 i; i < OWNERS; ++i) assertEq(_claimTokens(_owner(i), id), 0);
         return _awardDigest(vm.getRecordedLogs(), id);
     }
-    function _joinsNextBatch(uint256 word) private {
+    function _joinsNextBatch(uint256 word, bool beforeWord) private {
         uint32 id = _queue();
-        _publish(word, false);
+        _request();
+        if (!beforeWord) _fulfillPending(word);
         (uint128 batchTokens,,uint96 base,,,) = sdgnrs.redemptionBatches(id);
         assertGt(batchTokens, 0);
         assertGt(base, 0);
         assertEq(_openBatchId(), id + 1);
         uint256 snap = vm.snapshotState();
+        if (beforeWord) _fulfillPending(word);
         bytes32 quiet = _settle(id, 15_000_000, word);
         assertTrue(vm.revertToState(snap));
 
@@ -93,11 +94,14 @@ contract BurnWrappedAfterRequestTest is RedemptionFixture {
         assertEq(_claimTokens(late, id), 0, "and not the committed one");
         (,,uint96 unchanged,,,) = sdgnrs.redemptionBatches(id);
         assertEq(unchanged, base, "the committed batch base is unchanged");
+        if (beforeWord) _fulfillPending(word);
         assertEq(_settle(id, 15_000_000, word), quiet, "the committed batch settles as without the burn");
         assertEq(_claimTokens(late, id + 1), amount, "the next batch was not consumed by the known word");
         assertEq(_rollOf(id + 1), 0, "the next batch keeps roll 0");
     }
 
-    function test_BurnWrappedAfterRequestJoinsNextBatch() public { _joinsNextBatch(7419); }
-    function test_BurnWrappedAfterRequestJoinsNextBatchEvenWord() public { _joinsNextBatch(7076); }
+    function test_BurnWrappedAfterRequestJoinsNextBatch() public { _joinsNextBatch(7419, false); }
+    function test_BurnWrappedAfterRequestJoinsNextBatchEvenWord() public { _joinsNextBatch(7076, false); }
+    function test_BurnWrappedBeforeTheWordJoinsNextBatch() public { _joinsNextBatch(7419, true); }
+    function test_BurnWrappedBeforeTheWordJoinsNextBatchEvenWord() public { _joinsNextBatch(7076, true); }
 }

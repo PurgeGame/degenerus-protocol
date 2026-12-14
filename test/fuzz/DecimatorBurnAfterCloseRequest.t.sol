@@ -11,8 +11,10 @@ import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 /// @title DecimatorBurnAfterCloseRequest -- the closing request seals the Decimator round.
 /// @notice The request that moves the level to x5 closes the burn window and resolves the round on its
 ///         own word. A burn after that request is refused, a top-up by an entrant is refused, and a
-///         smite that lowers an entrant's live activity score leaves the stored entries alone, so
-///         ranking, winners and claims equal a run without the attempts.
+///         smite that adds curse stacks to entrants leaves the stored entries alone, so ranking,
+///         winners and claims equal a run without the attempts. The entrants only burned FLIP, so
+///         their live activity score is zero before and after the smites (asserted): a score drop
+///         is not witnessed here.
 contract DecimatorBurnAfterCloseRequest is DeployProtocol {
     DegenerusGameLens private lens;
     uint256 private constant WORD = 777;
@@ -122,16 +124,30 @@ contract DecimatorBurnAfterCloseRequest is DeployProtocol {
         assertTrue(vm.revertToState(snap));
 
         uint256 smitten;
+        uint256 scoreBefore;
+        uint256 scoreAfter;
         for (uint160 i = 1; i <= 40; ++i) {
             address player = address(0xD000 + i);
             uint8 before = game.curseCountOf(player);
             uint32 victim = game.walletIdOf_g3120(player);
+            (uint256 s0,) = game.playerActivityScore(player);
             vm.prank(deity);
-            try game.smite(DEITY_SYMBOL, victim) {
-                if (game.curseCountOf(player) > before) ++smitten;
-            } catch {}
+            (bool ok, bytes memory err) = address(game).call(abi.encodeCall(game.smite, (DEITY_SYMBOL, victim)));
+            if (ok) {
+                assertGt(game.curseCountOf(player), before, "a landed smite adds a curse stack");
+                ++smitten;
+            } else {
+                assertEq(bytes4(err), bytes4(keccak256("SmiteCeilingReached()")), "a refused smite is at the ceiling");
+            }
+            (uint256 s1,) = game.playerActivityScore(player);
+            scoreBefore += s0;
+            scoreAfter += s1;
         }
+        emit log_named_uint("entrants' live activity score before the smites", scoreBefore);
+        emit log_named_uint("entrants' live activity score after the smites", scoreAfter);
         assertGt(smitten, 0, "smites added curse stacks to entrants after the request");
+        assertEq(scoreBefore, 0, "the entrants carry no live activity score in this fixture");
+        assertEq(scoreAfter, 0, "and none after the smites");
         assertEq(_round(), roundAtRequest, "the stored round is unchanged by the smites");
         (bytes32 attempted, uint256 attemptedLogs) = _settle();
         assertEq(attemptedLogs, baselineLogs, "same events");
