@@ -77,6 +77,7 @@ contract RngSweepTwinTerminal is RngSweepTwin {
         e[D_GAME_BORROW] = closed;
         e[D_GAME_CLEAR_DEBT] = closed;
         e[D_GAME_PURCHASE] = closed;
+        e[D_GAME_PURCHASE_FOIL] = over;
         e[D_OG_DIRECT_ACTION] = closed; // the Vault's forwarded purchase meets the closed purchase door
         e[D_GAME_FOIL_MATCH] = over;
         e[D_GAME_FOIL_MATCH_MANY] = _err("RngLocked()");

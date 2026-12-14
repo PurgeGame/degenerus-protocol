@@ -61,6 +61,7 @@ contract RngSweepTwinDecimatorClose is RngSweepTwin {
         point;
         bytes4[DOOR_COUNT] memory e = _standingGuards();
         _dailyGuards(e, game.rngLocked(), twinDailyApplied);
+        _levelGuards(e);
         _growthGuard(e);
         _whaleGuard(e);
         e[D_DGNRS_CLAIM_VESTED] = bytes4(0);

@@ -6,6 +6,76 @@ import {RngDoorSweep} from "./RngDoorSweep.sol";
 import {BoxOrderLib} from "./BoxOrderLib.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {MultiLevelHandler} from "../fuzz/handlers/MultiLevelHandler.sol";
+import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
+
+/// @title TwinLogMask -- the amount words a twin comparison drops, keyed by emitter and event
+/// @notice Each entry names one (emitter, topic0) pair and the data words that are amounts read
+///         live when the record is written. The ruling twin-amount-differences-part-of-game
+///         (USER 12-11) names these: amounts that read live balances at settlement differ by
+///         design; only identities count. No entry drops a whole record, a topic, or a word that
+///         names a winner, trait, index, key, bucket, level or entry.
+library TwinLogMask {
+    bytes32 internal constant MINER_WORK = keccak256("MinerWork(address,uint8,uint256,uint256)");
+    bytes32 internal constant MINER_BOUNTY = keccak256("MinerBounty(uint8,address,uint256)");
+    bytes32 internal constant TRANSFER = keccak256("Transfer(address,address,uint256)");
+
+    /// @dev Bit i set = the i-th 32-byte data word is an amount under the ruling.
+    function amountMask(address emitter, bytes32 topic0) internal pure returns (uint256) {
+        if (emitter == ContractAddresses.COIN) {
+            // CrapsCompsAccrued(amount, balance): the comp balance after accrual (word 1).
+            if (topic0 == keccak256("CrapsCompsAccrued(uint256,uint256)")) return 1 << 1;
+            return 0;
+        }
+        if (emitter == ContractAddresses.COINFLIP) {
+            // CoinflipStakeUpdated(id, day, amount, newTotal): the day's stake total (word 1).
+            if (topic0 == keccak256("CoinflipStakeUpdated(uint32,uint24,uint256,uint256)")) return 1 << 1;
+            return 0;
+        }
+        if (emitter == ContractAddresses.STETH_TOKEN) {
+            // The stETH the transition stakes: the Game's live ETH balance above its claimable
+            // pool, read when the crank stakes it. The amount is the mint Transfer's one word.
+            if (topic0 == TRANSFER) return 1;
+            return 0;
+        }
+        if (emitter != ContractAddresses.GAME) return 0;
+        // PrizePoolDailySnapshot: the six pool balances (words 0..5); the day (word 6) stays.
+        if (topic0 == keccak256("PrizePoolDailySnapshot(uint256,uint256,uint256,uint256,uint256,uint256,uint24)")) {
+            return 0x3f;
+        }
+        // PoolsSettled(lvl, day, purchaseStartDay, next, future, current, yield, claimablePool,
+        // claimableDelta): the six pool quantities (words 2..7); the level and days stay.
+        if (topic0 == keccak256("PoolsSettled(uint24,uint24,uint24,uint256,uint256,uint256,uint256,uint256,uint256)")) {
+            return 0xfc;
+        }
+        // GameOverDrained(level, available, claimablePool): the drained balances (words 1, 2).
+        if (topic0 == keccak256("GameOverDrained(uint24,uint256,uint256)")) return 0x6;
+        return 0;
+    }
+
+    /// @dev The per-call miner record of the Game (who mined, the gas and the bounty): it marks a
+    ///      chunk boundary, not a selection.
+    function isMinerRecord(Vm.Log memory l) internal pure returns (bool) {
+        if (l.emitter != ContractAddresses.GAME || l.topics.length == 0) return false;
+        return l.topics[0] == MINER_WORK || l.topics[0] == MINER_BOUNTY;
+    }
+
+    /// @dev A copy of `l` with its amount words zeroed.
+    function masked(Vm.Log memory l) internal pure returns (Vm.Log memory m) {
+        m.emitter = l.emitter;
+        m.topics = l.topics;
+        m.data = bytes.concat(l.data);
+        if (l.topics.length == 0) return m;
+        uint256 mask = amountMask(l.emitter, l.topics[0]);
+        bytes memory d = m.data;
+        for (uint256 w; mask != 0 && (w + 1) * 32 <= d.length; ++w) {
+            if (mask & (uint256(1) << w) == 0) continue;
+            mask &= ~(uint256(1) << w);
+            assembly ("memory-safe") {
+                mstore(add(add(d, 32), mul(w, 32)), 0)
+            }
+        }
+    }
+}
 
 /// @title RngSweepTwin -- one VRF window, its word consumed with and without the door sweep
 /// @notice A window test drives the real deployment to a request, then calls `_twin(word)`. From a
@@ -18,10 +88,20 @@ import {MultiLevelHandler} from "../fuzz/handlers/MultiLevelHandler.sol";
 ///         call carries the same gas and the highest calibration, so each call runs one unit of
 ///         work and the word's processing spans many calls in every world.
 ///
-///         The compared sequence is every log the crank calls emit, in order, from every emitter.
-///         The per-call miner record (MinerWork, MinerBounty) marks a chunk boundary and is taken
-///         out of both sequences; every other record is kept and compared word for word, except
-///         the data words `_amountMask` names, each under the ruling cited there.
+///         The compared sequence is every log the crank calls emit, in order, from every emitter
+///         (each protocol contract and the stETH token). The Game's per-call miner record
+///         (MinerWork, MinerBounty) marks a chunk boundary and is taken out of both sequences;
+///         every other record is kept and compared word for word, except the data words
+///         `TwinLogMask.amountMask` names for one (emitter, event) pair, each under the ruling cited
+///         there. A control world under another word must differ from world A, so the
+///         comparison can see a changed selection.
+///
+///         What these twins do not witness: a selection the word makes that only a later claim
+///         call reads (the coinflip claim, the foil match and golden ticket claims, the bingo
+///         claim, the WWXRP draw claim, the Craps day ticket of playCraps), and a selection the
+///         crank writes to storage without a record (no compared log carries it). The compared
+///         window ends when the word is consumed; the dedicated claim-time and storage witnesses
+///         cover those. World B3 sweeps at three call positions per word.
 abstract contract RngSweepTwin is RngDoorSweep {
     /// @dev A miner without a wallet ID: unpaid, so no bounty state moves.
     address internal constant TWIN_MINER = address(0x7317A11CE);
@@ -34,8 +114,6 @@ abstract contract RngSweepTwin is RngDoorSweep {
     uint8 internal constant POINT_PUBLIC_WORD = 2;
     uint8 internal constant POINT_BETWEEN_CHUNKS = 3;
 
-    bytes32 internal constant T_MINER_WORK = keccak256("MinerWork(address,uint8,uint256,uint256)");
-    bytes32 internal constant T_MINER_BOUNTY = keccak256("MinerBounty(uint8,address,uint256)");
     bytes32 internal constant T_DAILY_APPLIED = keccak256("DailyRngApplied(uint24,uint256,uint256)");
     bytes32 internal constant T_LOOTBOX_APPLIED = keccak256("LootboxRngApplied(uint48,uint256,uint256)");
 
@@ -53,6 +131,8 @@ abstract contract RngSweepTwin is RngDoorSweep {
     uint256 internal twinWord;
     /// @dev Set once the world's crank has applied the day's word (a DailyRngApplied record).
     bool internal twinDailyApplied;
+    /// @dev Set once the positive control (another word) has run in this test.
+    bool internal twinControlled;
 
     // ------------------------------------------------------------------ fixture driving
 
@@ -220,33 +300,15 @@ abstract contract RngSweepTwin is RngDoorSweep {
         return game.rngComplete() && !game.rngLocked();
     }
 
-    /// @dev Data words (bit i = the i-th 32-byte word of the data) that are amounts under a ruling.
-    ///      Each entry is a running balance or total read live when the crank writes it. The ruling
-    ///      twin-amount-differences-part-of-game (USER 12-11) names these: amounts that read live
-    ///      balances at settlement differ by design; only identities count.
-    function _amountMask(bytes32 topic0) internal pure virtual returns (uint256) {
-        // CrapsCompsAccrued(amount, balance): the comp balance after accrual (word 1).
-        if (topic0 == keccak256("CrapsCompsAccrued(uint256,uint256)")) return 1 << 1;
-        // CoinflipStakeUpdated(id, day, amount, newTotal): the day's stake total (word 1).
-        if (topic0 == keccak256("CoinflipStakeUpdated(uint32,uint24,uint256,uint256)")) return 1 << 1;
-        // PrizePoolDailySnapshot: the six pool balances (words 0..5); the day (word 6) stays.
-        if (topic0 == keccak256("PrizePoolDailySnapshot(uint256,uint256,uint256,uint256,uint256,uint256,uint24)")) {
-            return 0x3f;
-        }
-        // PoolsSettled(lvl, day, purchaseStartDay, next, future, current, yield, claimablePool,
-        // claimableDelta): the six pool quantities (words 2..7); the level and days stay.
-        if (topic0 == keccak256("PoolsSettled(uint24,uint24,uint24,uint256,uint256,uint256,uint256,uint256,uint256)")) {
-            return 0xfc;
-        }
-        // GameOverDrained(level, available, claimablePool): the drained balances (words 1, 2).
-        if (topic0 == keccak256("GameOverDrained(uint24,uint256,uint256)")) return 0x6;
-        return 0;
-    }
 
     // ------------------------------------------------------------------ door pins
 
     /// @dev Whether a sweep actor held deferred whale half-passes right before the sweep.
     bool internal twinWhaleClaimable;
+    /// @dev Whether SWEEP_A held coinflip winnings to claim, or an auto-rebuy carry, right before
+    ///      the sweep (the coinflip previews, after the settlement a claim runs first).
+    bool internal twinFlipClaimable;
+    bool internal twinCarryClaimable;
 
     /// @dev The whale-pass claim: nothing to claim without deferred half-passes; with some, the
     ///      far-future entries the claim writes are refused while the daily lock holds.
@@ -255,27 +317,23 @@ abstract contract RngSweepTwin is RngDoorSweep {
         else e[D_GAME_CLAIM_WHALE_PASS] = game.rngLocked() ? _err("RngLocked()") : bytes4(0);
     }
 
-    /// @dev Doors landed by the last pinned sweep, for the report.
+    /// @dev Doors pinned to land with their effect by the last pinned sweep, for the report.
     uint256 internal twinLandedMask;
 
     function _err(string memory sig) internal pure returns (bytes4) {
         return bytes4(keccak256(bytes(sig)));
     }
 
-    /// @dev Pins every swept door: a zero entry must land, any other entry is the selector of the
-    ///      guard that must refuse it.
+    /// @dev Pins every swept door: a zero entry must land with its effect, DOOR_NOOP must land
+    ///      without one, any other entry is the selector of the guard that must refuse it.
     function _pinTable(bytes4[DOOR_COUNT] memory e) internal {
-        uint256 skip = _skipDoors(twinPoint);
-        uint256 landed;
-        for (uint256 d; d < DOOR_COUNT; ++d) {
-            uint256 bit = uint256(1) << d;
-            if (skip & bit != 0) continue;
-            if (e[d] == bytes4(0)) landed |= bit;
-            else _assertDoorsRefused(bit, e[d]);
-        }
-        _assertDoorsLanded(landed);
-        twinLandedMask = landed;
-        emit log_named_uint(string.concat("pinned doors landed at ", _pointName(twinPoint)), _popcount(landed));
+        // The two coinflip claims take effect exactly when SWEEP_A held something to claim at
+        // the sweep: stored winnings (claimCoinflips) or an auto-rebuy carry the day's flip left
+        // (claimCoinflipCarry). Which it holds depends on the word's flip.
+        if (e[D_CF_CLAIM] == DOOR_NOOP && twinFlipClaimable) e[D_CF_CLAIM] = bytes4(0);
+        if (e[D_CF_CLAIM_CARRY] == DOOR_NOOP && twinCarryClaimable) e[D_CF_CLAIM_CARRY] = bytes4(0);
+        string memory window = string.concat(_pointName(twinPoint), " at call ", vm.toString(twinChunkAt));
+        twinLandedMask = _pinDoorTable(window, e, _skipDoors(twinPoint));
     }
 
     /// @dev The doors each door's own standing guard refuses on a level-0 day with no lock, no
@@ -303,6 +361,22 @@ abstract contract RngSweepTwin is RngDoorSweep {
         e[D_SDGNRS_CLAIM_REDEMPTION] = _err("NotGameOver()"); // redemption claims settle after the ending
         e[D_WWXRP_WITHDRAW_ACQUIRED] = _err("NotApproved()"); // no acquired account exists
         e[D_WWXRP_CLAIM] = _err("NoPrize()"); // the located draw day pays no prize
+        // Doors that land and change nothing in these windows: they are not effect witnesses.
+        e[D_AFF_CLAIM] = DOOR_NOOP; // SWEEP_A's subscription holds no affiliate base to drain
+        e[D_CF_CLAIM] = DOOR_NOOP; // no-op unless SWEEP_A holds stored winnings (`_pinTable`)
+        e[D_CF_CLAIM_CARRY] = DOOR_NOOP; // no-op unless SWEEP_A holds a carry (`_pinTable`)
+        e[D_GAME_CLAIM_AFKING_FLIP] = DOOR_NOOP; // SWEEP_A's subscription holds no AFKing FLIP
+        e[D_GAME_AFF_DGNRS_MANY] = DOOR_NOOP; // the batch skips an account with nothing to claim
+        e[D_GAME_ACTIVITY_CACHE_ID] = DOOR_NOOP; // SWEEP_A's cache already holds this level
+        // SWEEP_B's cache holds the level it was written at: a level-0 window changes nothing, a
+        // window past level 0 refreshes it (`_levelGuards`).
+        e[D_GAME_ACTIVITY_CACHE] = DOOR_NOOP;
+    }
+
+    /// @dev The doors a window past level 0 opens on top of the standing ones: SWEEP_B's activity
+    ///      cache, written at level 0, is refreshed.
+    function _levelGuards(bytes4[DOOR_COUNT] memory e) internal pure {
+        e[D_GAME_ACTIVITY_CACHE] = bytes4(0);
     }
 
     /// @dev The growth market takes bets only in an open round after round 0 (its own guard).
@@ -349,12 +423,24 @@ abstract contract RngSweepTwin is RngDoorSweep {
         assertFalse(game.rngComplete(), "twin: the request opened a read cohort");
         uint256 snap = vm.snapshotState();
 
+        assertEq(ContractAddresses.STETH_TOKEN, address(mockStETH), "twin: the stETH mask names the deployed token");
         a = _world(word, reqId, POINT_NONE, 0);
         assertGt(a.calls, 3, "twin: the word's processing spans several crank calls");
         _logTopicCounts(a);
         _assertKinds(a, "A");
         emit log_named_uint("twin A crank calls", a.calls);
         emit log_named_uint("twin A compared records", a.n);
+
+        // Positive control, once per test: the same window under another word differs from A.
+        if (!twinControlled) {
+            twinControlled = true;
+            assertTrue(vm.revertToState(snap), "twin: revert");
+            uint256 other = uint256(keccak256(abi.encode("twin-control", word)));
+            World memory c = _world(other, reqId, POINT_NONE, 0);
+            (uint256 cDiffs, bool cCounts) = _differences(a, c, "control", false);
+            emit log_named_uint("twin control: records differing under another word", cDiffs);
+            assertTrue(cDiffs != 0 || cCounts, "twin: the comparison sees a changed word");
+        }
 
         uint256[5] memory points =
             [uint256(POINT_PRE_FULFIL), POINT_PUBLIC_WORD, POINT_BETWEEN_CHUNKS, POINT_BETWEEN_CHUNKS, POINT_BETWEEN_CHUNKS];
@@ -407,7 +493,7 @@ abstract contract RngSweepTwin is RngDoorSweep {
             ++w.calls;
             for (uint256 j; j < logs.length; ++j) {
                 bytes32 t0 = logs[j].topics.length == 0 ? bytes32(0) : logs[j].topics[0];
-                if (t0 == T_MINER_WORK || t0 == T_MINER_BOUNTY) {
+                if (TwinLogMask.isMinerRecord(logs[j])) {
                     ++w.markers;
                     continue;
                 }
@@ -418,7 +504,7 @@ abstract contract RngSweepTwin is RngDoorSweep {
                     if (t0 == _appliedTopic() && _word(logs[j].data, 1) == word) ++w.applied;
                     if (t0 == T_DAILY_APPLIED) twinDailyApplied = true;
                 }
-                _push(w, _masked(logs[j]));
+                _push(w, TwinLogMask.masked(logs[j]));
             }
             if (_wordConsumed()) break;
         }
@@ -435,7 +521,11 @@ abstract contract RngSweepTwin is RngDoorSweep {
     }
 
     function _sweepAt(uint8 point) internal {
+        assertEq(_skipDoors(point), SWEEP_CRANK_DOORS, "twin: the sweep skips only the crank door");
         twinWhaleClaimable = game.whalePassClaimAmount(SWEEP_A) != 0 || game.whalePassClaimAmount(SWEEP_B) != 0;
+        uint256 claimable = coinflip.previewClaimCoinflipsById(sweepIdA);
+        twinFlipClaimable = claimable != 0;
+        twinCarryClaimable = coinflip.previewFlipBackingById(sweepIdA) > claimable;
         _sweepDoorsExcept(_skipDoors(point));
         _logDoors(string.concat(_pointName(point), " at call ", vm.toString(twinChunkAt)));
         emit log_named_uint(string.concat("doors landed at ", _pointName(point)), _popcount(doorsLanded));
@@ -455,28 +545,6 @@ abstract contract RngSweepTwin is RngDoorSweep {
         w.recs[w.n++] = l;
     }
 
-    function _masked(Vm.Log memory l) internal view returns (Vm.Log memory m) {
-        m.emitter = l.emitter;
-        m.topics = l.topics;
-        m.data = bytes.concat(l.data);
-        if (l.topics.length == 0) return m;
-        uint256 mask = _amountMask(l.topics[0]);
-        // The stETH the transition stakes: the Game's live ETH balance above its claimable pool,
-        // read when the crank stakes it (twin-amount-differences-part-of-game). The staked amount
-        // is the one data word of the mock stETH's mint Transfer.
-        if (l.emitter == address(mockStETH) && l.topics[0] == keccak256("Transfer(address,address,uint256)")) {
-            mask = 1;
-        }
-        bytes memory d = m.data;
-        for (uint256 w; mask != 0 && (w + 1) * 32 <= d.length; ++w) {
-            if (mask & (uint256(1) << w) == 0) continue;
-            mask &= ~(uint256(1) << w);
-            assembly ("memory-safe") {
-                mstore(add(add(d, 32), mul(w, 32)), 0)
-            }
-        }
-    }
-
     function _word(bytes memory d, uint256 i) internal pure returns (uint256 v) {
         assembly ("memory-safe") {
             v := mload(add(add(d, 32), mul(i, 32)))
@@ -488,17 +556,27 @@ abstract contract RngSweepTwin is RngDoorSweep {
             && keccak256(x.data) == keccak256(y.data);
     }
 
-    function _compare(World memory a, World memory b, string memory label) internal {
+    /// @dev Records that differ, in order, up to the first misaligned pair; and whether the
+    ///      record counts differ. With `report`, the first differences are logged.
+    function _differences(World memory a, World memory b, string memory label, bool report)
+        internal
+        returns (uint256 diffs, bool counts)
+    {
         uint256 n = a.n < b.n ? a.n : b.n;
-        uint256 diffs;
         for (uint256 i; i < n; ++i) {
             if (_same(a.recs[i], b.recs[i])) continue;
-            if (diffs < 40) _reportDiff(i, a.recs[i], b.recs[i], label);
+            if (report && diffs < 40) _reportDiff(i, a.recs[i], b.recs[i], label);
             ++diffs;
             bool aligned = a.recs[i].emitter == b.recs[i].emitter && a.recs[i].topics.length == b.recs[i].topics.length
                 && (a.recs[i].topics.length == 0 || a.recs[i].topics[0] == b.recs[i].topics[0]);
             if (!aligned) break;
         }
+        counts = a.n != b.n;
+    }
+
+    function _compare(World memory a, World memory b, string memory label) internal {
+        uint256 n = a.n < b.n ? a.n : b.n;
+        (uint256 diffs,) = _differences(a, b, label, true);
         if (diffs != 0) {
             emit log_named_uint(string.concat("twin: differing records in ", label), diffs);
             fail();

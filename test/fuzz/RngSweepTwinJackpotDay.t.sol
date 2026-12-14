@@ -77,6 +77,7 @@ contract RngSweepTwinJackpotDay is RngSweepTwin {
         point;
         bytes4[DOOR_COUNT] memory e = _standingGuards();
         _dailyGuards(e, game.rngLocked(), twinDailyApplied);
+        _levelGuards(e);
         e[D_DGNRS_CLAIM_VESTED] = bytes4(0);
         e[D_GAME_CLAIM_BINGO] = bytes4(0);
         e[D_GAME_REDEEM_FLIP] = bytes4(0);

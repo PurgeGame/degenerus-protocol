@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 
+import {Vm} from "forge-std/Vm.sol";
 import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {BoxOrderLib} from "./BoxOrderLib.sol";
@@ -8,20 +9,24 @@ import {GameFunding} from "./GameFunding.sol";
 import {OwnerTargetCall} from "./OwnerTargetCall.sol";
 import {AnyInputProbe} from "../fuzz/helpers/AnyInputProbe.sol";
 import {sDGNRS} from "../../contracts/sDGNRS.sol";
+import {GameSlotKeys} from "./GameSlots.sol";
 
 /// @title RngDoorSweep -- every player door of the randomness manifest, called with valid arguments
 /// @notice A witness test calls `_sweepPrepare()` once outside any lock, then `_sweepDoors()` inside
 ///         the window it witnesses. Each door is one typed call (`abi.encodeWithSignature` with the
 ///         writer's exact signature) made by a prepared actor, its revert caught and its selector
-///         recorded. After a sweep the test pins, door by door, the outcome its window requires:
-///         `_assertDoorsLanded(mask)` for doors that must land and `_assertDoorsRefused(mask, sel)`
-///         for doors the window's lock must refuse with that selector.
+///         recorded, with whether it took effect: the record the door writes when it changes
+///         something (`_doorEffect`: an event of a named emitter, or for the activity-cache doors
+///         a change of the cached word). After a sweep the test pins, door by door, one of three
+///         outcomes its window requires (`_pinDoorTable`): landed with its effect, landed as a
+///         no-op (an empty claim, a setting already in place), or refused with a selector.
 ///
 ///         Actors: SWEEP_A holds a wallet ID, a whale pass and its seat, a deity pass, Craps pass
-///         credits, FLIP, WWXRP, DGNRS, sDGNRS, DGVE, DGVF, a Game claimable and an AFKing balance,
-///         and approves SWEEP_B everywhere (game operator and every ERC20 allowance). SWEEP_B holds
-///         a wallet ID, a whale pass and FLIP. One fresh actor per round (`_sweepFresh(round)`)
-///         takes the doors a wallet can pass only once (a referral, a ballot, a code, a claim).
+///         credits, FLIP, WWXRP and an earned WWXRP prize, DGNRS, sDGNRS, DGVE, DGVF, a Game
+///         claimable and an AFKing balance, and approves SWEEP_B everywhere (game operator and
+///         every ERC20 allowance). SWEEP_B holds a wallet ID, a whale pass and FLIP. One fresh
+///         actor per round (`_sweepFresh(round)`) takes the doors a wallet can pass only once (a
+///         referral, a ballot, a code, a claim).
 ///         Arguments come from live state at the call: the current level, Craps period and day,
 ///         the nudge quote, an open custom battle, a located WWXRP or foil winner.
 abstract contract RngDoorSweep is DeployProtocol {
@@ -131,7 +136,8 @@ abstract contract RngDoorSweep is DeployProtocol {
     uint256 internal constant D_WWXRP_WITHDRAW_ACQUIRED = 102;
     uint256 internal constant D_WWXRP_ENTER_DRAW = 103;
     uint256 internal constant D_WWXRP_CLAIM = 104;
-    uint256 internal constant DOOR_COUNT = 105;
+    uint256 internal constant D_GAME_PURCHASE_FOIL = 105;
+    uint256 internal constant DOOR_COUNT = 106;
 
     /// @dev Doors that run the mining crank: a window test that must not mine skips them.
     uint256 internal constant SWEEP_CRANK_DOORS = uint256(1) << D_SDGNRS_ADVANCE;
@@ -158,6 +164,8 @@ abstract contract RngDoorSweep is DeployProtocol {
     uint256 internal sweepRound;
     uint256 internal doorsCalled;
     uint256 internal doorsLanded;
+    /// @dev Doors that landed and took effect (their record, or a state change; `_doorEffect`).
+    uint256 internal doorsEffect;
     bytes4[DOOR_COUNT] internal doorSelector;
     uint256 internal sweepBetId;
     uint24 internal sweepFutureDay;
@@ -209,6 +217,8 @@ abstract contract RngDoorSweep is DeployProtocol {
         coin.mintForGame_g152734(SWEEP_A, 5_000_000);
         coin.mintForGame_g152734(SWEEP_B, 1_000_000);
         wwxrp.mintPrize(SWEEP_A, 1_000_000);
+        // An earned WWXRP prize, so each round's withdraw door mints a part of it.
+        wwxrp.creditPrize(sweepIdA, 1_000_000);
         crapsBattle.creditPasses(sweepIdA, 200, 20);
         vm.stopPrank();
         _dgnrsFromVault(SWEEP_A, 5_000_000_000e12);
@@ -385,6 +395,7 @@ abstract contract RngDoorSweep is DeployProtocol {
         require(sweepRound < SWEEP_ROUNDS, "sweep: rounds used up");
         doorsCalled = 0;
         doorsLanded = 0;
+        doorsEffect = 0;
         for (uint256 i; i < DOOR_COUNT; ++i) {
             doorSelector[i] = bytes4(0);
         }
@@ -409,8 +420,14 @@ abstract contract RngDoorSweep is DeployProtocol {
     {
         if (skip & (uint256(1) << d) != 0) return (false, "");
         doorsCalled |= uint256(1) << d;
+        bool probed = _stateDoor(d);
+        bytes32 stateBefore = probed ? _doorState(d) : bytes32(0);
+        vm.recordLogs();
+        vm.getRecordedLogs();
         vm.prank(who);
         (ok, ret) = target.call{value: value}(data);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        bool effect = ok && (_effectSeen(d, logs) || (probed && _doorState(d) != stateBefore));
         if (ok) {
             doorsLanded |= uint256(1) << d;
             doorSelector[d] = bytes4(0);
@@ -418,6 +435,176 @@ abstract contract RngDoorSweep is DeployProtocol {
             doorsLanded &= ~(uint256(1) << d);
             doorSelector[d] = ret.length >= 4 ? bytes4(ret) : bytes4(0xffffffff);
         }
+        if (effect) doorsEffect |= uint256(1) << d;
+        else doorsEffect &= ~(uint256(1) << d);
+    }
+
+    // ------------------------------------------------------------------ effect predicates
+
+    /// @dev The record a door writes when it takes effect: (emitter, event) or one of two events
+    ///      of that emitter. A door that lands without it changed nothing a selection reads (an
+    ///      empty claim, an unchanged setting). The two activity-cache doors write no record; their
+    ///      effect is a change of the cached word (`_doorState`).
+    function _doorEffect(uint256 d) internal view returns (address e, bytes32 t0, bytes32 t1) {
+        bytes32 transfer = keccak256("Transfer(address,address,uint256)");
+        bytes32 approval = keccak256("Approval(address,address,uint256)");
+        if (d == D_ADMIN_RECEIVE) return (address(vault), keccak256("Deposit(address,uint256,uint256,uint256)"), 0);
+        if (d == D_ADMIN_PROPOSE) {
+            return (address(admin), keccak256("ProposalCreated(uint256,uint32,address,bytes32,uint32,uint8)"), 0);
+        }
+        if (d == D_ADMIN_VOTE) return (address(admin), keccak256("VoteCast(uint256,uint32,bool,uint256)"), 0);
+        if (d == D_ADMIN_DONATE_VRF) return (address(game), keccak256("MiddayRngCredited(address,uint256,uint256)"), 0);
+        if (d == D_AFF_CREATE_CODE) return (address(affiliate), keccak256("Affiliate(uint256,bytes32,uint32)"), 0);
+        if (d == D_AFF_REFER) return (address(affiliate), keccak256("ReferralUpdated(uint32,bytes32,uint32,bool)"), 0);
+        // The affiliate claim drains the subscriber's affiliate base into its AFKing FLIP.
+        if (d == D_AFF_CLAIM) return (address(game), keccak256("AffiliateBaseDrained(uint32,uint256)"), 0);
+        address seat = address(afkingSubToken);
+        if (d == D_SEAT_TRAITS) return (seat, keccak256("SeatRestyled(uint256,uint8,uint24,uint24)"), 0);
+        if (d == D_SEAT_APPROVE) return (seat, approval, 0);
+        if (d == D_SEAT_APPROVE_ALL) return (seat, keccak256("ApprovalForAll(address,address,bool)"), 0);
+        if (d >= D_SEAT_TRANSFER_FROM && d <= D_SEAT_SAFE_TRANSFER_DATA) return (seat, transfer, 0);
+        if (d == D_FLIP_APPROVE) return (address(coin), approval, 0);
+        if (d == D_FLIP_TRANSFER || d == D_FLIP_TRANSFER_FROM) return (address(coin), transfer, 0);
+        if (d == D_FLIP_DECIMATOR_BURN) return (address(coin), keccak256("DecimatorBurn(uint32,uint256,uint64)"), 0);
+        if (d == D_CF_PLAY) return (address(coinflip), keccak256("CoinflipDeposit(uint32,uint256)"), 0);
+        // The two coinflip claims mint FLIP when something is claimable; the claim-state record
+        // they always write is not an effect.
+        if (d == D_CF_CLAIM || d == D_CF_CLAIM_CARRY) return (address(coin), transfer, 0);
+        if (d == D_CF_AUTO_REBUY) return (address(coinflip), keccak256("CoinflipAutoRebuyToggled(uint32,bool)"), 0);
+        if (d == D_CF_TAKE_PROFIT) return (address(coinflip), keccak256("CoinflipAutoRebuyStopSet(uint32,uint256)"), 0);
+        address craps = address(crapsBattle);
+        if (d == D_CRAPS_CLOSE_BATTLE) return (craps, keccak256("CrapsBonusArmed(bytes32,uint48,uint48)"), 0);
+        if (d == D_CRAPS_DONATE) return (craps, keccak256("CrapsBonusDonated(bytes32,address,uint256,uint256)"), 0);
+        if (d == D_CRAPS_CONVERT) return (craps, keccak256("CrapsNormalPassesConverted(uint32,uint256,uint256)"), 0);
+        if (d == D_CRAPS_UPGRADE_RESERVED || d == D_CRAPS_UPGRADE_WINDOWS) {
+            return (craps, keccak256("CrapsDayWindowsUpgraded(uint32,uint24,uint8,uint256)"), 0);
+        }
+        if (d == D_CRAPS_PREFERRED) return (craps, keccak256("CrapsPreferredBoardSet(uint32,uint32)"), 0);
+        if (d == D_CRAPS_AMEND) return (craps, keccak256("CrapsSlipAmended(uint256,uint256)"), 0);
+        if (d == D_CRAPS_ENTER_BATTLE || d == D_CRAPS_THROW || d == D_CRAPS_PLAY) {
+            return (craps, keccak256("CrapsSlipPlaced(uint32,uint256)"), 0);
+        }
+        if (d == D_CRAPS_APPLY_PASSES || d == D_CRAPS_BUY_FUTURE) {
+            return (craps, keccak256("CrapsDayReserved(uint32,uint24,bool)"), 0);
+        }
+        if (d == D_DGNRS_TRANSFER || d == D_DGNRS_TRANSFER_FROM || d == D_DGNRS_CLAIM_VESTED) {
+            return (address(dgnrs), transfer, 0);
+        }
+        if (d == D_DGNRS_APPROVE) return (address(dgnrs), approval, 0);
+        if (d == D_DGNRS_BURN) {
+            return (address(dgnrs), keccak256("BurnThrough(address,uint256,uint256,uint256,uint256)"), 0);
+        }
+        if (d == D_DGVE_APPROVE) return (sweepDgve, approval, 0);
+        if (d == D_DGVE_TRANSFER || d == D_DGVE_TRANSFER_FROM) return (sweepDgve, transfer, 0);
+        if (d == D_DGVF_APPROVE) return (sweepDgvf, approval, 0);
+        if (d == D_DGVF_TRANSFER || d == D_DGVF_TRANSFER_FROM) return (sweepDgvf, transfer, 0);
+        return _doorEffectGame(d);
+    }
+
+    function _doorEffectGame(uint256 d) private view returns (address e, bytes32 t0, bytes32 t1) {
+        address g = address(game);
+        if (d == D_GAME_CLAIM_BINGO) return (g, keccak256("BingoClaimed(uint32,uint256,uint8,uint256,uint256)"), 0);
+        if (d == D_GAME_CLAIM_DEAD_VRF) return (g, keccak256("DeadVrfClaimed(uint32,uint256)"), 0);
+        if (d == D_GAME_SUBSCRIBE) return (g, keccak256("SubscriptionUpdated(uint32,uint8,bool)"), 0);
+        if (d == D_GAME_CLAIM_AFKING_FLIP) return (g, keccak256("AfkingFlipClaimed(uint32,uint256)"), 0);
+        if (d == D_GAME_DECURSE) return (g, keccak256("Decursed(address,uint32)"), 0);
+        if (d == D_GAME_BORROW) return (g, keccak256("LoanTaken(uint32,address,uint32,uint256,uint24,uint256)"), 0);
+        if (d == D_GAME_CLEAR_DEBT) return (g, keccak256("LoanRepaid(uint32,address,uint256)"), 0);
+        if (d == D_GAME_SWEEP_ACCOUNTS) return (g, keccak256("AccountSwept(uint32,uint32,uint256,uint256)"), 0);
+        if (d == D_GAME_SMITE) return (g, keccak256("Smited(uint256,uint32)"), 0);
+        if (d == D_GAME_OPERATOR) return (g, keccak256("OperatorApproval(uint32,address,bool)"), 0);
+        if (d == D_GAME_PURCHASE) return (g, keccak256("EntriesBought(uint32,uint256,uint256)"), 0);
+        if (d == D_GAME_PURCHASE_FOIL) return (g, keccak256("FoilPackBought(uint32,uint24,uint16,uint256)"), 0);
+        // A FLIP redemption queues the tickets it buys.
+        if (d == D_GAME_REDEEM_FLIP) {
+            return (g, keccak256("EntriesQueuedScaled(uint32,uint24,uint32)"), keccak256("EntriesQueued(uint32,uint24,uint32)"));
+        }
+        if (d == D_GAME_DEGENESIS_BOX) return (g, keccak256("DegenesisBuy(uint32,uint8,uint32,uint256,uint256)"), 0);
+        if (d == D_GAME_FOIL_MATCH || d == D_GAME_FOIL_MATCH_MANY) {
+            return (g, keccak256("FoilMatchClaimed(uint32,uint24,uint256,uint8,uint256)"), 0);
+        }
+        if (d == D_GAME_GOLDEN_TICKET) return (g, keccak256("GoldenTicketFoil(uint32,uint24,uint8,uint8,uint256)"), 0);
+        if (d == D_GAME_WHALE_PASS) return (g, keccak256("WhalePassPurchased(uint32,uint256,uint256)"), 0);
+        if (d == D_GAME_LAZY_PASS) return (g, keccak256("LazyPassPurchased(uint32,uint24,uint256)"), 0);
+        if (d == D_GAME_DEITY_PASS) return (g, keccak256("DeityPassPurchased(uint32,uint8,uint256,uint24)"), 0);
+        if (d == D_GAME_DEGENERETTE) return (g, keccak256("DegeneretteBetPlaced(uint32,uint32,uint64,uint256)"), 0);
+        if (d == D_GAME_GIVE_BOON) return (g, keccak256("DeityBoonIssued(uint32,uint32,uint24,uint8,uint8)"), 0);
+        if (d == D_GAME_CLAIM_CLAIMABLE || d == D_GAME_CLAIM_WINNINGS) {
+            return (g, keccak256("WinningsClaimed(uint32,uint256,uint128)"), 0);
+        }
+        if (d == D_GAME_DEPOSIT_AFKING || d == D_GAME_RECEIVE) return (g, keccak256("AfkingFunded(uint32,uint256)"), 0);
+        if (d == D_GAME_WITHDRAW_AFKING) return (g, keccak256("AfkingWithdrew(uint32,uint256)"), 0);
+        if (d == D_GAME_AFF_DGNRS || d == D_GAME_AFF_DGNRS_MANY) {
+            return (g, keccak256("AffiliateDgnrsClaimed(uint32,uint24,address,uint256,uint256)"), 0);
+        }
+        if (d == D_GAME_CLAIM_WHALE_PASS) return (g, keccak256("WhalePassClaimed(uint32,address,uint256,uint24)"), 0);
+        if (d == D_GAME_REVERSE_FLIP) return (g, keccak256("ReverseFlip(address,uint256,uint256)"), 0);
+        if (d == D_GNRUS_BURN) return (address(gnrus), keccak256("Burn(address,uint256,uint256,uint256)"), 0);
+        if (d == D_GNRUS_BALLOT) return (address(gnrus), keccak256("Voted(uint24,uint8,uint32,uint256)"), 0);
+        if (d == D_BAF_CONSOLATION) {
+            return (address(jackpots), keccak256("BafConsolationClaimed(uint32,uint24,uint256,uint256)"), 0);
+        }
+        address og = address(ownerGovernance);
+        if (d == D_OG_DEPOSIT) return (og, keccak256("Deposited(address,uint256,address)"), 0);
+        if (d == D_OG_PROPOSE) {
+            return (og, keccak256("ProposalCreated(uint256,address,address,address,uint256,bytes,bytes32,uint256)"), 0);
+        }
+        if (d == D_OG_SUPPORT) return (og, keccak256("Supported(uint256,address,address,uint256,uint256)"), 0);
+        if (d == D_OG_DELEGATE) return (og, keccak256("DelegateChanged(address,address,address)"), 0);
+        if (d == D_OG_CLEAR_VOTE) return (og, keccak256("VoteCleared(uint256,address,address,uint256)"), 0);
+        if (d == D_OG_WITHDRAW) return (og, keccak256("Withdrawn(address,uint256)"), 0);
+        if (d == D_OG_EXECUTE) return (og, keccak256("Executed(uint256,address)"), 0);
+        if (d == D_OG_DIRECT_ACTION) return (og, keccak256("DirectAction(address,bytes4,uint256)"), 0);
+        if (d == D_PARI_BET) return (address(parimutuel), keccak256("BetPlaced(uint32,uint24,bool,uint256)"), 0);
+        if (d == D_SDGNRS_ADVANCE) return (g, keccak256("MinerWork(address,uint8,uint256,uint256)"), 0);
+        if (d == D_SDGNRS_YEAR_SWEEP) return (address(sdgnrs), keccak256("YearSweep(uint256,uint256,uint256,uint256)"), 0);
+        // A burn before the ending files a redemption; after it, it pays out.
+        if (d == D_SDGNRS_BURN || d == D_SDGNRS_BURN_WRAPPED) {
+            return (address(sdgnrs), keccak256("RedemptionSubmitted(uint32,uint256,uint32)"),
+                keccak256("Burn(address,uint256,uint256,uint256,uint256)"));
+        }
+        if (d == D_SDGNRS_CLAIM_REDEMPTION) {
+            return (address(sdgnrs), keccak256("RedemptionClaimed(uint32,uint32,uint16,uint256,uint256,uint256)"), 0);
+        }
+        if (d == D_VAULT_COMP) return (address(vault), keccak256("CrapsCompGranted(address,uint32,uint8,uint256)"), 0);
+        if (d == D_VAULT_COMP_DONATE) return (address(vault), keccak256("CrapsCompDonated(address,bool,uint256,uint256)"), 0);
+        if (d == D_VAULT_BURN_COIN || d == D_VAULT_BURN_ETH) {
+            return (address(vault), keccak256("Claim(address,uint256,uint256,uint256,uint256)"), 0);
+        }
+        if (d == D_WWXRP_APPROVE) return (address(wwxrp), keccak256("Approval(address,address,uint256)"), 0);
+        if (d == D_WWXRP_TRANSFER || d == D_WWXRP_TRANSFER_FROM) {
+            return (address(wwxrp), keccak256("Transfer(address,address,uint256)"), 0);
+        }
+        if (d == D_WWXRP_WITHDRAW || d == D_WWXRP_WITHDRAW_ACQUIRED) {
+            return (address(wwxrp), keccak256("PrizeWithdrawn(uint32,address,uint256)"), 0);
+        }
+        if (d == D_WWXRP_ENTER_DRAW) {
+            return (address(wwxrp), keccak256("DrawEntered(uint24,uint32,uint8,uint32,uint256,uint256,uint256)"), 0);
+        }
+        if (d == D_WWXRP_CLAIM) return (address(wwxrp), keccak256("DrawClaimed(uint24,uint32,bool,uint256,uint8,uint32)"), 0);
+        return (address(0), 0, 0);
+    }
+
+    function _effectSeen(uint256 d, Vm.Log[] memory logs) internal view returns (bool) {
+        (address e, bytes32 t0, bytes32 t1) = _doorEffect(d);
+        if (t0 == bytes32(0)) return false;
+        for (uint256 j; j < logs.length; ++j) {
+            if (logs[j].emitter != e || logs[j].topics.length == 0) continue;
+            if (logs[j].topics[0] == t0 || (t1 != bytes32(0) && logs[j].topics[0] == t1)) return true;
+        }
+        return false;
+    }
+
+    /// @dev Doors whose effect is a state change with no record: the two activity-cache doors.
+    function _stateDoor(uint256 d) internal pure returns (bool) {
+        return d == D_GAME_ACTIVITY_CACHE || d == D_GAME_ACTIVITY_CACHE_ID;
+    }
+
+    /// @dev The word a state door writes: the packed mint word holding the activity cache of the
+    ///      account the door names (SWEEP_B for the address door, SWEEP_A for the ID door).
+    function _doorState(uint256 d) internal view returns (bytes32) {
+        uint32 id = d == D_GAME_ACTIVITY_CACHE ? sweepIdB : sweepIdA;
+        return vm.load(address(game), GameSlotKeys.mintPacked(id));
     }
 
     // ------------------------------------------------------------------ Admin and affiliate
@@ -569,7 +756,7 @@ abstract contract RngDoorSweep is DeployProtocol {
             SWEEP_A,
             address(wwxrp),
             0,
-            abi.encodeWithSignature("withdraw(uint32,uint256)", uint32(0), uint256(0))
+            abi.encodeWithSignature("withdraw(uint32,uint256)", uint32(0), uint256(1000))
         );
         _door(
             skip,
@@ -915,6 +1102,24 @@ abstract contract RngDoorSweep is DeployProtocol {
             abi.encodeWithSignature("redeemFlip(uint32,uint256)", uint32(0), uint256(400))
         );
         _door(skip, D_GAME_RECEIVE, SWEEP_A, address(game), 0.01 ether, "");
+        // The same door as a foil pack (one per buyer per day: the round's fresh actor buys it)
+        // through SWEEP_A's default code.
+        _door(
+            skip,
+            D_GAME_PURCHASE_FOIL,
+            _sweepFresh(sweepRound),
+            address(game),
+            priceWei * 20,
+            abi.encodeWithSignature(
+                "purchaseOrderFor(uint32,uint256,uint256,bytes32,uint8,bool)",
+                uint32(0),
+                uint256(0),
+                uint256(0),
+                bytes32(uint256(uint160(SWEEP_A))),
+                uint8(0),
+                true
+            )
+        );
     }
 
     // ------------------------------------------------------------------ Game: account doors
@@ -1471,7 +1676,16 @@ abstract contract RngDoorSweep is DeployProtocol {
         return doorsLanded & (uint256(1) << d) != 0;
     }
 
-    /// @notice Every door in `expected` was called and landed.
+    function _doorTookEffect(uint256 d) internal view returns (bool) {
+        return doorsEffect & (uint256(1) << d) != 0;
+    }
+
+    /// @dev A pin-table entry for a door that lands and changes nothing in its window (an empty
+    ///      claim, a setting already in place). Zero pins landed with its effect; any other entry
+    ///      is the selector of the guard that must refuse it.
+    bytes4 internal constant DOOR_NOOP = bytes4(keccak256("SweepDoorNoOp()"));
+
+    /// @notice Every door in `expected` was called, landed and took its effect.
     function _assertDoorsLanded(uint256 expected) internal {
         for (uint256 d; d < DOOR_COUNT; ++d) {
             if (expected & (uint256(1) << d) == 0) continue;
@@ -1480,7 +1694,71 @@ abstract contract RngDoorSweep is DeployProtocol {
                 emit log_named_bytes32(string.concat("refused: ", _doorName(d)), bytes32(doorSelector[d]));
             }
             assertTrue(_doorLanded(d), string.concat("door did not land: ", _doorName(d)));
+            assertTrue(_doorTookEffect(d), string.concat("door landed without its effect: ", _doorName(d)));
         }
+    }
+
+    /// @notice Every door in `expected` was called and landed without its effect.
+    function _assertDoorsNoOp(uint256 expected) internal {
+        for (uint256 d; d < DOOR_COUNT; ++d) {
+            if (expected & (uint256(1) << d) == 0) continue;
+            assertTrue(doorsCalled & (uint256(1) << d) != 0, string.concat("door not called: ", _doorName(d)));
+            assertTrue(_doorLanded(d), string.concat("no-op door did not land: ", _doorName(d)));
+            assertFalse(_doorTookEffect(d), string.concat("no-op door took effect: ", _doorName(d)));
+        }
+    }
+
+    /// @notice Pins every door not in `skip` to its entry of `e` (zero = landed with its effect,
+    ///         DOOR_NOOP = landed without it, else refused with that selector). Logs every
+    ///         mismatch before failing. Returns the doors pinned to take effect.
+    function _pinDoorTable(string memory window, bytes4[DOOR_COUNT] memory e, uint256 skip)
+        internal
+        returns (uint256 effectMask)
+    {
+        uint256 bad;
+        uint256 noopMask;
+        uint256 refusedMask;
+        for (uint256 d; d < DOOR_COUNT; ++d) {
+            uint256 bit = uint256(1) << d;
+            if (skip & bit != 0) continue;
+            bool called = doorsCalled & bit != 0;
+            bool ok;
+            if (e[d] == bytes4(0)) {
+                effectMask |= bit;
+                ok = called && _doorLanded(d) && _doorTookEffect(d);
+            } else if (e[d] == DOOR_NOOP) {
+                noopMask |= bit;
+                ok = called && _doorLanded(d) && !_doorTookEffect(d);
+            } else {
+                refusedMask |= bit;
+                ok = called && !_doorLanded(d) && doorSelector[d] == e[d];
+            }
+            if (!ok) {
+                ++bad;
+                emit log_string(string.concat("MISMATCH ", window, " ", _doorName(d), " expected ", _pinName(e[d]),
+                    " got ", _outcomeName(d)));
+            }
+        }
+        emit log_named_uint(string.concat("pinned at ", window, ": landed with effect"), _bits(effectMask));
+        emit log_named_uint(string.concat("pinned at ", window, ": landed as no-op"), _bits(noopMask));
+        emit log_named_uint(string.concat("pinned at ", window, ": refused"), _bits(refusedMask));
+        assertEq(bad, 0, string.concat("door outcomes differ from the pinned table: ", window));
+    }
+
+    function _bits(uint256 x) internal pure returns (uint256 c) {
+        for (; x != 0; x &= x - 1) ++c;
+    }
+
+    function _pinName(bytes4 e) internal pure returns (string memory) {
+        if (e == bytes4(0)) return "effect";
+        if (e == DOOR_NOOP) return "no-op";
+        return string.concat("refused ", vm.toString(abi.encodePacked(e)));
+    }
+
+    function _outcomeName(uint256 d) internal view returns (string memory) {
+        if (doorsCalled & (uint256(1) << d) == 0) return "not called";
+        if (!_doorLanded(d)) return string.concat("refused ", vm.toString(abi.encodePacked(doorSelector[d])));
+        return _doorTookEffect(d) ? "effect" : "no-op";
     }
 
     /// @notice Every door in `expected` was called and refused with `selector`.
@@ -1499,7 +1777,9 @@ abstract contract RngDoorSweep is DeployProtocol {
         for (uint256 d; d < DOOR_COUNT; ++d) {
             if (doorsCalled & (uint256(1) << d) == 0) continue;
             if (_doorLanded(d)) {
-                emit log_string(string.concat("landed  ", vm.toString(d), " ", _doorName(d)));
+                emit log_string(string.concat(
+                        _doorTookEffect(d) ? "effect  " : "no-op   ", vm.toString(d), " ", _doorName(d)
+                    ));
             } else {
                 emit log_string(string.concat(
                         "refused ", vm.toString(d), " ", _doorName(d), " ", vm.toString(bytes32(doorSelector[d]))
@@ -1614,7 +1894,8 @@ abstract contract RngDoorSweep is DeployProtocol {
             "WWXRP:withdraw(uint32,uint256)",
             "WWXRP:withdrawAcquired(uint32)",
             "WWXRP:enterDraw(uint32,uint256)",
-            "WWXRP:claim(uint24,uint32)"
+            "WWXRP:claim(uint24,uint32)",
+            "GAME:purchaseOrderFor(foil pack, affiliate code)"
         ];
         return n[d];
     }
