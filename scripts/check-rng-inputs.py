@@ -100,7 +100,11 @@ Reviewed classes (lines only; a line whose reason starts with `auto:` never sett
                     stored value or outside-call argument; checked: no hash or modulo takes
                     msg.sender or tx.origin, an index, slot or target decision has the caller only
                     in its key slice, and a store or outside-call decision does not mix it with
-                    word data; review: a stored caller lands under its own key or record.
+                    word data (mix_problem: never mixed with word data on a word or selection index,
+                    slot, target or compared value, nor into a store key unless reviewed key_mixed
+                    facts leave it out), and a caller sizing a store outside its key passes only
+                    with reviewed key_inputs and value_mixed facts; review: a stored caller lands
+                    under its own key or record.
   ACCOUNT-KEY       an entry's account parameter: checked: its first statement in the named function
                     authorizes it against msg.sender (a resolver on the Game, an own-wallet branch,
                     `if (p != 0)`, if/else, a payee check, a nested resolver call; a forward,
@@ -109,12 +113,14 @@ Reviewed classes (lines only; a line whose reason starts with `auto:` never sett
                     false and the callee never writes it; never a call under &&, || or ?:
                     otherwise), an index, slot or target decision has it only in its key slice or
                     not in its data slice at all (a guard on whether the access runs), and a store
-                    or outside-call decision does not mix it with word data (the authorized id may
+                    or outside-call decision does not mix it with word data, an index, slot, target
+                    or branch never has it mixed with word data (the authorized id may
                     be the stored value; a store keyed by it may mix it into the key when the
                     stored value is a number or bool literal, checked at the source line).
   TIME-GATE         a block time value decides only when something may happen; checked: no block
-                    value enters a hash or modulo outside the ruled affiliate roll, and the
-                    decision is not an index, slot or target.
+                    value enters a hash or modulo outside the ruled affiliate roll, the value does
+                    not reach an index, slot or target or choose a store key, and it is not mixed
+                    with word data (mix_problem).
   ANALYSIS-ARTIFACT (R lines only, an exact decision or `fn:<Contract.function>` in the decision
                     column, never `*`) a row the analysis's over-approximation creates. Witness
                     kind:<k>;fn:<Contract.function> plus param:, call: or struct:, checked per row
@@ -137,9 +143,10 @@ Reviewed classes (lines only; a line whose reason starts with `auto:` never sett
                     is in that function and v is its key operand (or its text writes a[e]); that
                     the input reaches the key only that way is review.
   RULED-<name>      an owner ruling from RULINGS (RULED-EXTERNAL-DEPENDENCY: an outside contract's
-                    state; checked: the writer is ANY.outside-contract-state and no decision of the
-                    row is an index or a raw slot. RULED-VRF-COORDINATOR-SWAP: checked: the writer is
-                    ADMIN.propose or ADMIN.vote and the input is Admin governance state or the
+                    state; checked: the writer is ANY.outside-contract-state, the decision is no
+                    index or raw slot, the state is no call target's data and chooses no store key,
+                    and it is not mixed with word data (mix_problem). RULED-VRF-COORDINATOR-SWAP:
+                    checked: the writer is ADMIN.propose or ADMIN.vote and the input is Admin governance state or the
                     swap entries' calldata on a decision of the swap path (propose, vote and what
                     they run), or VRF configuration with an early exit reading
                     GAME.lastVrfProcessedTimestamp on every path to each write and the stall guard
@@ -158,9 +165,12 @@ Reviewed classes (lines only; a line whose reason starts with `auto:` never sett
                     entry on a decision of those functions (not _mintSeat), or the caller on the
                     _mintSeat trait store (never its owner or balance stores).
                     RULED-DEITY-MENU: checked: a deity menu decision, the writer giveBoon, its
-                    calldata or storage. RULED-CHUNK-SPLIT: only SV:gasleft, the crank's
+                    calldata or storage. RULED-CHUNK-SPLIT: SV:gasleft, the crank's
                     gasMultiplierBps and directAction's forwarded data on a crank decision, every gas
-                    read pinned by scripts/lib/check_gas_meter.py. A ruling with no machine check
+                    read pinned by scripts/lib/check_gas_meter.py, gas never in a key slice nor mixed
+                    with word data; or any input on a crank-progress branch whose reviewed controls
+                    are only crank bookkeeping, with a chunking witness test that runs the crank
+                    (chunk_progress_problem). A ruling with no machine check
                     must name its input, its decisions (never `*`) and pin its writers, is never a
                     D-line class, and never settles an input that chooses the decision's key).
   UNSURE            not settled; fails (I-10) with its reason.
@@ -917,6 +927,15 @@ def _witness(facts, r, row, g):
         if dd["kind"] in ("store", "outside-call-arg") and v in dd.get("mixed_inputs", []) \
                 and not (dd["kind"] == "store" and v in dd.get("selector_inputs", [])):
             return f"the caller is mixed with word data in {dd['kind']} decision {d} outside a store keyed by the caller"
+        why = mix_problem(dd, v)
+        if why:
+            return why
+        if dd["kind"] == "store" and not guard_only and v not in dd.get("selector_inputs", []):
+            # the caller sizing an unkeyed store (a total): only reviewed key and value facts
+            # show it reaches no key and no word data
+            ki, vm = trusted(dd, "key_inputs"), trusted(dd, "value_mixed")
+            if ki is None or vm is None or v in ki or v in vm:
+                return f"the caller reaches store decision {d} outside its key, and no reviewed key/value facts show it only sizes the value"
         return None
     if c == "TIME-GATE":
         if v not in TIME_SV:
@@ -928,7 +947,9 @@ def _witness(facts, r, row, g):
         dd = g.dec[d]
         if dd["kind"] in ("index", "slot", "target") and v in dd.get("data_inputs", [v]):
             return f"{v} reaches the key, slot or target of {d} as data"
-        return None
+        if dd["kind"] == "store" and v in dd.get("selector_inputs", []):
+            return f"{v} chooses the store key of {d}"
+        return mix_problem(dd, v)
     if c == "FORWARDED":
         # the forwarder's data passes when every forwarded entry's own row on the decision passes
         # the class of its own line (or a proof)
@@ -1002,20 +1023,92 @@ def _witness(facts, r, row, g):
     if c == "ACCOUNT-KEY":
         return account_key_problem(g, r, d, v, w)
     if c == "RULED-CHUNK-SPLIT":
-        if v == f"CALLDATA:{FORWARDER}#data" and w == FORWARDER:
-            if not g.dec[d].get("crank_reach"):
-                return f"{d} is not in the crank's call closure (the forwarded call is not mineRun)"
-            return None if gas_pins_ok(g.root) else "a gas read is not pinned by scripts/lib/check_gas_meter.py"
-        if not (v == "SV:gasleft" or (v.endswith("#gasMultiplierBps") and w in CRANK)):
-            return f"{v} by {w} is not gas: the chunk-split ruling covers gasleft and the crank's multiplier only"
+        dd = g.dec[d]
+        gas = v == "SV:gasleft" or (v.endswith("#gasMultiplierBps") and w in CRANK) or \
+            (v == f"CALLDATA:{FORWARDER}#data" and w == FORWARDER)
+        if not gas:
+            return chunk_progress_problem(facts, g, r, dd, v)
+        if v == f"CALLDATA:{FORWARDER}#data" and not dd.get("crank_reach"):
+            return f"{d} is not in the crank's call closure (the forwarded call is not mineRun)"
+        if v in dd.get("selector_inputs", []):
+            return f"gas ({v}) chooses the key, slot or target of {d}"
+        why = mix_problem(dd, v)
+        if why:
+            return why
         if not gas_pins_ok(g.root):
             return "a gas read is not pinned by scripts/lib/check_gas_meter.py"
         return None
     if c == "RULED-EXTERNAL-DEPENDENCY":
         if w != "ANY.outside-contract-state":
             return f"{w} is not outside-contract state"
-        if g.dec[d]["kind"] in ("index", "slot"):
+        dd = g.dec[d]
+        if dd["kind"] in ("index", "slot"):
             return f"decision {d} is an index"
+        if dd["kind"] == "target" and v in dd.get("data_inputs", [v]):
+            return f"outside state reaches the call target of {d} as data"
+        if dd["kind"] == "store" and v in dd.get("selector_inputs", []):
+            return f"outside state chooses the store key of {d}"
+        return mix_problem(dd, v)
+    return None
+
+
+def mix_problem(dd, v):
+    """None unless v is mixed with word data where it can steer a selection: in the operands of a
+    word or stored-selection index, slot or target, in the compared values of such a branch (or on
+    a comparison side the reviewed operand facts show carries word data), or in a store's key
+    (mixed and key-choosing, unless reviewed key facts leave it out of the key's mixing). Absent
+    mixing facts count as mixed."""
+    if dd["level"] not in ("W", "S"):
+        return None
+    mixed = v in dd.get("mixed_inputs", [v])
+    k = dd["kind"]
+    if k in ("index", "slot", "target") and mixed:
+        return f"{v} is mixed with word data on the operands of {k} decision {dd['id']}"
+    if k in ("branch", "control", "require"):
+        if mixed:
+            return f"{v} is mixed with word data in the values {k} decision {dd['id']} compares"
+        ops = trusted(dd, "operands_cmp")
+        if isinstance(ops, dict) and any(isinstance(ops.get(s_), dict) and v in ops[s_].get("inputs", [])
+                                         and ops[s_].get("level") is not None for s_ in ("left", "right")):
+            return f"{v} is on a word-carrying side of the comparison in {dd['id']}"
+    if k == "store" and mixed and v in dd.get("selector_inputs", []):
+        km = trusted(dd, "key_mixed")
+        if km is None or v in km:
+            return f"{v} is mixed with word data and chooses the store key of {dd['id']}"
+    return None
+
+
+def chunk_progress_problem(facts, g, r, dd, v):
+    """RULED-CHUNK-SPLIT on a crank-progress branch (any input): the decision runs in the crank's
+    closure and is a branch or control; the reviewed control facts show it controls only crank
+    bookkeeping (controlled decisions amount-level or stores of crank-only variables; every
+    controlled write a variable no player writes outside the crank: a cursor, latch or chunk
+    store); and the line names a chunking witness (test:<path::test*|invariant*>) that calls a
+    crank entry, which shows the work is the same however it is chunked."""
+    if not dd.get("crank_reach") or dd["kind"] not in ("branch", "control"):
+        return f"{v} is not gas, and {dd['id']} is no crank-progress branch"
+    ctl, cw = trusted(dd, "controls"), trusted(dd, "controls_writes")
+    if not ctl or cw is None:
+        return "what the progress branch controls is not shown (controls empty, unknown or not reviewed)"
+
+    def crank_only(x):
+        return all(w2 in CRANK or x not in facts.get("nocrank_writes", {}).get(w2, [x])
+                   for w2 in facts["inputs"].get(x, {}).get("player", []))
+    bad = sorted(x for x in cw if not crank_only(x))
+    if bad:
+        return f"the progress branch controls writes of {bad[:3]}, which players write outside the crank"
+    for c in ctl:
+        cd = g.dec.get(c)
+        if cd is None:
+            return f"controlled decision {c} is not live"
+        if cd["level"] != "Q" and not (cd["kind"] == "store" and cd.get("text") and
+                                       all(crank_only(x) for x in cd.get("selector_inputs", []))):
+            return f"the progress branch controls a {cd['level']}-level {cd['kind']} decision {c}"
+    ref = _parts(r["witness"]).get("test")
+    if not ref or not test_exists(g.root, ref) or not _TEST_NAME.fullmatch(ref.split("::", 1)[1]):
+        return "no chunking witness test (test:<path::test*>) named"
+    if not any(_calls_writer(g.root, ref, x, False) for x in sorted(CRANK)):
+        return f"the chunking witness {ref} calls no crank entry"
     return None
 
 
@@ -2231,6 +2324,8 @@ def account_key_problem(g, r, d, v, w):
         if not (dd["kind"] == "store" and v in dd.get("selector_inputs", []) and _literal_store(g.root, dd) is None):
             return f"{v} is mixed with word data in {dd['kind']} decision {d}" + \
                 (f" ({_literal_store(g.root, dd)})" if dd["kind"] == "store" and v in dd.get("selector_inputs", []) else "")
+    if dd["kind"] not in ("store", "outside-call-arg"):
+        return mix_problem(dd, v)
     return None
 
 
@@ -2974,16 +3069,16 @@ def self_test():
     facts = {
         "decisions": [
             {"id": "a.sol::F.pick()::index::q[i]", "level": "W", "kind": "index", "function": "F.pick()",
-             "inputs": ["G.queue", "G.cursor"], "sides": {"G.queue": ["_readKey"]}, "windows": [""]},
+             "inputs": ["G.queue", "G.cursor"], "sides": {"G.queue": ["_readKey"]}, "windows": [""], "mixed_inputs": []},
             {"id": "a.sol::F.pay()::branch::win", "level": "W", "kind": "branch", "function": "F.pay()",
-             "inputs": ["G.stake"], "sides": {}, "windows": ["LOCK_ON"], "reads_word": True},
+             "inputs": ["G.stake"], "sides": {}, "windows": ["LOCK_ON"], "reads_word": True, "mixed_inputs": []},
             {"id": "a.sol::F.amt()::branch::x > cap", "level": "Q", "kind": "branch", "function": "F.amt()",
-             "inputs": ["G.cap"], "sides": {}, "windows": [""]},
+             "inputs": ["G.cap"], "sides": {}, "windows": [""], "mixed_inputs": []},
             {"id": "a.sol::F.flag()::branch::f & 1", "level": "W", "kind": "branch", "function": "F.flag()",
-             "inputs": ["G.flags"], "sides": {}, "windows": [""], "read_masks": {"G.flags": "ff"}},
+             "inputs": ["G.flags"], "sides": {}, "windows": [""], "read_masks": {"G.flags": "ff"}, "mixed_inputs": []},
             {"id": "a.sol::F.reg()::index::w[id]", "level": "S", "kind": "index", "function": "F.reg()",
              "inputs": ["GAME.walletIds"], "sides": {}, "windows": [""], "read_masks": {"GAME.walletIds": "ffffffff"},
-             "selector_inputs": []},
+             "selector_inputs": [], "mixed_inputs": []},
         ],
         "inputs": {
             "G.queue": {"player": ["GAME.buy(uint32)", "GAME.mineRun(uint32)"]},
@@ -3182,6 +3277,7 @@ def self_test():
             "contract Base {\n    function _dep() internal { coinflip.deposit(1); }\n}\n"
             "contract T is Base {\n    function test_sep() public { _dep(); }\n"
             "    function helperSep() public { _dep(); }\n    function invariant_sep() public { _dep(); }\n"
+            "    function test_chunks() public { game.mineRun(1); }\n    function test_nocrank() public { game.setCap(1); }\n"
             "    function test_other() public { game.borrow(1, 2, 3, 4); }\n"
             "    function test_ov() public {\n        uint32[] memory ids = new uint32[](1);\n"
             "        game.claimAffiliateDgnrs(ids);\n    }\n"
@@ -3294,6 +3390,54 @@ def self_test():
             ("an unchecked ruling on an input that chooses the decision's key fails",
              lambda t: t + "R\tRULED-CLAIMANT-TIMING\ta.sol::F.amt()::branch::x > cap\tG.cap\tGAME.setCap(uint256)\t\tx\n", "I-05",
              lambda f: f["decisions"][2].update(selector_inputs=["G.cap"])),
+            ("caller mixed with the word into an index key fails",
+             lambda t: t.replace("\tS\tGAME.walletIds\t-\t\t=", "\tS\tGAME.walletIds SV:msg.sender*\t-\t\t=") +
+             "R\tCALLER-IDENTITY\t*\tSV:msg.sender\tANY.caller\t\tcaller\n", "I-05",
+             lambda f: (f["decisions"][4].update(inputs=["GAME.walletIds", "SV:msg.sender"], selector_inputs=["SV:msg.sender"],
+                                                 mixed_inputs=["SV:msg.sender"]),
+                        f["inputs"].update({"SV:msg.sender": {"player": ["ANY.caller"]}}))),
+            ("caller keying an index unmixed passes",
+             lambda t: t.replace("\tS\tGAME.walletIds\t-\t\t=", "\tS\tGAME.walletIds SV:msg.sender\t-\t\t=") +
+             "R\tCALLER-IDENTITY\t*\tSV:msg.sender\tANY.caller\t\tcaller\n", None,
+             lambda f: (f["decisions"][4].update(inputs=["GAME.walletIds", "SV:msg.sender"], selector_inputs=["SV:msg.sender"]),
+                        f["inputs"].update({"SV:msg.sender": {"player": ["ANY.caller"]}}))),
+            ("block time mixed with the word in a branch (`(word ^ block.timestamp) & 1`) fails",
+             lambda t: t.replace("\tW\tG.flags\t-\t\t=", "\tW\tG.flags SV:block.timestamp*\t-\t\t=") +
+             "R\tTIME-GATE\t*\tSV:block.timestamp\tANY.block-producer\t\ttime\n", "I-05",
+             lambda f: (f["decisions"][3].update(inputs=["G.flags", "SV:block.timestamp"], mixed_inputs=["SV:block.timestamp"]),
+                        f["inputs"].update({"SV:block.timestamp": {"player": ["ANY.block-producer"]}}))),
+            ("block time deciding a word branch unmixed passes",
+             lambda t: t.replace("\tW\tG.flags\t-\t\t=", "\tW\tG.flags SV:block.timestamp\t-\t\t=") +
+             "R\tTIME-GATE\t*\tSV:block.timestamp\tANY.block-producer\t\ttime\n", None,
+             lambda f: (f["decisions"][3].update(inputs=["G.flags", "SV:block.timestamp"]),
+                        f["inputs"].update({"SV:block.timestamp": {"player": ["ANY.block-producer"]}}))),
+            ("block time choosing a store key fails",
+             lambda t: t.replace("\tS\tGAME.walletIds\t-\t\t=", "\tS\tGAME.walletIds SV:block.timestamp\t-\t\t=") +
+             "R\tTIME-GATE\t*\tSV:block.timestamp\tANY.block-producer\t\ttime\n", "I-05",
+             lambda f: (f["decisions"][4].update(kind="store", inputs=["GAME.walletIds", "SV:block.timestamp"],
+                                                 selector_inputs=["SV:block.timestamp"]),
+                        f["inputs"].update({"SV:block.timestamp": {"player": ["ANY.block-producer"]}}))),
+            ("outside state choosing a call target fails",
+             lambda t: t.replace("\tS\tGAME.walletIds\t-\t\t=", "\tS\tEXT.price GAME.walletIds\t-\t\t=") +
+             "R\tRULED-EXTERNAL-DEPENDENCY\t*\tEXT.price\tANY.outside-contract-state\t\tdep\n", "I-05",
+             lambda f: (f["decisions"][4].update(kind="target", inputs=["GAME.walletIds", "EXT.price"]),
+                        f["inputs"].update({"EXT.price": {"player": ["ANY.outside-contract-state"]}}))),
+            ("outside state guarding a call target only passes",
+             lambda t: t.replace("\tS\tGAME.walletIds\t-\t\t=", "\tS\tEXT.price GAME.walletIds\t-\t\t=") +
+             "R\tRULED-EXTERNAL-DEPENDENCY\t*\tEXT.price\tANY.outside-contract-state\t\tdep\n", None,
+             lambda f: (f["decisions"][4].update(kind="target", inputs=["GAME.walletIds", "EXT.price"], data_inputs=["GAME.walletIds"]),
+                        f["inputs"].update({"EXT.price": {"player": ["ANY.outside-contract-state"]}}))),
+            ("gas in a key slice fails the chunk-split ruling",
+             lambda t: t.replace("\tS\tGAME.walletIds\t-\t\t=", "\tS\tGAME.walletIds SV:gasleft\t-\t\t=") +
+             "R\tRULED-CHUNK-SPLIT\t*\tSV:gasleft\tANY.caller-gas\t\tchunks\n", "I-05",
+             lambda f: (f["decisions"][4].update(inputs=["GAME.walletIds", "SV:gasleft"], selector_inputs=["SV:gasleft"]),
+                        f["inputs"].update({"SV:gasleft": {"player": ["ANY.caller-gas"]}}))),
+            ("chunk-split on a crank-progress branch fails while control facts are not reviewed",
+             lambda t: t.replace("\tW\tG.flags\t-\t\t=", "\tW\tG.flags\t-\t\t=") +
+             "R\tRULED-CHUNK-SPLIT\ta.sol::F.flag()::branch::f & 1\tG.flags\tGAME.setFlag(uint8)\t"
+             "test:test/t.t.sol::test_chunks\tprogress\n", "I-05",
+             lambda f: (f["decisions"][3].update(crank_reach=True, controls=[], controls_writes=["G.cursor"]),
+                        f["write_kinds"]["GAME.setFlag(uint8)"]["G.flags"].update(mask="1ff"))),
             ("crank-only proof by the absence of a write is refused", lambda t: t, "I-10",
              lambda f: (f["nocrank_writes"].update({"GAME.setFlag(uint8)": []}),
                         f["write_kinds"].pop("GAME.setFlag(uint8)"))),
@@ -3349,7 +3493,8 @@ def self_test():
                         f["inputs"].update({"SV:msg.sender": {"player": ["ANY.caller"]}}))),
         ]
         helper = {"id": "a.sol::C._helper(uint256,bool)::branch::isTerminal", "level": "W", "kind": "branch",
-                  "function": "C._helper(uint256,bool)", "inputs": ["G.stake"], "sides": {}, "windows": [""]}
+                  "function": "C._helper(uint256,bool)", "inputs": ["G.stake"], "sides": {}, "windows": [""],
+                  "mixed_inputs": []}
         hline = "D\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tW\tG.stake\t-\t\t=\n"
 
         def art(witness, dcol="fn:C._helper", cls="ANALYSIS-ARTIFACT"):
@@ -3519,9 +3664,9 @@ def self_test():
                                                    inputs=["CALLDATA:GAME.nz(uint32)#id"], selector_inputs=[],
                                                    mixed_inputs=["CALLDATA:GAME.nz(uint32)#id"])),
                         f["inputs"].update({"CALLDATA:GAME.nz(uint32)#id": {"player": ["GAME.nz(uint32)"]}}))),
-            ("caller stored as a value passes",
+            ("caller sizing an unkeyed store fails without reviewed key and value facts",
              lambda t: t.replace("\tS\tGAME.walletIds\t-\t\t=", "\tS\tGAME.walletIds SV:msg.sender\t-\t\t=") +
-             "R\tCALLER-IDENTITY\t*\tSV:msg.sender\tANY.caller\t\tcaller\n", None,
+             "R\tCALLER-IDENTITY\t*\tSV:msg.sender\tANY.caller\t\tcaller\n", "I-05",
              lambda f: (f["decisions"][4].update(kind="store", inputs=["GAME.walletIds", "SV:msg.sender"]),
                         f["inputs"].update({"SV:msg.sender": {"player": ["ANY.caller"]}}))),
             ("caller mixed with word data in a store fails",
@@ -3593,9 +3738,9 @@ def self_test():
              lambda t: t + hline + "R\tAMOUNT-RULED\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tG.stake\t"
              "COINFLIP.deposit(uint256)\tappend:C._batch2;array:ids;cursor:count\tx\n", "I-05",
              lambda f: f["decisions"].append(dict(helper, selector_inputs=["G.stake"]))),
-            ("caller mixed into a store keyed by the caller passes",
+            ("caller mixed into a store keyed by the caller fails without reviewed key mixing facts",
              lambda t: t.replace("\tS\tGAME.walletIds\t-\t\t=", "\tS\tGAME.walletIds SV:msg.sender*\t-\t\t=") +
-             "R\tCALLER-IDENTITY\t*\tSV:msg.sender\tANY.caller\t\tcaller\n", None,
+             "R\tCALLER-IDENTITY\t*\tSV:msg.sender\tANY.caller\t\tcaller\n", "I-05",
              lambda f: (f["decisions"][4].update(kind="store", inputs=["GAME.walletIds", "SV:msg.sender"],
                                                  mixed_inputs=["SV:msg.sender"], selector_inputs=["SV:msg.sender"]),
                         f["inputs"].update({"SV:msg.sender": {"player": ["ANY.caller"]}}))),
@@ -3912,6 +4057,12 @@ def self_test():
              akrow("fn:C.sc;param:id", "CALLDATA:GAME.sc(uint32,bool)#id", "GAME.sc(uint32,bool)"), "I-05"),
             ("account key that only guards an index passes",
              akrow("fn:C.act;param:id", *ak, kind="index", data_inputs=[], selector_inputs=[]), None),
+            ("account key mixed with the word on an index's key fails",
+             akrow("fn:C.act;param:id", *ak, kind="index", data_inputs=[ak[0]], selector_inputs=[ak[0]],
+                   mixed_inputs=[ak[0]]), "I-05"),
+            ("account key on an index's key unmixed passes",
+             akrow("fn:C.act;param:id", *ak, kind="index", data_inputs=[ak[0]], selector_inputs=[ak[0]],
+                   mixed_inputs=[]), None),
             ("account key in an index's data slice outside its key fails",
              akrow("fn:C.act;param:id", *ak, kind="index", data_inputs=[ak[0]], selector_inputs=[]), "I-05"),
             ("account key with no data slice in the facts fails closed on an index",
@@ -4068,6 +4219,70 @@ def self_test():
                 hit = not any(f["d"] == xid for f in fails)
             else:
                 hit = any(f["code"] == "I-05" and f["d"] == bad for f in fails)
+            print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: {label}")
+            if not hit:
+                print("   ", [f["code"] + " " + f["text"][:140] for f in fails[:4]])
+            ok = ok and hit
+        # checks that credit reviewed key, value and control facts (item 8)
+        allf8 = allf | {"value_mixed", "key_inputs"}
+        cflag = lambda ctl, cw: (lambda f: (f["decisions"][3].update(crank_reach=True, controls=ctl, controls_writes=cw),
+                                            f["write_kinds"]["GAME.setFlag(uint8)"]["G.flags"].update(mask="1ff")))
+        chunk = lambda test: (lambda t: t + "R\tRULED-CHUNK-SPLIT\ta.sol::F.flag()::branch::f & 1\tG.flags\tGAME.setFlag(uint8)\t"
+                              f"test:test/t.t.sol::{test}\tprogress\n")
+        sid8 = "a.sol::F.flag()::store::cur = 1"
+        addq = lambda f: f["decisions"].append({"id": sid8, "level": "Q", "kind": "store", "function": "F.flag()",
+                                                 "inputs": [], "sides": {}, "windows": [""], "mixed_inputs": []})
+        trusted_cases = [
+            ("caller sizing an unkeyed store passes with reviewed key and value facts",
+             lambda t: t.replace("\tS\tGAME.walletIds\t-\t\t=", "\tS\tGAME.walletIds SV:msg.sender\t-\t\t=") +
+             "R\tCALLER-IDENTITY\t*\tSV:msg.sender\tANY.caller\t\tcaller\n", None,
+             lambda f: (f["decisions"][4].update(kind="store", inputs=["GAME.walletIds", "SV:msg.sender"],
+                                                 key_inputs=["GAME.walletIds"], value_mixed=[]),
+                        f["inputs"].update({"SV:msg.sender": {"player": ["ANY.caller"]}}))),
+            ("caller sizing an unkeyed store with the caller in the reviewed key fails",
+             lambda t: t.replace("\tS\tGAME.walletIds\t-\t\t=", "\tS\tGAME.walletIds SV:msg.sender\t-\t\t=") +
+             "R\tCALLER-IDENTITY\t*\tSV:msg.sender\tANY.caller\t\tcaller\n", "I-05",
+             lambda f: (f["decisions"][4].update(kind="store", inputs=["GAME.walletIds", "SV:msg.sender"],
+                                                 key_inputs=["SV:msg.sender"], value_mixed=[]),
+                        f["inputs"].update({"SV:msg.sender": {"player": ["ANY.caller"]}}))),
+            ("caller mixed into the value of a store keyed by the caller passes with reviewed key mixing facts",
+             lambda t: t.replace("\tS\tGAME.walletIds\t-\t\t=", "\tS\tGAME.walletIds SV:msg.sender*\t-\t\t=") +
+             "R\tCALLER-IDENTITY\t*\tSV:msg.sender\tANY.caller\t\tcaller\n", None,
+             lambda f: (f["decisions"][4].update(kind="store", inputs=["GAME.walletIds", "SV:msg.sender"],
+                                                 mixed_inputs=["SV:msg.sender"], selector_inputs=["SV:msg.sender"],
+                                                 key_mixed=[]),
+                        f["inputs"].update({"SV:msg.sender": {"player": ["ANY.caller"]}}))),
+            ("caller mixed into the key of a store keyed by the caller fails",
+             lambda t: t.replace("\tS\tGAME.walletIds\t-\t\t=", "\tS\tGAME.walletIds SV:msg.sender*\t-\t\t=") +
+             "R\tCALLER-IDENTITY\t*\tSV:msg.sender\tANY.caller\t\tcaller\n", "I-05",
+             lambda f: (f["decisions"][4].update(kind="store", inputs=["GAME.walletIds", "SV:msg.sender"],
+                                                 mixed_inputs=["SV:msg.sender"], selector_inputs=["SV:msg.sender"],
+                                                 key_mixed=["SV:msg.sender"]),
+                        f["inputs"].update({"SV:msg.sender": {"player": ["ANY.caller"]}}))),
+            ("chunk-split on a crank-progress branch controlling only crank bookkeeping passes",
+             lambda t: chunk("test_chunks")(t) + f"D\t{sid8}\tQ\t\t-\t\t-\n", None,
+             lambda f: (cflag([sid8], ["G.cursor"])(f), addq(f))),
+            ("chunk-split on a progress branch controlling a write players make outside the crank fails",
+             lambda t: chunk("test_chunks")(t) + f"D\t{sid8}\tQ\t\t-\t\t-\n", "I-05",
+             lambda f: (cflag([sid8], ["G.cap"])(f), addq(f))),
+            ("chunk-split on a progress branch controlling a word index fails",
+             lambda t: chunk("test_chunks")(t), "I-05", cflag(["a.sol::F.pick()::index::q[i]"], ["G.cursor"])),
+            ("chunk-split on a progress branch whose witness never runs the crank fails",
+             lambda t: chunk("test_nocrank")(t) + f"D\t{sid8}\tQ\t\t-\t\t-\n", "I-05",
+             lambda f: (cflag([sid8], ["G.cursor"])(f), addq(f))),
+            ("chunk-split on a branch outside the crank fails",
+             lambda t: chunk("test_chunks")(t) + f"D\t{sid8}\tQ\t\t-\t\t-\n", "I-05",
+             lambda f: (cflag([sid8], ["G.cursor"])(f), addq(f), f["decisions"][3].update(crank_reach=False))),
+        ]
+        for label, mutate, code, fxm in trusted_cases:
+            CREDIT_FIELDS = allf8
+            fx = copy.deepcopy(facts)
+            fxm(fx)
+            mf = root / "m.tsv"
+            mf.write_text(mutate(base))
+            fails, _ = check(fx, mf, root, quiet=True)
+            CREDIT_FIELDS = saved
+            hit = (not fails) if code is None else any(f["code"] == code for f in fails)
             print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: {label}")
             if not hit:
                 print("   ", [f["code"] + " " + f["text"][:140] for f in fails[:4]])
