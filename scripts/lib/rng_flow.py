@@ -115,7 +115,8 @@ Stages (see docs/TESTING.md, "Randomness completeness gates"):
    to itself, made with it again outside the arm at normal completion), and writes only storage
    the function reads back (the cursor or progress word the next call resumes from). `meter_sinks`: {"decisions": positions, "storage": names},
    where a gas meter value (MineFlipGas.Meter values, their fields, what callees leave in them,
-   values computed in MineFlipGas) reaches through data edges, stopping at chunk conditions; the
+   values computed in MineFlipGas) reaches through data alone (data edges and data-only callee
+   summaries), stopping at chunk conditions; the
    gate refuses a gas or crank-calldata row as chunk timing on any decision listed there.
    `write_leaves`: {writer: {input: {"key": leaves, "value": leaves, "control": leaves}
    or "unknown"}}, the leaves of the key and value slices of every write of the input in the
@@ -3422,26 +3423,25 @@ class Flow:
         return out
 
     def _meter_sinks(self, D):
-        """Positions in D of the decisions a meter value reaches through data (the forward value
-        graph without condition edges), stopping at the chunk conditions; and the storage it
-        reaches. The meter only decides where a chunk stops when this is empty."""
-        cd = set()
-        for fi in self.flist:
-            for dst, srcs in fi.cdeps.items():
-                for x in srcs:
-                    cd.add((x, dst))
-        C = self._chunk_C
-        cut = self._chunk_cut
-        fextra = defaultdict(set)
+        """Positions in D of the decisions a meter value reaches through data alone (the data
+        graph: no condition edges, callee summaries of data only), stopping at the chunk
+        conditions and skipping the chunk slice's cut edges (an equality test on a selector takes
+        its constant's guards instead); and the storage it reaches."""
+        rev = defaultdict(set)
+        for dst, srcs in self.bwd_data.items():
+            for x in srcs:
+                rev[x].add(dst)
         for t, gs in getattr(self, "_chunk_extra", {}).items():
             for g_ in gs:
-                fextra[g_].add(t)
+                rev[g_].add(t)
+        C = self._chunk_C
+        cut = self._chunk_cut
         M = self._meter_vids()
         seen, stack = set(M), list(M)
         while stack:
             x = stack.pop()
-            for y in list(self.fwd.get(x, ())) + list(fextra.get(x, ())):
-                if y in seen or (x, y) in cd or (y, x) in cut:
+            for y in rev.get(x, ()):
+                if y in seen or (y, x) in cut:
                     continue
                 seen.add(y)
                 if y in C:
@@ -3510,15 +3510,15 @@ class Flow:
                             continue
                         # the compared value: the call result itself, or a local every definition
                         # of which copies a selector call's result
-                        callees = lv_callee.get(x)
-                        if callees is None:
-                            ds = fi.defs.get(getattr(var, "name", None), [])
-                            srcs = [self.val(fi, d.rvalue) for d in ds if isinstance(d, Assignment)]
-                            if ds and len(srcs) == len(ds) and all(s_ in lv_callee for s_ in srcs):
-                                callees = [g for s_ in srcs for g in lv_callee[s_]]
-                        if not callees:
+                        # the compared value: a selector call's result, or a local every
+                        # definition of which copies such a value (through other such locals; a
+                        # ternary `c ? first : _sel(..)` is two copies under c): the conditions the
+                        # copies run under join the guards
+                        res = self._selector_sources(fi, var, lv_callee, set())
+                        if res is None:
                             continue
-                        gs = set()
+                        callees, conds_ = res
+                        gs = set(conds_)
                         for gfid in callees:
                             gd = sel[gfid].get(lab, set())
                             if gd is None:
@@ -3526,10 +3526,34 @@ class Flow:
                                 break
                             gs |= gd
                         t = self.val(fi, op.lvalue)
-                        if gs is None or t is None:
+                        if gs is None or t is None or not callees:
                             continue
                         out[(t, x)] = gs
         return out
+
+    def _selector_sources(self, fi, var, lv_callee, seen):
+        """(selector callee fids, condition ids the copies run under) when every definition of
+        var copies a selector call's result (directly or through such locals); else None."""
+        x = self.val(fi, var)
+        if x is None:
+            return None
+        if x in lv_callee:
+            return list(lv_callee[x]), set()
+        name = getattr(var, "name", None)
+        if name is None or name in seen or isinstance(var, StateVariable) or name in fi.params:
+            return None
+        ds = fi.defs.get(name, [])
+        if not ds or not all(isinstance(d, Assignment) for d in ds):
+            return None
+        callees, conds = [], set()
+        for d in ds:
+            r = self._selector_sources(fi, d.rvalue, lv_callee, seen | {name})
+            if r is None:
+                return None
+            callees += r[0]
+            conds |= r[1]
+            conds |= self._ctrl_vids(fi, d.node)
+        return callees, conds
 
     def _slice_bits_cut(self, start, conds, cut, memo, rmemo, reach=None, extra=None):
         """Leaves backward-reachable from start with the edges in `cut` (control edges into the
