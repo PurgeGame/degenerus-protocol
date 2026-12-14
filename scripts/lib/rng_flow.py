@@ -118,12 +118,19 @@ Stages (see docs/TESTING.md, "Randomness completeness gates"):
    values computed in MineFlipGas) reaches through data alone (data edges and data-only callee
    summaries), stopping at chunk conditions; the
    gate refuses a gas or crank-calldata row as chunk timing on any decision listed there.
-   `chunk_heads`: {value: class} for the values that carry where a chunk stopped: in a loop a chunk
-   condition can leave, a variable the loop carries whose start is per-call (a literal, a
-   parameter, a call result) carries the stop in the loop and after it; one whose start is a
-   storage load of the worker's resume slot carries it only after the loop (inside, it is the
-   global position); what a callee leaves in a memory argument (not the meter) under a chunk
-   condition is kept as carrying. Per decision, `chunk_local_reach` lists the carrying values
+   `chunk_heads`: {value: class} for the values that carry where a chunk stopped: in a loop (each
+   inner loop on its own) a chunk condition can leave, a variable the loop carries (a local, or a
+   field of a memory struct or array, a callee's write into it included) whose start is per-call
+   (a literal, a zero declaration, a parameter, a call result) carries the stop in the loop and
+   after it; one whose start loads a resume slot (storage, a getter of it, a storage-pointer
+   field, a struct parameter field the caller fills so, or a position the caller hands in and
+   writes back from the return) that the loop writes back (at every exit, or in step with each
+   definition) carries it only after the loop (inside, it is the global position), and its start
+   (where the previous call stopped) carries it in what reads it before the loop (`<value>@start`;
+   not a packed word a position is decoded from, whose position covers it); a callee that carries
+   the stop into a memory argument field carries it into the caller's later reads of that field;
+   a memory argument no callee writes comes back unchanged. `chunk_head_workers`: {value: the miner's dispatch targets whose closure holds its
+   function}, where the gate looks for a resumption. Per decision, `chunk_local_reach` lists the carrying values
    that reach it through data alone (not through
    storage or another chunk condition; chunk conditions, the meter library and amount sinks are not
    counted), `chunk_stop_workers` the miner's dispatch targets holding a chunk condition its slice
@@ -3482,7 +3489,7 @@ class Flow:
         miner = {fi.fid for fi in self.flist if fi.decl.split("(")[0] == "GameMiner._mineFlip"}
         # stop-carrying values: the stop point moves by data only through a merge a chunk
         # condition's outcome tells apart (_stop_carrying)
-        seeds, direct, cls = self._stop_carrying(D, C, wwrites, in_worker)
+        seeds, direct, cls, homes = self._stop_carrying(D, C, wwrites, in_worker)
         rev = defaultdict(set)
         for dst, srcs in self.bwd_data.items():
             for y in srcs:
@@ -3497,6 +3504,13 @@ class Flow:
             d = D[i]
             return d["level"] in ("W", "S") and not (set(d["operands"]) & C) \
                 and not any(fid in mlib for (fid, _n) in d["sites"])
+        # a memory argument no callee writes comes back unchanged: its out value adds nothing
+        dead_outs = set()
+        for fi in self.flist:
+            for cs in fi.calls:
+                for (i, o) in cs.outs:
+                    if cs.static_callees and all(self._param_field_writes(g, i) == {} for g in cs.static_callees):
+                        dead_outs.add(o)
         reach = defaultdict(set)
         for i, labs_ in direct.items():
             if counts(i):
@@ -3509,7 +3523,7 @@ class Flow:
                     if counts(i):
                         reach[i].add(lab_)
                 for z in rev.get(y, ()):
-                    if z in seen or z in C or self.Vk[z][0] in ("S", "RS"):
+                    if z in seen or z in C or self.Vk[z][0] in ("S", "RS") or z in dead_outs:
                         continue
                     seen.add(z)
                     stack.append(z)
@@ -3548,7 +3562,10 @@ class Flow:
         for i, d in enumerate(D):
             for fid in d["fids"]:
                 runs[i] |= in_worker.get(fid, set())
-        return {"heads": dict(sorted(cls.items())), "reach": reach, "stops": stops, "runs": runs}
+        # the worker entries whose call closure holds each head's function: where a stop leaves it
+        # and a later call must resume it (the gate's resumption evidence)
+        hw = {lab_: sorted(in_worker.get(fid, set())) for lab_, fid in homes.items()}
+        return {"heads": dict(sorted(cls.items())), "reach": reach, "stops": stops, "runs": runs, "head_workers": hw}
 
     def _loops(self, fi):
         """The loops of fi: strongly connected components of its CFG with a cycle."""
@@ -3630,16 +3647,26 @@ class Flow:
         return True
 
     def _stop_carrying(self, D, C, wwrites, in_worker):
-        """(seeds {value id: label}, direct {D index: labels}, classes {label: class}): the values
-        that carry where the chunk stopped. In a loop a chunk condition can leave, a variable the
-        loop carries: whose start (its definitions before the loop) is per-call (a literal, a
-        parameter, a call result, anything but the worker's resume slots) carries the stop in the
-        loop and after it (it counts this call's iterations); whose start is a storage load of the
-        worker's resume slot carries it only after the loop (in the loop it is the global position,
-        the same in any chunking). What a callee leaves in a memory argument (not the meter) under a
-        chunk condition is kept as carrying (no per-field confinement). Values computed fresh from
-        storage, parameters, getters, the word or constants carry nothing."""
-        seeds, direct, cls = {}, defaultdict(set), {}
+        """(seeds {value id: label}, direct {D index: labels}, classes {label: class}, homes {label:
+        fid}): the values that carry where the chunk stopped. Each loop (inner loops on their own)
+        that a chunk condition can leave: a variable it carries (a local, or a field of a memory
+        struct or array, a callee's write into it included) whose start (its definitions before
+        the loop) is per-call (a literal, a zero declaration, a parameter, a call result) carries
+        the stop in the loop and after it (it counts this call's iterations); whose start is a
+        load of a resume slot (storage, a getter of it, a storage-pointer field, or a struct
+        parameter field every caller fills so) that the loop writes back carries it only after the
+        loop (in the loop it is the global position, the same in any chunking). Written back: at
+        every exit, on every path to the end, a store of that slot whose value comes from the
+        variable (or a copy of it), or a test that skips the store only when the value is unchanged;
+        or in step: each in-loop definition paired with a store of the slot that it post-dominates
+        and that dominates it within the iteration (or the reverse). Otherwise the start is
+        per-call. An anchored start is itself where the previous call stopped: what reads it before
+        the loop carries that stop (`@start`), other than another anchored start decoded from it
+        (`cursor = uint32(active >> s)`) and the packed word it is decoded from. A callee that
+        carries the stop into a memory argument (its own carried parameter field) passes it to the
+        caller's reads after the call (fixpoint). Values computed fresh from storage, parameters,
+        getters, the word or constants carry nothing."""
+        seeds, direct, cls, homes = {}, defaultdict(set), {}, {}
         cond_nodes = defaultdict(set)
         for fi in self.flist:
             for node, vs in fi.cond_of.items():
@@ -3649,11 +3676,47 @@ class Flow:
         for i, d in enumerate(D):
             for (fid, node) in d["sites"]:
                 site_dec[(fid, id(node))].add(i)
+        meter_t = "MineFlipGas.Meter"
+        carried_params = defaultdict(set)       # fid -> parameter indices whose fields carry the stop
+
+        pending, anch = [], {}
+        starts_ = []                # (fid, node, value, label): reads of a resume start before its loop
+        anchored_entry = defaultdict(set)   # fid -> the start definitions' nodes of anchored candidates
+        containers = defaultdict(set)       # fid -> packed words an anchored position is decoded from
+
+        def defer_start(fi, L, entry, cand, lab, slots):
+            """The start is where the previous call stopped: its reads before the loop (and other
+            reads of the resume slot there) carry that stop."""
+            label = f"{fi.decl.split('(')[0]}:{lab}@start"
+            anchored_entry[fi.fid] |= {n for (n, _d) in entry if n is not None}
+            if slots and entry and entry[0][1] is not None:
+                containers[fi.fid] |= self._start_sources(fi, entry, slots)
+            for n in self._before(fi, L, entry, with_entry=True):
+                ys = self._slot_load_uses(fi, n, slots, skip=[d for (_n, d) in entry])
+                if not any(n is m for (m, _d) in entry):
+                    ys += self._cand_uses(fi, n, cand)
+                for y in ys:
+                    starts_.append((fi.fid, n, y, label, cand))
+
+        def mark(fi, label, klass, where, cand):
+            k_ = (fi.fid, cand)
+            anch[k_] = "per-call" if anch.get(k_) == "per-call" or not klass.startswith("resume") else "resume"
+            label = f"{fi.decl.split('(')[0]}:{label}"
+            cls[label] = klass
+            homes[label] = fi.fid
+            for n in where:
+                for y in self._cand_uses(fi, n, cand):
+                    seeds.setdefault(y, label)
+                for i in site_dec.get((fi.fid, id(n)), ()):
+                    if set(self._cand_vids(fi, n, cand)) & set(D[i]["operands"]):
+                        direct[i].add(label)
+
         for fid, cnodes in cond_nodes.items():
             fi = self.flist[fid]
             ws = set().union(*(wwrites.get(sel, set()) for sel in in_worker.get(fid, ()))) if in_worker.get(fid) \
                 else self.Wclos.get(fid, set())
-            for L in self._loops(fi):
+            mf = self._mem_fields(fi)
+            for L in self._loop_nest(fi):
                 if not (cnodes & L):
                     continue
                 after, stack = set(), [s_ for n in L for s_ in n.sons if s_ not in L]
@@ -3663,50 +3726,1297 @@ class Flow:
                         continue
                     after.add(n)
                     stack.extend(n.sons)
-                # carried variables: defined in the loop, or on an exit path a chunk condition
-                # decides (a stage set on the stop arm merges at the loop exit)
-                exit_arm = {n for n in after if any(c in cnodes for c in fi.ctrl.get(n, ()))}
-                names = {name for name, ds in fi.defs.items() for d in ds if getattr(d, "node", None) in (L | exit_arm)
-                         and self.V.get(("L", fi.fid, name)) is not None and not name.startswith(("TMP_", "REF_", "TUPLE_"))}
-                for name in sorted(names):
-                    entry = [d for d in fi.defs[name] if getattr(d, "node", None) not in L
-                             and getattr(d, "node", None) not in after]
-                    if not any(getattr(d, "node", None) in L for d in fi.defs[name]):
-                        resume_ok = False       # set only on an exit arm: the merge carries the stop
-                    else:
-                        resume_ok = True
-                    decl = next((n for n in fi.nodes if getattr(getattr(n, "variable_declaration", None), "name", None) == name),
-                                None)
-                    if not entry and (decl is None or decl in L):
+                # carried: defined in the loop, or on an exit path a chunk condition decides (a
+                # stage set on the stop arm merges at the loop exit)
+                # (an enclosing loop's body is that loop's own: not an exit arm of this one)
+                encl = set().union(*(M for M in self._loop_nest(fi) if L < M)) if len(self._loop_nest(fi)) > 1 else set()
+                own = cnodes & L            # this loop's own chunk conditions
+                exit_arm = {n for n in after - encl if any(c in own for c in fi.ctrl.get(n, ()))}
+                cands = []
+                for name in sorted({name for name, ds in fi.defs.items() for d in ds
+                                    if getattr(d, "node", None) in (L | exit_arm)
+                                    and self.V.get(("L", fi.fid, name)) is not None
+                                    and not name.startswith(("TMP_", "REF_", "TUPLE_"))}):
+                    cands.append(("L", name))
+                for (root, f), info in sorted(mf.items(), key=lambda t: (t[0][0], str(t[0][1]))):
+                    if info["type"] == meter_t or info["ftype"] == meter_t:
+                        continue                # the gas meter: chunk conditions read it
+                    if any(d[0] in (L | exit_arm) for d in info["defs"]):
+                        cands.append(("F", root, f))
+                for cand in cands:
+                    defs = self._cand_defs(fi, cand)
+                    in_l = [d for d in defs if d[0] in L]
+                    # the start: definitions outside the loop that reach its entry (for an inner
+                    # loop, the enclosing body before it too; not the code after the loop)
+                    entry = [d for d in defs if d[0] not in L and self._reaches_loop(d[0], L,
+                                                                                  self._kill_nodes(fi, cand, d))]
+                    # a literal set in the enclosing body (`i = 0` for the next quadrant) resets the
+                    # position at a boundary every chunking reaches: not a start, when another one is
+                    core = [d for d in entry if d[0] not in encl or not (isinstance(d[1], Assignment)
+                                                                          and isinstance(d[1].rvalue, Constant))]
+                    if core:
+                        entry = core
+                    decl = self._cand_decl(fi, cand)
+                    if not entry and decl is not None and decl in L:
                         continue            # declared in the loop: fresh in each iteration, not carried
-                    # declared before the loop without a value: a zero start, per call
-                    resume = resume_ok and bool(entry) and all(not isinstance(getattr(d, "rvalue", None), Constant)
-                                 and not isinstance(d, (InternalCall, LibraryCall, HighLevelCall, LowLevelCall))
-                                 and all(self._storage_rooted(fi, r, ws, frozenset({name}))
-                                         for r in (getattr(d, "read", None) or []))
-                                 and bool(getattr(d, "read", None)) for d in entry)
-                    label = f"{fi.decl.split('(')[0]}:{name}"
-                    cls[label] = "resume-anchored (carries the stop after the loop)" if resume else "per-call (carries the stop)"
-                    where = after if resume else (L | after)
-                    x = self.V.get(("L", fi.fid, name))
-                    for n in where:
-                        for op in n.irs:
-                            if any(getattr(r, "name", None) == name for r in (getattr(op, "read", None) or [])):
-                                lv = getattr(op, "lvalue", None)
-                                y = self.val(fi, lv) if lv is not None else None
-                                if y is not None and y != x:
-                                    seeds.setdefault(y, label)
-                        for i in site_dec.get((fid, id(n)), ()):
-                            if x in D[i]["operands"]:
-                                direct[i].add(label)
-        M = self._meter_vids()
-        for (x, c) in self._chunk_cut:
-            k = self.Vk[x]
-            if c in C and k[0] == "T" and "#out" in str(k[2]) and x not in M:
-                lab_ = f"{self.flist[k[1]].decl.split('(')[0]}:{k[2]}" if isinstance(k[1], int) else str(k)
-                seeds.setdefault(x, lab_)
-                cls[lab_] = "callee memory out under a chunk condition (no per-field confinement)"
-        return seeds, direct, cls
+                    lab = cand[1] if cand[0] == "L" else f"{cand[1]}.{cand[2] or '[]'}"
+                    if not in_l:
+                        mark(fi, lab, "per-call (carries the stop): set only on an exit arm", L | after, cand)
+                        continue
+                    ex_l, ex_after = self._exposed(fi, L, after, cand)
+                    pspec = self._param_spec(fi, cand) if not entry else None
+                    if len(entry) == 1 and isinstance(entry[0][1], Assignment) and \
+                            getattr(entry[0][1].rvalue, "name", None) in fi.params:
+                        pspec = ("p", fi.params.index(entry[0][1].rvalue.name))   # a copy of a parameter
+                    if pspec is not None and pspec[0] == "f":
+                        # a struct parameter field every caller fills from a stored position
+                        slots, why = self._cand_start(fi, cand, entry, decl, ws)
+                        if slots is not None:
+                            ok, why = self._write_back(fi, L, after, cand, slots, entry, cnodes=cnodes)
+                            if ok:
+                                mark(fi, lab, "resume-anchored (carries the stop after the loop): " + why,
+                                     ex_after, cand)
+                                defer_start(fi, L, entry, cand, lab, slots)
+                                continue
+                    if pspec is not None:
+                        # a position the caller hands in: anchored when every exit hands it back
+                        # and every caller writes back what it gets (resolved below)
+                        k, why = self._write_back(fi, L, after, cand, set(), [], cnodes=cnodes,
+                                                  ret=True)
+                        if k is not None:
+                            pending.append((fi, lab, cand, pspec, k, ex_l, ex_after, L))
+                            continue
+                        mark(fi, lab, "per-call (carries the stop): a parameter start; " + why, ex_l | ex_after, cand)
+                        continue
+                    slots, why = self._cand_start(fi, cand, entry, decl, ws)
+                    if slots is not None:
+                        ok, why = self._write_back(fi, L, after, cand, slots, entry, cnodes=cnodes)
+                        if ok:
+                            mark(fi, lab, "resume-anchored (carries the stop after the loop): " + why, ex_after, cand)
+                            defer_start(fi, L, entry, cand, lab, slots)
+                            continue
+                    mark(fi, lab, "per-call (carries the stop): " + why, ex_l | ex_after, cand)
+                # a carried field of a memory parameter (either class: after the loop it holds the
+                # stop point) carries the stop out to the caller
+                for cand in cands:
+                    if cand[0] == "F":
+                        j = next((k for k, p_ in enumerate(fi.f.parameters) if p_.name == cand[1]), None)
+                        if j is not None and fi.decl.split("(")[0] + ":" + f"{cand[1]}.{cand[2] or '[]'}" in cls:
+                            carried_params[fid].add((j, cand[2]))
+        # positions handed in and back: every caller passes its own anchored position (or a stored
+        # one it writes back from the result, or forwards its own parameter and returns the result)
+        for (fi, lab, cand, pspec, k, ex_l, ex_after, L_) in pending:
+            ok, why = self._ret_chain(fi, pspec, k, anch, 0)
+            if ok:
+                mark(fi, lab, "resume-anchored (carries the stop after the loop): handed back to the caller", ex_after, cand)
+                if fi.f.entry_point is not None:
+                    defer_start(fi, L_, [(fi.f.entry_point, None)], cand, lab, set())
+            else:
+                mark(fi, lab, "per-call (carries the stop): a parameter start; " + why, ex_l | ex_after, cand)
+            if cand[0] == "F" and pspec[0] == "f":
+                carried_params[fi.fid].add((pspec[1], cand[2]))
+        # the starts' reads, except into another anchored candidate's own start (`cursor =
+        # uint32(active >> s)`: its in-loop values step through the global positions)
+        for (fid, n, y, label, cand) in starts_:
+            if n in anchored_entry.get(fid, ()):
+                continue
+            if cand[0] == "L" and cand[1] in containers.get(fid, ()):
+                continue                # a packed word: its position's own start reads cover it
+            seeds.setdefault(y, label)
+            cls.setdefault(label, "start (where the previous call stopped): read before the loop")
+            homes.setdefault(label, fid)
+        # callee outs: a callee carrying the stop into a memory argument passes it to the caller's
+        # reads after the call; a caller passing its own parameter carries it on (fixpoint)
+        changed = True
+        while changed:
+            changed = False
+            for fi in self.flist:
+                for cs in fi.calls:
+                    if cs.kind not in ("internal", "library"):
+                        continue
+                    args = list(getattr(cs.op, "arguments", None) or [])
+                    for g in cs.static_callees:
+                        for (i, gf) in list(carried_params.get(g.fid, ())):
+                            if i >= len(args):
+                                continue
+                            a_ = args[i]
+                            root, f = self._ref_root(fi, a_) if isinstance(a_, ReferenceVariable) else (a_, gf)
+                            if not self._mem_root(root) or str(getattr(root, "type", "")) == meter_t:
+                                continue
+                            j = next((k for k, p_ in enumerate(fi.f.parameters) if p_ is root), None)
+                            if j is not None and (j, f) not in carried_params[fi.fid]:
+                                carried_params[fi.fid].add((j, f))
+                                changed = True
+        for fi in self.flist:
+            for cs in fi.calls:
+                if cs.kind not in ("internal", "library"):
+                    continue
+                args = list(getattr(cs.op, "arguments", None) or [])
+                for g in cs.static_callees:
+                    for (i, gf) in sorted(carried_params.get(g.fid, ()), key=lambda t: (t[0], str(t[1]))):
+                        if i >= len(args):
+                            continue
+                        a_ = args[i]
+                        root, f = self._ref_root(fi, a_) if isinstance(a_, ReferenceVariable) else (a_, gf)
+                        if not self._mem_root(root) or str(getattr(root, "type", "")) == meter_t:
+                            continue
+                        later, stack = set(), list(cs.node.sons)
+                        while stack:
+                            n = stack.pop()
+                            if n in later:
+                                continue
+                            later.add(n)
+                            stack.extend(n.sons)
+                        mark(fi, f"#out{cs.idx}.{i}" + (f".{f}" if f not in (None, "*") else ""),
+                             "callee out: the callee carries the stop into its memory argument",
+                             later, ("F", root.name, f if f is not None else None))
+        return seeds, direct, cls, homes
+
+    def _mem_root(self, v):
+        return isinstance(v, LocalVariable) and self._is_mem_ref(v)
+
+    def _mem_fields(self, fi):
+        """{(root, field): {"defs": [(node, op)], "reads": [(node, reference)], "type"}} for the memory
+        struct and array roots of fi (a memory local or parameter), by the field nearest the root;
+        field None: an array element; "*": the root as a whole (reassigned, allocated, or written
+        by a callee it is passed to whole). A callee that writes into an argument (`_fill(s.f)`,
+        `_fill(s)`) defines that field (or the whole root) at the call."""
+        memo = self.__dict__.setdefault("_memf_memo", {})
+        if fi.fid in memo:
+            return memo[fi.fid]
+        out = {}
+
+        def ent(root, f):
+            e = out.get((root.name, f))
+            if e is None:
+                e = out[(root.name, f)] = {"defs": [], "reads": [], "type": str(getattr(root, "type", "")),
+                                           "ftype": ""}
+            return e
+        for n in fi.nodes:
+            for op in n.irs:
+                lv = getattr(op, "lvalue", None)
+                if isinstance(op, (Member, Index)):
+                    root, f = self._ref_root(fi, lv)
+                    if self._mem_root(root):
+                        e = ent(root, f)
+                        e["reads"].append((n, lv))
+                        if isinstance(op, Member) and op.variable_left is root:
+                            e["ftype"] = str(getattr(lv, "type", ""))
+                    continue
+                if isinstance(op, Length) or isinstance(op, (InternalCall, LibraryCall, HighLevelCall,
+                                                             LowLevelCall, InternalDynamicCall)) and lv is None:
+                    continue
+                if isinstance(lv, ReferenceVariable):
+                    root, f = self._ref_root(fi, lv)
+                    if self._mem_root(root):
+                        ent(root, f)["defs"].append((n, op))
+                elif self._mem_root(lv):
+                    ent(lv, "*")["defs"].append((n, op))
+        for cs in fi.calls:
+            if cs.kind not in ("internal", "library"):
+                continue
+            args = list(getattr(cs.op, "arguments", None) or [])
+            for i, a_ in enumerate(args):
+                fws = [self._param_field_writes(g, i) for g in cs.static_callees
+                       if i < len(g.f.parameters) and self._is_mem_ref(g.f.parameters[i])]
+                if not fws or all(fw == {} for fw in fws):
+                    continue                # no callee writes through it
+                if isinstance(a_, ReferenceVariable):
+                    root, f = self._ref_root(fi, a_)
+                    if not self._mem_root(root):
+                        continue
+                    # scratch: each callee overwrites what it writes before reading it, and the
+                    # caller reads the field only to pass it to such a callee
+                    if all(fw is not None and all(fw.values()) for fw in fws) and \
+                            self._only_passed(fi, root.name, f, {g.fid for g in cs.static_callees}):
+                        continue
+                    ent(root, f)["defs"].append((cs.node, cs.op))
+                elif self._mem_root(a_):
+                    fields = set()
+                    for fw in fws:
+                        fields |= {"*"} if fw is None else set(fw)
+                    for f in sorted(fields, key=str):
+                        ent(a_, f)["defs"].append((cs.node, cs.op))
+        memo[fi.fid] = out
+        return out
+
+    def _param_field_writes(self, g, i, depth=0, seen=None):
+        """{field: written before any read} for what g (and the callees it passes the parameter
+        to) writes through its memory parameter i (field None: an array element), or None when
+        unknown (a reassignment, a memory write in assembly other than the free-memory pointer)."""
+        memo = self.__dict__.setdefault("_pfw_memo", {})
+        if depth == 0 and (g.fid, i) in memo:
+            return memo[(g.fid, i)]
+        seen = set() if seen is None else seen
+        if (g.fid, i) in seen:
+            return {}
+        seen.add((g.fid, i))
+        if depth > 8 or i >= len(g.f.parameters):
+            return None
+        p = g.f.parameters[i]
+        out = self._pfw_scan(g, p, depth, seen)
+        if depth == 0:
+            memo[(g.fid, i)] = out
+        return out
+
+    def _pfw_scan(self, g, p, depth, seen):
+        out, wnodes = {}, defaultdict(set)
+        for n in g.nodes:
+            if n.type == NodeType.ASSEMBLY and any(w in str(getattr(n, "inline_asm", "") or "") for w in
+                                                   ("mstore8", "calldatacopy", "codecopy", "returndatacopy",
+                                                    "extcodecopy", "mcopy", "datacopy")):
+                return None
+            for op in n.irs:
+                if isinstance(op, SolidityCall) and op.function.name.split("(")[0] in self.MEM_WRITES:
+                    a0 = (op.arguments or [None])[0]
+                    if not (isinstance(a0, Constant) and str(a0.value) in ("64", "0x40")):
+                        return None
+                lv = getattr(op, "lvalue", None)
+                if lv is p:
+                    return None
+                # the reference copied elsewhere (`c.acc = acc`, a struct or array literal, a
+                # return): writes through the copy are unknown here
+                if any(r is p for r in (getattr(op, "read", None) or [])) and not isinstance(
+                        op, (Member, Index, Length, InternalCall, LibraryCall, HighLevelCall, LowLevelCall,
+                             EventCall, SolidityCall, Binary, Condition, TypeConversion)):
+                    return None
+                if isinstance(op, (Member, Index)):
+                    root, _f = self._ref_root(g, lv)
+                    if root is p and self._is_ref_type(getattr(lv, "type", None)) and self._ref_copied(g, lv):
+                        return None     # a reference field of p copied elsewhere
+                if isinstance(lv, ReferenceVariable) and not isinstance(op, (Index, Member, Length)):
+                    root, f = self._ref_root(g, lv)
+                    if root is p:
+                        wnodes[f].add(n)
+                if isinstance(op, (InternalCall, LibraryCall)):
+                    h = self.finfo.get(id(op.function))
+                    for j, a_ in enumerate(op.arguments or []):
+                        if a_ is p:
+                            sub = self._param_field_writes(h, j, depth + 1, seen) if h is not None else None
+                            if sub is None:
+                                return None
+                            for f in sub:
+                                out[f] = False
+                        elif isinstance(a_, ReferenceVariable) and self._is_ref_type(getattr(a_, "type", None)):
+                            root, f = self._ref_root(g, a_)
+                            if root is p and (h is None or self._param_written(h, j)):
+                                out[f] = False
+        for f, ns in wnodes.items():
+            if f not in out:
+                out[f] = self._write_first(g, p, f, ns)
+        return out
+
+    def _ref_copied(self, g, ref):
+        """A reference value is copied (assigned, put in a literal or returned) rather than only read
+        through or passed to a call."""
+        for n in g.nodes:
+            for op in n.irs:
+                if any(r is ref for r in (getattr(op, "read", None) or [])) and isinstance(
+                        op, (Assignment, NewStructure, InitArray, Return)):
+                    return True
+        return False
+
+    def _write_first(self, g, p, f, wnodes):
+        """Every path from g's entry to a read of p.f (or of p whole) passes a write of p.f first."""
+        reads = set()
+        for n in g.nodes:
+            for op in n.irs:
+                if isinstance(op, (Member, Index)):
+                    root, ff = self._ref_root(g, op.lvalue)
+                    if root is p and ff == f and n not in wnodes:
+                        reads.add(n)
+                elif any(r is p for r in (getattr(op, "read", None) or [])) and not isinstance(op, (Member, Index)):
+                    reads.add(n)
+        seen, stack = set(), [g.f.entry_point] if g.f.entry_point is not None else []
+        while stack:
+            x = stack.pop()
+            if x in seen:
+                continue
+            seen.add(x)
+            if x in reads:
+                return False
+            if x in wnodes:
+                continue
+            stack.extend(x.sons)
+        return True
+
+    def _only_passed(self, fi, root, f, callees):
+        """Every read of root.f in fi is an argument to one of the callees."""
+        names = {r.name for (_n, r) in self._mem_fields_reads(fi).get((root, f), [])}
+        for n in fi.nodes:
+            for op in n.irs:
+                if isinstance(op, (Member, Index)):
+                    continue
+                rd = [r for r in (getattr(op, "read", None) or []) if getattr(r, "name", None) in names]
+                if not rd:
+                    continue
+                if isinstance(op, (InternalCall, LibraryCall)) and self.finfo.get(id(op.function)) is not None \
+                        and self.finfo[id(op.function)].fid in callees:
+                    continue
+                return False
+        return True
+
+    def _mem_fields_reads(self, fi):
+        out = defaultdict(list)
+        for n in fi.nodes:
+            for op in n.irs:
+                if isinstance(op, (Member, Index)):
+                    root, f = self._ref_root(fi, op.lvalue)
+                    if self._mem_root(root):
+                        out[(root.name, f)].append((n, op.lvalue))
+        return out
+
+    def _loop_nest(self, fi):
+        """Every loop of fi, inner loops on their own: each strongly connected component of the CFG
+        with a cycle, then those of the component without its entry nodes (recursively)."""
+        memo = self.__dict__.setdefault("_nest_memo", {})
+        if fi.fid in memo:
+            return memo[fi.fid]
+        out = []
+
+        def sccs(nodes):
+            index, low, onstack, st, res, counter = {}, {}, set(), [], [], [0]
+            for root in sorted(nodes, key=lambda n: n.node_id):
+                if root in index:
+                    continue
+                work = [(root, iter([s for s in root.sons if s in nodes]))]
+                index[root] = low[root] = counter[0]
+                counter[0] += 1
+                st.append(root)
+                onstack.add(root)
+                while work:
+                    v, it = work[-1]
+                    adv = False
+                    for w in it:
+                        if w not in index:
+                            index[w] = low[w] = counter[0]
+                            counter[0] += 1
+                            st.append(w)
+                            onstack.add(w)
+                            work.append((w, iter([s for s in w.sons if s in nodes])))
+                            adv = True
+                            break
+                        if w in onstack:
+                            low[v] = min(low[v], index[w])
+                    if adv:
+                        continue
+                    work.pop()
+                    if work:
+                        low[work[-1][0]] = min(low[work[-1][0]], low[v])
+                    if low[v] == index[v]:
+                        comp = []
+                        while True:
+                            w = st.pop()
+                            onstack.discard(w)
+                            comp.append(w)
+                            if w is v:
+                                break
+                        if len(comp) > 1 or v in v.sons:
+                            res.append(set(comp))
+            return res
+
+        def rec(nodes, depth):
+            for comp in sccs(nodes):
+                out.append(comp)
+                heads = {n for n in comp if any(p not in comp for p in n.fathers)} or \
+                    {min(comp, key=lambda n: n.node_id)}
+                if depth < 8:
+                    rec(comp - heads, depth + 1)
+        rec(set(fi.nodes), 0)
+        memo[fi.fid] = out
+        return out
+
+    def _exposed(self, fi, L, after, cand):
+        """(loop nodes, later nodes) where a read of the candidate can see a value an earlier
+        iteration (or the start) left: reached from the loop's head, or from its exits, without
+        passing a definition that overwrites it (a callee's write into a field does not)."""
+        kill = set()
+        names = self._cand_names(fi, cand)
+        for (n, d) in self._cand_defs(fi, cand):
+            # an overwrite that does not read the old value (`x = x + 1` keeps carrying it)
+            if {getattr(r, "name", None) for r in (getattr(d, "read", None) or [])} & names:
+                continue
+            if cand[0] == "L" or not isinstance(d, (InternalCall, LibraryCall)) and cand[2] != "*":
+                kill.add(n)
+        heads = {n for n in L if any(p not in L for p in n.fathers)}
+
+        def walk(starts, inside):
+            seen, stack = set(), list(starts)
+            while stack:
+                x = stack.pop()
+                if x in seen or (x in L) != inside:
+                    continue
+                seen.add(x)
+                if x in kill:
+                    continue
+                stack.extend(y for y in x.sons if not (inside and y in heads))
+            return seen
+        ex_l = walk(heads, True)
+        # the back edge: a value set late in one iteration reaches the next one's head
+        ex_after = walk([m for m in after if any(p in L for p in m.fathers)], False)
+        return ex_l, ex_after
+
+    def _reaches_loop(self, n, L, kill=frozenset()):
+        """Some path from node n enters the loop L without passing a node in `kill` (a later
+        definition that overwrites the value)."""
+        if n is None:
+            return False
+        seen, stack = set(), list(n.sons)
+        while stack:
+            x = stack.pop()
+            if x in L:
+                return True
+            if x in seen or x in kill:
+                continue
+            seen.add(x)
+            stack.extend(x.sons)
+        return False
+
+    def _kill_nodes(self, fi, cand, d):
+        """Nodes (other than d's) holding a definition that overwrites the candidate whole: an
+        assignment to the local or the field, not a callee's write into it."""
+        out = set()
+        for (n, op) in self._cand_defs(fi, cand):
+            if n is None or n is d[0] or op is d[1]:
+                continue
+            if isinstance(op, (InternalCall, LibraryCall, HighLevelCall, LowLevelCall, InternalDynamicCall)):
+                continue
+            if cand[0] == "F" and cand[2] == "*":
+                continue
+            out.add(n)
+        return out
+
+    def _before(self, fi, L, entry, with_entry=False):
+        """The nodes between the candidate's start definitions and the loop (where the start, the
+        previous call's stop point, is read as such)."""
+        out, stack = set(), [s_ for (n, _d) in entry if n is not None for s_ in n.sons]
+        if with_entry:
+            stack += [n for (n, _d) in entry if n is not None]
+        while stack:
+            x = stack.pop()
+            if x in out or x in L:
+                continue
+            out.add(x)
+            stack.extend(x.sons)
+        # nodes after the loop are its exits' business
+        aft, st2 = set(), [s_ for n in L for s_ in n.sons if s_ not in L]
+        while st2:
+            x = st2.pop()
+            if x in aft or x in L:
+                continue
+            aft.add(x)
+            st2.extend(x.sons)
+        return out - aft
+
+    def _slot_load_uses(self, fi, n, slots, skip=()):
+        """Where the operations at node n that read one of the slots put the value (a field write:
+        that field's later reads), other than the candidate's own start definitions (`skip`)."""
+        out = []
+        for op in n.irs:
+            lv = getattr(op, "lvalue", None)
+            if lv is None or isinstance(op, (Member, Index)) or any(op is d for d in skip):
+                continue
+            if not any(self._is_slot_load(fi, n, r, slots) for r in (getattr(op, "read", None) or [])
+                       if isinstance(r, (StateVariable, ReferenceVariable))):
+                continue
+            if isinstance(lv, ReferenceVariable):
+                root, f = self._ref_root(fi, lv)
+                if self._mem_root(root):
+                    later, stack = set(), list(n.sons)
+                    while stack:
+                        m = stack.pop()
+                        if m not in later:
+                            later.add(m)
+                            stack.extend(m.sons)
+                    out += [y for (m, r) in self._mem_fields(fi).get((root.name, f), {}).get("reads", [])
+                            if m in later for y in [self.val(fi, r)] if y is not None]
+                    continue
+            y = self.val(fi, lv)
+            if y is not None:
+                out.append(y)
+        return out
+
+    def _cand_defs(self, fi, cand):
+        """[(node, op)] defining a carried candidate: a local's definitions, or a field's (with the
+        root's whole definitions)."""
+        if cand[0] == "L":
+            return [(getattr(d, "node", None), d) for d in fi.defs.get(cand[1], [])]
+        mf = self._mem_fields(fi)
+        root, f = cand[1], cand[2]
+        if f == "*":
+            return [d for (r, _f), e in mf.items() if r == root for d in e["defs"]]
+        return list(mf.get((root, f), {}).get("defs", [])) + list(mf.get((root, "*"), {}).get("defs", []))
+
+    def _cand_decl(self, fi, cand):
+        name = cand[1]
+        return next((n for n in fi.nodes if getattr(getattr(n, "variable_declaration", None), "name", None) == name), None)
+
+    def _cand_refs(self, fi, n, cand):
+        """The references of a field candidate read at node n."""
+        mf = self._mem_fields(fi)
+        root, f = cand[1], cand[2]
+        return [r for (rt, ff), e in mf.items() if rt == root and (f == "*" or ff == f or ff == "*")
+                for (m, r) in e["reads"] if m is n]
+
+    def _cand_vids(self, fi, n, cand):
+        if cand[0] == "L":
+            x = self.V.get(("L", fi.fid, cand[1]))
+            return [x] if x is not None else []
+        return [x for x in (self.val(fi, r) for r in self._cand_refs(fi, n, cand)) if x is not None]
+
+    def _cand_uses(self, fi, n, cand):
+        """The values a read of the candidate at node n flows into first: an operation's result (a
+        field write: that field's later reads), an internal callee's parameter, or the reference
+        itself for an outside call."""
+        out = []
+        if cand[0] == "L":
+            names = {cand[1]}
+            x = self.V.get(("L", fi.fid, cand[1]))
+        else:
+            names = {r.name for r in self._cand_refs(fi, n, cand)}
+            x = None
+        if not names:
+            return out
+        for op in n.irs:
+            if isinstance(op, (Member, Index)) and cand[0] == "F":
+                continue
+            rd = [r for r in (getattr(op, "read", None) or []) if getattr(r, "name", None) in names]
+            if not rd:
+                continue
+            if isinstance(op, (InternalCall, LibraryCall)):
+                args = list(op.arguments or [])
+                g = self.finfo.get(id(op.function))
+                for j, a_ in enumerate(args):
+                    if getattr(a_, "name", None) in names and g is not None and j < len(g.params):
+                        out.append(self._param_vids(g)[j])
+            elif isinstance(op, (HighLevelCall, LowLevelCall, InternalDynamicCall)):
+                out += [y for y in (self.val(fi, r) for r in rd) if y is not None]
+            lv = getattr(op, "lvalue", None)
+            if lv is None:
+                continue
+            if isinstance(lv, ReferenceVariable):
+                root, f = self._ref_root(fi, lv)
+                if self._mem_root(root):
+                    # a field write: that field's reads after it
+                    e = self._mem_fields(fi).get((root.name, f), {})
+                    later, stack = set(), list(n.sons)
+                    while stack:
+                        m = stack.pop()
+                        if m in later:
+                            continue
+                        later.add(m)
+                        stack.extend(m.sons)
+                    out += [y for (m, r) in e.get("reads", []) if m in later
+                            for y in [self.val(fi, r)] if y is not None]
+                    continue
+            y = self.val(fi, lv)
+            if y is not None and y != x:
+                out.append(y)
+        return out
+
+    def _getter_state(self, g, depth=0):
+        """The storage a getter's return reads (state variables), when every return value of g comes
+        only from storage, its parameters and constants (through locals); else None."""
+        memo = self.__dict__.setdefault("_getter_memo", {})
+        if g.fid in memo:
+            return memo[g.fid]
+        memo[g.fid] = None
+        if not g.returns_ops or depth > 4:
+            return None
+        sv, ok = set(), True
+        seen = set()
+
+        def walk(v):
+            nonlocal ok
+            if not ok or isinstance(v, Constant) or v is None:
+                return
+            if isinstance(v, StateVariable):
+                if not (v.is_constant or v.is_immutable):
+                    sv.add(self.svid(g.domain, v))
+                return
+            if isinstance(v, ReferenceVariable):
+                root, _f = self._ref_root(g, v)
+                if isinstance(root, StateVariable):
+                    sv.add(self.svid(g.domain, root))
+                    return
+            name = getattr(v, "name", None)
+            if name is None or isinstance(v, SolidityVariable):
+                ok = False
+                return
+            if name in g.params:
+                return
+            if name in seen:
+                return
+            seen.add(name)
+            ds = g.defs.get(name, [])
+            if not ds:
+                ok = False
+                return
+            for d in ds:
+                if isinstance(d, (InternalCall, LibraryCall)):
+                    h = self.finfo.get(id(d.function))
+                    st = self._getter_state(h, depth + 1) if h is not None else None
+                    if st is None:
+                        ok = False
+                        return
+                    sv.update(st)
+                    for r in d.arguments or []:
+                        walk(r)
+                    continue
+                if isinstance(d, (HighLevelCall, LowLevelCall, InternalDynamicCall)):
+                    ok = False
+                    return
+                for r in getattr(d, "read", None) or []:
+                    walk(r)
+        for op in g.returns_ops:
+            for v in op.values:
+                walk(v)
+        res = sv if ok and sv else None
+        memo[g.fid] = res
+        return res
+
+    def _argsig(self, fi, args, depth=0):
+        """A call's arguments as comparable keys: constants by value, locals and parameters by name,
+        a field of a memory struct parameter by the one caller's local it is filled from."""
+        out = []
+        for a_ in args:
+            if isinstance(a_, Constant):
+                out.append(("c", str(a_.value)))
+            elif isinstance(a_, StateVariable) and (a_.is_constant or a_.is_immutable):
+                out.append(("c", a_.name))
+            elif isinstance(a_, ReferenceVariable):
+                root, f = self._ref_root(fi, a_)
+                j = next((k for k, p_ in enumerate(fi.f.parameters) if p_ is root), None)
+                sig = ("?",)
+                if j is not None and depth < 2:
+                    sites = [cs for cs in self._callers_of().get(fi.fid, []) if cs.kind in ("internal", "library")]
+                    if len(sites) == 1:
+                        cs = sites[0]
+                        ca = list(getattr(cs.op, "arguments", None) or [])
+                        if j < len(ca) and isinstance(ca[j], LocalVariable):
+                            ds = [d for (_n, d) in self._mem_fields(cs.fi).get((ca[j].name, f), {}).get("defs", [])]
+                            if len(ds) == 1 and isinstance(ds[0], Assignment):
+                                sig = self._argsig(cs.fi, [ds[0].rvalue], depth + 1)[0]
+                out.append(sig)
+            elif isinstance(a_, LocalVariable) and not a_.name.startswith(("TMP_", "REF_")):
+                out.append(("v", a_.name))
+            elif isinstance(a_, TemporaryVariable) and len(fi.defs.get(a_.name, [])) == 1 \
+                    and isinstance(fi.defs[a_.name][0], TypeConversion):
+                out.append(self._argsig(fi, [fi.defs[a_.name][0].variable], depth)[0])
+            else:
+                out.append(("?",))
+        return tuple(out)
+
+    def _cand_start(self, fi, cand, entry, decl, ws):
+        """(resume slots, why): the storage slots a candidate's start loads, or None (per-call)."""
+        if not entry:
+            if cand[0] == "F":
+                j = next((k for k, p_ in enumerate(fi.f.parameters) if p_.name == cand[1]), None)
+                if j is not None:
+                    return self._param_field_start(fi, j, cand[2], ws)
+            return None, "a zero start (declared without a value)"
+        slots = set()
+        for (n, d) in entry:
+            s, why = self._def_slots(fi, d, ws, 0, frozenset())
+            if s is None:
+                return None, why
+            slots |= s
+        if not slots:
+            return None, "a start loading no storage"
+        return slots, "start loads " + ",".join(sorted(str(s[0]) for s in slots))
+
+    def _param_field_start(self, fi, j, f, ws):
+        sites = [cs for cs in self._callers_of().get(fi.fid, []) if cs.kind in ("internal", "library")]
+        if len(sites) != 1 or f in (None, "*"):
+            return None, "a struct parameter field with no single caller"
+        cs = sites[0]
+        ca = list(getattr(cs.op, "arguments", None) or [])
+        if j >= len(ca) or not isinstance(ca[j], LocalVariable):
+            return None, "a struct parameter the caller does not pass as a local"
+        ds = [d for d in self._mem_fields(cs.fi).get((ca[j].name, f), {}).get("defs", [])]
+        if not ds:
+            return None, "a struct parameter field the caller leaves zero"
+        slots = set()
+        for (_n, d) in ds:
+            s, why = self._def_slots(cs.fi, d, ws, 0, frozenset())
+            if s is None:
+                return None, "caller " + why
+            slots |= s
+        return slots, "caller fills it from " + ",".join(sorted(str(s[0]) for s in slots))
+
+    def _def_slots(self, fi, d, ws, depth, seen):
+        """(slots, why) for one definition: the resume slots its value loads, None when per-call."""
+        if depth > 8:
+            return None, "a start too deep to follow"
+        if isinstance(d, (InternalCall, LibraryCall)):
+            g = self.finfo.get(id(d.function))
+            st = self._getter_state(g) if g is not None else None
+            if st is None:
+                return None, "a call result start"
+            if not (st & ws):
+                return None, "a getter of storage the worker does not write"
+            return {("G", frozenset(st), self._argsig(fi, list(d.arguments or [])))}, ""
+        if isinstance(d, (HighLevelCall, LowLevelCall, InternalDynamicCall)):
+            return None, "an outside call result start"
+        if isinstance(d, Assignment) and isinstance(d.rvalue, Constant):
+            return None, "a literal start"
+        reads = list(getattr(d, "read", None) or [])
+        if not reads:
+            return None, "a start with no value"
+        slots = set()
+        for r in reads:
+            if isinstance(r, Constant):
+                continue
+            if isinstance(r, StateVariable):
+                if r.is_constant or r.is_immutable:
+                    continue
+                x = self.svid(fi.domain, r)
+                if x not in ws:
+                    return None, f"a load of {r.name}, which the worker does not write"
+                slots.add(("S", x))
+                continue
+            if isinstance(r, ReferenceVariable):
+                root, f = self._ref_root(fi, r)
+                if isinstance(root, StateVariable):
+                    x = self.svid(fi.domain, root)
+                    if x not in ws:
+                        return None, f"a load of {root.name}, which the worker does not write"
+                    slots.add(("S", x))
+                    continue
+                if isinstance(root, LocalVariable) and getattr(root, "location", None) == "storage":
+                    slots.add(("P", root.name, f))
+                    continue
+                if self._mem_root(root):
+                    ds = [x for x in self._mem_fields(fi).get((root.name, f), {}).get("defs", [])
+                          if x[0] not in self._cycle_nodes(fi)]
+                    if not ds:
+                        j = next((k for k, p_ in enumerate(fi.f.parameters) if p_ is root), None)
+                        if j is None:
+                            return None, "a zero memory field start"
+                        s, why = self._param_field_start(fi, j, f, ws)
+                        if s is None:
+                            return None, why
+                        slots |= s
+                        continue
+                    for (_n, dd) in ds:
+                        s, why = self._def_slots(fi, dd, ws, depth + 1, seen)
+                        if s is None:
+                            return None, why
+                        slots |= s
+                    continue
+                rr = self.val(fi, r)
+                if rr is not None and self.Vk[rr][0] in ("S", "RS"):
+                    b = rr if self.Vk[rr][0] == "S" else self.Vk[rr][1]
+                    if b not in ws:
+                        return None, "a load of storage the worker does not write"
+                    slots.add(("S", b))
+                    continue
+                return None, "a reference start that is not storage"
+            if isinstance(r, SolidityVariable):
+                return None, f"a start from {r.name}"
+            name = getattr(r, "name", None)
+            if name is None or name in fi.params:
+                return None, "a parameter start"
+            if name in seen:
+                continue
+            cyc = self._cycle_nodes(fi)
+            # a temporary has one definition, next to its use; a local's start is its definitions
+            # outside loops
+            ds = fi.defs.get(name, []) if name.startswith("TMP_") else \
+                [x for x in fi.defs.get(name, []) if getattr(x, "node", None) not in cyc]
+            if not ds:
+                return None, f"a start from {name}, set only in a loop"
+            for dd in ds:
+                s, why = self._def_slots(fi, dd, ws, depth + 1, seen | {name})
+                if s is None:
+                    return None, why
+                slots |= s
+        return slots, ""
+
+    def _derived(self, fi, n, base_names):
+        """Names at node n whose value comes from base_names (through the node's operations)."""
+        got = set(base_names)
+        for op in n.irs:
+            rd = {getattr(r, "name", None) for r in (getattr(op, "read", None) or [])}
+            lv = getattr(op, "lvalue", None)
+            if lv is not None and rd & got:
+                got.add(lv.name)
+        return got
+
+    def _stores_slot(self, fi, n, op, slot):
+        """op at node n stores the slot."""
+        lv = getattr(op, "lvalue", None)
+        kind = slot[0]
+        if kind == "S" or kind == "G":
+            svs = {slot[1]} if kind == "S" else set(slot[1])
+            if isinstance(op, (InternalCall, LibraryCall)):
+                g = self.finfo.get(id(op.function))
+                # the setter's named storage writes (an assembly store, transient or raw, names no
+                # variable: it is not taken as writing the slot back)
+                if g is None or not (self._var_writes(g.fid) & svs):
+                    return False
+                if kind == "G":
+                    sig = list(self._argsig(fi, list(op.arguments or [])))
+                    for a_ in slot[2]:
+                        if a_ == ("?",) or a_ not in sig:
+                            return False
+                        sig.remove(a_)
+                return True
+            if isinstance(lv, StateVariable):
+                return self.svid(fi.domain, lv) in svs and kind == "S"
+            if isinstance(lv, ReferenceVariable) and not isinstance(op, (Member, Index, Length)):
+                root, _f = self._ref_root(fi, lv)
+                return isinstance(root, StateVariable) and self.svid(fi.domain, root) in svs and kind == "S"
+            return False
+        if kind == "P":
+            if isinstance(lv, ReferenceVariable) and not isinstance(op, (Member, Index, Length)):
+                root, f = self._ref_root(fi, lv)
+                return getattr(root, "name", None) == slot[1] and f == slot[2]
+        return False
+
+    def _var_writes(self, fid):
+        """State variables fid (with its internal callees) writes by name."""
+        memo = self.__dict__.setdefault("_varw_memo", {})
+        if fid in memo:
+            return memo[fid]
+        memo[fid] = set()
+        fi = self.flist[fid]
+        out = {self.svid(fi.domain, w[1]) for w in fi.writes if w[0] == "var" and fi.domain is not None}
+        for cs in fi.calls:
+            if cs.kind in ("internal", "library"):
+                for g in cs.callees:
+                    out |= self._var_writes(g.fid)
+        memo[fid] = out
+        return out
+
+    def _write_back(self, fi, L, after, cand, slots, entry, cnodes=frozenset(), starts=None, ret=False):
+        """(verified, why) that the loop writes the candidate's resume slots back (see
+        _stop_carrying); with `ret`, (return position or None, why): every exit returns it. An exit
+        a chunk condition does not decide may store (or return) a value that does not change in
+        the loop (a jump: the same in any chunking) instead. `starts`: check the paths from these
+        nodes instead of the loop's exits (a caller writing back what a callee returned)."""
+        names = self._cand_names(fi, cand)
+        mirrors, zero_mirrors = self._mirrors(fi, L, cand, names) if L else (set(), set())
+        # the locals the start was decoded from (`cursor = uint32(active >> s)`, `active` loaded
+        # from the slot): a store of theirs writes the candidate back too
+        par = self._start_sources(fi, entry, slots) if entry else set()
+        base = names | mirrors | par
+        copies = self._start_copies(fi, L, entry, cand) if entry else set()
+
+        def der_at(n):
+            return self._derived(fi, n, base | self._node_ref_names(fi, n, cand=cand, mir=mirrors))
+
+        def store_node(n, lenient):
+            der = der_at(n)
+            for op in n.irs:
+                if any(self._stores_slot(fi, n, op, s_) for s_ in slots):
+                    vals = list(getattr(op, "read", None) or [])
+                    if isinstance(op, (InternalCall, LibraryCall)):
+                        vals += list(op.arguments or [])
+                    if {getattr(r, "name", None) for r in vals} & der:
+                        return True
+                    if lenient and isinstance(op, Assignment) and self._invariant(fi, n, op.rvalue, L):
+                        return True
+            return False
+
+        def unchanged_test(n):
+            """n's condition is true exactly when the value changed (the store is on that arm)."""
+            for op in n.irs:
+                if isinstance(op, Binary) and op.type in (BinaryType.EQUAL, BinaryType.NOT_EQUAL):
+                    der = der_at(n)
+                    for a_, b_ in ((op.variable_left, op.variable_right), (op.variable_right, op.variable_left)):
+                        an, bn = getattr(a_, "name", None), getattr(b_, "name", None)
+                        if an not in der:
+                            continue
+                        if self._is_slot_load(fi, n, b_, slots) or bn in copies:
+                            return op.type
+                        if isinstance(b_, Constant) and str(b_.value) == "0" and an in zero_mirrors | {
+                                r.name for m in zero_mirrors for r in self._node_ref_named(fi, n, m)}:
+                            return op.type
+                # a bool set once from such a test
+                if isinstance(op, Condition):
+                    v = op.value
+                    rr = None
+                    if isinstance(v, ReferenceVariable):
+                        root, f = self._ref_root(fi, v)
+                        if self._mem_root(root):
+                            ds = self._mem_fields(fi).get((root.name, f), {}).get("defs", [])
+                            rr = [d for (_m, d) in ds]
+                    elif getattr(v, "name", None) and not v.name.startswith("TMP_"):
+                        rr = fi.defs.get(v.name, [])
+                    if rr and len(rr) == 1:
+                        dn = getattr(rr[0], "node", None)
+                        if dn is not None and unchanged_test(dn) == BinaryType.NOT_EQUAL:
+                            return BinaryType.NOT_EQUAL
+            return None
+
+        exits = starts if starts is not None else [m for m in after if any(p in L for p in m.fathers)]
+        ok_exit, why, ks = True, "", None
+        for m in exits:
+            lenient = starts is not None or not any(c in cnodes for c in fi.ctrl.get(m, ()))
+            seen, stack = set(), [m]
+            while stack and ok_exit:
+                x = stack.pop()
+                if x in seen or x in L:
+                    continue
+                seen.add(x)
+                if ret:
+                    rop = next((op for op in x.irs if isinstance(op, Return)), None)
+                    if rop is not None:
+                        der = der_at(x)
+                        vals = list(rop.values)
+                        if len(vals) == 1 and isinstance(vals[0], TupleVariable):
+                            # a forwarded call result: its positions
+                            vals = [vals[0]] * max(1, len(fi.f.returns))
+                        got = {k for k, v_ in enumerate(vals) if getattr(v_, "name", None) in der
+                               or lenient and self._invariant(fi, x, v_, L)}
+                        if len(vals) == 1 and isinstance(rop.values[0], TupleVariable):
+                            got = set(range(len(fi.f.returns))) if rop.values[0].name in der else set()
+                        ks = got if ks is None else ks & got
+                        if not ks:
+                            ok_exit, why = False, f"an exit returns no position (line {Site(fi, m).line})"
+                        continue
+                elif store_node(x, lenient):
+                    continue
+                t = unchanged_test(x) if x.type == NodeType.IF and not ret else None
+                if t is not None and len(x.sons) == 2:
+                    stack.append(x.sons[0] if t == BinaryType.NOT_EQUAL else x.sons[1])
+                    continue                # the unchanged arm needs no store
+                if not x.sons or x.type == NodeType.RETURN:
+                    ok_exit, why = False, f"no write-back on an exit path (line {Site(fi, m).line})"
+                    break
+                stack.extend(x.sons)
+            if not ok_exit:
+                break
+        if ret:
+            return (min(ks) if ok_exit and ks else None), why
+        if ok_exit:
+            return True, "written back at every exit"
+        if starts is not None or not L:
+            return False, why
+        # or in step with each in-loop definition
+        heads = {n for n in L if any(p not in L for p in n.fathers)}
+        dnodes = {d[0] for d in self._cand_defs(fi, cand) if d[0] in L}
+        snodes = [n for n in L if store_node(n, False)]
+        for dn in dnodes:
+            # a store paired with the definition: just before it or just after it in every iteration
+            if not any(self._dominates_in(L, heads, s_, dn) and self._postdom_in(L, heads, s_, dn)
+                       or self._dominates_in(L, heads, dn, s_) and self._postdom_in(L, heads, dn, s_) for s_ in snodes):
+                return False, why + "; not stored in step"
+        return True, "stored in step with each step"
+
+    def _param_spec(self, fi, cand):
+        """("p", index) for a parameter, ("f", index, field) for a field of a memory struct
+        parameter, else None."""
+        if cand[0] == "L":
+            return ("p", fi.params.index(cand[1])) if cand[1] in fi.params else None
+        j = next((k for k, p_ in enumerate(fi.f.parameters) if p_.name == cand[1]), None)
+        if j is None or cand[2] in (None, "*"):
+            return None
+        return ("f", j, cand[2])
+
+    def _strip(self, fi, v, depth=0):
+        """v without type conversions (a temporary converting one value)."""
+        name = getattr(v, "name", None)
+        if depth < 4 and name and name.startswith("TMP_"):
+            ds = fi.defs.get(name, [])
+            if len(ds) == 1 and isinstance(ds[0], TypeConversion):
+                return self._strip(fi, ds[0].variable, depth + 1)
+        return v
+
+    def _ret_chain(self, g, pspec, k, anch, depth):
+        """(ok, why): every internal caller of g passes, for the parameter (field) pspec, a position
+        it writes back from g's return position k: its own anchored candidate it assigns the result
+        to, a stored value it writes back from the result, or its own parameter it forwards (and
+        returns the result: the same check one caller up)."""
+        sites = [cs for cs in self._callers_of().get(g.fid, []) if cs.kind in ("internal", "library")]
+        if not sites or depth > 4:
+            return False, "no internal caller hands the position in"
+        if len(sites) != len(self._callers_of().get(g.fid, [])):
+            return False, "a caller outside the contract hands the position in"
+        for cs in sites:
+            cfi = cs.fi
+            args = list(getattr(cs.op, "arguments", None) or [])
+            j = pspec[1]
+            if j >= len(args):
+                return False, "a call without the argument"
+            a_ = args[j]
+            if pspec[0] == "f":
+                if not self._mem_root(a_):
+                    return False, "a caller passes no local struct"
+                mf = self._mem_fields(cfi)
+                whole = []
+                for (wn, wd) in mf.get((a_.name, "*"), {}).get("defs", []):
+                    if isinstance(wd, Assignment) and getattr(wd.rvalue, "name", "").startswith("TMP_"):
+                        tds = cfi.defs.get(wd.rvalue.name, [])
+                        if len(tds) == 1 and isinstance(tds[0], NewStructure):
+                            wd = tds[0]
+                    whole.append((wn, wd))
+                ds = [x for x in list(mf.get((a_.name, pspec[2]), {}).get("defs", [])) + whole
+                      if x[1] is not cs.op]          # not the callee's own write-back at this call
+                if len(ds) != 1:
+                    return False, "a caller fills the field more than once"
+                d = ds[0][1]
+                if isinstance(d, Assignment):
+                    a_ = d.rvalue
+                elif isinstance(d, NewStructure):
+                    st = getattr(getattr(d.lvalue, "type", None), "type", None)
+                    elems = [e.name for e in getattr(st, "elems_ordered", [])]
+                    if pspec[2] not in elems or elems.index(pspec[2]) >= len(d.arguments):
+                        return False, "a struct built without the field"
+                    a_ = d.arguments[elems.index(pspec[2])]
+                else:
+                    return False, "a caller fills the field from a call"
+            a_ = self._strip(cfi, a_)
+            # where the caller puts return position k
+            lv = getattr(cs.op, "lvalue", None)
+            outv, fwd = None, None
+            for n in [cs.node]:
+                for op in n.irs:
+                    if isinstance(op, Unpack) and lv is not None and op.tuple is lv and op.index == k:
+                        outv = op.lvalue
+                    elif isinstance(op, Assignment) and lv is not None and op.rvalue is lv and k == 0:
+                        outv = op.lvalue
+                    elif isinstance(op, Return) and lv is not None and any(v_ is lv for v_ in op.values):
+                        fwd = k if len(op.values) == 1 else next(i for i, v_ in enumerate(op.values) if v_ is lv)
+            if outv is not None:
+                outv = self._strip(cfi, outv)
+            if fwd is not None and getattr(a_, "name", None) in cfi.params:
+                ok, why = self._ret_chain(cfi, ("p", cfi.params.index(a_.name)), fwd, anch, depth + 1)
+                if not ok:
+                    return False, why
+                continue
+            if outv is None:
+                return False, f"a caller drops the returned position (line {Site(cfi, cs.node).line})"
+
+            def cand_of(v):
+                if isinstance(v, ReferenceVariable):
+                    root, f = self._ref_root(cfi, v)
+                    return ("F", root.name, f) if self._mem_root(root) else None
+                nm = getattr(v, "name", None)
+                return ("L", nm) if nm and not nm.startswith(("TMP_", "REF_", "TUPLE_")) else None
+            ca, co = cand_of(a_), cand_of(outv)
+            if ca is not None and ca == co and anch.get((cfi.fid, ca)) == "resume":
+                continue
+            # a stored position the caller writes back from the result
+            s_ = None
+            nm_ = getattr(a_, "name", None)
+            if nm_ and not nm_.startswith(("TMP_", "REF_", "TUPLE_")) and nm_ not in cfi.params:
+                ds_ = cfi.defs.get(nm_, [])
+                if len(ds_) == 1 and isinstance(ds_[0], Assignment):
+                    a_ = ds_[0].rvalue          # a local copy of the stored position
+            if isinstance(a_, ReferenceVariable):
+                root, f = self._ref_root(cfi, a_)
+                if self._mem_root(root):
+                    # a field copied once from a stored position (`c.idx = ticketCursor`) before
+                    # the call
+                    later, st_ = set(), list(cs.node.sons)
+                    while st_:
+                        x_ = st_.pop()
+                        if x_ not in later:
+                            later.add(x_)
+                            st_.extend(x_.sons)
+                    fds = [d for (n_, d) in self._mem_fields(cfi).get((root.name, f), {}).get("defs", [])
+                           if n_ not in later or n_ is cs.node]
+                    fds = [d for d in fds if d is not cs.op and not (isinstance(d, Unpack) and d.tuple is lv)
+                           and not (isinstance(d, Assignment) and getattr(d.rvalue, "name", None)
+                                    in {getattr(u.lvalue, "name", None) for u in cs.node.irs if isinstance(u, Unpack)})]
+                    if len(fds) == 1 and isinstance(fds[0], Assignment):
+                        a_ = fds[0].rvalue
+            if isinstance(a_, StateVariable):
+                s_ = ("S", self.svid(cfi.domain, a_))
+            elif isinstance(a_, ReferenceVariable):
+                root, f = self._ref_root(cfi, a_)
+                if isinstance(root, StateVariable):
+                    s_ = ("S", self.svid(cfi.domain, root))
+                elif isinstance(root, LocalVariable) and getattr(root, "location", None) == "storage":
+                    s_ = ("P", root.name, f)
+            if s_ is not None and co is not None:
+                ok, why = self._write_back(cfi, set(), set(), co, {s_}, [], starts=list(cs.node.sons))
+                if ok:
+                    continue
+            return False, f"a caller hands in a position it does not write back (line {Site(cfi, cs.node).line})"
+        return True, ""
+
+    def _invariant(self, fi, n, v, L, depth=0):
+        """v (read at node n) does not change in the loop L: a constant, a parameter, storage, a
+        field or local the loop never defines (through temporaries)."""
+        if v is None or isinstance(v, Constant) or isinstance(v, StateVariable):
+            return True
+        if isinstance(v, SolidityVariable):
+            return False
+        if isinstance(v, ReferenceVariable):
+            root, f = self._ref_root(fi, v)
+            if isinstance(root, StateVariable) or (isinstance(root, LocalVariable)
+                                                   and getattr(root, "location", None) == "storage"):
+                return True
+            if self._mem_root(root):
+                return not any(d[0] in L for d in self._cand_defs(fi, ("F", root.name, f)))
+            return False
+        name = getattr(v, "name", None)
+        if not name:
+            return False
+        if name.startswith("TMP_") and depth < 6:
+            ds = fi.defs.get(name, [])
+            return len(ds) == 1 and not isinstance(ds[0], (InternalCall, LibraryCall, HighLevelCall, LowLevelCall,
+                                                          InternalDynamicCall)) \
+                and all(self._invariant(fi, n, r, L, depth + 1) for r in (getattr(ds[0], "read", None) or []))
+        return not any(getattr(d, "node", None) in L for d in fi.defs.get(name, []))
+
+    def _start_sources(self, fi, entry, slots):
+        """Named locals the start definitions read (through temporaries) whose own definitions
+        outside loops load only the slots."""
+        out, seen = set(), set()
+        stack = [r for (_n, d) in entry for r in (getattr(d, "read", None) or [])]
+        cyc = self._cycle_nodes(fi)
+        while stack:
+            r = stack.pop()
+            name = getattr(r, "name", None)
+            if not name or name in seen or isinstance(r, (Constant, StateVariable, ReferenceVariable)):
+                continue
+            seen.add(name)
+            ds = [x for x in fi.defs.get(name, []) if getattr(x, "node", None) not in cyc]
+            if name.startswith("TMP_"):
+                for x in ds:
+                    stack.extend(getattr(x, "read", None) or [])
+                continue
+            if name in fi.params or not ds:
+                continue
+            ok = True
+            for x in ds:
+                s_, _w = self._def_slots(fi, x, set().union(*(set(s2[1]) if s2[0] == "G" else {s2[1]}
+                                                              for s2 in slots if s2[0] in ("S", "G"))), 0, frozenset())
+                if not s_ or not (s_ <= slots):
+                    ok = False
+            if ok:
+                out.add(name)
+        return out
+
+    def _dominates_in(self, L, heads, s, d):
+        """s lies on every path from the loop's head to d inside the iteration."""
+        if s is d:
+            return True
+        seen, stack = set(), [h for h in heads if h is not s]
+        while stack:
+            x = stack.pop()
+            if x in seen or x is s or x not in L:
+                continue
+            if x is d:
+                return False
+            seen.add(x)
+            stack.extend(y for y in x.sons if y not in heads)
+        return True
+
+    def _postdom_in(self, L, heads, s, d):
+        """Every path from s reaches d before leaving the loop or returning to its head."""
+        if s is d:
+            return True
+        seen, stack = set(), list(s.sons)
+        while stack:
+            x = stack.pop()
+            if x is d or x in seen:
+                continue
+            if x not in L or x in heads:
+                return False
+            seen.add(x)
+            stack.extend(x.sons)
+        return True
+
+    def _cand_names(self, fi, cand):
+        if cand[0] == "L":
+            return {cand[1]}
+        return {r.name for n in fi.nodes for r in self._cand_refs(fi, n, cand)}
+
+    def _node_ref_names(self, fi, n, cand=None, mir=()):
+        out = set()
+        if cand is not None and cand[0] == "F":
+            out |= {r.name for r in self._cand_refs(fi, n, cand)}
+        for m in mir:
+            out |= {r.name for r in self._node_ref_named(fi, n, m)}
+        return out
+
+    def _node_ref_named(self, fi, n, m):
+        """References read at node n of the field named `root.field` (a mirror)."""
+        if "." not in m:
+            return []
+        root, f = m.split(".", 1)
+        return [r for (mm, r) in self._mem_fields(fi).get((root, f), {}).get("reads", []) if mm is n]
+
+    def _mirrors(self, fi, L, cand, names):
+        """(copies, zero-started copies): locals or fields whose every definition in the loop copies
+        the candidate (`done = n`), named `x` or `root.field`; a zero-started one (no definition
+        outside the loop, declared or passed without a value) whose loop definition dominates every
+        in-loop definition of the candidate."""
+        heads = {n for n in L if any(p not in L for p in n.fathers)}
+        cdefs = {d[0] for d in self._cand_defs(fi, cand) if d[0] in L}
+        out, zero = set(), set()
+        cands = [(nm, [(getattr(d, "node", None), d) for d in ds]) for nm, ds in fi.defs.items()
+                 if not nm.startswith(("TMP_", "REF_", "TUPLE_"))]
+        cands += [(f"{r}.{f}", e["defs"]) for (r, f), e in self._mem_fields(fi).items() if f not in (None, "*")]
+        for nm, ds in cands:
+            ins = [(n, d) for (n, d) in ds if n in L]
+            if not ins or nm in names:
+                continue
+            if not all(isinstance(d, Assignment) and getattr(d.rvalue, "name", None) in
+                       (names | self._node_ref_names(fi, n, cand=cand)) for (n, d) in ins):
+                continue
+            out.add(nm)
+            outside = [x for x in ds if x[0] not in L]
+            if not outside and all(any(self._dominates_in(L, heads, n, c) for (n, _d) in ins) for c in cdefs):
+                if "." in nm:
+                    root = nm.split(".", 1)[0]
+                    j = next((k for k, p_ in enumerate(fi.f.parameters) if p_.name == root), None)
+                    if j is not None:
+                        s, _w = self._param_field_start(fi, j, nm.split(".", 1)[1], set())
+                        if s is not None or _w != "a struct parameter field the caller leaves zero":
+                            continue
+                zero.add(nm)
+        return out, zero
+
+    def _start_copies(self, fi, L, entry, cand):
+        """Locals or fields copied from the candidate's start outside the loop (`startPos = pos`)."""
+        names = self._cand_names(fi, cand)
+        out = set()
+        for nm, ds in list(fi.defs.items()) + [(f"{r}.{f}", [d for (_n, d) in e["defs"]])
+                                               for (r, f), e in self._mem_fields(fi).items() if f not in (None, "*")]:
+            if nm.startswith(("TMP_", "REF_", "TUPLE_")) or not ds:
+                continue
+            if all(isinstance(d, Assignment) and getattr(d, "node", None) not in L
+                   and getattr(d.rvalue, "name", None) in (names | {r.name for r in
+                       self._cand_refs(fi, getattr(d, "node", None), cand)} if cand[0] == "F" else names)
+                   for d in ds):
+                out.add(nm)
+                if "." in nm:
+                    out |= {r.name for n in fi.nodes for r in self._node_ref_named(fi, n, nm)}
+        return out
+
+    def _is_slot_load(self, fi, n, v, slots):
+        """v (read at node n) is a load of one of the slots."""
+        if isinstance(v, StateVariable):
+            return ("S", self.svid(fi.domain, v)) in slots
+        if isinstance(v, ReferenceVariable):
+            root, f = self._ref_root(fi, v)
+            if isinstance(root, StateVariable):
+                return ("S", self.svid(fi.domain, root)) in slots
+            if isinstance(root, LocalVariable) and getattr(root, "location", None) == "storage":
+                return ("P", root.name, f) in slots
+        name = getattr(v, "name", None)
+        if name and not name.startswith(("TMP_", "REF_", "TUPLE_")) and name not in fi.params:
+            # a local copy of the slot made once (`uint256 i = cursor;`)
+            ds = fi.defs.get(name, [])
+            if len(ds) == 1 and isinstance(ds[0], Assignment):
+                return self._is_slot_load(fi, n, ds[0].rvalue, slots)
+        if name and name.startswith("TMP_"):
+            ds = fi.defs.get(name, [])
+            if len(ds) == 1:
+                d = ds[0]
+                if isinstance(d, (InternalCall, LibraryCall)):
+                    s, _w = self._def_slots(fi, d, set().union(*(set(s_[1]) if s_[0] == "G" else {s_[1]}
+                                                                  for s_ in slots if s_[0] in ("S", "G"))), 0, frozenset())
+                    return bool(s) and bool(s & slots)
+                if isinstance(d, TypeConversion):
+                    return self._is_slot_load(fi, n, d.variable, slots)
+        return False
 
     def _cycle_nodes(self, fi):
         """The nodes of fi that lie on a CFG cycle (inside a loop)."""
@@ -8947,6 +10257,7 @@ class Flow:
             "chunk_stop_arms": self._stop_arms,
             "meter_sinks": meter_sinks,
             "chunk_heads": clocal["heads"],
+            "chunk_head_workers": clocal["head_workers"],
             "nocrank_writes": nocrank,
             "write_sides": wsides,
             "write_kinds": wkinds,
