@@ -68,8 +68,15 @@ Reviewed classes (lines only; a line whose reason starts with `auto:` never sett
                     checked: the input does not choose the decision's index key, raw slot, call
                     target or store key (their data slice and the conditions that pick between two
                     or more definitions on the way; a guard on whether the access runs is the
-                    guard's own decision, not key selection).
-  KEY-SEPARATED     the writer writes another key than the decision reads during the window.
+                    guard's own decision, not key selection). On a word or stored-selection
+                    branch, control or require (R lines too): the comparison facts (operands_cmp)
+                    show the input only on sides with level null and no word data, and the branch's
+                    controls are shown, non-empty, and only amount-level decisions or stores whose
+                    key the input does not choose, writing nothing that chooses a key anywhere. On
+                    an index, slot or target: not mixed with word data unless the reviewed key
+                    facts (key_inputs, key_mixed) leave it out. Facts count only when listed in
+                    CREDIT_FIELDS (fields whose analysis passed review); otherwise such rows fail.
+  KEY-SEPARATED    the writer writes another key than the decision reads during the window.
                     Witness: seal:<function> and test:<path::fn>; the test is run by
                     `make check-rng-witness-tests`. Checked: the seal is tied to the row (it
                     dominates a live coordinator request, runs in a request's transaction or is a
@@ -749,11 +756,10 @@ def check(facts, manifest: Path, root=ROOT, quiet=False):
                     if wit[key]:
                         fail("I-05", f"line {line['line']} {line['class']} {v} by {w} on {d}: {wit[key]}", d=d, v=v, w=w)
             continue
-        if c == "AMOUNT-RULED" and (v == "SV:msg.sender" or v.startswith("SV:block.")):
-            fail("I-05", f"AMOUNT-RULED cannot settle {v} (use CALLER-IDENTITY or TIME-GATE) on {d} (by {w})",
-                 d=d, v=v, w=w)
-        elif c == "AMOUNT-RULED" and v in g.dec[d].get("selector_inputs", []) and not _key_exempt(g, line):
-            fail("I-05", f"AMOUNT-RULED on {v}, which selects the key, slot or target of {d} (by {w})", d=d, v=v, w=w)
+        if c == "AMOUNT-RULED":
+            why = amount_problem(g, line, d, v)
+            if why:
+                fail("I-05", f"AMOUNT-RULED {v} by {w} on {d}: {why}", d=d, v=v, w=w)
         if src == "D":
             if c == "UNSURE":
                 unsure[(v, w)].append((d, line["reason"]))
@@ -1418,14 +1424,101 @@ def _row_passes(facts, g, row):
         return None
     if c in ("UNSURE", "FINDING", "FORWARDED") or c in PROOFS:
         return f"class {c}"
-    if c == "AMOUNT-RULED" and (v == "SV:msg.sender" or v.startswith("SV:block.")
-                                or v in g.dec[d].get("selector_inputs", []) and not _key_exempt(g, line)):
-        return "AMOUNT-RULED on a key input"
+    if c == "AMOUNT-RULED":
+        why = amount_problem(g, line, d, v)
+        if why:
+            return f"AMOUNT-RULED: {why}"
     if src == "D":
         return None
     if line["reason"].startswith("auto:"):
         return "automatic line"
     return _witness(facts, line, row, g)
+
+
+# Analysis fields the gate may credit from. `controls`, `controls_writes`, `operands_cmp`,
+# `key_inputs`/`value_inputs` (with `key_mixed`/`value_mixed`) and `write_leaves` are used only once
+# their analysis has passed review and the field is listed here; until then every check that needs
+# one fails closed, as it does when the field is absent or "unknown".
+CREDIT_FIELDS: frozenset = frozenset()
+
+
+def trusted(obj, name):
+    """A facts field the gate may credit from, or None (not yet reviewed, absent or unknown)."""
+    if name not in CREDIT_FIELDS or not isinstance(obj, dict):
+        return None
+    x = obj.get(name)
+    return None if x is None or x == "unknown" else x
+
+
+def _key_vars(g):
+    """Every input that chooses some decision's index key, raw slot, call target or store key."""
+    if not hasattr(g, "_kv"):
+        g._kv = {x for dd in g.dec.values() for x in dd.get("selector_inputs", [])}
+    return g._kv
+
+
+def word_free_side(dd, v):
+    """None when the decision is one comparison (operands_cmp) and v reaches it only on sides
+    that carry no word data (level null, no word data edge, v not mixed there); else why not."""
+    ops = trusted(dd, "operands_cmp")
+    if not isinstance(ops, dict) or not all(isinstance(ops.get(s_), dict) for s_ in ("left", "right")):
+        return "no operand facts for the comparison (a conjunction, a call result, a stored flag, or not reviewed)"
+    sides = [s_ for s_ in ("left", "right") if v in ops[s_].get("inputs", [])]
+    if not sides:
+        return f"{v} reaches the decision outside its comparison operands"
+    for s_ in sides:
+        x = ops[s_]
+        if x.get("level") is not None or x.get("word_data", True) or v in x.get("mixed", [v]):
+            return f"{v} reaches the {s_} side, which carries word data (level {x.get('level')})"
+    return None
+
+
+def amount_controls_problem(g, dd, v):
+    """None when the branch's controlled region is shown (controls and controls_writes, non-empty)
+    and only sizes amounts: every controlled decision is amount-level, or a store whose key v does
+    not choose, and no storage written there chooses a key anywhere."""
+    ctl, cw = trusted(dd, "controls"), trusted(dd, "controls_writes")
+    if not ctl or cw is None:
+        return "what the branch controls is not shown (controls empty, unknown or not reviewed)"
+    for c in ctl:
+        cd = g.dec.get(c)
+        if cd is None:
+            return f"controlled decision {c} is not live"
+        if cd["level"] == "Q":
+            continue
+        if cd["kind"] == "store" and v not in cd.get("selector_inputs", [v]):
+            continue
+        return f"the branch controls a {cd['level']}-level {cd['kind']} decision {c}"
+    kv = _key_vars(g)
+    bad = sorted(set(cw) & kv)
+    if bad:
+        return f"the branch controls writes of {bad[:3]}, which choose a key elsewhere"
+    return None
+
+
+def amount_problem(g, line, d, v):
+    """None when an AMOUNT-RULED row holds. The input never chooses the decision's key, slot or
+    target (unless a const-arm or append witness lifts that); on a word or stored-selection
+    branch (the D-line level rule, applied to R lines) the comparison facts show it reaches only a
+    word-free side and the branch controls only amounts; on an index, slot or target it is not
+    mixed with word data."""
+    dd = g.dec[d]
+    if v == "SV:msg.sender" or v.startswith("SV:block."):
+        return f"it cannot settle {v} (use CALLER-IDENTITY or TIME-GATE)"
+    exempt = _key_exempt(g, line)
+    if v in dd.get("selector_inputs", []) and not exempt:
+        return f"{v} selects the key, slot or target of {d}"
+    if dd["level"] in ("W", "S"):
+        if dd["kind"] in ("branch", "control", "require"):
+            why = word_free_side(dd, v) or amount_controls_problem(g, dd, v)
+            if why:
+                return f"on a {dd['level']}-level {dd['kind']}: {why}"
+        elif dd["kind"] in ("index", "slot", "target") and v in dd.get("mixed_inputs", [v]) and not exempt:
+            ki = trusted(dd, "key_inputs")
+            km = trusted(dd, "key_mixed")
+            if ki is None or km is None or v in ki or v in km:
+                return f"{v} is mixed with word data on the operands of {dd['kind']} decision {d}"
+    return None
 
 
 def _block_headers(body, pos):
@@ -3296,7 +3389,7 @@ def self_test():
             ("amount whose key role is a constant-arm branch passes",
              lambda t: t + hline + "R\tAMOUNT-RULED\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tG.stake\t"
              "COINFLIP.deposit(uint256)\tconst-arm:C._gate;var:winnerId\tx\n", None,
-             lambda f: f["decisions"].append(dict(helper, selector_inputs=["G.stake"]))),
+             lambda f: f["decisions"].append(dict(helper, selector_inputs=["G.stake"], kind="store"))),
             ("amount choosing between two non-constant arms fails",
              lambda t: t + hline + "R\tAMOUNT-RULED\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tG.stake\t"
              "COINFLIP.deposit(uint256)\tconst-arm:C._gate2;var:winnerId\tx\n", "I-05",
@@ -3304,7 +3397,7 @@ def self_test():
             ("amount whose key role is an append cursor passes",
              lambda t: t + hline + "R\tAMOUNT-RULED\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tG.stake\t"
              "COINFLIP.deposit(uint256)\tappend:C._batch;array:ids;cursor:count\tx\n", None,
-             lambda f: f["decisions"].append(dict(helper, selector_inputs=["G.stake"]))),
+             lambda f: f["decisions"].append(dict(helper, selector_inputs=["G.stake"], kind="store"))),
             ("appended list later indexed by word % count stays key-selecting",
              lambda t: t + hline + "R\tAMOUNT-RULED\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tG.stake\t"
              "COINFLIP.deposit(uint256)\tappend:C._batch2;array:ids;cursor:count\tx\n", "I-05",
@@ -3463,7 +3556,7 @@ def self_test():
              "R\tAMOUNT-RULED\ta.sol::GameBoonActions._deityBoonForSlot(uint32)::branch::s\t"
              "CALLDATA:GAME.other(uint32)#x\tGAME.other(uint32)\t\tx\n", None,
              lambda f: (f["decisions"].append({"id": "a.sol::GameBoonActions._deityBoonForSlot(uint32)::branch::s",
-                                               "level": "W", "kind": "branch", "function": "GameBoonActions._deityBoonForSlot(uint32)",
+                                               "level": "W", "kind": "store", "function": "GameBoonActions._deityBoonForSlot(uint32)",
                                                "inputs": ["CALLDATA:GAME.giveBoon(uint32,uint32,uint8)#slot",
                                                           "CALLDATA:GAME.other(uint32)#x",
                                                           "CALLDATA:OWNER_GOVERNANCE.directAction(bytes,address[])#data"],
@@ -3707,6 +3800,65 @@ def self_test():
             print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: {label}")
             if not hit:
                 print("   ", [f["code"] + " " + f["text"][:120] for f in (f0 or fails)[:4]])
+            ok = ok and hit
+        # AMOUNT-RULED on a word branch: credited only from reviewed comparison and control facts
+        global CREDIT_FIELDS
+        saved = CREDIT_FIELDS
+        rid, sid, xid = "a.sol::F.roll()::branch::r < s", "a.sol::F.roll()::store::pay = x", "a.sol::F.roll()::index::q[k]"
+        word_side = {"const": False, "inputs": [], "mixed": [], "level": "W", "word_data": True}
+        free_side = {"const": False, "inputs": ["G.stake"], "mixed": [], "level": None, "word_data": False}
+        amt_text = (base + f"D\t{rid}\tW\tG.stake\t-\t\t=\nD\t{sid}\tW\t\t-\t\t-\nD\t{xid}\tW\tG.stake*\t-\t\t=\n"
+                    f"R\tAMOUNT-RULED\t{rid}\tG.stake\tCOINFLIP.deposit(uint256)\t\tsizes the payout\n"
+                    f"R\tAMOUNT-RULED\t{xid}\tG.stake\tCOINFLIP.deposit(uint256)\t\tsizes\n")
+
+        def amt_facts(ops=None, ctl=None, cw=None, xkey=None, extra=None):
+            f = copy.deepcopy(facts)
+            f["writer_facts"]["COINFLIP.deposit(uint256)"]["G.stake"] = []
+            f["decisions"] += [
+                {"id": rid, "level": "W", "kind": "branch", "function": "F.roll()", "inputs": ["G.stake"], "sides": {},
+                 "windows": [""], "operands_cmp": ops if ops is not None else {"op": "<", "negated": False,
+                                                                                "left": word_side, "right": free_side},
+                 "controls": ctl if ctl is not None else [sid], "controls_writes": cw if cw is not None else ["G.pay"]},
+                {"id": sid, "level": "W", "kind": "store", "function": "F.roll()", "inputs": [], "sides": {}, "windows": [""],
+                 "reads_word": True, "selector_inputs": []},
+                dict({"id": xid, "level": "W", "kind": "index", "function": "F.roll()", "inputs": ["G.stake"], "sides": {},
+                      "windows": [""], "mixed_inputs": ["G.stake"], "selector_inputs": []}, **(xkey or {}))]
+            if extra:
+                extra(f)
+            return f
+        allf = frozenset({"controls", "controls_writes", "operands_cmp", "key_inputs", "key_mixed"})
+        amt_cases = [
+            ("amount on a word branch fails while the comparison facts are not reviewed", frozenset(), amt_facts(), rid),
+            ("amount on a word-free side of a word branch controlling only amounts passes", allf, amt_facts(), None),
+            ("amount mixed with the word on one side (`(word ^ stake) & 1`) fails", allf,
+             amt_facts(ops={"op": "!=", "negated": False, "left": dict(word_side, inputs=["G.stake"], mixed=["G.stake"]),
+                            "right": {"const": True, "inputs": [], "mixed": [], "level": None, "word_data": False}}), rid),
+            ("amount on a side whose level is set fails (word-free needs level null)", allf,
+             amt_facts(ops={"op": "<", "negated": False, "left": word_side, "right": dict(free_side, level="S")}), rid),
+            ("amount on a branch that is no single comparison fails", allf, amt_facts(ops="unknown"), rid),
+            ("amount on a branch whose controls are empty fails", allf, amt_facts(ctl=[]), rid),
+            ("amount on a branch controlling a word index fails", allf, amt_facts(ctl=[sid, xid]), rid),
+            ("amount on a branch controlling a write of a key input fails", allf, amt_facts(
+                cw=["G.cursor"], extra=lambda f: f["decisions"][4].update(selector_inputs=["G.cursor"])), rid),
+            ("amount mixed into an index's operands fails without key facts", allf, amt_facts(), xid),
+            ("amount mixed into an index's operands outside its reviewed key facts passes", allf,
+             amt_facts(xkey={"key_inputs": [], "key_mixed": []}), None),
+        ]
+        for label, cf, fx, bad in amt_cases:
+            CREDIT_FIELDS = cf
+            mf = root / "m.tsv"
+            mf.write_text(amt_text)
+            fails, _ = check(fx, mf, root, quiet=True)
+            CREDIT_FIELDS = saved
+            if bad is None and label.startswith("amount on a word-free"):
+                hit = not any(f["d"] == rid for f in fails)
+            elif bad is None:
+                hit = not any(f["d"] == xid for f in fails)
+            else:
+                hit = any(f["code"] == "I-05" and f["d"] == bad for f in fails)
+            print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: {label}")
+            if not hit:
+                print("   ", [f["code"] + " " + f["text"][:140] for f in fails[:4]])
             ok = ok and hit
         # regeneration keeps the O lines: a new ambient value in a hash or modulo stays drift
         import copy as _copy
