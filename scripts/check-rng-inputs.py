@@ -56,8 +56,6 @@ Classes proved by the gate from the facts (no line needed; a line naming one is 
                     is refused); and the reviewed write facts (write_leaves) show the crank's writes
                     of the input take neither its caller, its gas nor crank calldata into their key
                     or value (crank_write_problem; absent or unreviewed facts prove nothing).
-  CRANK-ONLY-WRITE  the writer writes the input (its write kinds list it) and reaches every such
-                    write only through the crank; a writer with no recorded write proves nothing.
   FROZEN-LOCK       a word-level decision reading the session word (GAME.rngWordCurrent or the
                     fresh callback word), every window of which has the daily lock set (LOCK_ON),
                     and every write of the input by the writer is dominated by a guard that exits
@@ -242,7 +240,7 @@ from rng_gates import GREEN, NC, RED, ROOT, load_facts, test_exists  # noqa: E40
 
 MANIFEST = ROOT / "scripts" / "rng-input-manifest.tsv"
 CRANK = {"GAME.mineRun(uint32)", "GAME.minerAction()", "SDGNRS.gameAdvance(uint32)"}
-PROOFS = {"FROZEN-LOCK", "POST-LATCH", "BUFFER-SEPARATED", "CRANK-ONLY-WRITE", "FIELD-SEPARATED", "VIEW-ONLY"}
+PROOFS = {"FROZEN-LOCK", "POST-LATCH", "BUFFER-SEPARATED", "FIELD-SEPARATED", "VIEW-ONLY"}
 REVIEWED = {"AMOUNT-RULED", "KEY-SEPARATED", "SEALED-BEFORE", "REGISTRY-PERMANENT", "CALLER-IDENTITY",
             "ACCOUNT-KEY", "TIME-GATE", "ANALYSIS-ARTIFACT", "NO-INPUT", "UNSURE", "FINDING",
             "FORWARDED", "REFERRER-KEY"}
@@ -600,10 +598,6 @@ class Gate:
         if not f.get("writer_complete", {}).get(w, False):
             return None
         dd = self.dec[d]
-        # proved by a write the analysis found, never by absence: the writer must write v (its
-        # write kinds list it) and every such write runs only through the crank
-        if v in f.get("write_kinds", {}).get(w, {}) and v not in f.get("nocrank_writes", {}).get(w, []):
-            return "CRANK-ONLY-WRITE"
         wf = set(f.get("writer_facts", {}).get(w, {}).get(v, []))
         wins = [set(x.split(",")) - {""} for x in dd["windows"]] or [set()]
         if "LOCK_OFF" in wf and all("LOCK_ON" in x for x in wins) and self.reads_session_word(dd):
@@ -682,10 +676,6 @@ class Gate:
         wf = sorted(f.get("writer_facts", {}).get(w, {}).get(v, []))
         if not f.get("writer_complete", {}).get(w, False):
             return f"writer closure of {w} not complete"
-        if cls == "CRANK-ONLY-WRITE":
-            if v not in f.get("write_kinds", {}).get(w, {}):
-                return f"the facts show no write of {v} by {w} (absence proves nothing)"
-            return f"{w} writes {v} outside the crank"
         if cls == "FROZEN-LOCK":
             if not self.reads_session_word(dd):
                 return f"{d} is {dd['level']}-level and does not read the session word {sorted(SESSION_WORD)}"
@@ -4362,11 +4352,11 @@ def self_test():
             ("crank-only proof by the absence of a write is refused", lambda t: t, "I-10",
              lambda f: (f["nocrank_writes"].update({"GAME.setFlag(uint8)": []}),
                         f["write_kinds"].pop("GAME.setFlag(uint8)"))),
-            ("crank-only proof by a recorded crank-only write passes", lambda t: t, None,
+            ("a recorded crank-only write of a player entry proves nothing", lambda t: t, "I-10",
              lambda f: (f["nocrank_writes"].update({"GAME.setFlag(uint8)": []}),
                         f["write_kinds"]["GAME.setFlag(uint8)"]["G.flags"].update(mask="1ff"))),
-            ("a line naming CRANK-ONLY-WRITE on a writer with no recorded write fails",
-             lambda t: t + "R\tCRANK-ONLY-WRITE\ta.sol::F.flag()::branch::f & 1\tG.flags\tGAME.setFlag(uint8)\t\tx\n", "I-05",
+            ("a line naming CRANK-ONLY-WRITE fails as an unknown class",
+             lambda t: t + "R\tCRANK-ONLY-WRITE\ta.sol::F.flag()::branch::f & 1\tG.flags\tGAME.setFlag(uint8)\t\tx\n", "I-03",
              lambda f: (f["nocrank_writes"].update({"GAME.setFlag(uint8)": []}),
                         f["write_kinds"].pop("GAME.setFlag(uint8)"))),
             ("overlapping field write is not separated", lambda t: t, "I-10",
