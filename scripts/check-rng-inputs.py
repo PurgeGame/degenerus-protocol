@@ -43,7 +43,8 @@ Manifest lines (scripts/rng-input-manifest.tsv):
 Classes proved by the gate from the facts (no line needed; a line naming one is re-checked):
   RULED-OPEN-CRANK  the writer is the permissionless crank (owner ruling); a storage input only:
                     the crank's own calldata and gas are inputs that must not select.
-  CRANK-ONLY-WRITE  the writer reaches every write of the input only through the crank.
+  CRANK-ONLY-WRITE  the writer writes the input (its write kinds list it) and reaches every such
+                    write only through the crank; a writer with no recorded write proves nothing.
   FROZEN-LOCK       every window of the decision has the daily lock set (LOCK_ON) and every write
                     of the input by the writer is dominated by a guard that exits whenever the
                     lock is set (LOCK_OFF).
@@ -490,7 +491,9 @@ class Gate:
         if not f.get("writer_complete", {}).get(w, False):
             return None
         dd = self.dec[d]
-        if v not in f.get("nocrank_writes", {}).get(w, []):
+        # proved by a write the analysis found, never by absence: the writer must write v (its
+        # write kinds list it) and every such write runs only through the crank
+        if v in f.get("write_kinds", {}).get(w, {}) and v not in f.get("nocrank_writes", {}).get(w, []):
             return "CRANK-ONLY-WRITE"
         wf = set(f.get("writer_facts", {}).get(w, {}).get(v, []))
         wins = [set(x.split(",")) - {""} for x in dd["windows"]] or [set()]
@@ -555,6 +558,8 @@ class Gate:
         if not f.get("writer_complete", {}).get(w, False):
             return f"writer closure of {w} not complete"
         if cls == "CRANK-ONLY-WRITE":
+            if v not in f.get("write_kinds", {}).get(w, {}):
+                return f"the facts show no write of {v} by {w} (absence proves nothing)"
             return f"{w} writes {v} outside the crank"
         if cls == "FROZEN-LOCK":
             return f"writer facts {wf}, decision windows {dd['windows']}"
@@ -2882,6 +2887,16 @@ def self_test():
             ("missing witness test caught",
              lambda t: t + "R\tKEY-SEPARATED\ta.sol::F.pay()::branch::win\tG.stake\tCOINFLIP.deposit(uint256)\t"
                            "seal:_swap;test:test/t.t.sol::test_gone\tx\n", "I-05"),
+            ("crank-only proof by the absence of a write is refused", lambda t: t, "I-10",
+             lambda f: (f["nocrank_writes"].update({"GAME.setFlag(uint8)": []}),
+                        f["write_kinds"].pop("GAME.setFlag(uint8)"))),
+            ("crank-only proof by a recorded crank-only write passes", lambda t: t, None,
+             lambda f: (f["nocrank_writes"].update({"GAME.setFlag(uint8)": []}),
+                        f["write_kinds"]["GAME.setFlag(uint8)"]["G.flags"].update(mask="1ff"))),
+            ("a line naming CRANK-ONLY-WRITE on a writer with no recorded write fails",
+             lambda t: t + "R\tCRANK-ONLY-WRITE\ta.sol::F.flag()::branch::f & 1\tG.flags\tGAME.setFlag(uint8)\t\tx\n", "I-05",
+             lambda f: (f["nocrank_writes"].update({"GAME.setFlag(uint8)": []}),
+                        f["write_kinds"].pop("GAME.setFlag(uint8)"))),
             ("overlapping field write is not separated", lambda t: t, "I-10",
              lambda f: f["write_kinds"]["GAME.setFlag(uint8)"]["G.flags"].update(mask="1ff")),
             ("unknown field read mask proves nothing", lambda t: t, "I-10",
