@@ -69,13 +69,17 @@ Reviewed classes (lines only; a line whose reason starts with `auto:` never sett
                     guard's own decision, not key selection).
   KEY-SEPARATED     the writer writes another key than the decision reads during the window.
                     Witness: seal:<function> and test:<path::fn>; the test is run by
-                    `make check-rng-witness-tests`. Checked: the test calls the row's writer
+                    `make check-rng-witness-tests`. Checked: the seal is tied to the row (it
+                    dominates a live coordinator request, runs in a request's transaction or is a
+                    request function, or the row's writer runs it, from the source: writer_closure;
+                    never the writer's own entry); the test is a test* or invariant* function and
+                    calls the row's writer
                     within its closure (its helpers and typed receivers' functions of the call's
                     argument count; a local shadows a state variable), or calls it internally
                     inside a test harness that inherits the contract deployed at the writer's
                     address and resolves the call to the writer's signature (_calls_writer).
-  SEALED-BEFORE     the input is copied at the request. Witness: test:<path::fn> (run and
-                    checked as above).
+  SEALED-BEFORE     the input is copied at the request. Witness: test:<path::fn> (a test* or
+                    invariant* function, run and checked as above).
   REGISTRY-PERMANENT the writer's writes of the input are appends, writes to an element whose lane
                     a dominating exit requires to be zero, or bits the decision does not read, and
                     the decision does not read a length the writer appends to, except the wallet
@@ -800,15 +804,17 @@ def _witness(facts, r, row, g):
     d, v, w = row
     c = r["class"]
     parts = _parts(r["witness"])
-    if c == "KEY-SEPARATED":
-        if "seal" not in parts or not _seal_ok(g.root, parts["seal"]):
-            return f"seal function missing ({parts.get('seal')})"
+    if c in ("KEY-SEPARATED", "SEALED-BEFORE"):
         if "test" not in parts or not test_exists(g.root, parts["test"]):
             return f"witness test missing ({parts.get('test')})"
+        if not _TEST_NAME.fullmatch(parts["test"].split("::", 1)[1]):
+            return f"witness {parts['test']} is not a test* or invariant* function (a helper is never run as a test)"
+    if c == "KEY-SEPARATED":
+        why = seal_problem(facts, g, parts.get("seal"), d, v, w)
+        if why:
+            return why
         return _binding_problem(facts, g, parts["test"], d, v, w)
     if c == "SEALED-BEFORE":
-        if "test" not in parts or not test_exists(g.root, parts["test"]):
-            return f"witness test missing ({parts.get('test')})"
         why = _binding_problem(facts, g, parts["test"], d, v, w)
         if why:
             return why
@@ -2481,6 +2487,105 @@ def _seal_ok(root, name):
     return any(fname == name for (_c, fname) in _model(root)["fns"])
 
 
+_WCLOS: dict = {}
+_TEST_NAME = re.compile(r"(?:test|invariant)\w*")
+
+
+def _receiver_consts(root, c):
+    """name -> ContractAddresses key for constants and immutables of c's chain bound to a
+    protocol address (`I private constant x = I(ContractAddresses.K)`)."""
+    mdl, texts, out = _model(root), _sources(root), {}
+    for cc in _chain(root, c):
+        info = mdl["contracts"].get(cc)
+        if not info:
+            continue
+        seg = texts[info["rel"]][info["start"]:info["end"]]
+        for m_ in re.finditer(r"\b(\w+)\s*=\s*\w+\(\s*(?:payable\(\s*)?ContractAddresses\.(\w+)\s*\)", seg):
+            out.setdefault(m_.group(1), m_.group(2))
+    return out
+
+
+def writer_closure(root, w):
+    """Names of the functions the writer entry `KEY.name(types)` can run, from the source: the
+    entry in every contract a deployment profile deploys at KEY, then bare internal calls
+    (every overload of that name in the caller's chain), library calls, `this.` calls, and calls
+    or selector dispatch on a receiver bound to ContractAddresses.K (`I(ContractAddresses.K).f(`,
+    a constant or immutable bound so, `abi.encodeWithSelector(I.f.selector` in a statement naming
+    ContractAddresses.K), resolved in the contracts deployed at K. Unbound receivers are not
+    followed, so the closure under-approximates (a seal it misses fails closed)."""
+    key = (str(root), w)
+    if key in _WCLOS:
+        return _WCLOS[key]
+    mdl, mods = _model(root), _module_map(root)
+    m_ = re.fullmatch(r"(\w+)\.(\w+)\((.*)\)", w)
+    names, todo, seen = set(), [], set()
+    if m_:
+        for c in sorted(mods.get(m_.group(1), ())):
+            f = resolve_fn(root, f"{c}.{m_.group(2)}({m_.group(3)})")
+            if f is not None:
+                todo.append(f)
+    libs = {c for c, i in mdl["contracts"].items() if i["kind"] == "library"}
+
+    def named(cs, n):
+        out = []
+        for c in cs:
+            for cc in _chain(root, c):
+                fs = mdl["fns"].get((cc, n), [])
+                if fs:
+                    out += fs
+                    break
+        return out
+    while todo:
+        f = todo.pop()
+        if id(f) in seen:
+            continue
+        seen.add(id(f))
+        names.add(f.name)
+        body, consts = f.body, _receiver_consts(root, f.contract)
+        for cm in re.finditer(r"(?<![\w.])(\w+)\s*\(", body):
+            todo += named([f.contract], cm.group(1))
+        for cm in re.finditer(r"(?<![\w.])(\w+)\s*\.\s*(\w+)\s*(?:\{[^}]*\}\s*)?\(", body):
+            r_, n = cm.group(1), cm.group(2)
+            if r_ in libs:
+                todo += named([r_], n)
+            elif r_ == "this":
+                todo += named([f.contract], n)
+            elif r_ in consts:
+                todo += named(sorted(mods.get(consts[r_], ())), n)
+        for cm in re.finditer(r"ContractAddresses\.(\w+)\s*\)\s*\.\s*(\w+)\s*(?:\{[^}]*\}\s*)?\(", body):
+            todo += named(sorted(mods.get(cm.group(1), ())), cm.group(2))
+        for st in re.split(r";", body):
+            ks = set(re.findall(r"ContractAddresses\.(\w+)", st)) | {consts[x] for x in re.findall(r"\b(\w+)\b", st) if x in consts}
+            for sm in re.finditer(r"\b\w+\s*\.\s*(\w+)\s*\.\s*selector\b", st):
+                for k_ in ks:
+                    todo += named(sorted(mods.get(k_, ())), sm.group(1))
+        # using-for library calls `x.f(` on any receiver
+        for cm in re.finditer(r"\.\s*(\w+)\s*\(", body):
+            todo += [g_ for lb in libs for g_ in mdl["fns"].get((lb, cm.group(1)), [])]
+    _WCLOS[key] = names
+    return names
+
+
+def seal_problem(facts, g, seal, d, v, w):
+    """None when a KEY-SEPARATED seal is tied to the row: it runs on a coordinator request's path
+    (it dominates a live request, runs in a request's transaction, or is a request function), or
+    the row's writer runs it (writer_closure), and it is not the writer's own entry function."""
+    if not seal or not _seal_ok(g.root, seal):
+        return f"seal function missing ({seal})"
+    reqs = facts.get("requests", {})
+    on_path = {x for r in reqs.values() for x in r.get("sealed_by", []) + r.get("sealed_in_tx", [])}
+    on_path |= {rq.split("(")[0].split(".")[-1] for rq in reqs}
+    if seal in on_path:
+        return None
+    if w.startswith("ANY."):
+        return f"seal {seal} is on no coordinator request's path (an ambient writer has no closure to run it)"
+    if seal == w.split("(")[0].split(".")[-1]:
+        return f"seal {seal} is the writer's own entry, not a key-separating function on its path"
+    if seal in writer_closure(g.root, w):
+        return None
+    return f"seal {seal} is on no coordinator request's path and the writer {w} does not run it"
+
+
 def witness_tests(manifest: Path):
     """Sorted `path::test` witnesses named by the manifest's lines."""
     m = parse(manifest)
@@ -2809,7 +2914,8 @@ def self_test():
         (root / "scripts/lib").mkdir(parents=True)
         (root / "scripts/lib/deploymentProfiles.js").write_text('export const PROFILES = { "t": { "x": [ {\n      "key": "GAME_X_MODULE",\n      "contract": "ModX",\n      "aliases": [\n        "GAME_X_MODULE"\n      ]\n    }, {\n      "key": "PROD",\n      "contract": "Prod",\n      "aliases": [\n        "PROD"\n      ]\n    } ] } };\n')
         (root / "contracts/Prod.sol").write_text(
-            "contract ProdCore {\n    function play(uint32 id, uint32 chips, uint16 m) public virtual returns (uint256) { return 1; }\n}\n"
+            "contract ProdCore {\n    function play(uint32 id, uint32 chips, uint16 m) public virtual returns (uint256) { _guardKey(id); return 1; }\n"
+            "    function _guardKey(uint32 id) internal pure {}\n    function _idle(uint32 id) internal pure {}\n}\n"
             "contract Prod is ProdCore {}\n")
         (root / "contracts/interfaces").mkdir()
         (root / "contracts/interfaces/I.sol").write_text("enum Kind {\n    A,\n    B\n}\nstruct Thing {\n    uint8 x;\n}\n"
@@ -2818,6 +2924,7 @@ def self_test():
         (root / "test/t.t.sol").write_text(
             "contract Base {\n    function _dep() internal { coinflip.deposit(1); }\n}\n"
             "contract T is Base {\n    function test_sep() public { _dep(); }\n"
+            "    function helperSep() public { _dep(); }\n    function invariant_sep() public { _dep(); }\n"
             "    function test_other() public { game.borrow(1, 2, 3, 4); }\n"
             "    function test_ov() public {\n        uint32[] memory ids = new uint32[](1);\n"
             "        game.claimAffiliateDgnrs(ids);\n    }\n"
@@ -3449,6 +3556,29 @@ def self_test():
             cases.append((label, lambda t, test=test, writer=writer: t + f"R\tKEY-SEPARATED\ta.sol::F.pay()::branch::win\tG.stake\t"
                           f"{writer}\tseal:_swap;test:test/t.t.sol::{test}\tx\n", code,
                           lambda f, writer=writer: f["inputs"]["G.stake"].update(player=[writer])))
+        ks = lambda wit, w="COINFLIP.deposit(uint256)": (lambda t: t + f"R\tKEY-SEPARATED\ta.sol::F.pay()::branch::win\tG.stake\t"
+                                                              f"{w}\t{wit}\tx\n")
+        kw_ = lambda w: (lambda f: f["inputs"]["G.stake"].update(player=[w]))
+        cases += [
+            ("key separation with a seal on the request path passes", ks("seal:_swap;test:test/t.t.sol::test_sep"), None),
+            ("key separation with a seal neither on the request path nor run by the writer fails",
+             ks("seal:_helper;test:test/t.t.sol::test_sep"), "I-05"),
+            ("key separation with a seal the writer runs passes",
+             ks("seal:_guardKey;test:test/t.t.sol::test_harness".replace("t.t.sol::test_harness", "t.t.sol::test_harness"),
+                "PROD.play(uint32,uint32,uint16)"), None, kw_("PROD.play(uint32,uint32,uint16)")),
+            ("key separation with a seal the writer never runs fails",
+             ks("seal:_idle;test:test/t.t.sol::test_harness", "PROD.play(uint32,uint32,uint16)"), "I-05",
+             kw_("PROD.play(uint32,uint32,uint16)")),
+            ("key separation whose seal is the writer itself fails",
+             ks("seal:play;test:test/t.t.sol::test_harness", "PROD.play(uint32,uint32,uint16)"), "I-05",
+             kw_("PROD.play(uint32,uint32,uint16)")),
+            ("key separation without a seal fails", ks("test:test/t.t.sol::test_sep"), "I-05"),
+            ("a witness that is not a test or invariant function fails", ks("seal:_swap;test:test/t.t.sol::helperSep"), "I-05"),
+            ("an invariant witness passes", ks("seal:_swap;test:test/t.t.sol::invariant_sep"), None),
+            ("a sealed-before witness that is not a test function fails",
+             lambda t: t + "R\tSEALED-BEFORE\ta.sol::F.pay()::branch::win\tG.stake\tCOINFLIP.deposit(uint256)\t"
+                           "test:test/t.t.sol::helperSep\tx\n", "I-05"),
+        ]
         wh = lambda e: (f"fn:C.{e};param:id", f"CALLDATA:GAME.{e}(uint32,uint256)#id", f"GAME.{e}(uint32,uint256)")
         ak = "CALLDATA:GAME.act(uint32,uint256)#id", "GAME.act(uint32,uint256)"
         st_ = lambda fn, txt: dict(function=f"C.{fn}(uint32,uint256)", text=txt, line=cline(txt + ";"),
