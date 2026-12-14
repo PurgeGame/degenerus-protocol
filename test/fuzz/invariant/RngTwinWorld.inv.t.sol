@@ -162,9 +162,9 @@ contract RngTwinWorld is AnyInputSafety {
     /// @notice One daily window whose doors move sDGNRS balances, pools and supply: a whale pass, a
     ///         wrapped and a plain sDGNRS burn, a coinflip deposit and a Degenerette wager before the
     ///         fulfilment; a whale pass, a coinflip deposit and a plain burn after it. Each door is
-    ///         pinned to land in its own phase (the handler's per-phase landing counts). The window
-    ///         is twinned and the identity tier holds: winners, ids, entries, BAF board keys and
-    ///         stake keys match the door-free world, pool and supply amounts aside.
+    ///         pinned to take effect (its record) in its own phase. The window is twinned and the
+    ///         identity tier holds: winners, ids, entries, BAF board keys and stake keys match the
+    ///         door-free world, pool and supply amounts aside.
     /// @dev The two scripted-window self-tests below start from the genesis fixture (level 0). The other
     ///      suites that inherit this contract start from other states, so they skip these.
     function _genesisFixture() internal view returns (bool) {
@@ -222,9 +222,9 @@ contract RngTwinWorld is AnyInputSafety {
     ///         holds ETH backing, and boxes and a wager are pending. One window then runs an affiliate
     ///         claim, a plain and a wrapped sDGNRS burn, a Degenerette wager, a coinflip claim, a whale
     ///         pass, a coinflip deposit and two orders before the word, and a wager, a coinflip claim,
-    ///         a plain burn and an order after it. Each door but the affiliate claim is pinned to
-    ///         land in its own phase (the handler's per-phase landing counts); the affiliate claim is
-    ///         refused at this level and only reported. A box roll's DGNRS award is read from the
+    ///         a plain burn and an order after it. Each door is pinned to take effect (its record) in
+    ///         its own phase, except the second coinflip claim, pinned to land as a no-op (the first
+    ///         took everything), and the affiliate claim, refused at this level and only reported. A box roll's DGNRS award is read from the
     ///         Lootbox pool it draws.
     function test_TwinWindowMatureDoorsLand() public virtual {
         if (!_genesisFixture()) vm.skip(true);
@@ -286,12 +286,15 @@ contract RngTwinWorld is AnyInputSafety {
         uint256[8] memory ids1 = [uint256(14), 42, 43, 86, 1, 29, 0, 77];
         string[8] memory names1 = ["affiliate claim", "plain sDGNRS burn", "wrapped sDGNRS burn", "Degenerette wager",
             "coinflip claim", "whale pass", "coinflip deposit", "order"];
-        uint256[4] memory ids2 = [uint256(86), 1, 42, 77];
-        string[4] memory names2 = ["Degenerette wager", "coinflip claim", "plain sDGNRS burn", "order"];
+        // The coinflip claim after the word lands as a no-op: the claim before it took everything.
+        uint256[3] memory ids2 = [uint256(86), 42, 77];
+        string[3] memory names2 = ["Degenerette wager", "plain sDGNRS burn", "order"];
+        uint256 claimNoopBefore = t.scriptedNoopD2(1);
+        uint256 claimEffectBefore = t.scriptedD2(1);
         uint256 lootboxBefore = sdgnrs.poolBalance(sDGNRS.Pool.Lootbox);
         uint256 rewardBefore = sdgnrs.poolBalance(sDGNRS.Pool.Reward);
         uint256[8] memory before1;
-        uint256[4] memory before2;
+        uint256[3] memory before2;
         for (uint256 i; i < ids1.length; ++i) before1[i] = t.scriptedD1(ids1[i]);
         for (uint256 i; i < ids2.length; ++i) before2[i] = t.scriptedD2(ids2[i]);
         t.scriptWindow(d1, d2);
@@ -302,6 +305,8 @@ contract RngTwinWorld is AnyInputSafety {
         emit log_named_uint("affiliate claim landed before the word (reported)", t.scriptedD1(14) - before1[0]);
         for (uint256 i = 1; i < ids1.length; ++i) _assertPhaseLanded(t, 1, ids1[i], before1[i], names1[i]);
         for (uint256 i; i < ids2.length; ++i) _assertPhaseLanded(t, 2, ids2[i], before2[i], names2[i]);
+        assertEq(t.scriptedD2(1), claimEffectBefore, "the second coinflip claim takes no effect");
+        assertGt(t.scriptedNoopD2(1), claimNoopBefore, "the second coinflip claim lands as a no-op");
         // The handler consumes the window's own recording, so the award is read from the pools it draws:
         // a box roll in [7,11) pays DGNRS out of the Lootbox pool, a 7-9 match out of the Reward pool.
         uint256 lootboxAfter = sdgnrs.poolBalance(sDGNRS.Pool.Lootbox);
@@ -315,15 +320,17 @@ contract RngTwinWorld is AnyInputSafety {
         RngTwinReport.checkStrict(t);
     }
 
-    /// @dev The door `id` landed in phase `phase` (1: after the request, before the fulfilment;
-    ///      2: after the fulfilment, before the first mining call) of the scripted window's kept
-    ///      world; later windows the settle runs do not count.
+    /// @dev The door `id` landed with its effect record in phase `phase` (1: after the request,
+    ///      before the fulfilment; 2: after the fulfilment, before the first mining call) of the
+    ///      scripted window's kept world; later windows the settle runs do not count.
     function _assertPhaseLanded(RngTwinHandler t, uint256 phase, uint256 id, uint256 before, string memory name)
         internal
     {
         uint256 landed = (phase == 1 ? t.scriptedD1(id) : t.scriptedD2(id)) - before;
-        emit log_named_uint(string.concat(name, " landed in phase ", vm.toString(phase)), landed);
-        assertGt(landed, 0, string.concat(name, " landed in phase ", vm.toString(phase)));
+        uint256 noop = phase == 1 ? t.scriptedNoopD1(id) : t.scriptedNoopD2(id);
+        emit log_named_uint(string.concat(name, " took effect in phase ", vm.toString(phase)), landed);
+        emit log_named_uint(string.concat(name, " no-op landings in phase ", vm.toString(phase), " (all time)"), noop);
+        assertGt(landed, 0, string.concat(name, " took effect in phase ", vm.toString(phase)));
     }
 
     // =====================================================================================

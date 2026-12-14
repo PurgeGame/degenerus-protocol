@@ -474,10 +474,15 @@ contract RngTwinHandler is AnyInputHandler {
     uint256 public lateGainedEvents;
     mapping(uint256 => uint256) public landedD1;
     mapping(uint256 => uint256) public landedD2;
-    /// @dev The same counts for a scripted window only (`scriptWindow`), so a self-test reads the
-    ///      phase its own doors landed in, not a later window's.
+    /// @dev For a scripted window only (`scriptWindow`), so a self-test reads the phase its own
+    ///      doors landed in, not a later window's: doors that landed with their effect record
+    ///      (`_scriptedEffect`), and doors that landed without it.
     mapping(uint256 => uint256) public scriptedD1;
     mapping(uint256 => uint256) public scriptedD2;
+    mapping(uint256 => uint256) public scriptedNoopD1;
+    mapping(uint256 => uint256) public scriptedNoopD2;
+    /// @dev Whether the door call just made wrote its effect record (set from the door's own logs).
+    bool internal _doorTookEffect;
     mapping(uint256 => uint256) public landedLate;
     /// @dev Per draw family (rows 1-24 of the inventory): windows whose A(W) or B(W) record holds
     ///      one of its kinds; of those, windows where the family's A events differ between the two
@@ -675,10 +680,37 @@ contract RngTwinHandler is AnyInputHandler {
     /// @dev End of every action. Inside a window the action is a door or a probe: when it logged a
     ///      claim (a result the claim itself computes from a recorded word), the identity records
     ///      of that call join the world's claim record before the base checks read the log buffer.
+    /// @dev The record a scripted door writes when it takes effect, by door id: an order's entries
+    ///      or box (77), a Degenerette bet (86), a whale pass (29), an sDGNRS burn's redemption or
+    ///      payout (42, 43), a coinflip deposit (0), a coinflip claim's FLIP mint (1), an affiliate
+    ///      DGNRS claim (14). A door without an entry here never counts as taking effect.
+    function _scriptedEffect(uint256 id, Vm.Log[] memory logs) internal pure returns (bool) {
+        for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].topics.length == 0) continue;
+            address e = logs[i].emitter;
+            bytes32 t = logs[i].topics[0];
+            if (id == 77 && e == GAME_ADDR && (t == keccak256("EntriesBought(uint32,uint256,uint256)")
+                || t == keccak256("LootBoxBuy(uint32,uint48,uint32,uint256)"))) return true;
+            if (id == 86 && e == GAME_ADDR && t == keccak256("DegeneretteBetPlaced(uint32,uint32,uint64,uint256)")) {
+                return true;
+            }
+            if (id == 29 && e == GAME_ADDR && t == keccak256("WhalePassPurchased(uint32,uint256,uint256)")) return true;
+            if ((id == 42 || id == 43) && e == SDGNRS_ADDR && (t == keccak256("RedemptionSubmitted(uint32,uint256,uint32)")
+                || t == keccak256("Burn(address,uint256,uint256,uint256,uint256)"))) return true;
+            if (id == 0 && e == COINFLIP && t == keccak256("CoinflipDeposit(uint32,uint256)")) return true;
+            if (id == 1 && e == COIN && t == keccak256("Transfer(address,address,uint256)")
+                && logs[i].topics.length > 1 && logs[i].topics[1] == bytes32(0)) return true;
+            if (id == 14 && e == GAME_ADDR
+                && t == keccak256("AffiliateDgnrsClaimed(uint32,uint24,address,uint256,uint256)")) return true;
+        }
+        return false;
+    }
+
     function _checkBystander(uint256 id) internal override {
         _followFlipExpiry();
         if (_inWindow) {
             Vm.Log[] memory logs = _take();
+            if (_scripted) _doorTookEffect = _scriptedEffect(id, logs);
             bool claim;
             for (uint256 i; i < logs.length; ++i) {
                 if (logs[i].emitter == COINFLIP && logs[i].topics.length == 2 && logs[i].topics[0] == CLAIM_STATE_TOPIC
@@ -1381,6 +1413,7 @@ contract RngTwinHandler is AnyInputHandler {
             }
             uint256 aid = _doorId[bytes4(data)];
             uint256 ok0 = oks[aid];
+            _doorTookEffect = false;
             (bool s,) = address(this).call(data);
             s;
             bool landed = oks[aid] != ok0;
@@ -1390,8 +1423,13 @@ contract RngTwinHandler is AnyInputHandler {
                 if (phase == 1) ++landedD1[aid];
                 else if (phase == 2) ++landedD2[aid];
                 else ++landedLate[aid];
-                if (_scripted && phase == 1) ++scriptedD1[aid];
-                else if (_scripted && phase == 2) ++scriptedD2[aid];
+                if (_scripted && phase == 1) {
+                    if (_doorTookEffect) ++scriptedD1[aid];
+                    else ++scriptedNoopD1[aid];
+                } else if (_scripted && phase == 2) {
+                    if (_doorTookEffect) ++scriptedD2[aid];
+                    else ++scriptedNoopD2[aid];
+                }
             }
             if (_trace.length < 160) _trace.push(uint32(phase * 10_000 + aid * 2 + (landed ? 1 : 0)));
             if (vrf.lastRequestId() != id) {
