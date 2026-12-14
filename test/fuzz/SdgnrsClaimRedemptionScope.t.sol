@@ -2,7 +2,7 @@
 pragma solidity 0.8.38;
 
 import {Vm} from "forge-std/Vm.sol";
-import {MiddaySwapJackpotCohort} from "../repro/MiddaySwapJackpotCohort.t.sol";
+import {MiddaySwapHarness} from "../repro/MiddaySwapJackpotCohort.t.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
 import {sDGNRS} from "../../contracts/sDGNRS.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
@@ -17,7 +17,7 @@ import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 ///             words, the claimants' pending, far-future and EV-cap words, and every ticket queue header);
 ///           - the crank's draw and drain logs after the claim equal the control's, amount words aside;
 ///           - the watched words at the end equal the control's.
-contract SdgnrsClaimRedemptionScope is MiddaySwapJackpotCohort {
+contract SdgnrsClaimRedemptionScope is MiddaySwapHarness {
     address internal holderA = address(0xC1A1);
     address internal holderB = address(0xC1A2);
     address internal holderC = address(0xC1A3);
@@ -63,7 +63,7 @@ contract SdgnrsClaimRedemptionScope is MiddaySwapJackpotCohort {
     // ---------------------------------------------------------------------------------------
 
     function _watched() internal view returns (bytes32[] memory out) {
-        out = new bytes32[](2 + 4 * 15 + 4 + 100);
+        out = new bytes32[](2 + 4 * 15 + 6 + 100);
         uint256 n;
         out[n++] = bytes32(uint256(GameSlots.PRIZE_POOLS_PACKED));
         out[n++] = bytes32(uint256(GameSlots.PRIZE_POOL_PENDING_PACKED));
@@ -74,8 +74,13 @@ contract SdgnrsClaimRedemptionScope is MiddaySwapJackpotCohort {
             uint256 far = uint256(keccak256(abi.encode(id, GameSlots.FAR_FUTURE_OWED)));
             for (uint256 k; k < 13; ++k) out[n++] = bytes32(far + k);
         }
-        uint24[4] memory near = [uint24(1), 2, uint24(0x800001), uint24(0x800002)];
-        for (uint256 i; i < 4; ++i) out[n++] = keccak256(abi.encode(uint256(near[i]), GameSlots.TICKET_QUEUE));
+        // Both parities of the live level and the two levels after it: the terminal payout queues and
+        // every near key the ending can touch.
+        uint24 live = _level();
+        for (uint24 k; k < 3; ++k) {
+            out[n++] = keccak256(abi.encode(uint256(live + k), GameSlots.TICKET_QUEUE));
+            out[n++] = keccak256(abi.encode(uint256(live + k | TICKET_SLOT_BIT), GameSlots.TICKET_QUEUE));
+        }
         for (uint256 i; i < 100; ++i) {
             out[n++] = keccak256(abi.encode(uint256(0x400001 + i), GameSlots.TICKET_QUEUE));
         }
