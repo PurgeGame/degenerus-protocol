@@ -101,14 +101,23 @@ Reviewed classes (lines only; a line whose reason starts with `auto:` never sett
                     all of them), and every function of the seal's name is non-view and writes a
                     variable of the decision's key slice other than the input; a guard is read by
                     an early exit on every path to the writer's writes of the input
-                    (writer_guard_reads) and is in the decision's key slice. The test is a test*
-                    or invariant* function and calls the row's writer
+                    (writer_guard_reads) and is in the decision's key slice. The test's execution
+                    evidence (scripts/run-rng-witness-tests.py --evidence-dir, read with
+                    --witness-evidence)
+                    must show it passing on this tree's sources with a non-reverted call to the
+                    writer's selector at the writer's deployed address, from outside the protocol,
+                    never mocked or etched, after a coordinator request and before a crank call
+                    that applies that request's word (`window:pre-fulfil`: before its fulfilment;
+                    `mode:refused;selector:<sel>`: the call reverts with that selector inside the
+                    window); no evidence fails the row (witness_evidence_problem). The static
+                    binding below stays as a pre-filter: the test is a test* or invariant*
+                    function and calls the row's writer
                     within its closure (its helpers and typed receivers' functions of the call's
                     argument count; a local shadows a state variable), or calls it internally
                     inside a test harness that inherits the contract deployed at the writer's
                     address and resolves the call to the writer's signature (_calls_writer).
   SEALED-BEFORE     the input is copied at the request. Witness: test:<path::fn> (a test* or
-                    invariant* function, run and checked as above).
+                    invariant* function, run and checked as above, execution evidence included).
   REGISTRY-PERMANENT a named registry table (GAME.wallets, GAME.walletIds); the writer's writes of
                     the input are appends or bits the decision does not read (a write-once lane the
                     decision reads is refused: no fact shows its key predates the request), and
@@ -203,7 +212,8 @@ Reviewed classes (lines only; a line whose reason starts with `auto:` never sett
                     donate form (form:gnrus): the buyer id of GAME.purchaseOrderFor reaches
                     GamePurchase._purchase unchanged on every profile, whose `buyerId ==
                     GNRUS_WALLET_ID` arm keeps it and whose other arm authorizes it; the decision is
-                    in _purchase or a function it runs and not on the foil arm; a witness test.
+                    in _purchase or a function it runs and not on the foil arm; a witness test. Both
+                    forms need execution evidence as for KEY-SEPARATED.
                     RULED-DEITY-MENU: checked: a deity menu decision, the writer giveBoon, its
                     calldata or storage. RULED-CHUNK-SPLIT: SV:gasleft, the crank's
                     gasMultiplierBps and directAction's forwarded data on a crank decision, every gas
@@ -237,6 +247,7 @@ or `d:<hash>`) that is unknown or ambiguous, I-15 a decision input with no write
 
 Usage:
   scripts/check-rng-inputs.py <forge-out> | --facts f.json   [--json-out f] [--unsure-out f]
+                              [--witness-evidence DIR]
   scripts/check-rng-inputs.py --facts f.json --write    regenerate D, S, E, L lines (keeps reviews and O)
   scripts/check-rng-inputs.py --list-witness-tests      the test witnesses the manifest names
   scripts/check-rng-inputs.py --manifest m --compact OUT | --expand OUT   convert between the forms
@@ -260,6 +271,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 from rng_gates import GREEN, NC, RED, ROOT, load_facts, test_exists  # noqa: E402
+import rng_gates  # noqa: E402
 
 MANIFEST = ROOT / "scripts" / "rng-input-manifest.tsv"
 CRANK = {"GAME.mineRun(uint32)", "GAME.minerAction()", "SDGNRS.gameAdvance(uint32)"}
@@ -1004,12 +1016,12 @@ def _witness(facts, r, row, g):
         why = seal_problem(facts, g, parts, d, v, w)
         if why:
             return why
-        return _binding_problem(facts, g, parts["test"], d, v, w)
+        return _binding_problem(facts, g, parts["test"], d, v, w) or witness_evidence_problem(facts, g, parts, d, v, w)
     if c == "SEALED-BEFORE":
         why = _binding_problem(facts, g, parts["test"], d, v, w)
         if why:
             return why
-        return None
+        return witness_evidence_problem(facts, g, parts, d, v, w)
     if c == "RULED-OPEN-CRANK":
         if w not in CRANK:
             return f"{w} is not the permissionless crank"
@@ -1184,7 +1196,7 @@ def _witness(facts, r, row, g):
             return f"witness test missing ({ref})"
         if not _TEST_NAME.fullmatch(ref.split("::", 1)[1]):
             return f"witness {ref} is not a test* or invariant* function"
-        return _binding_problem(facts, g, ref, d, v, w)
+        return _binding_problem(facts, g, ref, d, v, w) or witness_evidence_problem(facts, g, parts, d, v, w)
     if c == "RULED-CHUNK-SPLIT":
         dd = g.dec[d]
         gas = v == "SV:gasleft" or (v.endswith("#gasMultiplierBps") and w in CRANK) or \
@@ -1794,6 +1806,65 @@ def _binding_problem(facts, g, ref, d, v, w):
     if _calls_writer(g.root, ref, w, over(w)):
         return None
     return f"witness test {ref} never calls the row's writer {w}"
+
+
+# execution evidence of the witness tests: a directory or file written by
+# scripts/run-rng-witness-tests.py --evidence-dir (main sets it from --witness-evidence); None
+# fails every test-bound row
+WITNESS_EVIDENCE = None
+_EVIDENCE = {}
+
+
+def witness_evidence_problem(facts, g, parts, d, v, w):
+    """A test-bound row (KEY-SEPARATED, SEALED-BEFORE, RULED-GIFT) settles only on execution
+    evidence: the bound test's trace from the runner (rng_gates.window_problem), for this tree's
+    sources, shows it passing and a non-reverted call to the writer's selector at the writer's
+    deployed address, from outside the protocol and never mocked or etched, after a coordinator
+    request and before a crank call that applies that request's word (`window:pre-fulfil`: before
+    its fulfilment). `mode:refused;selector:<4-byte hex or error signature>` instead needs the
+    writer's call to revert with that selector inside the window. An ambient writer needs such a
+    call to one of the player writers the static binding accepts. No evidence: the row fails."""
+    ref = parts.get("test")
+    src = WITNESS_EVIDENCE
+    if src is None:
+        return f"no execution evidence for {ref} (run scripts/run-rng-witness-tests.py --evidence-dir, pass --witness-evidence)"
+    if not isinstance(src, dict):
+        if str(src) not in _EVIDENCE:
+            _EVIDENCE[str(src)] = rng_gates.load_evidence(Path(src))
+        src = _EVIDENCE[str(src)]
+    ev = src.get(ref)
+    if ev is None:
+        return f"no execution evidence for {ref}"
+    if ev.get("sources_sha256") != rng_gates.sources_digest(g.root):
+        return f"the execution evidence for {ref} comes from other sources (stale)"
+    mode = parts.get("mode", "call")
+    if mode not in ("call", "refused"):
+        return f"unknown witness mode {mode}"
+    revert = parts.get("selector")
+    if mode == "refused":
+        if not revert:
+            return "mode:refused needs selector:<4-byte hex or error signature>"
+        if not re.fullmatch(r"0x[0-9a-fA-F]{8}", revert):
+            revert = rng_gates.selector(revert)
+    window = parts.get("window", "consume")
+    if window not in ("consume", "pre-fulfil"):
+        return f"unknown witness window {window}"
+    cands = [w]
+    if w.startswith("ANY."):
+        cands = [x for x in facts["inputs"].get(v, {}).get("player", []) if not x.startswith("ANY.")] or \
+            sorted({x for v2 in g.dec[d]["inputs"] for x in facts["inputs"].get(v2, {}).get("player", [])
+                    if not x.startswith("ANY.")})
+    enums = _enum_names(g.root)
+    crank = [(ks[0], rng_gates.selector(ks[1])) for ks in (rng_gates.abi_signature(x, enums) for x in sorted(CRANK)) if ks]
+    why = f"no player writer of {v} to look for"
+    for x in cands:
+        ks = rng_gates.abi_signature(x, enums)
+        if ks is None:
+            continue
+        why = rng_gates.window_problem(ev, ks[0], rng_gates.selector(ks[1]), crank, mode, revert, window)
+        if why is None:
+            return None
+    return f"witness test {ref} (execution evidence): {why}"
 
 
 def _row_passes(facts, g, row):
@@ -2837,7 +2908,8 @@ def gnrus_gift_problem(facts, g, parts, d, v, w):
     GamePurchase._purchase unchanged, whose first use of it is `if (buyerId == GNRUS_WALLET_ID)
     { the GNRUS id stays } else { authorize it }` (the walk accepts that one constant branch and
     no other); the decision lies in _purchase or a function it runs (the donate arm continues
-    into them); and the line's witness test exists and calls the entry."""
+    into them); and the line's witness test exists, calls the entry and has execution evidence
+    (witness_evidence_problem)."""
     pin = GNRUS_GIFT_ENTRIES.get(w)
     if pin is None or v not in (f"CALLDATA:{w}#{pin[0]}", f"CALLDATA:{w}##p{pin[1]}"):
         return f"{v} by {w} is not the buyer id of a pinned GNRUS donate entry ({sorted(GNRUS_GIFT_ENTRIES)})"
@@ -2869,7 +2941,7 @@ def gnrus_gift_problem(facts, g, parts, d, v, w):
     ref = parts.get("test")
     if not ref or not test_exists(g.root, ref) or not _TEST_NAME.fullmatch(ref.split("::", 1)[1]):
         return f"witness test missing or not a test* or invariant* function ({ref})"
-    return _binding_problem(facts, g, ref, d, v, w)
+    return _binding_problem(facts, g, ref, d, v, w) or witness_evidence_problem(facts, g, parts, d, v, w)
 
 
 def account_key_problem(g, r, d, v, w):
@@ -3912,8 +3984,8 @@ def unsure_summary(facts, summary, path: Path):
 
 
 def self_test():
-    global CREDIT_FIELDS
-    saved0 = CREDIT_FIELDS
+    global CREDIT_FIELDS, WITNESS_EVIDENCE
+    saved0, saved_ev = CREDIT_FIELDS, WITNESS_EVIDENCE
     # the fixture's crank writes carry reviewed write facts; cases that test unreviewed facts
     # set CREDIT_FIELDS themselves
     CREDIT_FIELDS = frozenset({"write_leaves"})
@@ -5133,6 +5205,13 @@ def self_test():
                                                                               "windows": [""]}),
                                                        f["inputs"].update({"ADMIN.proposals": {"player": ["ADMIN.vote(uint256,bool)"]}}))))
         import copy
+        # every fixture test runs every writer the cases name (synthetic execution evidence): these
+        # cases check the static binding; the evidence rules have their own cases below and in
+        # scripts/run-rng-witness-tests.py --self-test
+        WITNESS_EVIDENCE = rng_gates.synthetic_evidence(
+            root, [f"test/t.t.sol::{n}" for n in rng_gates.file_functions(root / "test/t.t.sol")],
+            {x for case in cases for x in re.findall(r"\t([A-Z][A-Z0-9_]*\.\w+\([^)\t]*\))(?=\t)", case[1](base))},
+            _enum_names(root))
         for case in cases:
             label, mutate, code = case[:3]
             fx = copy.deepcopy(facts)
@@ -5489,10 +5568,35 @@ def self_test():
         hit = any(f["code"] == "I-11" and "gasleft" in f["text"] for f in fails)
         print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: regeneration keeps the O lines")
         ok = ok and hit
+        # execution evidence: a statically bound KEY-SEPARATED row fails without it, on evidence of
+        # other sources, and on evidence whose writer call reverts; passes on a kept in-window call
+        ksl = ("R\tKEY-SEPARATED\ta.sol::F.pay()::branch::win\tG.stake\tCOINFLIP.deposit(uint256)\t"
+               "seal:_swap;test:test/t.t.sol::test_sep\tx\n")
+        good = rng_gates.synthetic_evidence(root, ["test/t.t.sol::test_sep"], ["COINFLIP.deposit(uint256)"])
+        stale = {k: dict(v_, sources_sha256="0" * 64) for k, v_ in good.items()}
+        ad = good["test/t.t.sol::test_sep"]["addresses"]
+        tr = rng_gates.synth_traces(ad, rng_gates.synth_window([{"to": "COINFLIP", "ok": False, "out": "0x08c379a0",
+                                                                 "data": rng_gates.calldata("deposit(uint256)", 1)}]))
+        swallowed = {"test/t.t.sol::test_sep": dict(good["test/t.t.sol::test_sep"], **rng_gates.extract_evidence(tr, ad))}
+        for label, evd, code in [("a key separation without execution evidence fails", None, "I-05"),
+                                 ("a key separation with execution evidence of other sources fails", stale, "I-05"),
+                                 ("a key separation whose witness call to the writer reverts (swallowed) fails",
+                                  swallowed, "I-05"),
+                                 ("a key separation with a kept writer call inside a request window passes", good, None)]:
+            WITNESS_EVIDENCE = evd
+            fx = copy.deepcopy(facts)
+            fx["inputs"]["G.stake"].update(player=["COINFLIP.deposit(uint256)"])
+            mf.write_text(base + ksl)
+            fails, _ = check(fx, mf, root, quiet=True)
+            hit = (not fails) if code is None else any(f["code"] == code and "execution evidence" in f["text"] for f in fails)
+            print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: {label}")
+            if not hit:
+                print("   ", [f["code"] + " " + f["text"][:160] for f in fails[:4]])
+            ok = ok and hit
     ok = _witness_leg_self_test() and ok
     ok = _account_key_self_test() and ok
     ok = _source_checks_self_test(admin_src) and ok
-    CREDIT_FIELDS = saved0
+    CREDIT_FIELDS, WITNESS_EVIDENCE = saved0, saved_ev
     return ok
 
 
@@ -6007,6 +6111,7 @@ def witness_campaign(work: Path, only=None):
 
 
 def main():
+    global WITNESS_EVIDENCE
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("out", nargs="?", help="Foundry build directory with build-info")
     ap.add_argument("--facts")
@@ -6020,6 +6125,8 @@ def main():
     ap.add_argument("--json-out", help="write the failures as JSON here")
     ap.add_argument("--unsure-out", help="write the UNSURE set by (input, writer) pair here")
     ap.add_argument("--list-witness-tests", action="store_true")
+    ap.add_argument("--witness-evidence", metavar="PATH",
+                    help="execution evidence of the witness tests (scripts/run-rng-witness-tests.py --evidence-dir)")
     ap.add_argument("--compact", metavar="OUT", help="write --manifest in the compact form to OUT")
     ap.add_argument("--expand", metavar="OUT", help="write --manifest in the expanded form to OUT")
     args = ap.parse_args()
@@ -6053,6 +6160,7 @@ def main():
         write(facts, Path(args.manifest))
     if args.pin:
         print(f"adopted {adopt_pins(facts, Path(args.manifest))} review pins")
+    WITNESS_EVIDENCE = args.witness_evidence
     fails, summary = check(facts, Path(args.manifest))
     if args.json_out:
         Path(args.json_out).write_text(json.dumps({"failures": fails, "summary": summary}))
