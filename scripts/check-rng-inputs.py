@@ -139,9 +139,12 @@ Reviewed classes (lines only; a line whose reason starts with `auto:` never sett
   RULED-<name>      an owner ruling from RULINGS (RULED-EXTERNAL-DEPENDENCY: an outside contract's
                     state; checked: the writer is ANY.outside-contract-state and no decision of the
                     row is an index or a raw slot. RULED-VRF-COORDINATOR-SWAP: checked: the writer is
-                    ADMIN.propose or ADMIN.vote and the input is Admin governance state, or VRF
-                    configuration with an early exit reading GAME.lastVrfProcessedTimestamp on every
-                    path to each write; also the vote's re-issue state and retry bit, and sDGNRS
+                    ADMIN.propose or ADMIN.vote and the input is Admin governance state or the
+                    swap entries' calldata on a decision of the swap path (propose, vote and what
+                    they run), or VRF configuration with an early exit reading
+                    GAME.lastVrfProcessedTimestamp on every path to each write and the stall guard
+                    enforced in the source (swap_stall_problem: propose reverts below the stall
+                    threshold on both paths, vote exits below it before executing); also the vote's re-issue state and retry bit, and sDGNRS
                     stake read by the swap governance functions. RULED-NON-VRF-HASH: checked: block
                     time on a decision inside the ruled affiliate roll, the only hash of an ambient
                     value.
@@ -864,7 +867,14 @@ def _witness(facts, r, row, g):
         if w not in SWAP_WRITERS:
             return f"{w} is not on the Admin coordinator-swap path"
         if v.startswith("ADMIN.") or v.startswith(tuple(f"CALLDATA:{x}#" for x in SWAP_WRITERS)):
+            # governance state and the swap entries' calldata, only on the swap path's decisions
+            path = set().union(*(writer_closure(g.root, x) for x in sorted(SWAP_WRITERS)))
+            if fn.split(".")[-1] not in path:
+                return f"{d} is not on the coordinator-swap path (propose, vote and what they run)"
             return None
+        why = swap_stall_problem(g.root)
+        if why:
+            return why
         if v in SWAP_REISSUE and w == "ADMIN.vote(uint256,bool)":
             return None
         if v == SWAP_FLAGS[0] and w == "ADMIN.vote(uint256,bool)":
@@ -2629,6 +2639,53 @@ def gas_pins_ok(root):
 
 
 _SEALS: dict = {}
+_STALL: dict = {}
+
+
+def swap_stall_problem(root):
+    """None when the coordinator swap is enforced behind the VRF stall, from the source: the
+    Game's getter returns lastVrfProcessedTimestamp; DegenerusAdmin.propose takes
+    `stall = block.timestamp - uint256(lastVrf)` from it and reverts NotStalled when stall is below
+    ADMIN_STALL_THRESHOLD (owner path) or COMMUNITY_STALL_THRESHOLD (community path), both before
+    the proposal is created; DegenerusAdmin.vote exits (kills the proposal and returns) when
+    `block.timestamp - uint256(lastVrf) < ADMIN_STALL_THRESHOLD` before any _executeSwap; and both
+    thresholds are constants of at least one hour."""
+    key = str(root)
+    if key in _STALL:
+        return _STALL[key]
+    why = None
+    getter = resolve_fn(root, "GameFacade.lastVrfProcessed")
+    prop, vote = resolve_fn(root, "DegenerusAdmin.propose"), resolve_fn(root, "DegenerusAdmin.vote")
+    adm = _model(root)["contracts"].get("DegenerusAdmin")
+    text = _sources(root)[adm["rel"]][adm["start"]:adm["end"]] if adm else ""
+    nrm = lambda x: re.sub(r"\s+", " ", x)
+    if getter is None or not re.fullmatch(r"\{\s*return\s+lastVrfProcessedTimestamp\s*;\s*\}", getter.body):
+        why = "GameFacade.lastVrfProcessed does not return lastVrfProcessedTimestamp"
+    elif prop is None or vote is None:
+        why = "DegenerusAdmin.propose or vote not found"
+    else:
+        for c, unit_ok in (("ADMIN_STALL_THRESHOLD", True), ("COMMUNITY_STALL_THRESHOLD", True)):
+            m_ = re.search(rf"\bconstant\s+{c}\s*=\s*(\d+)\s*(hours|days)\s*;", text)
+            if not m_ or int(m_.group(1)) < 1:
+                why = f"{c} is not a constant of at least one hour"
+        pb = nrm(prop.body)
+        created = pb.find("++proposalCount")
+        lv = pb.find("lastVrf = gameAdmin.lastVrfProcessed();")
+        st = pb.find("stall = block.timestamp - uint256(lastVrf);")
+        guards = [m_.start() for m_ in re.finditer(r"if \( ?stall < (?:ADMIN|COMMUNITY)_STALL_THRESHOLD ?\) revert NotStalled\(\);", pb)]
+        arms = re.search(r"if \( ?ownerPath ?\) \{ if \( ?stall < ADMIN_STALL_THRESHOLD ?\) revert NotStalled\(\);[^{}]*\} else \{ "
+                         r"if \( ?stall < COMMUNITY_STALL_THRESHOLD ?\) revert NotStalled\(\);", pb)
+        if why is None and not (0 <= lv < st and len(guards) == 2 and arms and all(st < x < created for x in guards)):
+            why = "propose does not revert below the stall threshold on both paths before creating the proposal"
+        vb = nrm(vote.body)
+        lv = vb.find("lastVrf = gameAdmin.lastVrfProcessed();")
+        km = re.search(r"if \( ?block\.timestamp - uint256\(lastVrf\) < ADMIN_STALL_THRESHOLD \|\|[^{]*\) \{([^{}]*)\}", vb)
+        ex = vb.find("_executeSwap(")
+        if why is None and not (0 <= lv and km and lv < km.start() and re.search(r"\breturn ?;", km.group(1))
+                                and "_executeSwap" not in km.group(1) and km.end() < ex):
+            why = "vote does not exit below the stall threshold before executing the swap"
+    _STALL[key] = why
+    return why
 
 
 def _seal_ok(root, name):
@@ -3088,7 +3145,29 @@ def self_test():
         (root / "contracts/D.sol").write_text('contract D {\n    function _al(uint256 payerId, uint256 a) internal {\n        bool payInCoin = payerId == 0;\n        if (!payInCoin) {\n            a = 1;\n        }\n        a = 2;\n    }\n    function al1() external { _al(0, 5); }\n    function _al2(uint256 payerId, uint256 a) internal {\n        bool payInCoin = payerId == 0;\n        payInCoin = true;\n        if (!payInCoin) {\n            a = 1;\n        }\n    }\n    function al2() external { _al2(0, 5); }\n    function _al3(uint256 payerId, uint256 a, uint256 k) internal {\n        bool payInCoin = payerId == k;\n        if (!payInCoin) {\n            a = 1;\n        }\n    }\n    function al3() external { _al3(0, 5, 0); }\n    function _al4(uint256 payerId, uint256 a) internal {\n        bool payInCoin = payerId == 0;\n        payerId = 7;\n        if (!payInCoin) {\n            a = 1;\n        }\n    }\n    function al4() external { _al4(0, 5); }\n    function _al5(uint256 payerId, uint256 a) internal {\n        bool payInCoin = payerId == 0;\n        uint256 x;\n        (payInCoin, x) = _pair();\n        if (!payInCoin) {\n            a = 1;\n        }\n    }\n    function al5() external { _al5(0, 5); }\n    function _al6(uint256 payerId, uint256 a) internal {\n        bool payInCoin = payerId == 0;\n        assembly { a := 7 }\n        if (!payInCoin) {\n            a = 1;\n        }\n    }\n    function al6() external { _al6(0, 5); }\n}\n')
         (root / "contracts/E.sol").write_text('contract ModX {\n    function buy(uint32 id, uint256 q) external { _buyCore(id, q); }\n    function _buyCore(uint32 id, uint256 q) internal { id = _reg(_resolveAccountId(id), q); }\n    function _reg(uint32 id, uint256 q) internal returns (uint32) {\n        if (id != 0) return id;\n        (id, ) = _registerWallet(msg.sender, q);\n        return id;\n    }\n    function _resolveAccountId(uint32 id) internal view returns (uint32) {\n        if (id == 0) return _walletIdOf(msg.sender);\n        (, , bool authorized) = _account(id, msg.sender);\n        if (!authorized) revert NotApproved();\n        return id;\n    }\n    function free(uint32 id, uint256 q) external { q = id; }\n}\ncontract E {\n    function fwd(uint32 id, uint256 q, bool f) external {\n        if (f) {\n            (bool ok, bytes memory data) = ContractAddresses.GAME_X_MODULE.delegatecall(abi.encodeWithSelector(IX.buy.selector, id, q));\n            if (!ok) revert Err();\n        } else {\n            _local(id, q);\n        }\n    }\n    function _local(uint32 id, uint256 q) internal { _componentDelegate(ContractAddresses.GAME_X_MODULE, abi.encodeWithSelector(IX.buy.selector, id, q)); }\n    function _componentDelegate(address module, bytes memory data) private { (bool ok, ) = module.delegatecall(data); if (!ok) revert Err(); }\n    function skip(uint32 id, uint256 q, bool f) external {\n        if (f) {\n            (bool ok, bytes memory data) = ContractAddresses.GAME_X_MODULE.delegatecall(abi.encodeWithSelector(IX.buy.selector, id, q));\n        } else {\n            (bool ok, bytes memory data) = ContractAddresses.GAME_X_MODULE.delegatecall(abi.encodeWithSelector(IX.free.selector, id, q));\n        }\n    }\n    function unchk(uint32 id, uint256 q) external {\n        (bool ok, bytes memory data) = ContractAddresses.GAME_X_MODULE.delegatecall(abi.encodeWithSelector(IX.buy.selector, id, q));\n        id = id;\n    }\n    function _resolveAccountId(uint32 id) internal view returns (uint32) {\n        if (id == 0) return _walletIdOf(msg.sender);\n        (, , bool authorized) = _account(id, msg.sender);\n        if (!authorized) revert NotApproved();\n        return id;\n    }\n    function _regBad(uint32 id, uint256 q) internal returns (uint32) { return id + 1; }\n    function nestbad(uint32 id, uint256 q) external { id = _regBad(_resolveAccountId(id), q); }\n    function chg(uint32 id, uint256 q) external {\n        (bool ok, bytes memory data) = ContractAddresses.GAME_X_MODULE.delegatecall(abi.encodeWithSelector(IX.buy.selector, id + 1, q));\n    }\n}\n')
         (root / "scripts/lib").mkdir(parents=True)
-        (root / "scripts/lib/deploymentProfiles.js").write_text('export const PROFILES = { "t": { "x": [ {\n      "key": "GAME_X_MODULE",\n      "contract": "ModX",\n      "aliases": [\n        "GAME_X_MODULE"\n      ]\n    }, {\n      "key": "PROD",\n      "contract": "Prod",\n      "aliases": [\n        "PROD"\n      ]\n    } ] } };\n')
+        (root / "scripts/lib/deploymentProfiles.js").write_text('export const PROFILES = { "t": { "x": [ {\n      "key": "GAME_X_MODULE",\n      "contract": "ModX",\n      "aliases": [\n        "GAME_X_MODULE"\n      ]\n    }, {\n      "key": "PROD",\n      "contract": "Prod",\n      "aliases": [\n        "PROD"\n      ]\n    }, {\n      "key": "ADMIN",\n      "contract": "DegenerusAdmin",\n      "aliases": [\n        "ADMIN"\n      ]\n    } ] } };\n')
+        admin_src = (
+            "contract DegenerusAdmin {\n"
+            "    IDegenerusGameAdmin internal constant gameAdmin =\n        IDegenerusGameAdmin(ContractAddresses.GAME);\n"
+            "    uint256 private constant ADMIN_STALL_THRESHOLD = 44 hours;\n"
+            "    uint256 private constant COMMUNITY_STALL_THRESHOLD = 7 days;\n"
+            "    function propose(address c, bytes32 k, uint32 s) external returns (uint256 proposalId) {\n"
+            "        bool ownerPath = vault.isVaultOwner(msg.sender);\n"
+            "        uint48 lastVrf = gameAdmin.lastVrfProcessed();\n"
+            "        uint256 stall = block.timestamp - uint256(lastVrf);\n"
+            "        if (ownerPath) {\n            if (stall < ADMIN_STALL_THRESHOLD) revert NotStalled();\n"
+            "        } else {\n            if (stall < COMMUNITY_STALL_THRESHOLD) revert NotStalled();\n        }\n"
+            "        proposalId = ++proposalCount;\n    }\n"
+            "    function vote(uint256 proposalId, bool approve) external {\n"
+            "        uint48 lastVrf = gameAdmin.lastVrfProcessed();\n"
+            "        if (block.timestamp - uint256(lastVrf) < ADMIN_STALL_THRESHOLD || uint256(lastVrf) >= 1) {\n"
+            "            killed = true;\n            return;\n        }\n"
+            "        _tally(proposalId);\n        _executeSwap(proposalId);\n    }\n"
+            "    function _tally(uint256 p) internal {}\n    function _other(uint256 p) internal {}\n"
+            "    function _executeSwap(uint256 p) internal { killed = false; }\n}\n"
+            "contract GameFacade {\n    function lastVrfProcessed() external view returns (uint48) {\n"
+            "        return lastVrfProcessedTimestamp;\n    }\n}\n")
+        (root / "contracts/Admin.sol").write_text(admin_src)
         (root / "contracts/Prod.sol").write_text(
             "contract ProdCore {\n    function play(uint32 id, uint32 chips, uint16 m) public virtual returns (uint256) { _guardKey(id); return 1; }\n"
             "    function _guardKey(uint32 id) internal pure {}\n    function _idle(uint32 id) internal pure {}\n"
@@ -3855,6 +3934,17 @@ def self_test():
                               f["inputs"].update({"GAME.rngFlagsAndNudges": {"player": ["ADMIN.vote(uint256,bool)"]}}),
                               f["write_kinds"].update({"ADMIN.vote(uint256,bool)": {"GAME.rngFlagsAndNudges": {
                                   "append": False, "once": "0", "mask": mask, "unknown": False}}}))))
+        for fn_, code in (("_tally(uint256)", None), ("_other(uint256)", "I-05")):
+            did = f"a.sol::DegenerusAdmin.{fn_}::branch::x"
+            cases.append((f"swap governance state on {'a decision of the swap path passes' if code is None else 'a decision off the swap path fails'}",
+                          lambda t, did=did: t + f"D\t{did}\tW\tADMIN.proposals\t-\t\t=\n"
+                          f"R\tRULED-VRF-COORDINATOR-SWAP\t{did}\tADMIN.proposals\tADMIN.vote(uint256,bool)\t\tswap\n",
+                          code,
+                          lambda f, did=did, fn_=fn_: (f["decisions"].append({"id": did, "level": "W", "kind": "branch",
+                                                                              "function": f"DegenerusAdmin.{fn_}",
+                                                                              "inputs": ["ADMIN.proposals"], "sides": {},
+                                                                              "windows": [""]}),
+                                                       f["inputs"].update({"ADMIN.proposals": {"player": ["ADMIN.vote(uint256,bool)"]}}))))
         import copy
         for case in cases:
             label, mutate, code = case[:3]
@@ -3981,6 +4071,31 @@ def self_test():
             print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: {label}")
             if not hit:
                 print("   ", [f["code"] + " " + f["text"][:140] for f in fails[:4]])
+            ok = ok and hit
+        # the coordinator swap's stall guard, enforced in the source (variants of the Admin)
+        for label, old_, new_, want in [
+            ("swap stall guard enforced on both proposal paths and before the swap passes", "", "", True),
+            ("swap without the community path's stall revert fails",
+             "if (stall < COMMUNITY_STALL_THRESHOLD) revert NotStalled();", "stall = stall;", False),
+            ("swap whose proposal is created before the stall revert fails",
+             "        proposalId = ++proposalCount;\n", "", False),
+            ("swap whose vote executes before its stall exit fails",
+             "        _tally(proposalId);\n        _executeSwap(proposalId);\n", "", False),
+            ("swap whose stall exit does not return fails", "            return;\n", "", False),
+            ("swap whose getter returns another value fails", "return lastVrfProcessedTimestamp;", "return 0;", False)]:
+            r2 = root / f"sw{abs(hash(label)) % 10 ** 8}"
+            (r2 / "contracts").mkdir(parents=True)
+            src_ = admin_src.replace(old_, new_) if old_ else admin_src
+            if label.startswith("swap whose proposal"):
+                src_ = src_.replace("        bool ownerPath", "        proposalId = ++proposalCount;\n        bool ownerPath")
+            if label.startswith("swap whose vote executes"):
+                src_ = src_.replace("        uint48 lastVrf = gameAdmin.lastVrfProcessed();\n        if (block",
+                                    "        _executeSwap(proposalId);\n        uint48 lastVrf = gameAdmin.lastVrfProcessed();\n        if (block")
+            (r2 / "contracts/Admin.sol").write_text(src_)
+            hit = (swap_stall_problem(r2) is None) == want
+            print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: {label}")
+            if not hit:
+                print("   ", swap_stall_problem(r2))
             ok = ok and hit
         # regeneration keeps the O lines: a new ambient value in a hash or modulo stays drift
         import copy as _copy
