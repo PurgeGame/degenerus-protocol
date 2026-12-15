@@ -1224,6 +1224,8 @@ class Flow:
             tgt = av[1] if len(av) > 1 else None
             if tgt is not None:
                 cs.target_vids.add(tgt)
+            if base in ("call", "callcode") and len(av) > 2 and av[2] is not None:
+                cs.value_vid.add(av[2])     # the value sent: the callee frame's msg.value
             cs.args = [{mem}]
             out = self.vid(("T", fi.fid, f"#yulret{cs.idx}", 0))
             cs.lvals = [out]
@@ -1720,9 +1722,10 @@ class Flow:
                 out.append((a[1][1], True))
         return out
 
-    def joint(self, fi, vars_, depth=0, only_site=None):
+    def joint(self, fi, vars_, depth=0, only_site=None, chain=()):
         """Resolve several values of one function together, per calling context, so a target and
-        a payload passed through the same helper stay paired. Returns [[atoms per value]]."""
+        a payload passed through the same helper stay paired. Returns [[atoms per value]]. With
+        `chain`, the calling site at each further level is fixed too (_ctx_chains)."""
         syms = [self.sym(fi, v) if v is not None else frozenset() for v in vars_]
         refs = [self._param_refs(sy) for sy in syms]
         if not any(refs):
@@ -1750,7 +1753,7 @@ class Flow:
                 for idx, wrap in rf[1:]:
                     extra = self.resolve(cs.fi, argv[idx])
                     base[k] |= {("derived", x) for x in extra} if wrap else extra
-            for combo in self.joint(cs.fi, subs, depth + 1):
+            for combo in self.joint(cs.fi, subs, depth + 1, chain[0] if chain else None, chain[1:]):
                 row = []
                 for k in range(len(vars_)):
                     got = combo[k] if subs[k] is not None else set()
@@ -1877,6 +1880,18 @@ class Flow:
                 self.notes.append(f"{fi.decl}: call/delegatecall pair on one target split by storage domain")
         if any(p[0] == "empty" for p in payloads):
             cs.recipient = True           # plain value transfer
+            # empty calldata into a protocol contract runs its `receive` (else its fallback):
+            # that frame's writes are in the caller's closure, its msg.value is the value sent
+            for k in keys:
+                if k.startswith("CA:"):
+                    continue
+                kk = self._self_key(fi) if k == "SELF" else k
+                c_ = self.key2c.get(kk)
+                if c_ is None:
+                    continue
+                rf = [f for f in c_.functions if f.is_receive] or [f for f in c_.functions if f.is_fallback]
+                if rf:
+                    self._bind_target(cs, kk, rf[0], [], delegate)
         if other and not keys:
             if all(p[0] == "empty" for p in payloads):
                 return
@@ -2652,8 +2667,9 @@ class Flow:
                     D.add(self.vid(("S", "EXT", getattr(cs, "ext_label", None) or cs.kind)))
             local[fi.fid] = D
         # callees first (strongly connected components of the call graph); a callee's read nodes
-        # keep their symbolic sides inside the summary and are resolved at the outcome's own site
-        succ = self._succ_ctx()
+        # keep their symbolic sides inside the summary and are resolved at the outcome's own site.
+        # A context-dependent call's targets count at the site that fixes them (_succ_rev)
+        succ = self._succ_rev()
         rev = {}
         for comp in self._sccs(succ):
             D = set()
@@ -2670,6 +2686,7 @@ class Flow:
         self.swallow = {}
         self._swallow_arms = defaultdict(list)
         gas = self.vid(("SV", "gasleft"))
+        chains = self._ctx_chains()
         for fi in self.flist:
             for cs in fi.calls:
                 if cs.ok_vid is not None:
@@ -2685,8 +2702,23 @@ class Flow:
                 D = {x for a in cs.args for x in a} | set(cs.target_vids)
                 if not exact:
                     D.add(gas)
-                for g in cs.callees:
-                    D |= self._subst_reads((explicit if exact else rev)[g.fid], cs, g)
+                ctx = chains.get(id(cs)) if cs.ctx_dep else None
+                if ctx and all(p_ for (_s, _t, p_, _c) in ctx):
+                    # per call context: each context's targets' summaries enter at the results of
+                    # the site that fixes them; the helper's shared flag keeps only its own
+                    for (site, tg, _p, _c) in ctx:
+                        Dc = set()
+                        for gfid in tg:
+                            g = self.flist[gfid]
+                            Dc |= self._subst_reads((explicit if exact else rev)[gfid], cs, g)
+                        Dc.discard(None)
+                        if Dc:
+                            leaves = {self._tracked_leaf(x) for x in Dc}
+                            for lv in list(site.lvals) + ([site.ok_vid] if site.ok_vid is not None else []):
+                                site.fi.deps[lv] |= leaves
+                else:
+                    for g in cs.callees:
+                        D |= self._subst_reads((explicit if exact else rev)[g.fid], cs, g)
                 D |= set(cs.getters)
                 if cs.external or not cs.callees or cs.kind == "send":
                     D.add(self.vid(("S", "EXT", getattr(cs, "ext_label", None) or cs.kind)))
@@ -5634,13 +5666,21 @@ class Flow:
                 bound_ = (bound_ - {b_}) | cap_      # the cap is where the call stops, X the end
         # a per-call cap computed from where the call started (`end = start + K`) is a chunk
         # boundary, not the loop's natural end
-        startish_ = names | copies
-        for b_ in list(bound_):
-            for d_ in fi.defs.get(b_, []):
-                dn_ = getattr(d_, "node", None)
-                if dn_ is not None and dn_ not in (L or ()) and (self._derived(fi, dn_, startish_) - startish_) & {b_}:
-                    bound_.discard(b_)
-                    break
+        startish_ = set(names | copies)
+        # (transitively: `base = start + 1; end = base + 3` before the loop)
+        grew_ = True
+        while grew_:
+            grew_ = False
+            for nm_, ds_ in fi.defs.items():
+                if nm_ in startish_ or not ds_:
+                    continue
+                dns_ = [getattr(d_, "node", None) for d_ in ds_]
+                if any(dn_ is None or dn_ in (L or ()) for dn_ in dns_):
+                    continue
+                if any(nm_ in self._derived(fi, dn_, startish_) for dn_ in set(dns_)):
+                    startish_.add(nm_)
+                    grew_ = True
+        bound_ -= startish_ - (names | copies)
         # locals decoded from the candidate before the loop and advanced by it (`cursor =
         # uint32(active >> s)`): a test of one is a test of the candidate's progress
         co_ = set()
@@ -6573,6 +6613,8 @@ class Flow:
         elif k[0] == "CD":
             cs_ = self._vclass_cd.get((k[1], k[2]), set())
             name = k[2]
+        elif k[0] == "VAL":
+            cs_ = {"num"}                   # a frame's msg.value, like SV:msg.value
         elif k[0] == "R":
             cs_ = self._vclass_l.get(x, set())
         else:
@@ -6710,6 +6752,170 @@ class Flow:
                 for inner in self.helper_sites.get(id(cs), ()):
                     out |= {g.fid for g in self.ctx_callees.get((id(inner), id(cs)), ())}
             succ[fi.fid] = out
+        return succ
+
+    def _low_dest_data(self, cs):
+        """(destination, payload) IR values of a low-level or assembly call (as _resolve_low reads
+        them), and whether it is a delegatecall."""
+        op = cs.op
+        if cs.kind.startswith("yul-"):
+            fname = cs.kind[4:]
+            args = list(op.arguments)
+            if len(args) < 4:
+                return None, None, False
+            return args[1], (args[3] if fname in ("call", "callcode") else args[2]), fname == "delegatecall"
+        data = op.arguments[0] if op.arguments else None
+        if isinstance(data, Constant) and str(data.value) in ("", "0x"):
+            data = Constant("0")
+        return op.destination, data, op.function_name == "delegatecall"
+
+    def _fwd_chains(self, fi, vars_, depth):
+        """Calling-site chains (innermost first) out of fi along which vars_ stay parameters of a
+        non-entry function: [()] when fi itself fixes them."""
+        syms = [self.sym(fi, v) if v is not None else frozenset() for v in vars_]
+        refs = [self._param_refs(sy) for sy in syms]
+        sites = self.int_sites.get(fi.fid, [])
+        if not any(refs) or not sites or depth > 6 or fi.f.visibility in ("external", "public"):
+            return [()]
+        out = []
+        for cs in sites:
+            argv = list(cs.op.arguments)
+            subs = []
+            for rf in refs:
+                rf = [r for r in rf if r[0] < len(argv)]
+                subs.append(argv[rf[0][0]] if rf else None)
+            for ch in self._fwd_chains(cs.fi, subs, depth + 1):
+                out.append((cs,) + ch)
+        return out
+
+    def _dry_targets(self, inner, rows):
+        """The callees one context's resolved rows give a context-dependent call, without binding
+        anything (a scratch copy of the site and of the shared tables)."""
+        import copy as _copy
+        p_ = _copy.copy(inner)
+        p_.callees, p_.bindings, p_.xbindings, p_.getters, p_.msgdata_sig = [], [], [], [], {}
+        saved = (self.param_binds, self.callers, self.errors, self.unresolved, self.notes)
+        self.param_binds, self.callers = defaultdict(set), defaultdict(list)
+        self.errors, self.unresolved, self.notes = [], [], []
+        try:
+            _d, _p, delegate = self._low_dest_data(inner)
+            for dest_atoms, data_atoms in rows:
+                self._low_ctx_row(p_, inner.fi, dest_atoms, data_atoms, delegate)
+        finally:
+            self.param_binds, self.callers, self.errors, self.unresolved, self.notes = saved
+        return p_.callees
+
+    def _forwards_only(self, g, starts, own):
+        """What a call returns at `starts` in g reaches no storage write, abort condition or other
+        call of g, and decides no call of g: g only hands it back (or drops it). `own`: the calls
+        producing starts."""
+        if g.writes:
+            return False
+        users, stack = set(starts), list(starts)
+        rev = defaultdict(set)
+        for dst, srcs in g.deps.items():
+            for x in srcs:
+                rev[x].add(dst)
+        while stack:
+            x = stack.pop()
+            k_ = self.Vk[x]
+            if x not in starts and len(k_) > 2 and isinstance(k_[2], str) and k_[2].startswith("#"):
+                continue                # the memory / return-data catch-all: not followed back out
+            for y in rev.get(x, ()):
+                if y not in users:
+                    if self.Vk[y][0] not in ("L", "T", "R"):
+                        return False
+                    users.add(y)
+                    stack.append(y)
+        if users & self._abort_cond_vids(g):
+            return False
+        cnodes = {n for (n, v, _op, _k) in g.conds if v in users}
+        for cs in g.calls:
+            if any(cs is o for o in own):
+                continue
+            if users & ({x for a in cs.args for x in a} | set(cs.value_vid) | set(cs.target_vids)):
+                return False
+            seen, st_ = set(), [cs.node]
+            while st_:
+                n = st_.pop()
+                for c in g.ctrl.get(n, ()):
+                    if c in cnodes:
+                        return False
+                    if c not in seen:
+                        seen.add(c)
+                        st_.append(c)
+        return True
+
+    def _ctx_chains(self):
+        """Revert-summary contexts of the dispatch helpers' context-dependent calls:
+        {id(inner): [(outer site, target fids, pure, chain of sites innermost first)]}. A helper site whose function passes its
+        own parameters on as the target or payload (a wrapper like BoundedCall.callRemaining)
+        is followed out to the sites calling it, so each context is the outermost site that fixes
+        the target and payload, resolved with the site fixed at every level. `pure`: every
+        function on the way only hands the call's outcome back (_forwards_only), so the
+        context's revert summary can enter at the outer site's results instead of the helper's
+        shared flag. A chain whose targets are not a subset of the union stays the union."""
+        memo = getattr(self, "_ctx_chain_memo", None)
+        if memo is not None:
+            return memo
+        memo = {}
+        inv = defaultdict(list)
+        for fi in self.flist:
+            for hs in fi.calls:
+                for inner in self.helper_sites.get(id(hs), ()):
+                    inv[id(inner)].append((inner, hs))
+        for key, pairs in inv.items():
+            inner = pairs[0][0]
+            H0 = inner.fi
+            dest, data, _dl = self._low_dest_data(inner)
+            flag = inner.ok_vid if inner.ok_vid is not None else (inner.lvals[0] if inner.lvals else None)
+            pure0 = flag is not None and self._forwards_only(H0, [flag] + list(inner.lvals), [inner])
+            out = []
+            for _i, hs in pairs:
+                union = list(self.ctx_callees.get((id(inner), id(hs)), ()))
+                syms = [self.sym(H0, v) if v is not None else frozenset() for v in (dest, data)]
+                refs = [self._param_refs(sy) for sy in syms]
+                argv = list(hs.op.arguments)
+                subs = []
+                for rf in refs:
+                    rf = [r for r in rf if r[0] < len(argv)]
+                    subs.append(argv[rf[0][0]] if rf else None)
+                chains = self._fwd_chains(hs.fi, subs, 1)
+                if chains == [()] or len(chains) > 400:
+                    out.append((hs, frozenset(g.fid for g in union), pure0, (hs,)))
+                    continue
+                ufids = {g.fid for g in union}
+                for ch in chains:
+                    full = (hs,) + ch
+                    try:
+                        rows = self.joint(H0, [dest, data], 0, hs, ch)
+                        tg = {g.fid for g in self._dry_targets(inner, rows)}
+                    except Exception:
+                        tg = None
+                    if tg is None or not tg <= ufids:
+                        tg = ufids
+                    pure = pure0 and all(self._forwards_only(s_.fi, list(s_.lvals) + (
+                        [s_.ok_vid] if s_.ok_vid is not None else []), [s_]) for s_ in full[:-1])
+                    out.append((full[-1], frozenset(tg), pure, full))
+            memo[key] = out
+        self._ctx_chain_memo = memo
+        return memo
+
+    def _succ_rev(self):
+        """_succ_ctx for the revert summaries: a context-dependent call's targets are added to the
+        function of each outermost context site (_ctx_chains), not to a wrapper that only passes
+        its parameters on (its union of every context's targets is no context's)."""
+        chains = self._ctx_chains()
+        succ = {}
+        for fi in self.flist:
+            out = set()
+            for cs in fi.calls:
+                if not cs.ctx_dep:
+                    out |= {g.fid for g in cs.callees}
+            succ[fi.fid] = out
+        for key, lst in chains.items():
+            for (site, tg, _pure, _ch) in lst:
+                succ[site.fi.fid] |= set(tg)
         return succ
 
     @staticmethod
@@ -8648,10 +8854,11 @@ class Flow:
                             else:
                                 bwd[x].add(pv)
                                 pfw_ = self._param_field_writes(gi, i)
-                                if not key and (pfw_ == {} or pfw_ is not None and any(j == i for j, _o in cs.outs)):
+                                if not key and (pfw_ == {} or any(j == i for j, _o in cs.outs)):
                                     # the callee never writes the argument, or its writes come back
-                                    # through this site's out summary: the edge only merges every
-                                    # other caller's argument into this one
+                                    # through this site's out summary (also when they are not known
+                                    # field by field: the summary follows the callee's memory): the
+                                    # edge only merges every other caller's argument into this one
                                     spurious.add((x, pv))
                                 # a field the callee writes through the reference is the caller's field
                                 if pall is not None:
@@ -8700,7 +8907,13 @@ class Flow:
                     for g in self.ctx_callees.get((id(inner), id(cs)), ()):
                         # a dispatch helper's call: the frame calling the helper is the caller
                         callers[g.fid].append((inner, cs))
-        for k in [k for k in list(self.V) if k[0] == "VAL"]:
+        # (a worklist: a caller frame's value first created here is bound too)
+        todo_, done_ = [k for k in list(self.V) if k[0] == "VAL"], set()
+        while todo_:
+            k = todo_.pop()
+            if k in done_:
+                continue
+            done_.add(k)
             fid = k[1]
             v = self.V[k]
             # every frame also keeps the value of any transaction (the whole-program leaf the
@@ -8713,6 +8926,7 @@ class Flow:
                 if cs.kind in ("internal", "library", "yul-delegatecall") or (
                         cs.kind == "low" and str(getattr(cs.op, "function_name", "")) == "delegatecall"):
                     bwd[v].add(self.vid(("VAL", outer.fi.fid)))
+                    todo_.append(("VAL", outer.fi.fid))
                 else:
                     bwd[v] |= {x for x in cs.value_vid if x is not None}
 
@@ -9064,11 +9278,13 @@ class Flow:
         T = self.tainted
         bwd = self.bwd_data
         bits = 0
-        stack = [x for x in d["operands"] if not self._is_leaf(x)]
+        # (a frame's msg.value stands for a leaf: its value of the transaction, or what the caller
+        # sent; _value_edges)
+        own = [x for x in d["operands"] if self._is_leaf(x) or self.Vk[x][0] == "VAL"]
+        stack = [x for x in d["operands"] if x not in own]
         seen = set(stack)
-        for x in d["operands"]:
-            if self._is_leaf(x):
-                bits |= self._slice_bits(x, key="data")
+        for x in own:
+            bits |= self._slice_bits(x, key="data")
         while stack:
             y = stack.pop()
             if T.get(y) not in ("W", "S"):
@@ -10770,18 +10986,11 @@ class Flow:
         return roots
 
     def _rethrows(self, fi, flag):
-        """The success flag is used only by conditions that revert when it is false."""
-        users, stack = {flag}, [flag]
-        rev = defaultdict(set)
-        for dst, srcs in fi.deps.items():
-            for x in srcs:
-                rev[x].add(dst)
-        while stack:
-            x = stack.pop()
-            for y in rev.get(x, ()):
-                if y not in users and self.Vk[y][0] in ("L", "T") and len(users) < 50:
-                    users.add(y)
-                    stack.append(y)
+        """Every path from the call that sets the success flag reaches an abort before a normal
+        exit when the flag is false: a test of the flag (or of a copy, a negation, a conjunction
+        or disjunction its falsity decides, a `require`) follows only the arm the false flag
+        takes; any other branch follows both arms. A redefinition of the flag's name on the path
+        (a same-named local of another block) ends its tests there."""
         k_ = self.Vk[flag]
         names_ = {k_[2]} if len(k_) > 2 and isinstance(k_[2], str) else set()
         # values that are the flag alone (an assembly `ok := call(..)`, a copy)
@@ -10792,7 +11001,9 @@ class Flow:
                 if dst not in alone and srcs and set(srcs) - {None} <= alone:
                     alone.add(dst)
                     grew = True
-        names_ |= {self.Vk[x][2] for x in alone if len(self.Vk[x]) > 2 and isinstance(self.Vk[x][2], str)}
+        # (copies only: `!ok` also depends on the flag alone, but is its negation)
+        names_ |= {self.Vk[x][2] for x in alone if len(self.Vk[x]) > 2 and isinstance(self.Vk[x][2], str)
+                   and all(isinstance(d, (Assignment, Unpack)) for d in fi.defs.get(self.Vk[x][2], []))}
         grew = True
         while grew:
             grew = False
@@ -10805,27 +11016,88 @@ class Flow:
                             or isinstance(o, Assignment) and getattr(o.rvalue, "name", None) in names_:
                         names_.add(lv_)
                         grew = True
-        found = False
-        for (node, v, op, kind) in fi.conds:
-            if v not in users:
-                continue
-            cvar = getattr(op, "value", None)
-            if kind == "require":
-                # `require(ok)` or `require(ok && x)`: a false flag reverts
-                if v == flag or self._conj_has(fi, cvar, names_):
-                    found = True
-                    continue
-                return False
-            if kind == "branch" and node.type == NodeType.IF:
-                # `if (!ok) revert` or `if (ok) .. else revert`: the flag alone decides, and its
-                # false arm aborts
-                neg = self._neg_of(fi, cvar, names_)
-                arm = node.son_true if neg else (node.son_false if getattr(cvar, "name", None) in names_ else None)
-                if arm is not None and (self._aborts(arm, True) or self._branch_aborts(arm)):
-                    found = True
-                    continue
+        starts = [cs.node for cs in fi.calls if cs.ok_vid == flag or flag in cs.lvals]
+        if not starts or not names_:
             return False
-        return found
+
+        def fval(v, depth=0):
+            """v's value when the flag is false (None: not decided by it)."""
+            nm = getattr(v, "name", None)
+            if nm in names_:
+                return False
+            if depth > 10 or nm is None or isinstance(v, Constant):
+                return None
+            ds = fi.defs.get(nm, [])
+            if len(ds) != 1:
+                return None
+            d = ds[0]
+            if isinstance(d, Assignment):
+                return fval(d.rvalue, depth + 1)
+            if isinstance(d, Unary) and str(d.type).endswith("BANG"):
+                x = fval(d.rvalue, depth + 1)
+                return None if x is None else not x
+            if isinstance(d, SolidityCall) and d.function.name.split("(")[0] == "iszero" and len(d.arguments) == 1:
+                x = fval(d.arguments[0], depth + 1)
+                return None if x is None else not x
+            if isinstance(d, Binary) and d.type in (BinaryType.ANDAND, BinaryType.OROR):
+                l_, r_ = fval(d.variable_left, depth + 1), fval(d.variable_right, depth + 1)
+                if d.type == BinaryType.ANDAND:
+                    return False if False in (l_, r_) else (True if l_ is True and r_ is True else None)
+                return True if True in (l_, r_) else (False if l_ is False and r_ is False else None)
+            if isinstance(d, Binary) and d.type in (BinaryType.EQUAL, BinaryType.NOT_EQUAL):
+                for a_, c_ in ((d.variable_left, d.variable_right), (d.variable_right, d.variable_left)):
+                    if isinstance(c_, Constant):
+                        x = fval(a_, depth + 1)
+                        cv = self.const_value(c_)
+                        if x is None or cv not in (0, 1, True, False):
+                            return None
+                        eq = bool(cv) == x
+                        return eq if d.type == BinaryType.EQUAL else not eq
+            return None
+        base = set(names_)
+        seen = set()
+        stack = [(n, True, True) for n in starts]
+        steps = 0
+        while stack:
+            n, alive, first = stack.pop()
+            if (n, alive, first) in seen:
+                continue
+            seen.add((n, alive, first))
+            steps += 1
+            if steps > 20000:
+                return False
+            if not first and self._aborts(n, True):
+                continue
+            ends = False
+            for op in n.irs:
+                if isinstance(op, SolidityCall) and op.function.name.split("(")[0] in ("require", "assert") \
+                        and op.arguments and alive and fval(op.arguments[0]) is False:
+                    ends = True
+                    break
+                if isinstance(op, SolidityCall) and op.function.name.split("(")[0] == "return":
+                    return False                # an assembly `return` ends the frame normally
+            if ends:
+                continue
+            if alive and not first and any(
+                    getattr(getattr(o, "lvalue", None), "name", None) in base
+                    and not (isinstance(o, Assignment) and getattr(o.rvalue, "name", None) in names_)
+                    for o in n.irs):
+                alive = False
+            if not n.sons or n.type == NodeType.RETURN:
+                return False
+            cop = next((o for o in n.irs if isinstance(o, Condition)), None)
+            sons = list(n.sons)
+            if cop is not None and len(sons) == 2:
+                x = fval(cop.value) if alive else None
+                t_, f_ = self._if_sons(n)
+                if x is True and t_ is not None:
+                    sons = [t_]
+                elif x is False and f_ is not None:
+                    sons = [f_]
+            for y in sons:
+                if y is not None:
+                    stack.append((y, alive, False))
+        return True
 
     def _neg_of(self, fi, v, names):
         """v is `!flag` (or assembly `iszero(flag)`)."""
@@ -11124,10 +11396,16 @@ class Flow:
                     out.add(v)
                 else:
                     other.add(v)
-            # (one value deciding an aborting branch and another that does not stays a condition
-            # of the other: the abort cut is per branch)
-            memo[g.fid] = out - other
+            # (a value that also decides a branch with no aborting arm is _mixed_abort_vids: an
+            # abort condition that is plain control, never a chunk or whole-call-only condition)
+            memo[g.fid] = out
+            self.__dict__.setdefault("_mixed_acv", {})[g.fid] = out & other
         return memo[g.fid]
+
+    def _mixed_abort_vids(self, g):
+        """Abort conditions of g that also decide a branch with no aborting arm."""
+        self._abort_cond_vids(g)
+        return self._mixed_acv.get(g.fid, set())
 
     def _write_controls(self, fi, chunk=None, sel=None):
         """(abort bits, path_bits, closure has a function-pointer call): the bits of the abort
@@ -11150,6 +11428,7 @@ class Flow:
                 if chunk is not None and v not in chunk[0]:
                     cut |= self._slice_bits_cut(v, *chunk)
             return full, (cut if chunk is not None else full)
+        chains_ = self._ctx_chains()
         abort_vs = set()
         frame_aborts = defaultdict(set)         # isolated root -> abort conditions in its frame
         frames = self._abort_frames(E) if chunk is not None else {}
@@ -11165,12 +11444,15 @@ class Flow:
             if chunk is not None and frames.get(h) != "control":
                 # an abort in the crank's own frame reverts its whole transaction (changes
                 # nothing: its inputs are listed as "abort"); one in a worker frame the miner's
-                # break-only site swallows stops the chunk: neither decides a write
-                for v in self._abort_cond_vids(gi):
+                # break-only site swallows stops the chunk: neither decides a write. A value
+                # that also decides a non-aborting branch stays plain control
+                mixed_ = self._mixed_abort_vids(gi)
+                for v in self._abort_cond_vids(gi) - mixed_:
                     chunk[0].add(v)
                     chunk[4].add(v)
                 if h in whole:
-                    whole_vs |= self._abort_cond_vids(gi)
+                    whole_vs |= self._abort_cond_vids(gi) - mixed_
+                    abort_vs |= mixed_
             if chunk is not None and frames.get(h) == "control":
                 # an abort in a frame that reverts alone undoes only that frame's writes
                 for r in cover.get(h, ()):
@@ -11184,6 +11466,19 @@ class Flow:
                     pointer = True
             for cs in gi.calls:
                 ts = self._site_targets(cs) & E
+                ctx_ = chains_.get(id(cs)) if cs.ctx_dep else None
+                if ctx_:
+                    # per call context: a target is reached from the site that fixes it (under
+                    # its own conditions, those of every wrapper site on the way and the helper's
+                    # at this call), not from every context's caller through the shared helper
+                    for (osite, tg, _p, ch) in ctx_:
+                        if osite.fi.fid not in E:
+                            continue
+                        tg_ = set(tg) & E
+                        for t in tg_:
+                            rev[t].add(osite.fi.fid)
+                        sites[osite.fi.fid].append((osite, tg_, [(s_.fi, s_.node) for s_ in ch[:-1]] + [(gi, cs.node)]))
+                    ts = ts - {t for (_o, tg, _p, _c) in ctx_ for t in tg}
                 for t in ts:
                     rev[t].add(h)
                 sites[h].append((cs, ts))
@@ -11275,11 +11570,15 @@ class Flow:
             vs, unknown = set(), False
             for h in anc:
                 gi = self.flist[h]
-                for cs, ts in sites[h]:
+                for cs, ts, *more in sites[h]:
                     if ts & tgt:
                         cv, u = self._ctrl_cond_vids(gi, cs.node)
                         unknown = unknown or u
                         vs |= cv
+                        for (wf, wn) in (more[0] if more else ()):
+                            cv2, u2 = self._ctrl_cond_vids(wf, wn)
+                            unknown = unknown or u2
+                            vs |= cv2
                         if sel and h == sel["miner"].fid:
                             acts = set()
                             for t in ts & tgt:
@@ -11664,6 +11963,9 @@ class Flow:
             loop_nodes |= {y for y in body_ if self._reaches(y, h)} | {h}
         cur = {nm for nm in tracked if not nm.startswith("TMP_")
                and any(getattr(d, "node", None) in loop_nodes for d in M.defs.get(nm, []))}
+        if not loop_nodes or not cur:
+            self._midday_memo = None
+            return None                     # no dispatch loop carrying the selection: shape not met
         latches = [x for h in M.nodes if h.type == NodeType.IFLOOP for x in h.fathers if x in loop_nodes and x is not h]
         carried = any(R & S.get(x, top).get(v, ALL) for x in latches for v in cur) or not latches or not cur
         out_names = {getattr(cs.op.arguments[i_], "name", None) for cs in sites for i_, _o in cs.outs
@@ -11899,6 +12201,9 @@ class Flow:
                 c_ = self._subst_reads(c_, cs, g) if c_ else set()
                 own[g.fid] = c_ | {self._tracked_leaf(x) for x in c_}
             common = {x for a in cs.args for x in a} | set(cs.target_vids) | set(cs.value_vid)
+            # leaves the call site adds itself (the forwarded gas, outside state, getters)
+            common |= {self.vid(("SV", "gasleft"))} | set(cs.getters) | {
+                x for x in range(len(self.Vk)) if self.Vk[x][0] == "S" and self.Vk[x][1] == "EXT"}
             for lv in list(cs.lvals) + ([cs.ok_vid] if cs.ok_vid is not None else []):
                 for y in self.bwd.get(lv, ()):
                     if not self._is_leaf(y) or y in common:
@@ -11921,7 +12226,11 @@ class Flow:
         return {"miner": M, "influenced": sel["influenced"], "acts_of": sel["acts_of"], "sender": sel["sender"],
                 "spec": {y: frozenset(a) for y, a in spec.items()},
                 "exclude": frozenset(X) if mode == "main" else frozenset(),
-                "full": (set(), cut, {}, {}, reach_add, {k_: set(v_) for k_, v_ in sel["extra"].items()}),
+                # (the memory-argument round trips that only merge other callers' arguments are no
+                # flow in either slice)
+                "full": (set(), cut | getattr(self, "_spurious_back", set()), {}, {},
+                         reach_add | {x for (x, _w) in getattr(self, "_spurious_back", set())},
+                         {k_: set(v_) for k_, v_ in sel["extra"].items()}),
                 "chunk": (chunk[0], chunk[1] | cut, {}, {}, set(chunk[4]) | reach_add, dict(extra)),
                 "visit": (E - X) if mode == "main" else (rcl if mode == "midday" else bcl)}
 
