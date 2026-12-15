@@ -338,7 +338,7 @@ contract ProtocolBoonDrawTest is DeployProtocol {
         assertEq(lens.protocolBoonPool(address(game), address(vault), day).awardedMask, 7);
         assertEq(lens.protocolBoonPool(address(game), address(sdgnrs), day).awardedMask, 7);
     }
-    function testEthEntriesStayOpenBeforeAndAfterDailyVrfFulfillmentWhileLocked() public {
+    function testEthEntriesStayOpenBeforeAndAfterDailyVrfFulfillmentWhileLockedOnTheFixture() public {
         for (uint256 i; i < 150 && !game.rngLocked(); ++i) game.mineRun(0);
         assertTrue(game.rngLocked());
         // The request opened the logical day the entries below belong to.
@@ -359,7 +359,7 @@ contract ProtocolBoonDrawTest is DeployProtocol {
         _finishDailyAdvance(987654321, day + 1);
         _assertBettorAwards(vm.getRecordedLogs(), 6);
     }
-    function testManualProtocolBoonsBlockedIncludingApprovedOperator() public {
+    function testManualProtocolBoonsBlockedIncludingApprovedOperatorOnTheFixture() public {
         _ready();
         uint32 vaultId = game.walletIdOf_g3120(address(vault));
         uint32 bettorId = game.walletIdOf_g3120(bettor);
@@ -874,5 +874,106 @@ contract ProtocolBoonDrawTest is DeployProtocol {
         }
         assertEq(seen[0], entries[0].length != 0 ? 3 : 0, "vault award count");
         assertEq(seen[1], entries[1].length != 0 ? 3 : 0, "sDGNRS award count");
+    }
+}
+
+/// @dev The request-window witnesses of the boon draw on the real protocol: no etched fixture, no
+///      stored day header, no mocked score. The real daily request opens the day, the bets and the
+///      refused manual issuance land after it, and the word's consumption closes the window.
+contract ProtocolBoonDrawWitness is DeployProtocol {
+    DegenerusGameLens private lens;
+    address private bettor;
+    uint24 private day;
+
+    function setUp() public {
+        _deployProtocol();
+        lens = new DegenerusGameLens();
+        vm.warp(vm.getBlockTimestamp() + 1 days);
+        bettor = makeAddr("bettor");
+        vm.deal(bettor, 1_000_000 ether);
+        vm.deal(address(this), 1_000_000 ether);
+        _giveWalletId(bettor);
+    }
+
+    function _bet(uint8 symbol, uint128 amount) private {
+        vm.prank(bettor);
+        game.betDegenerette{value: amount}(0, 0, amount, 1, symbol);
+    }
+
+    function _requestInFlight() private {
+        for (uint256 i; i < 200 && !game.rngLocked(); ++i) {
+            (bool ok,) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
+            if (!ok) vm.warp(block.timestamp + 1 days + 1);
+        }
+        require(game.rngLocked(), "witness: a daily request must be in flight");
+    }
+
+    function _finishDailyAdvance(uint256 seed, uint24 minDay) private {
+        _finishReadConsumers();
+        for (uint256 i; i < 150; ++i) {
+            uint256 request = mockVRF.lastRequestId();
+            if (request != 0) {
+                (,, bool done) = mockVRF.pendingRequests(request);
+                if (!done) mockVRF.fulfillRandomWords(request, seed);
+            }
+            if (!game.rngLocked() && game.currentDayView_g542950() >= minDay && game.rngWordForDay(game.currentDayView_g542950()) != 0) return;
+            if (game.advanceDue()) game.mineRun(0);
+        }
+        fail("daily advance must finish after the boon stage");
+    }
+
+    function _assertBettorAwards(Vm.Log[] memory logs, uint256 expected) private view {
+        uint256 issued;
+        for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].topics[0] != keccak256("ProtocolBoonDrawAwarded(uint32,uint32,uint24,uint8,uint32,uint8)")) continue;
+            assertEq(logs[i].emitter, address(game));
+            assertEq(uint32(uint256(logs[i].topics[2])), game.walletIdOf_g3120(bettor));
+            assertEq(uint256(logs[i].topics[3]), day);
+            ++issued;
+        }
+        assertEq(issued, expected);
+    }
+
+    function testEthEntriesStayOpenBeforeAndAfterDailyVrfFulfillmentWhileLocked() public {
+        _requestInFlight();
+        // The request opened the logical day the entries below belong to.
+        day = game.currentDayView_g542950();
+        assertEq(game.rngWordForDay(day), 0);
+        _bet(0, 0.005 ether);
+        _bet(6, 0.005 ether);
+        mockVRF.fulfillRandomWords(mockVRF.lastRequestId(), 12345);
+        assertTrue(game.rngLocked());
+        _bet(0, 0.01 ether);
+        _bet(6, 0.01 ether);
+        assertEq(lens.protocolBoonPool(address(game), address(vault), day).entryCount, 2);
+        assertEq(lens.protocolBoonPool(address(game), address(sdgnrs), day).entryCount, 2);
+        _finishDailyAdvance(12345, day);
+        assertEq(lens.protocolBoonPool(address(game), address(vault), day).awardedMask, 0);
+        vm.warp(vm.getBlockTimestamp() + 1 days);
+        vm.recordLogs();
+        _finishDailyAdvance(987654321, day + 1);
+        _assertBettorAwards(vm.getRecordedLogs(), 6);
+    }
+
+    function testManualProtocolBoonsBlockedIncludingApprovedOperator() public {
+        _requestInFlight();
+        uint32 vaultId = game.walletIdOf_g3120(address(vault));
+        uint32 bettorId = game.walletIdOf_g3120(bettor);
+        vm.prank(address(vault)); game.setOperatorApproval(0, address(this), true);
+        vm.expectRevert(DegenerusGameStorage.Unauthorized.selector);
+        game.giveBoon(vaultId, bettorId, 0);
+        vm.expectRevert(DegenerusGameStorage.Unauthorized.selector);
+        vm.prank(address(vault));
+        game.giveBoon(0, bettorId, 0);
+        vm.expectRevert(DegenerusGameStorage.Unauthorized.selector);
+        vm.prank(address(sdgnrs));
+        game.giveBoon(0, bettorId, 0);
+        // Issuance is internal to Game: the Box bundle exposes no bypass.
+        (bool ok,) = address(boonModule).call(
+            abi.encodeWithSelector(game.giveBoon.selector, vaultId, bettorId, uint8(0))
+        );
+        assertFalse(ok, "removed module issuance selector must not be callable");
+        mockVRF.fulfillRandomWords(mockVRF.lastRequestId(), 12345);
+        _finishDailyAdvance(12345, game.currentDayView_g542950());
     }
 }
