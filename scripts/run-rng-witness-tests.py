@@ -170,7 +170,7 @@ def _evidence_cases():
     """(label, passes) for the evidence rules on synthetic Foundry-shaped traces, each read through
     extract_evidence (the runner's reader) and judged by window_problem (the gate's rule)."""
     g = rng_gates
-    keys = ("GAME", "SDGNRS", "COINFLIP", "VRF_COORDINATOR", "OTHER", "CRAPS", "PARIMUTUEL")
+    keys = ("GAME", "SDGNRS", "COINFLIP", "VRF_COORDINATOR", "OTHER", "CRAPS", "PARIMUTUEL", "WWXRP", "JACKPOTS")
     ad = {k: g.synth_address(k) for k in keys}
     W = g.calldata("deposit(uint256)", 1)
     sel = g.selector("deposit(uint256)")
@@ -325,6 +325,8 @@ def _evidence_cases():
     gid = int(ad["GAME"], 16)
     fx_end = g.fixture_end_frame()
     load4 = dict(cheat("load(address,bytes32)", gid, 4), out=f"0x{0:064x}")
+    sload4 = dict(load4, kind="STATICCALL")
+    sload0 = lambda w: dict(cheat("load(address,bytes32)", gid, 0), out=f"0x{w:064x}", kind="STATICCALL")  # noqa: E731
 
     def seed_call(slots):
         # a call to the Game while it holds the seeder; slots: the SSTOREs Foundry recorded (None:
@@ -395,6 +397,66 @@ def _evidence_cases():
         ("setUp: the shared fixture's seeding (slot 4's lastDailyRequestWallDay, after a load) before its "
          "rng-fixture-end marker passes", judge(ev_setup([load4, cheat("store(address,bytes32,bytes32)", gid, 4, 9 << 216),
                                                           fx_end])) is None),
+        # 7b-6 / S3: vm.load is a view cheatcode, traced as a STATICCALL; the pairing holds only with
+        # nothing between the load and the store that can change state (7b-3)
+        ("7b-6 S3 the shared fixture's slot-4 seeding with the load traced as a STATICCALL (as Foundry does) passes",
+         judge(ev_setup([sload4, cheat("store(address,bytes32,bytes32)", gid, 4, 9 << 216), fx_end])) is None),
+        ("7b-6 S3 a header store changing only dailyIdx after a STATICCALL load passes",
+         judge(ev_setup([fx_end, sload0(0x0102030405), cheat("store(address,bytes32,bytes32)", gid, 0, 0x0102030405 ^ (0x09 << 24))]))
+         is None),
+        ("7b-6 S3 a header store changing rngLockedFlag after a STATICCALL load refuses",
+         judge(ev_setup([fx_end, sload0(0), cheat("store(address,bytes32,bytes32)", gid, 0, 1 << (8 * 19))])) is not None),
+        ("7b-3 load, rollback to a snapshot, store: the load does not pair (the store sets rngLockedFlag) and refuses",
+         judge(ev_setup([fx_end, snap2, noise, sload0(1 << (8 * 19) | (0x09 << 24)), roll2,
+                         cheat("store(address,bytes32,bytes32)", gid, 0, 1 << (8 * 19) | (0x08 << 24))]))
+         is not None),
+        ("7b-3 control: the same load and store with no rollback between pair (only dailyIdx changes: passes)",
+         judge(ev_setup([fx_end, snap2, noise, roll2, sload0(1 << (8 * 19) | (0x09 << 24)),
+                         cheat("store(address,bytes32,bytes32)", gid, 0, 1 << (8 * 19) | (0x08 << 24))]))
+         is None),
+        ("7b-3 the fixture allowlist: load, rollback, store of slot 4 before the marker does not pair and refuses",
+         judge(ev_setup([snap2, sload4, roll2, cheat("store(address,bytes32,bytes32)", gid, 4, 9 << 216), fx_end]))
+         is not None),
+        ("7b-3 a non-static frame between the load and the store (a helper that may write) breaks the pairing",
+         judge(ev_setup([fx_end, sload0(0x0102030405), {"to": helper, "data": g.calldata("0x22222222")},
+                         cheat("store(address,bytes32,bytes32)", gid, 0, 0x0102030405 ^ (0x09 << 24))])) is not None),
+        # 7b-1: cheatcodes that rewrite protocol state without a store row
+        # round-19 machinery: the draw tables a word picks from (incinerator header, BAF draw day, BAF board)
+        ("setUp: a store into WWXRP._incinHeader (slot 39) refuses",
+         judge(ev_setup([fx_end, cheat("store(address,bytes32,bytes32)", int(ad["WWXRP"], 16), 39, 5)])) is not None),
+        ("setUp: a store into the BAF board (JACKPOTS slot 3, bafTop) refuses",
+         judge(ev_setup([fx_end, cheat("store(address,bytes32,bytes32)", int(ad["JACKPOTS"], 16), 3, 5)])) is not None),
+        ("setUp: a store into COINFLIP slot 4 changing bafDrawDay (bytes 16..18) after a load refuses",
+         judge(ev_setup([fx_end, dict(cheat("load(address,bytes32)", int(ad["COINFLIP"], 16), 4), out=f"0x{0:064x}",
+                                      kind="STATICCALL"),
+                         cheat("store(address,bytes32,bytes32)", int(ad["COINFLIP"], 16), 4, 7 << 128)])) is not None),
+        ("setUp: a store into JACKPOTS slot 2 changing only lastBafResolvedDay (bytes 0..2) after a load passes",
+         judge(ev_setup([fx_end, dict(cheat("load(address,bytes32)", int(ad["JACKPOTS"], 16), 2), out=f"0x{0:064x}",
+                                      kind="STATICCALL"),
+                         cheat("store(address,bytes32,bytes32)", int(ad["JACKPOTS"], 16), 2, 7)])) is None),
+        ("7b-1 setUp vm.prank(GAME, true) (a delegate prank: foreign code on the Game's storage) refuses",
+         judge(ev_setup([fx_end, cheat("prank(address,bool)", gid, 1), {"to": helper, "kind": "DELEGATECALL",
+                                                                          "data": g.calldata("0x5eed5eed")}])) is not None),
+        ("7b-1 a delegate prank on COINFLIP inside the request window refuses the window",
+         judge(ev(win([cheat("startPrank(address,bool)", int(ad["COINFLIP"], 16), 1),
+                       {"to": helper, "kind": "DELEGATECALL", "data": g.calldata("0x5eed5eed")}, wcall]))) is not None),
+        ("7b-1 control: vm.prank(GAME, false) and a plain vm.prank change nothing (passes)",
+         judge(ev(win([cheat("prank(address,bool)", gid, 0), cheat("prank(address)", gid), wcall]))) is None),
+        ("7b-1 setUp vm.cloneAccount(other, GAME) refuses",
+         judge(ev_setup([fx_end, cheat("cloneAccount(address,address)", int(helper, 16), gid)])) is not None),
+        ("7b-1 vm.cloneAccount(other, COINFLIP) inside the request window refuses the window",
+         judge(ev(win([cheat("cloneAccount(address,address)", int(helper, 16), int(ad["COINFLIP"], 16)), wcall])))
+         is not None),
+        ("7b-1 an unreviewed cheatcode (selectFork) refuses the evidence",
+         judge(ev(win([cheat("selectFork(uint256)", 1), wcall]))) is not None
+         and g.evidence_problem(ev(win([cheat("selectFork(uint256)", 1), wcall])), real) is not None),
+        ("7b-1 pauseTracing (a view cheatcode that hides frames) refuses",
+         judge(ev(win([dict(cheat("pauseTracing()"), kind="STATICCALL"), wcall]))) is not None),
+        ("7b-1 control: reviewed harmless cheatcodes (label, expectRevert, getBlockTimestamp) pass",
+         judge(ev(win([cheat("label(address,string)", gid, 64, 0), cheat("expectRevert()"),
+                       dict(cheat("getBlockTimestamp()"), kind="STATICCALL"), wcall]))) is None),
+        ("7b-1 evidence without unknown_cheats (an older reader) fails closed",
+         judge({k_: v_ for k_, v_ in ev(win([wcall])).items() if k_ != "unknown_cheats"}) is not None),
         ("S1 setUp seeding rngWordCurrent and then emitting rng-fixture-end itself refuses (not the fixture's allowlist)",
          judge(ev_setup([cheat("store(address,bytes32,bytes32)", gid, 3, 0xBEEF), fx_end])) is not None),
         ("setUp: a store into slot 4 changing rngRequestDay before the marker refuses (outside the fixture's byte mask)",

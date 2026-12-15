@@ -1372,7 +1372,9 @@ def crank_write_problem(facts, w, v, dd=None, root=ROOT, gas_ok=False):
                 return f"no reviewed chunk or abort leaves for {x} by the crank {w}"
             kvc = e["key"] + e["value"] + e["control"]
             for y in kvc + ch + ab:
-                in_chunk = chunk_ok and y in ch and y not in kvc
+                # a leaf also listed as an abort leaf is judged as one unless it is the crank's gas
+                # (the ruled abort leaves): chunk-only means in no other kind (7b-4)
+                in_chunk = chunk_ok and y in ch and y not in kvc and (y not in ab or y in gas_leaves)
                 in_abort = abort_ok and y in gas_leaves and y in ab and y not in kvc
                 if y == "SV:msg.sender" and f_ is not None and not in_chunk and x == v and (
                         f_ == "bounty_writes" or x == MIDDAY_CREDIT or (y in e["control"] and y not in e["key"] + e["value"])):
@@ -1419,18 +1421,64 @@ GAS_VARIANTS = frozenset({1, 2, 3, 4, 101, 102, 103, 104})
 _LAYOUTS: dict = {}
 
 
+def _default_contracts(root, key):
+    """The contracts the default deployment profile deploys at key (rng_gates.default_profile_text),
+    else [key]."""
+    text = rng_gates.default_profile_text(root)
+    return sorted({m_.group(2) for m_ in re.finditer(r'"key":\s*"(\w+)",\s*"contract":\s*"(\w+)",\s*"aliases":\s*\[([^\]]*)\]', text)
+                   if key == m_.group(1) or f'"{key}"' in m_.group(3)}) or [key]
+
+
+def storage_vars(root, key, slot_hex, mask="-"):
+    """The `KEY.variable`s a write marker's root slot shows written: storage_var's single variable,
+    or, for a packed slot (several variables share it) with a recorded changed-byte mask (the
+    corroborating SSTOREs' old ^ new), every variable of the slot whose bytes the mask touches
+    (7b-7). Empty when neither attributes it."""
+    one = storage_var(root, key, slot_hex)
+    if one:
+        return {one}
+    try:
+        s_, m_ = int(str(slot_hex), 16), int(str(mask), 16)
+    except ValueError:
+        return set()
+    out = set()
+    for c in _default_contracts(root, key):
+        rows = _layout_rows(root, c)
+        for r in rows or []:
+            try:
+                base, off, size = int(r["slot"]), int(r.get("offset", 0)), int(r.get("bytes", 32))
+            except (KeyError, TypeError, ValueError):
+                continue
+            if r.get("encoding", "inplace") == "inplace" and base == s_ and size < 32 \
+                    and m_ >> (8 * off) & ((1 << (8 * size)) - 1):
+                out.add(f"{key}.{r['label']}")
+    return out
+
+
+def _layout_rows(root, c):
+    p = Path(root) / "scripts" / "layout" / "golden" / f"{c}.json"
+    k_ = str(p)
+    if k_ not in _LAYOUTS:
+        try:
+            _LAYOUTS[k_] = json.loads(p.read_text())
+        except (OSError, ValueError):
+            _LAYOUTS[k_] = None
+    return _LAYOUTS[k_]
+
+
 def storage_var(root, key, slot_hex):
     """`KEY.variable` of the root slot a write marker names, from the golden storage layout of the
-    contract deployed at key (scripts/layout/golden/<contract>.json): a plain variable whose slots
-    hold it (structs and fixed arrays span theirs), a mapping's declared slot, a dynamic array's
-    length slot or a data slot keccak(slot) + i (i < 2^32). None when no layout or no single
-    variable holds it (an ERC-7201 namespaced root has no layout row: it fails closed)."""
+    contract the default deployment profile deploys at key (scripts/layout/golden/<contract>.json):
+    a plain variable whose slots hold it (structs and fixed arrays span theirs), a mapping's
+    declared slot, a dynamic array's length slot or a data slot keccak(slot) + i (i < 2^32). None
+    when no layout or no single variable holds it (an ERC-7201 namespaced root has no layout row:
+    it fails closed; a packed slot: storage_vars)."""
     try:
         s_ = int(str(slot_hex), 16)
     except ValueError:
         return None
     names = set()
-    for c in sorted(_module_map(root).get(key, ())) or [key]:
+    for c in _default_contracts(root, key):
         p = Path(root) / "scripts" / "layout" / "golden" / f"{c}.json"
         k_ = str(p)
         if k_ not in _LAYOUTS:
@@ -1487,9 +1535,14 @@ def open_crank_exec_problem(facts, g, ref, d, v, w):
     for var in (ev or {}).get("variants", []):
         if not isinstance(var, dict) or var.get("matched") is not True or var.get("variant") not in GAS_VARIANTS:
             continue
-        for keys, slot in var.get("wrote") or []:
-            written |= {storage_var(g.root, k, slot) for k in keys or []}
+        for wr in var.get("wrote") or []:
+            keys, slot, mask = wr[0], wr[1], (wr[2] if len(wr) > 2 else "-")
+            for k in keys or []:
+                written |= storage_vars(g.root, k, slot, mask)
     for x in [v] + sorted(_gas_hops(facts, w, v) - {v}):
+        if x != v and "#transient:" in x:
+            continue           # transient storage ends with the call: its effect on final storage is
+            #                    only through the persistent writes it feeds, each needing its own marker
         if x not in written:
             return (f"no matched gas-varying variant of {ref} (kinds {sorted(GAS_VARIANTS)}) shows a crank call writing "
                     f"{x}" + (f", a write {v} copies whose leaves carry gas" if x != v else "") + " (rng-chunk-wrote, "
@@ -6571,13 +6624,21 @@ def _open_crank_exec_self_test(root, facts, base):
         {"label": "hop", "slot": 6, "offset": 0, "bytes": "32", "encoding": "inplace", "typeLabel": "uint256"},
         {"label": "queue", "slot": 8, "offset": 0, "bytes": "32", "encoding": "dynamic_array", "typeLabel": "uint256[]"},
         {"label": "stake", "slot": 9, "offset": 0, "bytes": "32", "encoding": "mapping",
-         "typeLabel": "mapping(uint256 => struct G.Stake)"}]))
+         "typeLabel": "mapping(uint256 => struct G.Stake)"},
+        {"label": "lo", "slot": 10, "offset": 0, "bytes": "8", "encoding": "inplace", "typeLabel": "uint64"},
+        {"label": "hi", "slot": 10, "offset": 8, "bytes": "8", "encoding": "inplace", "typeLabel": "uint64"},
+        {"label": "t2", "slot": 11, "offset": 0, "bytes": "32", "encoding": "inplace", "typeLabel": "uint256"}]))
     ref = "test/fuzz/MineFlipDeterminism.t.sol::test_det"
     fx = copy.deepcopy(facts)
     fx["write_leaves"]["GAME.mineRun(uint32)"]["G.hop"] = {"key": [], "value": ["G.cursor", "G.queue"], "control": []}
     fx["write_leaves"]["GAME.mineRun(uint32)"]["G.queue"] = {"key": [], "value": ["SV:gasleft"], "control": []}
     fx["write_leaves"]["GAME.mineRun(uint32)"]["G.cursor"] = {"key": [], "value": ["G.cursor", "SV:gasleft"],
                                                               "control": ["CALLDATA:GAME.mineRun(uint32)#gasMultiplierBps"]}
+    for x_ in ("G.lo", "G.hi"):
+        fx["write_leaves"]["GAME.mineRun(uint32)"][x_] = {"key": [], "value": ["SV:gasleft"], "control": []}
+    fx["write_leaves"]["GAME.mineRun(uint32)"]["G.t2"] = {"key": [], "value": ["GAME.#transient:CUR"], "control": []}
+    fx["write_leaves"]["GAME.mineRun(uint32)"]["GAME.#transient:CUR"] = {"key": [], "value": ["SV:gasleft"],
+                                                                        "control": []}
     mf = root / "m.tsv"
     mf.write_text(base)
     g_ = Gate(fx, parse(mf), root)
@@ -6586,7 +6647,8 @@ def _open_crank_exec_self_test(root, facts, base):
 
     def ev(*variants):
         return {"sources_sha256": rng_gates.sources_digest(root), "variants": [
-            {"variant": k, "matched": m, "wrote": [[["G"], hex(sl)] for sl in slots], "calls": []}
+            {"variant": k, "matched": m, "wrote": [[["G"], hex(sl[0]), sl[1]] if isinstance(sl, tuple)
+                                                   else [["G"], hex(sl)] for sl in slots], "calls": []}
             for k, m, slots in variants]}
     cases = [
         ("open crank, execution form: a matched min-gas variant wrote the variable (gas in its leaves excused): passes",
@@ -6606,6 +6668,15 @@ def _open_crank_exec_self_test(root, facts, base):
          "fails)", ev((1, True, [6, 5])), "G.hop", False),
         ("open crank, execution form: the target and its gas-carrying hop both written passes", ev((1, True, [6, 5, qdata])),
          "G.hop", True),
+        # 7b-7: a packed slot is attributed by the bytes its corroborating SSTOREs changed
+        ("7b-7 a packed slot whose changed bytes are the low variable's attributes it (G.lo passes)",
+         ev((1, True, [(10, "0xff")])), "G.lo", True),
+        ("7b-7 the same change does not attribute the slot's other variable (G.hi fails)",
+         ev((1, True, [(10, "0xff")])), "G.hi", False),
+        ("7b-7 a packed slot without a recorded change attributes nothing (G.lo fails)",
+         ev((1, True, [(10, "-")])), "G.lo", False),
+        ("7b-7 a transient hop needs no marker of its own (only the persistent write it feeds)",
+         ev((1, True, [11])), "G.t2", True),
     ]
     ok = True
     for label, e_, v, want in cases:
@@ -6646,9 +6717,23 @@ def _open_crank_exec_self_test(root, facts, base):
     W5, W9 = rg.wrote_frame(ad["G"], 5), rg.wrote_frame(ad["G"], mslot, [(k7, 1)], 9)
     rcases = [
         ("write markers: a marker corroborated by a traced SSTORE in a kept mined crank call is read with its keys",
-         wrote_of([rg.marker_frame(1), mine_w(5), W5, rg.matched_frame(1)]), [[[["G"], hex(5)]]]),
+         wrote_of([rg.marker_frame(1), mine_w(5), W5, rg.matched_frame(1)]), [[[["G"], hex(5), "-"]]]),
         ("write markers: a mapping entry's marker carries its chain; the gate recomputes the slot and keeps the root",
-         wrote_of([rg.marker_frame(1), mine_w(mslot), W9, rg.matched_frame(1)]), [[[["G"], hex(9)]]]),
+         wrote_of([rg.marker_frame(1), mine_w(mslot), W9, rg.matched_frame(1)]), [[[["G"], hex(9), "-"]]]),
+        ("7b-7 a plain slot's marker carries the bytes the corroborating SSTOREs changed (old ^ new)",
+         wrote_of([rg.marker_frame(1), {"to": "GAME", "data": rg.calldata("mineRun(uint32)", 0), "sub": [
+             {"to": "G", "data": rg.calldata("0x2"), "steps": [{"storage_change": {
+                 "key": hex(10), "had_value": "0x1100", "value": "0x1101", "reason": "SSTORE"}}]}]},
+                   rg.wrote_frame(ad["G"], 10), rg.matched_frame(1)]), [[[["G"], hex(10), "0x1"]]]),
+        ("7b-2 a matched marker before the crank call that wrote the slot does not cover it (the write marker after "
+         "it is not counted)",
+         wrote_of([rg.marker_frame(1), mine_w(6), rg.matched_frame(1), mine_w(5), W5]), [[]]),
+        ("7b-2 a matched marker before every crank call: no write marker counts",
+         wrote_of([rg.marker_frame(1), rg.matched_frame(1), mine_w(5), W5]), [[]]),
+        ("7b-5 an SSTORE made under a non-protocol frame inside the crank call (a hook re-entering) does not corroborate",
+         wrote_of([rg.marker_frame(1), {"to": "GAME", "data": rg.calldata("mineRun(uint32)", 0), "sub": [
+             {"to": rg.TEST_CONTRACT, "data": rg.calldata("0x3"), "sub": [
+                 {"to": "G", "data": rg.calldata("0x2"), "steps": sst(5)}]}]}, W5, rg.matched_frame(1)]), [[]]),
         ("write markers: a chain from a root that is no mapping's declared slot is refused (the cursor at 5)",
          wrote_of([rg.marker_frame(1), mine_w(rg.chain_slot(5, [(k7, 0)])),
                    rg.wrote_frame(ad["G"], rg.chain_slot(5, [(k7, 0)]), [(k7, 0)], 5), rg.matched_frame(1)]), [[]]),
@@ -6675,6 +6760,21 @@ def _open_crank_exec_self_test(root, facts, base):
          wrote_of([rg.marker_frame(1), {"to": "GAME", "data": rg.calldata("mineRun(uint32)", 0), "sub": [
              {"to": "G", "data": rg.calldata("0x2"), "ok": False, "steps": sst(5)}]}, W5]), [[]]),
     ]
+    # 7b-9: a bytes log with another key is rejected before its payload's length words are trusted
+    import time as _t
+    kb = b"calldata"
+    huge = f"{1 << 255:064x}"
+    body = f"{0:064x}" * 3 + huge + huge
+    data7 = ("0x" + f"{64:064x}" + f"{128:064x}" + f"{len(kb):064x}" + kb.hex() + "00" * (32 - len(kb))
+             + f"{len(body) // 2:064x}" + body)
+    t0 = _t.time()
+    got7 = rg._wrote_marker(data7)
+    rcases.append(("7b-9 a log_named_bytes with another key and huge length words is rejected at once",
+                   [got7 is None and _t.time() - t0 < 0.5], [True]))
+    w7 = rg.wrote_frame(ad["G"], 5)["logs"][0][1]
+    bad7 = w7[:2 + 64 * 4] + f"{1 << 200:064x}" + w7[2 + 64 * 5:]   # the value's length word made huge
+    rcases.append(("7b-9 an rng-chunk-wrote payload whose length exceeds the data is rejected",
+                   [rg._wrote_marker(bad7) is None and rg._wrote_marker(w7) is not None], [True]))
     for label, got, want in rcases:
         hit = got == want
         print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: {label}")
@@ -6776,6 +6876,26 @@ def _caller_split_self_test():
                   "midday_writes": {w_: {}}}
             why = crank_write_problem(f_, w_, "G.x", None, r_)
             cases.append((label, None, None, None, (why is None) == want))
+    # 7b-4: with the miner's sites reviewed (chunk leaves exempt), a leaf listed as both chunk and
+    # abort is no chunk-only leaf unless it is the crank's gas
+    global miner_sites_problem
+    real_msp = miner_sites_problem
+    miner_sites_problem = lambda facts, root=ROOT: None  # noqa: E731
+    try:
+        CREDIT_FIELDS = allc | {ABORT_FIELD}
+        for label, ent, want in [
+                ("7b-4 the caller as both a chunk and an abort leaf fails (not chunk-only)",
+                 dict(e(), chunk=["SV:msg.sender"], abort=["SV:msg.sender"]), False),
+                ("7b-4 tx.origin as both a chunk and an abort leaf fails",
+                 dict(e(), chunk=["SV:tx.origin"], abort=["SV:tx.origin"]), False),
+                ("7b-4 control: the caller as a chunk-only leaf passes (the miner's sites reviewed)",
+                 dict(e(), chunk=["SV:msg.sender"]), True),
+                ("7b-4 control: gas as both a chunk and an abort leaf passes", dict(e(), chunk=["SV:gasleft"],
+                                                                                  abort=["SV:gasleft"]), True)]:
+            why = crank_write_problem(fx({"G.x": ent}), W, "G.x", None, ROOT)
+            cases.append((label, None, None, None, (why is None) == want))
+    finally:
+        miner_sites_problem = real_msp
     ok = True
     for label, cf, facts_, v, want in cases:
         if cf is None:                      # judged above, in its own tree
