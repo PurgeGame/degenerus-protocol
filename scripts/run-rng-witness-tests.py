@@ -137,6 +137,20 @@ def evidence_of(ref: str, res: dict, addresses: dict, digest: str, config=None) 
             "sources_sha256": digest, "run_config": config, "addresses": addresses, **ev}
 
 
+def patched_pins(log_dir: Path):
+    """The sha256 of the patched contracts/ContractAddresses.sol every batch of the run compiled
+    (test-foundry-groups.py's per-batch input manifests, captured after its address patch); None
+    when the batches disagree or recorded none."""
+    seen = set()
+    for p in log_dir.rglob("*-inputs.json"):
+        try:
+            h = json.loads(p.read_text()).get("contracts/ContractAddresses.sol")
+        except (OSError, ValueError, AttributeError):
+            h = None
+        seen.add(h)
+    return seen.pop() if len(seen) == 1 and None not in seen else None
+
+
 def forge_version():
     try:
         r = subprocess.run(["forge", "--version"], capture_output=True, text=True)
@@ -149,6 +163,7 @@ def _pin(root: Path, sha="c07d504b4ae67754584f4e05ff0c547a43c50f7b"):
     """A CI toolchain pin in a self-test tree."""
     (root / ".github" / "workflows").mkdir(parents=True, exist_ok=True)
     (root / ".github" / "workflows" / "ci.yml").write_text(f"env:\n  AUDIT_FOUNDRY_VERSION: nightly-{sha}\n")
+    rng_gates._FORGE_CONFIG[str(root.resolve())] = "c" * 64
 
 
 def _evidence_cases():
@@ -306,6 +321,11 @@ def _evidence_cases():
     def cheat(sig, *words):
         return {"to": g.CHEATCODE, "data": g.calldata(sig, *words)}
     gid = int(ad["GAME"], 16)
+    fx_end = g.marker_frame(0, g.FIXTURE_KEY)
+
+    def ev_setup(setup, body=()):
+        x = g.extract_evidence(g.synth_traces(ad, list(body) + win([wcall]), setup=setup), ad)
+        return {"format": g.EVIDENCE_FORMAT, "test": "t::x", "passed": True, "addresses": ad, **x}
     noise = {"to": "GAME", "data": g.calldata("0x99999999")}
     snap2 = {"to": g.CHEATCODE, "data": g.calldata("snapshotState()"), "out": f"0x{8:064x}"}
     roll2 = {"to": g.CHEATCODE, "data": g.calldata("revertToState(uint256)", 8), "out": f"0x{1:064x}"}
@@ -333,10 +353,20 @@ def _evidence_cases():
          g.window_problem(ev_m([req(), gbuy, ful(), crk()]), "GAME", g.selector("buy(uint256)"), crank) is None),
         ("P8 a vm.store on a protocol address before the window fails (state the protocol never wrote)",
          judge(ev([cheat("store(address,bytes32,bytes32)", gid, 1, 2)] + win([wcall]))) is not None),
-        ("P8 the deploy fixture's vm.store in the Setup phase (DeployProtocol's seeded day) does not block",
-         (lambda x: judge({"format": g.EVIDENCE_FORMAT, "test": "t::x", "passed": True, "addresses": ad, **x}) is None)(
-             g.extract_evidence(g.synth_traces(ad, win([wcall]), setup=[cheat("store(address,bytes32,bytes32)", gid, 1, 2)]),
-                                ad))),
+        ("P8 the deploy fixture's vm.store in the Setup phase before its rng-fixture-end marker does not block",
+         judge(ev_setup([cheat("store(address,bytes32,bytes32)", gid, 1, 2), fx_end])) is None),
+        ("R2 a Setup-phase vm.store after the fixture-end marker (the test's own setUp) blocks",
+         judge(ev_setup([fx_end, cheat("store(address,bytes32,bytes32)", gid, 0x1234, 7)])) is not None),
+        ("R2 a Setup-phase deal of a protocol balance after the fixture-end marker blocks",
+         judge(ev_setup([fx_end, cheat("deal(address,uint256)", gid, 10 ** 21)])) is not None),
+        ("R2 a Setup-phase setNonce of a protocol address after the fixture-end marker blocks",
+         judge(ev_setup([fx_end, cheat("setNonce(address,uint64)", gid, 9)])) is not None),
+        ("R2 Setup-phase state cheats with no fixture-end marker are not exempt",
+         judge(ev_setup([cheat("store(address,bytes32,bytes32)", gid, 1, 2)])) is not None),
+        ("R2 a fixture-end marker from a helper contract (not the test contract) exempts nothing",
+         judge(ev_setup([cheat("store(address,bytes32,bytes32)", gid, 1, 2), dict(fx_end, to=helper)])) is not None),
+        ("R2 a fixture-end marker emitted in the test body (not in Setup) exempts no Setup cheat",
+         judge(ev_setup([cheat("store(address,bytes32,bytes32)", gid, 1, 2)], body=[fx_end])) is not None),
         ("P8 an etch of a protocol address in the Setup phase still blocks (other code runs in the window)",
          (lambda x: judge({"format": g.EVIDENCE_FORMAT, "test": "t::x", "passed": True, "addresses": ad, **x}) is not None)(
              g.extract_evidence(g.synth_traces(ad, win([wcall]), setup=[
@@ -365,7 +395,10 @@ def _evidence_cases():
         r_ = Path(d)
         _pin(r_)
         fv = "forge Version: 1.6.0-nightly\nCommit SHA: c07d504b4ae67754584f4e05ff0c547a43c50f7b\n"
-        rc_ = lambda env, v=fv: {"run_config": g.run_config(env, v)}  # noqa: E731
+        r3env = {"FOUNDRY_BLOCK_TIMESTAMP": "5", "FOUNDRY_BLOCK_NUMBER": "7", "FOUNDRY_ETH_RPC_URL": "http://x",
+                 "FOUNDRY_SENDER": "0x" + "00" * 19 + "aa", "FOUNDRY_FUZZ_DEPTH": "1", "DAPP_TEST_TIMESTAMP": "1",
+                 "ETH_RPC_URL": "http://y", "HOME": "/h"}
+        rc_ = lambda env, v=fv, cfg="c" * 64, pins="0" * 64: {"run_config": g.run_config(env, v, cfg, pins)}  # noqa: E731
         d0 = g.sources_digest(r_)
         (r_ / "foundry.toml").write_text("[profile.default]\nvia_ir = true\n")
         g._DIGESTS.pop(str(r_.resolve()), None)
@@ -388,7 +421,40 @@ def _evidence_cases():
              g.run_config_problem(rc_({"PROFILE": "glamsterdam"}), r_) is not None),
             ("run environment: evidence without one fails", g.run_config_problem({}, r_) is not None),
             ("the sources digest covers foundry.toml and forge-std", len({d0, d1, d2}) == 3),
+            ("R3 run environment: FOUNDRY_* keys outside the old list (block timestamp, sender, RPC) are recorded",
+             set(rc_(r3env)["run_config"]["env"]) == set(r3env) - {"HOME"}
+             and rc_(r3env)["run_config"]["env"]["FOUNDRY_ETH_RPC_URL"] == "<redacted>"),
+            ("R3 run environment: an overridden block timestamp (or any recorded FOUNDRY_* key) fails",
+             g.run_config_problem(rc_({"FOUNDRY_BLOCK_TIMESTAMP": "5"}), r_) is not None),
+            ("R3 run environment: a DAPP_* or ETH_RPC_URL variable fails",
+             g.run_config_problem(rc_({"DAPP_TEST_TIMESTAMP": "5"}), r_) is not None
+             and g.run_config_problem(rc_({"ETH_RPC_URL": "http://x"}), r_) is not None),
+            ("R3 run environment: another effective forge configuration (forge config --json) fails",
+             g.run_config_problem(rc_({}, cfg="d" * 64), r_) is not None),
+            ("R3 run environment: a run without the patched ContractAddresses.sol hash fails",
+             g.run_config_problem(rc_({}, pins=None), r_) is not None),
         ]
+        # the digest follows the digested JS files' local imports (6b F)
+        (r_ / "scripts/lib").mkdir(parents=True)
+        (r_ / "scripts/lib/patchForFoundry.js").write_text('import { x } from "./patchContractAddresses.js";\n')
+        (r_ / "scripts/lib/patchContractAddresses.js").write_text("import './vrfNativeConfig.js';\nexport const x = 1;\n")
+        (r_ / "scripts/lib/vrfNativeConfig.js").write_text("export const y = 1;\n")
+        g._DIGESTS.pop(str(r_.resolve()), None)
+        d3 = g.sources_digest(r_)
+        (r_ / "scripts/lib/vrfNativeConfig.js").write_text("export const y = 2;\n")
+        g._DIGESTS.pop(str(r_.resolve()), None)
+        d4 = g.sources_digest(r_)
+        cases += [("F the digest covers the local modules a digested JS file imports, transitively",
+                   g.js_closure(r_, g.DIGEST_FILES) == ["scripts/lib/patchContractAddresses.js",
+                                                         "scripts/lib/patchForFoundry.js", "scripts/lib/vrfNativeConfig.js"]
+                   and d3 != d4)]
+        jd = r_ / "runlog"
+        (jd / "b1").mkdir(parents=True)
+        (jd / "b1/x-inputs.json").write_text(json.dumps({"contracts/ContractAddresses.sol": "a" * 64}))
+        same = patched_pins(jd)
+        (jd / "b1/y-inputs.json").write_text(json.dumps({"contracts/ContractAddresses.sol": "b" * 64}))
+        cases += [("F the patched ContractAddresses.sol hash comes from the batches' input manifests, and batches "
+                   "that disagree record none", same == "a" * 64 and patched_pins(jd) is None)]
     with tempfile.TemporaryDirectory() as d:
         cases += [("run environment: a tree without a CI Foundry pin credits no run",
                    g.run_config_problem({"run_config": g.run_config({}, "Commit SHA: c07d504b")}, Path(d)) is not None)]
@@ -558,14 +624,17 @@ def evidence_run(root, cmd, log_dir, tests, out_dir: Path, json_out):
     group runner's text totals are absent in JSON mode, so its exit code is not the verdict)."""
     addresses = address_map(root)
     digest = rng_gates.sources_digest(root)        # before the run patches ContractAddresses.sol
-    config = rng_gates.run_config(forge_version=forge_version())
-    why = rng_gates.run_config_problem({"run_config": config}, root)
-    if why:
-        print(f"WARNING the gate will not credit this run's evidence: {why}")
+    import os
+    run_env = dict(os.environ)
+    config_sha = rng_gates.forge_config_sha(root, env=run_env)     # the configuration this run sees
     cmd = cmd + ["--json", "-vvvv"]
     print("running:", " ".join(cmd), flush=True)
     with (log_dir / "runner.out").open("w") as fh:
         rc = subprocess.run(cmd, cwd=root, stdout=fh, stderr=subprocess.STDOUT).returncode
+    config = rng_gates.run_config(run_env, forge_version(), config_sha, patched_pins(log_dir))
+    why = rng_gates.run_config_problem({"run_config": config}, root)
+    if why:
+        print(f"WARNING the gate will not credit this run's evidence: {why}")
     rng_gates._DIGESTS.pop(str(Path(root).resolve()), None)
     if rng_gates.sources_digest(root) != digest:
         print("FAIL the sources changed during the evidence run (or were not restored); no evidence written")

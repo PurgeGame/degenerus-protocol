@@ -1567,7 +1567,7 @@ def chunk_resume_problem(facts, ev, dd, ref, cl):
     a matched variant in which one crank call stopped inside that worker with its list unfinished
     and a later call of that variant resumed it (`resumed`: it progressed from where an earlier
     call left it unfinished) and ran the decision's function (the reviewed chunk_run_workers;
-    `*`: any later mining call, _runs_decision). Every listed worker needs its own evidence, so a
+    `*`: any later mining call, _runs_decision), in the stop's quiet segment (_runs_after_stop). Every listed worker needs its own evidence, so a
     head list that over-approximates (the analysis is context-insensitive: a worker listed for a
     head may never hold it on this decision's path, 6a F9) can only fail closed, never pass on
     another worker's resumption. A value no worker holds (the miner's own) never passes. Fails
@@ -1584,7 +1584,7 @@ def chunk_resume_problem(facts, ev, dd, ref, cl):
             return f"no worker holds {lab} (no resumption can show it)"
         for wk in sorted({_sel(x) for x in ws}):
             found = any(_sel(c.get("stop")) == wk and c.get("unfinished") is True and any(
-                wk in {_sel(x) for x in (later.get("resumed") or [])} and _runs_decision(later, rw)
+                wk in {_sel(x) for x in (later.get("resumed") or [])} and _runs_after_stop(c, later, rw, wk)
                 for later in calls[i + 1:]) for calls in _matched_calls(ev) for i, c in enumerate(calls))
             if not found:
                 return (f"no matched variant of {ref} stops inside {lab}'s worker 0x{wk} with work left and resumes it "
@@ -1594,6 +1594,25 @@ def chunk_resume_problem(facts, ev, dd, ref, cl):
 
 def _sel(x):
     return str(x or "").lower().removeprefix("0x")[:8]
+
+
+def _quiet_pair(c, later):
+    """The stop call c and the later call ran in one quiet segment of the variant (`seg`): no
+    outside call into a deployed address and no clock move lies between them, so the later call
+    continues the work the stop left, not work that arrived since. Absent `seg` fails."""
+    return isinstance(c.get("seg"), int) and c.get("seg") == later.get("seg")
+
+
+def _runs_after_stop(c, later, rw, stop=None):
+    """A later call runs the decision after the stop call c (_runs_decision), in c's quiet
+    segment; for a stop at a worker the run list names (stop), the later call must have run that
+    worker itself (the run list over-lists, 6a F9: another listed worker running proves nothing
+    about the stopped one's path)."""
+    if not _quiet_pair(c, later):
+        return False
+    if stop is not None and stop != "*" and _sel(stop) in {_sel(x) for x in rw if x != "*"}:
+        return _sel(stop) in {_sel(x) for x in (later.get("ran") or [])}
+    return _runs_decision(later, rw)
 
 
 def _runs_decision(later, rw):
@@ -1613,7 +1632,9 @@ def chunk_row_evidence_problem(ev, dd, ref):
     miner's own), a matched variant in which one crank call stopped there with work left and a
     later call of the same variant ran a worker whose closure runs the decision's function (the
     reviewed chunk_run_workers; `*` there: the miner's own frame runs it, so any later mining call
-    does, _runs_decision). A stop at a worker is a call whose last dispatch is that worker
+    does, _runs_decision), with no outside call or clock move between the two (same `seg`), and,
+    for a stop at a worker the run list also names, a later call that ran that worker itself
+    (_runs_after_stop). A stop at a worker is a call whose last dispatch is that worker
     and left it unfinished (broke or returned done false); a stop at `*` is a call whose last
     dispatch finished, followed (no outside protocol call or clock move between) by a call that
     progressed (`left_work`). Every listed stop worker needs its own evidence, so an
@@ -1628,7 +1649,7 @@ def chunk_row_evidence_problem(ev, dd, ref):
             return c.get("left_work") is True and c.get("unfinished") is False and c.get("stop") not in (None, "-")
         return _sel(c.get("stop")) == _sel(s_) and c.get("unfinished") is True
     for s_ in sorted(set(sw)):
-        if not any(stops_at(c, s_) and any(_runs_decision(later, rw) for later in calls[i + 1:])
+        if not any(stops_at(c, s_) and any(_runs_after_stop(c, later, rw, s_) for later in calls[i + 1:])
                    for calls in _matched_calls(ev) for i, c in enumerate(calls)):
             return (f"no matched variant of {ref} stops at {s_} (with work left) on {dd['id']}'s path and then runs its "
                     f"function (in {sorted(rw)[:3]}) in a later call")
@@ -4335,6 +4356,7 @@ def _ci_pin(root: Path):
     (root / ".github" / "workflows").mkdir(parents=True, exist_ok=True)
     (root / ".github" / "workflows" / "ci.yml").write_text(
         "env:\n  AUDIT_FOUNDRY_VERSION: nightly-c07d504b4ae67754584f4e05ff0c547a43c50f7b\n")
+    rng_gates._FORGE_CONFIG[str(Path(root).resolve())] = "c" * 64     # the tree's forge config (no forge run)
 
 
 def self_test():
@@ -5798,7 +5820,8 @@ def self_test():
                 if evidence:
                     CHUNK_EVIDENCE["test/fuzz/MineFlipDeterminism.t.sol::test_det"] = {
                         "sources_sha256": rng_gates.sources_digest(root),
-                        "variants": [{"stopped_at": x, "calls": calls, "matched": True} for x in stops]}
+                        "variants": [{"stopped_at": x, "calls": [dict({"seg": 0}, **c_) for c_ in calls], "matched": True}
+                                     for x in stops]}
             return fx_
         gasrow = lambda t: (chunk2("test_det")(t).replace("\tW\tG.flags\t-\t\t=", "\tW\tG.flags SV:gasleft\t-\t\t=") +
                             "R\tRULED-CHUNK-SPLIT\ta.sol::F.flag()::branch::f & 1\tSV:gasleft\tANY.caller-gas\t"
@@ -6414,6 +6437,68 @@ def _chunk_evidence_self_test():
         ("resumption: worker frames without a decodable Result (progressed, done) never resume",
          resp(chunks([M(1), mine([dict(wk("GAME_TICKET_MODULE", TICK, True, False), out="0x")]),
                       mine([dict(wk("GAME_TICKET_MODULE", TICK, True, True), out="0x")]), OK(1)])[0], rres()), False),
+    ]
+
+    # round 16 (reviewer 6b re-check R1-R5, 6a F9)
+    def store_(key, slot=5, val=1):
+        return {"to": g.CHEATCODE, "data": g.calldata("store(address,bytes32,bytes32)", int(ad[key], 16), slot, val)}
+
+    def etch_(key):
+        return {"to": g.CHEATCODE, "data": g.calldata("etch(address,bytes)", int(ad[key], 16), 64, 1) + "00" * 32}
+    warp = {"to": g.CHEATCODE, "data": g.calldata("warp(uint256)", 999)}
+    player = {"to": "COINFLIP", "data": g.calldata("deposit(uint256)", 1)}
+    fx_end = M(0, g.FIXTURE_KEY)
+
+    def chunks_setup(frames, setup):
+        x = g.extract_evidence(g.synth_traces(ad, frames, setup=setup), ad)
+        return {"variants": g.chunk_variants({"passed": True, "addresses": ad, **x}, crank)}
+    ev_r5, x_r5 = chunks([M(1), mine([wk("GAME_TICKET_MODULE", TICK)]), player,
+                          mine([wk("GAME_DEGENERETTE_MODULE", DEG)]), OK(1)])
+    for c_ in x_r5["calls"]:
+        if c_["sel"] == S("deposit(uint256)"):
+            c_["from"], c_["from_keys"] = ad["GAME"], ["GAME"]       # vm.prank(address(game))
+    ev_r5p = {"variants": g.chunk_variants({"passed": True, "addresses": ad, **x_r5}, crank)}
+    stopT = mine([wk("GAME_TICKET_MODULE", TICK, True, False)])
+    cases += [
+        ("R1a a test-body vm.store on a protocol address before the variant's marker unmatches it",
+         rowp(chunks([store_("GAME")] + two)[0], row([TICK], [DEG])), False),
+        ("R1b an etch of a protocol module in Setup unmatches the variants (they ran stub code)",
+         rowp(chunks_setup(two, [etch_("GAME_TICKET_MODULE")]), row([TICK], [DEG])), False),
+        ("R1c a test-body etch of a protocol module before the marker unmatches the variant",
+         rowp(chunks([etch_("GAME_TICKET_MODULE")] + two)[0], row([TICK], [DEG])), False),
+        ("R1 control: a test-body vm.store rolled back (to a snapshot taken before it) before the marker does not",
+         rowp(chunks([snap, store_("GAME"), roll] + two)[0], row([TICK], [DEG])), True),
+        ("R1 control: the deploy fixture's Setup store before its rng-fixture-end marker does not",
+         rowp(chunks_setup(two, [store_("GAME"), fx_end]), row([TICK], [DEG])), True),
+        ("R2 a Setup store after the fixture-end marker (the test's own setUp) unmatches the variant",
+         rowp(chunks_setup(two, [fx_end, store_("GAME")]), row([TICK], [DEG])), False),
+        ("R4 a worker stop and the later run separated by a clock move and a player call fail (another day's work)",
+         rowp(chunks([M(1), stopT, warp, player, mine([wk("GAME_DEGENERETTE_MODULE", DEG)]), OK(1)])[0],
+              row([TICK], [DEG])), False),
+        ("R4 a clock move alone between the worker stop and the run fails",
+         rowp(chunks([M(1), stopT, warp, mine([wk("GAME_DEGENERETTE_MODULE", DEG)]), OK(1)])[0], row([TICK], [DEG])),
+         False),
+        ("R4 a player call alone between the worker stop and the run fails",
+         rowp(chunks([M(1), stopT, player, mine([wk("GAME_DEGENERETTE_MODULE", DEG)]), OK(1)])[0], row([TICK], [DEG])),
+         False),
+        ("R4 a resumption across a clock move fails (the stop and the resumption are in different segments)",
+         resp(chunks([M(1), stopT, warp, mine([wk("GAME_TICKET_MODULE", TICK, True, True)]), OK(1)])[0], rres()), False),
+        ("R4 a `*` stop's run after an input that follows the next call fails",
+         rowp(chunks([M(1), mine([wk("GAME_TICKET_MODULE", TICK)]), mine([wk("GAME_BOON_MODULE", INNER)]), player,
+                      mine([wk("GAME_DEGENERETTE_MODULE", DEG)]), OK(1)])[0], row(["*"], [DEG])), False),
+        ("R5 control: an outside player call between the calls is no `*` stop",
+         rowp(ev_r5, row(["*"], [DEG])), False),
+        ("R5 the same call pranked as a protocol address (from GAME) is still an input: no `*` stop",
+         rowp(ev_r5p, row(["*"], [DEG])), False),
+        ("6a F9: a stop at a worker the run list names needs a later call that ran that worker, not another listed one",
+         rowp(chunks(two)[0], row([TICK], [TICK, DEG])), False),
+        ("6a F9 control: the stopped worker running again in a later call passes",
+         rowp(chunks([M(1), stopT, mine([wk("GAME_TICKET_MODULE", TICK)]), OK(1)])[0], row([TICK], [TICK, DEG])), True),
+        ("6a F9 control: a stop at a worker the run list does not name may be followed by any listed run worker",
+         rowp(chunks(two)[0], row([TICK], [DEG, INNER])), True),
+        ("evidence without the quiet segment (`seg`) fails closed",
+         rowp({"variants": [dict(v, calls=[{k: x for k, x in c.items() if k != "seg"} for c in v["calls"]])
+                            for v in chunks(two)[0]["variants"]]}, row([TICK], [DEG])), False),
     ]
 
     # 6b #5: the bounty role holds only in the miner or the Coinflip credit's closure, as an amount

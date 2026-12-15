@@ -250,6 +250,9 @@ def _result_flags(out: str):
 # when the test contract emits them in its own frame, outside every protocol frame
 MARKER_KEY = "rng-chunk-variant"
 MATCHED_KEY = "rng-chunk-matched"
+# the deploy fixture's end: DeployProtocol emits `log_named_uint("rng-fixture-end", 0)` from the
+# test contract after its fixture seeding; only fixture-phase state cheats before it are exempt
+FIXTURE_KEY = "rng-fixture-end"
 MARKER_SIG = "log_named_uint(string,uint256)"
 
 
@@ -309,12 +312,37 @@ _DIGESTS: dict[str, str] = {}
 DIGEST_TREES = ("contracts", "test", "lib/forge-std/src", "node_modules/@openzeppelin")
 DIGEST_FILES = ("foundry.toml", "remappings.txt", "scripts/test-foundry-groups.py", "scripts/run-rng-witness-tests.py",
                 "scripts/lib/rng_gates.py", "scripts/lib/patchForFoundry.js", "scripts/lib/predictAddresses.js",
-                "scripts/lib/selectProfile.js", "scripts/lib/deploymentProfiles.js")
+                "scripts/lib/selectProfile.js", "scripts/lib/deploymentProfiles.js", "package-lock.json")
+_JS_IMPORT = re.compile(r"""(?:\bfrom\s*|\bimport\s*\(?\s*)["'](\.{1,2}/[^"']+)["']""")
+
+
+def js_closure(root: Path, files) -> list:
+    """The digested JS files and every local module they import, transitively (relative
+    `import .. from "./x.js"`, `import "./x.js"`, `import("./x.js")`), as root-relative paths;
+    package imports are pinned by package-lock.json."""
+    root = Path(root).resolve()
+    todo = [root / f for f in files if f.endswith(".js")]
+    seen = set()
+    while todo:
+        p = todo.pop()
+        try:
+            p = p.resolve()
+        except OSError:
+            continue
+        if p in seen or not p.is_file() or not p.is_relative_to(root):
+            continue
+        seen.add(p)
+        for m in _JS_IMPORT.finditer(p.read_text(errors="replace")):
+            q = p.parent / m.group(1)
+            if q.suffix in (".js", ".mjs", ".cjs", ""):
+                todo.append(q if q.suffix else q.with_suffix(".js"))
+    return sorted(str(p.relative_to(root)) for p in seen)
 
 
 def sources_digest(root: Path) -> str:
-    """sha256 over the paths and bytes of every .sol file under DIGEST_TREES and of DIGEST_FILES (a
-    missing file is hashed as absent); cached per root."""
+    """sha256 over the paths and bytes of every .sol file under DIGEST_TREES, of DIGEST_FILES (a
+    missing file is hashed as absent) and of the local modules the digested JS files import
+    (js_closure); cached per root."""
     key = str(Path(root).resolve())
     if key not in _DIGESTS:
         h = hashlib.sha256()
@@ -325,6 +353,9 @@ def sources_digest(root: Path) -> str:
         for rel in DIGEST_FILES:
             p = Path(root) / rel
             h.update(rel.encode() + b"\0" + (p.read_bytes() if p.is_file() else b"<absent>") + b"\0")
+        for rel in js_closure(root, DIGEST_FILES):
+            if rel not in DIGEST_FILES:
+                h.update(rel.encode() + b"\0" + (Path(root) / rel).read_bytes() + b"\0")
         _DIGESTS[key] = h.hexdigest()
     return _DIGESTS[key]
 
@@ -345,14 +376,40 @@ def facts_digest(root: Path) -> str:
 
 
 # the run environment a witness run records (run_config) and the gate requires: the pinned
-# Foundry build, the default Foundry profile, the default deployment profile, and no environment
-# override of what foundry.toml sets (the digest covers foundry.toml)
+# Foundry build, the default Foundry profile, the default deployment profile, no environment
+# override of what foundry.toml sets (the digest covers foundry.toml), and the effective Foundry
+# configuration (`forge config --json`) the gate's own clean environment gives
 RUN_ENV_KEYS = ("PROFILE", "FOUNDRY_PROFILE", "FOUNDRY_ISOLATE", "FOUNDRY_FUZZ_RUNS", "FOUNDRY_FUZZ_SEED",
                 "FOUNDRY_INVARIANT_RUNS", "FOUNDRY_INVARIANT_DEPTH", "FOUNDRY_INVARIANT_FAIL_ON_REVERT", "FOUNDRY_SOLC",
                 "FOUNDRY_SOLC_VERSION", "FOUNDRY_VIA_IR", "FOUNDRY_OPTIMIZER", "FOUNDRY_OPTIMIZER_RUNS",
                 "FOUNDRY_EVM_VERSION", "FOUNDRY_GAS_LIMIT", "FOUNDRY_BLOCK_GAS_LIMIT", "FOUNDRY_CONFIG",
                 "FOUNDRY_ROOT", "NATIVE_PAID_MULTIPLIER", "DAPP_ROOT", "DAPP_CONFIG")
 DEFAULT_DEPLOY_PROFILE = "eip170"
+# every variable of these families is recorded (RPC values redacted) and any but the two defaults
+# rejected: Foundry reads FOUNDRY_* / DAPP_* for every config key (block timestamp, sender, ..)
+RUN_ENV_PREFIXES = ("FOUNDRY_", "DAPP_", "ETH_RPC", "MAINNET_RPC")
+_FORGE_CONFIG: dict = {}
+
+
+def forge_config_sha(root: Path, env=None):
+    """sha256 of `forge config --json` (keys sorted) run in root, in env (default: a clean one with
+    only PATH and HOME), or None when forge cannot run. Cached per root for the clean env."""
+    import os
+    clean = env is None
+    key = str(Path(root).resolve())
+    if clean and key in _FORGE_CONFIG:
+        return _FORGE_CONFIG[key]
+    env = {k: os.environ[k] for k in ("PATH", "HOME") if k in os.environ} if clean else env
+    try:
+        import subprocess
+        r = subprocess.run(["forge", "config", "--json"], cwd=root, env=env, capture_output=True, text=True, timeout=120)
+        out = hashlib.sha256(json.dumps(json.loads(r.stdout), sort_keys=True).encode()).hexdigest() \
+            if r.returncode == 0 else None
+    except (OSError, ValueError, Exception):  # noqa: B014
+        out = None
+    if clean:
+        _FORGE_CONFIG[key] = out
+    return out
 
 
 def toolchain_pin(root: Path):
@@ -363,11 +420,16 @@ def toolchain_pin(root: Path):
     return m.group(1) if m else None
 
 
-def run_config(env=None, forge_version=None) -> dict:
-    """What a witness run records about its environment."""
+def run_config(env=None, forge_version=None, config_sha=None, patched_pins=None) -> dict:
+    """What a witness run records about its environment: the forge build, every variable of
+    RUN_ENV_KEYS and RUN_ENV_PREFIXES (RPC values redacted), the hash of the effective Foundry
+    configuration it ran with, and the hash of the patched ContractAddresses.sol it compiled."""
     import os
     env = os.environ if env is None else env
-    return {"forge_version": forge_version, "env": {k: env[k] for k in RUN_ENV_KEYS if env.get(k) not in (None, "")}}
+    rec = {k: ("<redacted>" if "RPC" in k else v) for k, v in env.items()
+           if v not in (None, "") and (k in RUN_ENV_KEYS or k.startswith(RUN_ENV_PREFIXES))}
+    return {"forge_version": forge_version, "env": rec, "forge_config_sha256": config_sha,
+            "patched_pins_sha256": patched_pins}
 
 
 def run_config_problem(ev: dict, root: Path):
@@ -390,7 +452,15 @@ def run_config_problem(ev: dict, root: Path):
     ok_ = {("PROFILE", DEFAULT_DEPLOY_PROFILE), ("FOUNDRY_PROFILE", "default")}
     bad = sorted(k for k in env if (k, env[k]) not in ok_)
     if bad:
-        return f"the evidence run overrode {bad} in its environment (profile, fuzz seed, compiler or gas settings)"
+        return f"the evidence run overrode {bad} in its environment (profile, fuzz seed, compiler, block or gas settings)"
+    want = forge_config_sha(root)
+    if not want:
+        return "forge cannot report this tree's configuration (forge config --json) to check the run against"
+    if rc.get("forge_config_sha256") != want:
+        return "the evidence run's effective Foundry configuration (forge config --json) is not this tree's"
+    pins = rc.get("patched_pins_sha256")
+    if not (isinstance(pins, str) and re.fullmatch(r"[0-9a-f]{64}", pins)):
+        return f"the evidence records no single patched ContractAddresses.sol of the run ({pins!r})"
     return None
 
 
@@ -417,8 +487,8 @@ def _word(data: str, i: int) -> str:
 
 
 def _marker(data: str):
-    """("variant" or "matched", k) of a `log_named_uint(MARKER_KEY or MATCHED_KEY, k)` log's data,
-    else None."""
+    """("variant", "matched" or "fixture-end", k) of a `log_named_uint(MARKER_KEY, MATCHED_KEY or
+    FIXTURE_KEY, k)` log's data, else None."""
     d = data[2:]
     try:
         off, val = int(_word(d, 0), 16) * 2, int(_word(d, 1), 16)
@@ -426,7 +496,7 @@ def _marker(data: str):
         key = bytes.fromhex(d[off + 64:off + 64 + 2 * n]).decode()
     except (ValueError, UnicodeDecodeError):
         return None
-    return {MARKER_KEY: ("variant", val), MATCHED_KEY: ("matched", val)}.get(key)
+    return {MARKER_KEY: ("variant", val), MATCHED_KEY: ("matched", val), FIXTURE_KEY: ("fixture-end", val)}.get(key)
 
 
 def _cheat_args(sig: str, data: str):
@@ -484,8 +554,8 @@ def extract_evidence(traces, addresses: dict) -> dict:
         for n in arena:
             i, t = n["idx"], n["trace"]
             s = base + i
-            par = n.get("parent")
-            par = None if par is None else base + par
+            p_node = n.get("parent")
+            par = None if p_node is None else base + p_node
             seq = max(seq, s + 1)
             kind = t.get("kind", "")
             to = (t.get("address") or "").lower()
@@ -521,7 +591,7 @@ def extract_evidence(traces, addresses: dict) -> dict:
                     if topics and topics[0].lower() == marker_topic:
                         m = _marker(raw.get("data") or "0x")
                         if m is not None:
-                            markers.append({"seq": s, "kind": m[0], "variant": m[1], "kept": kept[i]})
+                            markers.append({"seq": s, "phase": phase, "kind": m[0], "variant": m[1], "kept": kept[i]})
             if kind != "CALL":
                 continue
             frm = (t.get("caller") or "").lower()
@@ -550,7 +620,10 @@ def extract_evidence(traces, addresses: dict) -> dict:
                 continue
             if to not in by_addr and frm not in by_addr and sel != req:
                 continue
-            row = {"seq": s, "end": base + ends[i], "parent": par, "phase": phase, "depth": t.get("depth"), "to": to,
+            # outer: no protocol frame encloses the call (a player's, the test's or a helper's own
+            # call, whatever caller a prank gives it)
+            row = {"seq": s, "end": base + ends[i], "parent": par, "outer": p_node is None or not prot[p_node],
+                   "phase": phase, "depth": t.get("depth"), "to": to,
                    "keys": sorted(by_addr.get(to, [])), "from": frm, "from_keys": sorted(by_addr.get(frm, [])),
                    "sel": sel, "ok": bool(t.get("success")), "kept": kept[i],
                    "revert": None if t.get("success") else ("0x" + out[:8] if len(out) >= 8 else "0x")}
@@ -611,19 +684,29 @@ def _protocol(ev: dict) -> set:
 
 
 # trace phases of the deploy fixture: its storage seeding (DeployProtocol's header-only
-# post-Degenesis day, vm.store on the Game and Craps) is the shared, reviewed starting state
+# post-Degenesis day, vm.store on the Game and Craps) is the shared, reviewed starting state, up
+# to the fixture-end marker DeployProtocol emits after it
 FIXTURE_PHASES = ("Deployment", "Setup")
 
 
-def _state_edit(x: dict, prot: set, code_sha: dict) -> bool:
+def fixture_end(ev: dict):
+    """The seq of the first kept `rng-fixture-end` marker the test contract emitted in a fixture
+    phase (Deployment, Setup), or None: without it no state cheat is the fixture's."""
+    return min((m["seq"] for m in ev.get("markers") or [] if m.get("kind") == "fixture-end" and m.get("kept")
+                and m.get("phase") in FIXTURE_PHASES), default=None)
+
+
+def _state_edit(x: dict, prot: set, code_sha: dict, fx_end=None) -> bool:
     """A cheat row that edits a protocol account's state or code: a state cheat on a protocol
-    address (or on every account) made by the test itself (not in the fixture phases), or an etch
-    of a protocol address, in any phase, with code other than the code the address was created
-    with."""
+    address (or on every account), unless the deploy fixture made it (a fixture phase, before the
+    fixture-end marker at seq fx_end; with no marker nothing is exempt: a test's own setUp after
+    the fixture, or any setUp without the marker, edits like the test body), or an etch of a
+    protocol address, in any phase, with code other than the code the address was created with."""
     sig = x.get("sig") or ""
     tgt = (x.get("target") or "").lower()
     if sig in STATE_CHEATS:
-        return (STATE_CHEATS[sig] is None or tgt in prot) and x.get("phase") not in FIXTURE_PHASES
+        fixture = x.get("phase") in FIXTURE_PHASES and fx_end is not None and x["seq"] < fx_end
+        return (STATE_CHEATS[sig] is None or tgt in prot) and not fixture
     if sig.startswith("etch(") and tgt in prot:
         own = code_sha.get(tgt)
         return not (x.get("code_sha") and own and x["code_sha"] == own)
@@ -664,7 +747,8 @@ def _call_stop(c, inner_w, inner_c, game_sels):
 def chunk_variants(ev: dict, crank) -> list:
     """The crank's stop points per marked variant of a test's evidence: [{"variant": k, "matched":
     bool, "stopped_at": "<stop>|<stop>|..", "stops": [...], "failed_calls": n, "calls": [{"stop":
-    <worker selector or ->, "broke", "unfinished", "left_work", "mined", "ran": [..], "resumed": [..]}]}].
+    <worker selector or ->, "broke", "unfinished", "left_work", "mined", "seg", "ran": [..], "resumed":
+    [..]}]}].
 
     A variant runs from its marker (`log_named_uint(MARKER_KEY, k)` by the test contract) to the
     next marker or to the first rollback to a snapshot taken before its marker (or unknown),
@@ -675,12 +759,15 @@ def chunk_variants(ev: dict, crank) -> list:
     last dispatch, `broke` whether it failed, `unfinished` whether it broke or returned done false;
     `ran` every kept dispatch that did not return progressed false; `resumed` every kept dispatch
     that progressed in a worker an earlier call of the history left unfinished; `mined` that the
-    call ran the miner's loop (mineRun, not minerAction()); `left_work` that
-    the call stopped after a finished dispatch and the next call of the history, with no protocol
-    call from outside (a player, the coordinator) and no clock move between them, progressed in a
-    worker this call did not report done (the stop was the miner's own: work was left). `matched`: the test contract emitted
-    `log_named_uint(MATCHED_KEY, k)` after the marker (before the next marker of the same k), and
-    no state edit or mock of a protocol address touched the variant. A stop token is
+    call ran the miner's loop (mineRun, not minerAction()); `seg` the call's quiet segment (it
+    grows at each outside call into a deployed address, by any caller, or clock move between two
+    calls of the history: calls with one `seg` ran with nothing but crank calls between them);
+    `left_work` that the call stopped after a finished dispatch and the next call of the history,
+    in the same `seg`, progressed in a worker this call did not report done (the stop was the
+    miner's own: work was left). `matched`: the test contract emitted `log_named_uint(MATCHED_KEY,
+    k)` after the marker (before the next marker of the same k), no edit of a protocol account
+    stands in the replayed history from the test's start to the variant's end (_state_edit, the
+    window check's rule) and no mock of a protocol address is live inside the variant. A stop token is
     `KEY.selector` with `!` when it broke and `~` when it left its worker unfinished. Empty when
     the test marks no variant or did not pass."""
     if not ev.get("passed"):
@@ -708,10 +795,14 @@ def chunk_variants(ev: dict, crank) -> list:
     def in_outer(sq):
         i = bisect.bisect_right(o_seq, sq) - 1
         return i >= 0 and outer[i]["seq"] <= sq <= outer[i]["end"]
-    # inputs between crank calls: a kept call into the protocol from outside it (a player, a test
-    # helper) or from the coordinator, outside every crank call
-    inputs = [c for c in calls if c["kept"] and c["keys"] and not in_outer(c["seq"])
-              and (not c["from_keys"] or "VRF_COORDINATOR" in c["from_keys"])]
+    # inputs between crank calls: a kept call into a deployed address with no protocol frame above
+    # it, whatever its caller (a pranked caller included), other than a crank call; evidence
+    # without the `outer` flag counts every such call
+    o_set = set(o_seq)
+    inputs = [c for c in calls if c["kept"] and c["keys"] and c.get("outer", True) and c["seq"] not in o_set
+              and not in_outer(c["seq"])]
+    fx_end = fixture_end(ev)
+    edits = [x for x in cheats if _state_edit(x, prot, code_sha, fx_end)]
     clocks = [x["seq"] for x in cheats if x.get("sig") in CLOCK_CHEATS]
     w_seq, c_seq = [w["seq"] for w in workers], [x["seq"] for x in calls]
     info = {}
@@ -739,8 +830,10 @@ def chunk_variants(ev: dict, crank) -> list:
         same_k = [x["seq"] for x in marks if x["seq"] > lo and x["variant"] == m["variant"]]
         nxt = same_k[0] if same_k else float("inf")
         matched = any(x["variant"] == m["variant"] and lo < x["seq"] < nxt for x in oks)
-        touched = any(lo < x["seq"] < hi and _state_edit(x, prot, code_sha) for x in cheats) \
-            or _mock_live(cheats, prot, lo, hi) is not None
+        # the window check's rules over the state the variant ran on: any edit of a protocol
+        # account in the history from the test's start to the variant's end, or a mock of one live
+        # inside the variant
+        touched = bool(_replay(edits, cheats, hi)[1]) or _mock_live(cheats, prot, lo, hi) is not None
         stops, rows, unfinished = [], [], {}
         between = sorted([x["seq"] for x in chain if x["seq"] not in info] + clocks)
 
@@ -748,7 +841,10 @@ def chunk_variants(ev: dict, crank) -> list:
             # no outside protocol call of the history and no clock move strictly between a and b
             i_ = bisect.bisect_right(between, a)
             return i_ >= len(between) or between[i_] >= b
+        seg = 0
         for i, c in enumerate(cranks):
+            if i and not quiet(cranks[i - 1]["end"], c["seq"]):
+                seg += 1           # an input or a clock move lies between this call and the last
             st = info[c["seq"]]
             resumed = [w["sel"] for w in st["direct"] if w["kept"] and w.get("progressed") is True
                        and unfinished.get(w["sel"])]
@@ -766,7 +862,7 @@ def chunk_variants(ev: dict, crank) -> list:
             stops.append("-" if w is None else f"{w['keys'][0]}.{w['sel']}" + ("!" if st["broke"] else "")
                          + ("~" if st["unfinished"] else ""))
             rows.append({"stop": st["stop"], "broke": st["broke"], "unfinished": st["unfinished"], "left_work": left,
-                         "ran": st["ran"], "resumed": resumed, "mined": st["mined"]})
+                         "ran": st["ran"], "resumed": resumed, "mined": st["mined"], "seg": seg})
         out.append({"variant": m["variant"], "matched": matched and not touched, "stopped_at": "|".join(stops),
                     "stops": stops, "failed_calls": failed, "calls": rows})
     return out
@@ -809,7 +905,8 @@ def window_problem(ev: dict, key: str, sel: str, crank, mode: str = "call", reve
     is_crank = lambda c: any(k in c["keys"] and c["sel"] == s_ for k, s_ in crank)  # noqa: E731
     is_writer = lambda c: addr == c["to"] and c["sel"] == sel and not c["from_keys"]  # noqa: E731
     rel = [c for c in all_calls if c["sel"] in (req, ful) or is_crank(c) or is_writer(c)]
-    edits = [x for x in cheats if _state_edit(x, prot, code_sha)]
+    fx_end = fixture_end(ev)
+    edits = [x for x in cheats if _state_edit(x, prot, code_sha, fx_end)]
     evs = list(ev.get("events") or [])
     ended, cur = _replay(rel + evs + edits, cheats)
     stats = Counter()
@@ -961,7 +1058,8 @@ def matched_frame(k: int) -> dict:
 def synth_run_config(root: Path) -> dict:
     """A run_config the gate credits for root (self-tests)."""
     pin = toolchain_pin(root) or "0"
-    return run_config({}, f"forge Version: 1.6.0-nightly\nCommit SHA: {pin}\n")
+    return run_config({}, f"forge Version: 1.6.0-nightly\nCommit SHA: {pin}\n", _FORGE_CONFIG.get(str(Path(root).resolve())),
+                      "0" * 64)
 
 
 def evidence_problem(ev, root: Path):
