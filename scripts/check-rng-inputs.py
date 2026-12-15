@@ -1532,8 +1532,17 @@ def open_crank_exec_problem(facts, g, ref, d, v, w):
         return f"{ref} is not a test of {sorted(pairs)}"
     ev = chunk_evidence_for(g, ref)
     written = set()
+    # the kind is the test's own label: a gas-varying variant counts only when its crank calls'
+    # choices (caller, gas limit, calldata, entry) differ from a matched reference run's (p03 d)
+    refs = [json.dumps(var.get("choices")) for var in (ev or {}).get("variants", [])
+            if isinstance(var, dict) and var.get("matched") is True and var.get("variant") == 0
+            and isinstance(var.get("choices"), list)]
     for var in (ev or {}).get("variants", []):
         if not isinstance(var, dict) or var.get("matched") is not True or var.get("variant") not in GAS_VARIANTS:
+            continue
+        ch_ = var.get("choices")
+        if not isinstance(ch_, list) or not ch_ or not refs or json.dumps(ch_) in refs \
+                or any(not isinstance(c_, list) or c_[1] is None for c_ in ch_):
             continue
         for wr in var.get("wrote") or []:
             keys, slot, mask = wr[0], wr[1], (wr[2] if len(wr) > 2 else "-")
@@ -6645,11 +6654,18 @@ def _open_crank_exec_self_test(root, facts, base):
     d = fx["decisions"][0]["id"]
     qdata = int.from_bytes(rng_gates.keccak((8).to_bytes(32, "big")), "big") + 3
 
-    def ev(*variants):
-        return {"sources_sha256": rng_gates.sources_digest(root), "variants": [
-            {"variant": k, "matched": m, "wrote": [[["G"], hex(sl[0]), sl[1]] if isinstance(sl, tuple)
-                                                   else [["G"], hex(sl)] for sl in slots], "calls": []}
-            for k, m, slots in variants]}
+    REFC = [["0xaa", 100_000_000, "c0", "0xgame"]]
+
+    def ev(*variants, ref_=True):
+        # each variant (kind, matched, written slots[, its crank calls' choices]); a matched
+        # reference run (kind 0) with other choices is added unless ref_ is False
+        vs = [{"variant": v_[0], "matched": v_[1], "wrote": [[["G"], hex(sl[0]), sl[1]] if isinstance(sl, tuple)
+                                                             else [["G"], hex(sl)] for sl in v_[2]], "calls": [],
+               "choices": v_[3] if len(v_) > 3 else REFC if v_[0] == 0 else [["0xaa", 1_000_000 + v_[0], "c0", "0xgame"]]}
+              for v_ in variants]
+        if ref_ and not any(v_["variant"] == 0 for v_ in vs):
+            vs.append({"variant": 0, "matched": True, "wrote": [], "calls": [], "choices": REFC})
+        return {"sources_sha256": rng_gates.sources_digest(root), "variants": vs}
     cases = [
         ("open crank, execution form: a matched min-gas variant wrote the variable (gas in its leaves excused): passes",
          ev((1, True, [5])), "G.cursor", True),
@@ -6677,6 +6693,15 @@ def _open_crank_exec_self_test(root, facts, base):
          ev((1, True, [(10, "-")])), "G.lo", False),
         ("7b-7 a transient hop needs no marker of its own (only the persistent write it feeds)",
          ev((1, True, [11])), "G.t2", True),
+        # p03 d: the kind is the test's label; a gas-varying variant must differ from the reference run
+        ("p03d a variant labelled min-gas whose crank calls' choices equal the reference's fails",
+         ev((1, True, [5], REFC)), "G.cursor", False),
+        ("p03d a gas-varying variant without a matched reference run to compare fails", ev((1, True, [5]), ref_=False),
+         "G.cursor", False),
+        ("p03d a variant whose crank calls carry no recorded gas limit fails closed",
+         ev((1, True, [5], [["0xaa", None, "c1", "0xgame"]])), "G.cursor", False),
+        ("p03d control: another miner (caller) with the same gas passes (the miners kind)",
+         ev((4, True, [5], [["0xbb", 100_000_000, "c0", "0xgame"]])), "G.cursor", True),
     ]
     ok = True
     for label, e_, v, want in cases:
@@ -6760,6 +6785,12 @@ def _open_crank_exec_self_test(root, facts, base):
          wrote_of([rg.marker_frame(1), {"to": "GAME", "data": rg.calldata("mineRun(uint32)", 0), "sub": [
              {"to": "G", "data": rg.calldata("0x2"), "ok": False, "steps": sst(5)}]}, W5]), [[]]),
     ]
+    # p03 d: the reader records each crank call's caller, gas limit and calldata per variant
+    x_c = rg.extract_evidence(rg.synth_traces(ad, [rg.marker_frame(0), dict(mine_w(5), gas=900), rg.matched_frame(0),
+                                                  rg.marker_frame(1), dict(mine_w(5), gas=500), rg.matched_frame(1)]), ad)
+    ch_c = [v_["choices"] for v_ in rg.chunk_variants({"passed": True, "addresses": ad, **x_c}, crank_, root)]
+    rcases.append(("p03d the reader records the crank calls' gas limits per variant (900 then 500)",
+                   [[c_[1] for c_ in v_] for v_ in ch_c], [[900], [500]]))
     # 7b-9: a bytes log with another key is rejected before its payload's length words are trusted
     import time as _t
     kb = b"calldata"

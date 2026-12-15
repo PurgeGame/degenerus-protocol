@@ -808,7 +808,10 @@ def extract_evidence(traces, addresses: dict) -> dict:
                    "phase": phase, "depth": t.get("depth"), "to": to,
                    "keys": sorted(by_addr.get(to, [])), "from": frm, "from_keys": sorted(by_addr.get(frm, [])),
                    "sel": sel, "ok": bool(t.get("success")), "kept": kept[i],
-                   "revert": None if t.get("success") else ("0x" + out[:8] if len(out) >= 8 else "0x")}
+                   "revert": None if t.get("success") else ("0x" + out[:8] if len(out) >= 8 else "0x"),
+                   # what a caller chooses for the call: its gas limit and calldata (p03 d)
+                   "gas": t.get("gas_limit"),
+                   "data_sha": hashlib.sha256(bytes.fromhex(data[:len(data) // 2 * 2])).hexdigest()[:16]}
             if t.get("steps"):
                 # the frame's own SSTOREs, when Foundry recorded steps (never in setUp traces)
                 row["sstores"] = sorted({"0x" + f"{int(str(st['storage_change']['key']), 16):064x}"
@@ -1403,7 +1406,10 @@ def chunk_variants(ev: dict, crank, root=None) -> list:
         out.append({"variant": m["variant"], "matched": matched and not touched, "refused": refused,
                     "wrote": [[list(k_), s_, mk_] for k_, s_, mk_ in wrote],
                     "stopped_at": "|".join(stops),
-                    "stops": stops, "failed_calls": failed, "calls": rows})
+                    "stops": stops, "failed_calls": failed, "calls": rows,
+                    # the caller's choices per crank call (caller, gas limit, calldata): a variant that
+                    # varies gas, multiplier, miner or entry differs here from the reference
+                    "choices": [[c.get("from"), c.get("gas"), c.get("data_sha"), c.get("to")] for c in cranks]})
     return out
 
 
@@ -1540,7 +1546,7 @@ def synth_traces(addresses: dict, frames: list, created=None, setup=()) -> list:
         def add(f, parent, depth, caller):
             i = len(arena)
             node = {"parent": parent, "children": [], "idx": i,
-                    "trace": {"depth": depth, "success": f.get("ok", True), "caller": caller,
+                    "trace": {"depth": depth, "success": f.get("ok", True), "caller": caller, "gas_limit": f.get("gas"),
                               "address": addr(f.get("to")), "kind": f.get("kind", "CALL"), "data": f.get("data", "0x"),
                               "output": f.get("out", "0x"), "steps": f.get("steps", [])},
                     "logs": [{"raw_log": {"topics": ["0x" + keccak(e.encode()).hex()],
