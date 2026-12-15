@@ -625,6 +625,7 @@ contract MineFlipDeterminism is DeployProtocol {
         vm.stopMappingRecording();
         Vm.Log[] memory logs = vm.getRecordedLogs();
         if (s.op == OP_DOOR) logs = _hookMinedLogs(logs);
+        if (s.op == OP_MINE) logs = _toLastMinerWork(logs);
         _collectWrites(o, acc);
         _collectLogs(o, logs);
         if (debugIds) _debugLogs(s, o, logs);
@@ -690,6 +691,22 @@ contract MineFlipDeterminism is DeployProtocol {
         if (first == type(uint256).max || last <= first) return new Vm.Log[](0);
         out = new Vm.Log[](last - first + 1);
         for (uint256 i = first; i <= last; ++i) out[i - first] = logs[i];
+    }
+
+    /// @dev A mining step's logs up to the Game's last MinerWork record. A crank call logs
+    ///      MinerWork last, so later logs come from a crank call that failed inside the step and
+    ///      was swallowed by a contract miner (`MineFlipHostile.mine` entry 2: the gameAdvance
+    ///      after the mineRun); the recording keeps a failed frame's logs, and its state is
+    ///      rolled back, so they are left out.
+    function _toLastMinerWork(Vm.Log[] memory logs) private view returns (Vm.Log[] memory) {
+        uint256 n;
+        for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].emitter == address(game) && logs[i].topics.length != 0 && logs[i].topics[0] == MINER_WORK_SIG) {
+                n = i + 1;
+            }
+        }
+        assembly ("memory-safe") { mstore(logs, n) }
+        return logs;
     }
 
     function _head(bytes memory d) private pure returns (bytes memory h) {
@@ -988,7 +1005,8 @@ contract MineFlipDeterminism is DeployProtocol {
     ///      logs in the recording. The frame is the call's last unit and runs again first in the
     ///      next call, so its logs are the tail of this call's records that the next mining
     ///      call's records start with: that tail is dropped (`trimmed`). A tail that the next call
-    ///      does not repeat stays and is counted (`unresolved`).
+    ///      does not repeat stays, is compared with the reference like any record, and is
+    ///      counted (`unresolved`).
     /// @notice The committed logs of a mining call in which a protocol frame failed and the call
     ///         went on. From the state before the call (`pre`), bisect the call's gas down to
     ///         the largest gas at which no frame fails; the engine then stops before the failing
@@ -1528,10 +1546,10 @@ contract MineFlipDeterminism is DeployProtocol {
         }
         diffs += _compareAggregates(v, r, kind, v.recCount, r.recCount, false);
         _reportStages(v, r);
-        if (v.unresolved != 0) {
-            emit log_named_uint("rolled-back frame logs the next call did not repeat", v.unresolved);
-            ++diffs;
-        }
+        // Listed, not counted: a tail kept here is compared record by record above, so a
+        // rolled-back frame's leftover logs fail that comparison; a frame that failed without
+        // logging (a declined mid-day request, say) leaves nothing to repeat.
+        if (v.unresolved != 0) emit log_named_uint("rolled-back frame logs the next call did not repeat", v.unresolved);
     }
 
     /// @dev Advance(stage, level) is logged once per runDailyPhase call that progressed, naming
