@@ -170,7 +170,7 @@ def _evidence_cases():
     """(label, passes) for the evidence rules on synthetic Foundry-shaped traces, each read through
     extract_evidence (the runner's reader) and judged by window_problem (the gate's rule)."""
     g = rng_gates
-    keys = ("GAME", "SDGNRS", "COINFLIP", "VRF_COORDINATOR", "OTHER")
+    keys = ("GAME", "SDGNRS", "COINFLIP", "VRF_COORDINATOR", "OTHER", "CRAPS")
     ad = {k: g.synth_address(k) for k in keys}
     W = g.calldata("deposit(uint256)", 1)
     sel = g.selector("deposit(uint256)")
@@ -198,8 +198,10 @@ def _evidence_cases():
         x = g.extract_evidence(g.synth_traces(ad, frames, created), ad)
         return {"format": g.EVIDENCE_FORMAT, "test": "t::x", "passed": passed, "addresses": ad, **x}
 
+    real = Path(__file__).resolve().parents[1]          # this tree's storage layouts
+
     def judge(e, mode="call", revert=None, window="consume", key="COINFLIP", s_=sel):
-        return g.window_problem(e, key, s_, crank, mode, revert, window)
+        return g.window_problem(e, key, s_, crank, mode, revert, window, real)
     req = lambda rid=1: {"to": "GAME", "data": g.calldata("0x12345678"), "sub": [
         {"to": "VRF_COORDINATOR", "data": g.calldata(g.REQUEST_SIG), "out": f"0x{rid:064x}"}]}
     ful = lambda rid=1, word=12345: {"to": "VRF_COORDINATOR", "data": g.calldata("0x11111111"), "sub": [
@@ -227,8 +229,8 @@ def _evidence_cases():
          "protocol computes there)", judge(ev(win([mock(g.selector("other()")), wcall]))) is not None),
         ("a mock live in the window and cleared before the call still fails",
          judge(ev(win([mock(sel), {"to": g.CHEATCODE, "data": g.calldata("clearMockedCalls()")}, wcall]))) is not None),
-        ("a mock cleared before the request does not block",
-         judge(ev([mock(sel), {"to": g.CHEATCODE, "data": g.calldata("clearMockedCalls()")}] + win([wcall]))) is None),
+        ("a mock of a protocol address cleared before the request still blocks (code substitution in any phase)",
+         judge(ev([mock(sel), {"to": g.CHEATCODE, "data": g.calldata("clearMockedCalls()")}] + win([wcall]))) is not None),
         ("etching back the code the writer's address was created with does not block",
          (lambda e: judge(e) is None)(dict(ev(win([wcall])), cheats=[{"seq": 0, "cheat": "etch", "sig": "etch(address,bytes)",
                                                                       "target": ad["COINFLIP"], "code_sha": "c0de"}],
@@ -323,6 +325,15 @@ def _evidence_cases():
     gid = int(ad["GAME"], 16)
     fx_end = g.marker_frame(0, g.FIXTURE_KEY)
 
+    def seed_call(slots):
+        # a call to the Game while it holds the seeder; slots: the SSTOREs Foundry recorded (None:
+        # no steps, as in every setUp trace)
+        steps = [] if slots is None else [{"storage_change": {"key": hex(x), "value": "0x1", "reason": "SSTORE"}}
+                                          for x in slots]
+        return {"to": "GAME", "data": g.calldata("0x5eed5eed"), "steps": steps}
+    seeder_in = {"to": g.CHEATCODE, "data": enc_bytes_call("etch(address,bytes)", ad["GAME"], "0x5e")}
+    seeder_out = {"to": g.CHEATCODE, "data": enc_bytes_call("etch(address,bytes)", ad["GAME"], "0x")}
+
     def ev_setup(setup, body=()):
         x = g.extract_evidence(g.synth_traces(ad, list(body) + win([wcall]), setup=setup), ad)
         return {"format": g.EVIDENCE_FORMAT, "test": "t::x", "passed": True, "addresses": ad, **x}
@@ -355,18 +366,55 @@ def _evidence_cases():
          judge(ev([cheat("store(address,bytes32,bytes32)", gid, 1, 2)] + win([wcall]))) is not None),
         ("P8 the deploy fixture's vm.store in the Setup phase before its rng-fixture-end marker does not block",
          judge(ev_setup([cheat("store(address,bytes32,bytes32)", gid, 1, 2), fx_end])) is None),
-        ("R2 a Setup-phase vm.store after the fixture-end marker (the test's own setUp) blocks",
-         judge(ev_setup([fx_end, cheat("store(address,bytes32,bytes32)", gid, 0x1234, 7)])) is not None),
-        ("R2 a Setup-phase deal of a protocol balance after the fixture-end marker blocks",
-         judge(ev_setup([fx_end, cheat("deal(address,uint256)", gid, 10 ** 21)])) is not None),
-        ("R2 a Setup-phase setNonce of a protocol address after the fixture-end marker blocks",
-         judge(ev_setup([fx_end, cheat("setNonce(address,uint64)", gid, 9)])) is not None),
-        ("R2 Setup-phase state cheats with no fixture-end marker are not exempt",
-         judge(ev_setup([cheat("store(address,bytes32,bytes32)", gid, 1, 2)])) is not None),
-        ("R2 a fixture-end marker from a helper contract (not the test contract) exempts nothing",
-         judge(ev_setup([cheat("store(address,bytes32,bytes32)", gid, 1, 2), dict(fx_end, to=helper)])) is not None),
-        ("R2 a fixture-end marker emitted in the test body (not in Setup) exempts no Setup cheat",
-         judge(ev_setup([cheat("store(address,bytes32,bytes32)", gid, 1, 2)], body=[fx_end])) is not None),
+        # setUp policy: seeding allowed and recorded, RNG machinery seeding refused, code
+        # substitution blocked unless a seeder etch is restored within setUp
+        ("setUp: a deal of a protocol balance after the fixture-end marker passes and is recorded as seeding",
+         judge(ev_setup([fx_end, cheat("deal(address,uint256)", gid, 10 ** 21)])) is None
+         and [(r["cheat"], r["keys"], r["phase"]) for r in ev_setup([fx_end, cheat("deal(address,uint256)", gid, 1)])["seeded"]]
+         == [("deal", ["GAME"], "Setup")]),
+        ("setUp: a store into a non-RNG Game slot after the marker passes (GameFunding-style ledger seeding)",
+         judge(ev_setup([fx_end, cheat("store(address,bytes32,bytes32)", gid, 68, 7)])) is None),
+        ("setUp: a setNonce of a protocol address passes", judge(ev_setup([fx_end, cheat("setNonce(address,uint64)", gid, 9)]))
+         is None),
+        ("setUp: a store into lootboxRngPacked (slot 24) refuses the witness",
+         judge(ev_setup([fx_end, cheat("store(address,bytes32,bytes32)", gid, 24, 7)])) is not None),
+        ("setUp: a store into rngWordByDay[1] (slot 588) refuses",
+         judge(ev_setup([fx_end, cheat("store(address,bytes32,bytes32)", gid, 588, 7)])) is not None),
+        ("setUp: a store into the Craps RNG slots' data (keccak(2831) + 5) refuses",
+         judge(ev_setup([fx_end, cheat("store(address,bytes32,bytes32)", int(ad["CRAPS"], 16),
+                                       int.from_bytes(g.keccak((2831).to_bytes(32, "big")), "big") + 5, 1)])) is not None),
+        ("setUp: a header store (slot 0) changing only dailyIdx, right after a vm.load of it, passes",
+         judge(ev_setup([fx_end, dict(cheat("load(address,bytes32)", gid, 0), out=f"0x{0x0102030405:064x}"),
+                         cheat("store(address,bytes32,bytes32)", gid, 0, 0x0102030405 ^ (0x09 << 24))])) is None),
+        ("setUp: a header store (slot 0) changing rngLockedFlag after a vm.load refuses",
+         judge(ev_setup([fx_end, dict(cheat("load(address,bytes32)", gid, 0), out=f"0x{0:064x}"),
+                         cheat("store(address,bytes32,bytes32)", gid, 0, 1 << (8 * 19))])) is not None),
+        ("setUp: a header store (slot 0) with no load before it refuses (its bytes cannot be told apart)",
+         judge(ev_setup([fx_end, cheat("store(address,bytes32,bytes32)", gid, 0, 9 << 24)])) is not None),
+        ("setUp: the shared fixture's RNG seeding before its rng-fixture-end marker passes",
+         judge(ev_setup([cheat("store(address,bytes32,bytes32)", gid, 4, 9), fx_end])) is None),
+        ("setUp: with no fixture-end marker, RNG seeding refuses", judge(ev_setup([cheat("store(address,bytes32,bytes32)",
+                                                                                        gid, 4, 9)])) is not None),
+        ("setUp: a fixture-end marker from a helper contract exempts no RNG seeding",
+         judge(ev_setup([cheat("store(address,bytes32,bytes32)", gid, 4, 9), dict(fx_end, to=helper)])) is not None),
+        ("setUp: copyStorage into the Game, setArbitraryStorage of Craps and loadAllocs refuse (every slot)",
+         all(judge(ev_setup([fx_end, c_])) is not None for c_ in (
+             cheat("copyStorage(address,address)", int(helper, 16), gid),
+             cheat("setArbitraryStorage(address)", int(ad["CRAPS"], 16)), cheat("loadAllocs(string)", 32, 0)))),
+        ("setUp: a seeder etch restored to the own code within setUp, whose stores are not recorded, refuses "
+         "(unattributable)", judge(ev_setup([fx_end, seeder_in, seed_call(None), seeder_out])) is not None),
+        ("setUp: the seeder pattern with recorded stores outside the RNG machinery passes",
+         judge(ev_setup([fx_end, seeder_in, seed_call([68, 1]), seeder_out])) is None),
+        ("setUp: the seeder pattern with a recorded store into rngWordCurrent (slot 3) refuses",
+         judge(ev_setup([fx_end, seeder_in, seed_call([3]), seeder_out])) is not None),
+        ("setUp: a seeder stub left in place (no restoring etch) blocks (R1b)",
+         judge(ev_setup([fx_end, seeder_in, seed_call([68])])) is not None),
+        ("setUp: a seeder restored only in the test body blocks", judge(ev_setup([fx_end, seeder_in, seed_call([68])],
+                                                                               body=[seeder_out])) is not None),
+        ("setUp: a mock of a protocol address in setUp blocks, even cleared",
+         judge(ev_setup([mock(sel), cheat("clearMockedCalls()")])) is not None),
+        ("test body: a deal of a protocol balance blocks", judge(ev([cheat("deal(address,uint256)", gid, 5)] + win([wcall])))
+         is not None),
         ("P8 an etch of a protocol address in the Setup phase still blocks (other code runs in the window)",
          (lambda x: judge({"format": g.EVIDENCE_FORMAT, "test": "t::x", "passed": True, "addresses": ad, **x}) is not None)(
              g.extract_evidence(g.synth_traces(ad, win([wcall]), setup=[

@@ -2174,7 +2174,7 @@ def witness_evidence_problem(facts, g, parts, d, v, w):
         ks = rng_gates.abi_signature(x, enums)
         if ks is None:
             continue
-        why = rng_gates.window_problem(ev, ks[0], rng_gates.writer_selector(ks[1]), crank, mode, revert, window)
+        why = rng_gates.window_problem(ev, ks[0], rng_gates.writer_selector(ks[1]), crank, mode, revert, window, g.root)
         if why is None:
             return None
     return f"witness test {ref} (execution evidence): {why}"
@@ -6294,7 +6294,7 @@ def _chunk_evidence_self_test():
 
     def chunks(frames):
         x = g.extract_evidence(g.synth_traces(ad, frames), ad)
-        return {"variants": g.chunk_variants({"passed": True, "addresses": ad, **x}, crank)}, x
+        return {"variants": g.chunk_variants({"passed": True, "addresses": ad, **x}, crank, ROOT)}, x
     M, OK = g.marker_frame, g.matched_frame
     snap = {"to": g.CHEATCODE, "data": g.calldata("snapshotState()"), "out": f"0x{7:064x}"}
     roll = {"to": g.CHEATCODE, "data": g.calldata("revertToState(uint256)", 7), "out": f"0x{1:064x}"}
@@ -6451,13 +6451,13 @@ def _chunk_evidence_self_test():
 
     def chunks_setup(frames, setup):
         x = g.extract_evidence(g.synth_traces(ad, frames, setup=setup), ad)
-        return {"variants": g.chunk_variants({"passed": True, "addresses": ad, **x}, crank)}
+        return {"variants": g.chunk_variants({"passed": True, "addresses": ad, **x}, crank, ROOT)}
     ev_r5, x_r5 = chunks([M(1), mine([wk("GAME_TICKET_MODULE", TICK)]), player,
                           mine([wk("GAME_DEGENERETTE_MODULE", DEG)]), OK(1)])
     for c_ in x_r5["calls"]:
         if c_["sel"] == S("deposit(uint256)"):
             c_["from"], c_["from_keys"] = ad["GAME"], ["GAME"]       # vm.prank(address(game))
-    ev_r5p = {"variants": g.chunk_variants({"passed": True, "addresses": ad, **x_r5}, crank)}
+    ev_r5p = {"variants": g.chunk_variants({"passed": True, "addresses": ad, **x_r5}, crank, ROOT)}
     stopT = mine([wk("GAME_TICKET_MODULE", TICK, True, False)])
     cases += [
         ("R1a a test-body vm.store on a protocol address before the variant's marker unmatches it",
@@ -6470,8 +6470,19 @@ def _chunk_evidence_self_test():
          rowp(chunks([snap, store_("GAME"), roll] + two)[0], row([TICK], [DEG])), True),
         ("R1 control: the deploy fixture's Setup store before its rng-fixture-end marker does not",
          rowp(chunks_setup(two, [store_("GAME"), fx_end]), row([TICK], [DEG])), True),
-        ("R2 a Setup store after the fixture-end marker (the test's own setUp) unmatches the variant",
-         rowp(chunks_setup(two, [fx_end, store_("GAME")]), row([TICK], [DEG])), False),
+        ("setUp seeding of a non-RNG Game slot after the fixture-end marker leaves the variant matched",
+         rowp(chunks_setup(two, [fx_end, store_("GAME")]), row([TICK], [DEG])), True),
+        ("setUp seeding of lootboxRngPacked (slot 24) refuses the variants (RNG machinery)",
+         rowp(chunks_setup(two, [fx_end, store_("GAME", 24)]), row([TICK], [DEG])), False),
+        ("setUp seeding of the RNG request day with no fixture-end marker refuses the variants",
+         rowp(chunks_setup(two, [store_("GAME", 4)]), row([TICK], [DEG])), False),
+        ("a mock of a protocol address in setUp (cleared) unmatches the variants",
+         rowp(chunks_setup(two, [{"to": g.CHEATCODE, "data": g.calldata("mockCall(address,bytes4,bytes)", int(ad["COINFLIP"], 16),
+                                                                       0, 96, 0)},
+                                 {"to": g.CHEATCODE, "data": g.calldata("clearMockedCalls()")}]), row([TICK], [DEG])), False),
+        ("a test-body deal of a protocol balance before the marker unmatches the variant",
+         rowp(chunks([{"to": g.CHEATCODE, "data": g.calldata("deal(address,uint256)", int(ad["GAME"], 16), 5)}] + two)[0],
+              row([TICK], [DEG])), False),
         ("R4 a worker stop and the later run separated by a clock move and a player call fail (another day's work)",
          rowp(chunks([M(1), stopT, warp, player, mine([wk("GAME_DEGENERETTE_MODULE", DEG)]), OK(1)])[0],
               row([TICK], [DEG])), False),
