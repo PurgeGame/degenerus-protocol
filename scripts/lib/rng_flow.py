@@ -2451,6 +2451,18 @@ class Flow:
                 if w[4] is node and w[0] in ("var", "raw"):
                     for s in self._winfo[id(w)]["targets"]:
                         fi.cdeps[s] |= cv
+        # a memory struct field or array element written under a branch (`if (c) r.k = 1;`):
+        # the field (the array, for an element) takes the branch's conditions; the key-selection
+        # graph follows them where a read may not have passed the write (_multi_def)
+        fi.fcdeps = defaultdict(set)
+        for name, lst in fi.elemdefs.items():
+            for field, wop in lst:
+                cv = self._ctrl_vids(fi, getattr(wop, "node", None)) if getattr(wop, "node", None) is not None else set()
+                if not cv:
+                    continue
+                tgt = self.V.get(("L", fi.fid, f"{name}.{field}")) if field else self.V.get(("L", fi.fid, name))
+                if tgt is not None:
+                    fi.fcdeps[tgt] |= cv
         # a stored value chosen by conditions through the locals it passes (`x = c ? 1 : 2;
         # S = x;`, `if (c) x = a; else x = b; S = x;`): the write's own node may run under none of
         # them, so the conditions of those definitions enter the variable as control edges
@@ -8493,13 +8505,14 @@ class Flow:
             seen.add(y)
             stop = False
             for op in y.irs:
+                # (the Member or Index that names the field is no use of it)
+                naming = isinstance(op, (Member, Index)) and getattr(getattr(op, "lvalue", None), "name", None) in refs
                 if id(op) in defs and not isinstance(op, (Member, Index)):
                     if any(getattr(r, "name", None) in refs for r in (getattr(op, "read", None) or [])):
                         res = True          # `c.k = c.k + 1` reads before it writes
                     stop = True
                     break
-                if not isinstance(op, (Member, Index)) and \
-                        any(getattr(r, "name", None) in refs for r in (getattr(op, "read", None) or [])):
+                if not naming and any(getattr(r, "name", None) in refs for r in (getattr(op, "read", None) or [])):
                     res = True
                     break
             if res or stop:
@@ -8561,6 +8574,13 @@ class Flow:
                         bwd[dst].add(x)
                         if mf and x in K:
                             dat_pairs.add((dst, x))
+            if key is True:
+                for x, cs_ in getattr(fi, "fcdeps", {}).items():
+                    nm_ = self.Vk[x][2]
+                    # a field: where a read may not have passed the write; an array: always (a
+                    # write of one element covers no other)
+                    if self._multi_def(fi, x) if "." in nm_ else nm_ not in fi.params:
+                        bwd[x] |= cs_
             for x, cs_ in fi.cdeps.items():
                 if key == "data":
                     continue
