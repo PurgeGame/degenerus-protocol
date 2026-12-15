@@ -647,7 +647,8 @@ def _call_stop(c, inner_w, inner_c, game_sels):
     outermost GAME_MINER_MODULE frame inside the call (or, with the miner inlined in the Game, the
     outermost GAME crank frame); its dispatches are the worker frames it calls directly (a frame a
     worker calls itself, or swallows, is not one). The stop is the last dispatch; it broke when
-    that frame failed, and it left its worker unfinished when it broke or returned done false."""
+    that frame failed, and it left its worker unfinished when it broke or returned done false.
+    `mined`: the miner frame ran the mining loop (mineRun, not the minerAction() view)."""
     miners = [w for w in inner_w if "GAME_MINER_MODULE" in w["keys"]]
     m = min(miners, key=lambda w: w["seq"]) if miners else \
         min((x for x in inner_c if "GAME" in x["keys"] and x["sel"] in game_sels), key=lambda x: x["seq"], default=None)
@@ -656,13 +657,14 @@ def _call_stop(c, inner_w, inner_c, game_sels):
     broke = stop is not None and not stop["ok"]
     return {"direct": direct, "stop_w": stop, "stop": "-" if stop is None else stop["sel"], "broke": broke,
             "unfinished": broke or (stop is not None and stop.get("done") is False),
-            "ran": [w["sel"] for w in direct if w["kept"] and w.get("progressed") is not False]}
+            "ran": [w["sel"] for w in direct if w["kept"] and w.get("progressed") is not False],
+            "mined": m is not None and m["sel"] != selector("minerAction()")}
 
 
 def chunk_variants(ev: dict, crank) -> list:
     """The crank's stop points per marked variant of a test's evidence: [{"variant": k, "matched":
     bool, "stopped_at": "<stop>|<stop>|..", "stops": [...], "failed_calls": n, "calls": [{"stop":
-    <worker selector or ->, "broke", "unfinished", "left_work", "ran": [..], "resumed": [..]}]}].
+    <worker selector or ->, "broke", "unfinished", "left_work", "mined", "ran": [..], "resumed": [..]}]}].
 
     A variant runs from its marker (`log_named_uint(MARKER_KEY, k)` by the test contract) to the
     next marker or to the first rollback to a snapshot taken before its marker (or unknown),
@@ -672,7 +674,8 @@ def chunk_variants(ev: dict, crank) -> list:
     the earlier listed calls left. Per call (_call_stop): `stop` is the selector of the miner's
     last dispatch, `broke` whether it failed, `unfinished` whether it broke or returned done false;
     `ran` every kept dispatch that did not return progressed false; `resumed` every kept dispatch
-    that progressed in a worker an earlier call of the history left unfinished; `left_work` that
+    that progressed in a worker an earlier call of the history left unfinished; `mined` that the
+    call ran the miner's loop (mineRun, not minerAction()); `left_work` that
     the call stopped after a finished dispatch and the next call of the history, with no protocol
     call from outside (a player, the coordinator) and no clock move between them, progressed in a
     worker this call did not report done (the stop was the miner's own: work was left). `matched`: the test contract emitted
@@ -763,7 +766,7 @@ def chunk_variants(ev: dict, crank) -> list:
             stops.append("-" if w is None else f"{w['keys'][0]}.{w['sel']}" + ("!" if st["broke"] else "")
                          + ("~" if st["unfinished"] else ""))
             rows.append({"stop": st["stop"], "broke": st["broke"], "unfinished": st["unfinished"], "left_work": left,
-                         "ran": st["ran"], "resumed": resumed})
+                         "ran": st["ran"], "resumed": resumed, "mined": st["mined"]})
         out.append({"variant": m["variant"], "matched": matched and not touched, "stopped_at": "|".join(stops),
                     "stops": stops, "failed_calls": failed, "calls": rows})
     return out

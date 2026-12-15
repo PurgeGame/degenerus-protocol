@@ -1566,22 +1566,25 @@ def chunk_resume_problem(facts, ev, dd, ref, cl):
     function: the analysis does not say which one holds it on this path), the witness evidence has
     a matched variant in which one crank call stopped inside that worker with its list unfinished
     and a later call of that variant resumed it (`resumed`: it progressed from where an earlier
-    call left it unfinished) and ran the decision's function (the reviewed chunk_run_workers). A
-    value no worker holds (the miner's own) never passes. Fails closed."""
+    call left it unfinished) and ran the decision's function (the reviewed chunk_run_workers;
+    `*`: any later mining call, _runs_decision). Every listed worker needs its own evidence, so a
+    head list that over-approximates (the analysis is context-insensitive: a worker listed for a
+    head may never hold it on this decision's path, 6a F9) can only fail closed, never pass on
+    another worker's resumption. A value no worker holds (the miner's own) never passes. Fails
+    closed."""
     hw = trusted(facts, "chunk_head_workers")
     rw = trusted(dd, "chunk_run_workers")
     if not isinstance(hw, dict):
         return "no reviewed chunk_head_workers facts (fails closed)"
     if not isinstance(rw, list) or not rw:
         return f"no reviewed chunk_run_workers for {dd['id']} (fails closed)"
-    want_run = {_sel(x) for x in rw}
     for lab in cl:
         ws = hw.get(lab)
         if not isinstance(ws, list) or not ws:
             return f"no worker holds {lab} (no resumption can show it)"
         for wk in sorted({_sel(x) for x in ws}):
             found = any(_sel(c.get("stop")) == wk and c.get("unfinished") is True and any(
-                wk in {_sel(x) for x in (later.get("resumed") or [])} and want_run & {_sel(x) for x in (later.get("ran") or [])}
+                wk in {_sel(x) for x in (later.get("resumed") or [])} and _runs_decision(later, rw)
                 for later in calls[i + 1:]) for calls in _matched_calls(ev) for i, c in enumerate(calls))
             if not found:
                 return (f"no matched variant of {ref} stops inside {lab}'s worker 0x{wk} with work left and resumes it "
@@ -1593,27 +1596,39 @@ def _sel(x):
     return str(x or "").lower().removeprefix("0x")[:8]
 
 
+def _runs_decision(later, rw):
+    """A later crank call of the variant runs the decision's function: it ran (a kept dispatch that
+    did not return progressed false) a worker the reviewed chunk_run_workers list, or, when they
+    list `*` (the miner's own frame runs the decision), it ran the miner's loop (`mined`: a
+    mineRun, never the minerAction() view). The calls listed are the variant's kept crank calls."""
+    want = {_sel(x) for x in rw if x != "*"}
+    if want & {_sel(x) for x in (later.get("ran") or [])}:
+        return True
+    return "*" in rw and later.get("mined") is True
+
+
 def chunk_row_evidence_problem(ev, dd, ref):
     """None when the witness evidence shows, for this decision and EVERY chunk condition its slice
     crosses (the reviewed chunk_stop_workers: a worker holding the condition, or `*` for one of the
     miner's own), a matched variant in which one crank call stopped there with work left and a
     later call of the same variant ran a worker whose closure runs the decision's function (the
-    reviewed chunk_run_workers). A stop at a worker is a call whose last dispatch is that worker
+    reviewed chunk_run_workers; `*` there: the miner's own frame runs it, so any later mining call
+    does, _runs_decision). A stop at a worker is a call whose last dispatch is that worker
     and left it unfinished (broke or returned done false); a stop at `*` is a call whose last
     dispatch finished, followed (no outside protocol call or clock move between) by a call that
-    progressed (`left_work`)."""
+    progressed (`left_work`). Every listed stop worker needs its own evidence, so an
+    over-approximated list (6a F9) can only fail closed. A decision with no stop entries (an empty
+    list), no run entries, or unreviewed facts fails closed: there is no crossing to show."""
     sw = trusted(dd, "chunk_stop_workers")
     rw = trusted(dd, "chunk_run_workers")
     if not isinstance(sw, list) or not isinstance(rw, list) or not sw or not rw:
         return f"no reviewed chunk crossing facts (chunk_stop_workers, chunk_run_workers) for {dd['id']} (fails closed)"
-    want_run = {_sel(x) for x in rw}
-
     def stops_at(c, s_):
         if s_ == "*":
             return c.get("left_work") is True and c.get("unfinished") is False and c.get("stop") not in (None, "-")
         return _sel(c.get("stop")) == _sel(s_) and c.get("unfinished") is True
     for s_ in sorted(set(sw)):
-        if not any(stops_at(c, s_) and any(want_run & {_sel(x) for x in (later.get("ran") or [])} for later in calls[i + 1:])
+        if not any(stops_at(c, s_) and any(_runs_decision(later, rw) for later in calls[i + 1:])
                    for calls in _matched_calls(ev) for i, c in enumerate(calls)):
             return (f"no matched variant of {ref} stops at {s_} (with work left) on {dd['id']}'s path and then runs its "
                     f"function (in {sorted(rw)[:3]}) in a later call")
@@ -6284,6 +6299,32 @@ def _chunk_evidence_self_test():
          "decision's function, passes)",
          resp(chunks([M(1), mine([wk("GAME_TICKET_MODULE", TICK, True, False)]),
                       mine([wk("GAME_TICKET_MODULE", TICK, True, True)]), OK(1)])[0], rres()), True),
+        ("run workers `*` (the miner's own frame runs the decision): a stop in a worker, then a later mining "
+         "call, passes", rowp(chunks(two)[0], row([TICK], ["*"])), True),
+        ("run workers `*`: a later call of the minerAction() view only (no mining loop) is no run",
+         rowp(chunks([M(1), mine([wk("GAME_TICKET_MODULE", TICK, True, False)]), mine([], sig=ACT), OK(1)])[0],
+              row([TICK], ["*"])), False),
+        ("run workers `*`: no later crank call in the variant is no run",
+         rowp(chunks([M(1), mine([wk("GAME_TICKET_MODULE", TICK, True, False)]), OK(1)])[0], row([TICK], ["*"])), False),
+        ("run workers `*`: a later mining call in an unmatched variant is no evidence",
+         rowp(chunks(two[:-1])[0], row([TICK], ["*"])), False),
+        ("run workers `*`: a later mining call rolled back by a probe is no run",
+         rowp(chunks([M(1), mine([wk("GAME_TICKET_MODULE", TICK, True, False)]), snap,
+                      mine([wk("GAME_DEGENERETTE_MODULE", DEG)]), roll, OK(1)])[0], row([TICK], ["*"])), False),
+        ("run workers `*`: evidence without the `mined` flag (an older reader) fails closed",
+         rowp({"variants": [dict(v, calls=[{k: x for k, x in c.items() if k != "mined"} for c in v["calls"]])
+                            for v in chunks(two)[0]["variants"]]}, row([TICK], ["*"])), False),
+        ("an empty stop-worker list (no chunk condition on the decision's path) fails closed",
+         rowp(chunks(two)[0], row([], [DEG])), False),
+        ("stop workers `*` only, run workers `*`: a miner's own stop then a later mining call passes",
+         rowp(chunks([M(1), mine([wk("GAME_TICKET_MODULE", TICK)]), mine([wk("GAME_DEGENERETTE_MODULE", DEG)]),
+                      mine([wk("GAME_DEGENERETTE_MODULE", DEG)]), OK(1)])[0], row(["*"], ["*"])), True),
+        ("resumption with run workers `*`: the resuming mining call runs the decision (passes)",
+         resp(chunks([M(1), mine([wk("GAME_TICKET_MODULE", TICK, True, False)]),
+                      mine([wk("GAME_TICKET_MODULE", TICK, True, True)]), OK(1)])[0], rres(("*",))), True),
+        ("resumption with run workers `*`: no resumption of the head's worker still fails",
+         resp(chunks([M(1), mine([wk("GAME_TICKET_MODULE", TICK, True, True)]),
+                      mine([wk("GAME_TICKET_MODULE", TICK, True, True)]), OK(1)])[0], rres(("*",))), False),
         ("P1 control: a worker that finished is never resumed (fails)",
          resp(chunks([M(1), mine([wk("GAME_TICKET_MODULE", TICK, True, True)]),
                       mine([wk("GAME_TICKET_MODULE", TICK, True, True)]), OK(1)])[0], rres()), False),
