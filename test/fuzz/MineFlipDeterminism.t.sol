@@ -1791,6 +1791,26 @@ contract MineFlipDeterminism is DeployProtocol {
         assertTrue(v.firsts & (uint256(1) << 18) != 0, "the growth settlement ran as its own unit");
     }
 
+    /// The growth settlement day at random gas and multiplier.
+    /// forge-config: default.fuzz.runs = 1
+    function testFuzz_GrowthSettlementDayRandomGasMatchesTheReference(uint256 entropy) public {
+        _toGrowthWindow();
+        (Outcome memory v, Outcome memory r, uint256 diffs) = _differentialAt(K_RANDOM, entropy, 1);
+        assertEq(diffs, 0, "random-gas calls on the growth settlement day diverged from the reference");
+        emit log_named_uint("rng-chunk-matched", K_RANDOM);
+        _assertChunkedElsewhere(v, r);
+    }
+
+    /// The growth settlement day with random miners, entries and order.
+    /// forge-config: default.fuzz.runs = 1
+    function testFuzz_GrowthSettlementDayMinersMatchTheReference(uint256 entropy) public {
+        _toGrowthWindow();
+        (Outcome memory v, Outcome memory r, uint256 diffs) = _differentialAt(K_MINERS, entropy, 1);
+        assertEq(diffs, 0, "miners on the growth settlement day changed an outcome");
+        emit log_named_uint("rng-chunk-matched", K_MINERS);
+        _assertChunkedElsewhere(v, r);
+    }
+
     /// Each call carries its minimum plus a small offset, or gas just above the point where a
     /// second unit is admitted, so the admitted unit and the calls inside it run on the least
     /// gas the admission and the 63/64 rule leave.
