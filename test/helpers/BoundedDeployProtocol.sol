@@ -119,5 +119,8 @@ abstract contract BoundedDeployProtocol is DeployProtocol {
             _seedCrapsFixtureCursor(fixtureDay);
         }
         if (initializeDeities) game.initProtocolDeity();
+        // The fixture's own seeding (the cheats above) ends here: a state cheat after this marker
+        // is the test's own edit.
+        emit log_named_uint("rng-fixture-end", 0);
     }
 }
