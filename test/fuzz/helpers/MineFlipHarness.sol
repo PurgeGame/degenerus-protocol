@@ -199,7 +199,8 @@ abstract contract MineFlipHarness is DeployProtocol {
         uint256 rawLogs;
         uint256 maxEntry;
         address[] wrAcc;
-        bytes32[] wrRoot;
+        bytes32[] wrSlot;
+        bytes[] wrChain;
     }
 
     struct Outcome {
@@ -262,8 +263,7 @@ abstract contract MineFlipHarness is DeployProtocol {
         uint256 traitOccClose;
         bytes32[] traitHeads;
         bool wordHeld;
-        address[] wroteAcc;
-        bytes32[] wroteRoot;
+        bytes[] wroteMarker;
         bytes32[] wroteTable;
         uint256 wroteCount;
         uint256 futureSeats;
@@ -696,10 +696,13 @@ abstract contract MineFlipHarness is DeployProtocol {
         return logs;
     }
 
-    /// @dev The root variable of each slot a crank step wrote with a changed value: a mapping
-    ///      element resolved through its parents (`getMappingKeyAndParentOf`; for a struct value
-    ///      the element's first slot is found within 63 slots below), else the raw slot. Mapping
-    ///      recording is on while the state diff records, so this runs before it stops.
+    /// @dev For each slot a crank step wrote with a changed value, the `rng-chunk-wrote` marker:
+    ///      abi.encode(account, slot, rootSlot, keys, offsets), where applying
+    ///      s = keccak256(abi.encode(keys[i], s)) + offsets[i] from s = rootSlot gives the slot.
+    ///      The chain comes from `getMappingKeyAndParentOf` on slot - j (j = 0..63, the struct
+    ///      member offset), walked to a slot that is no mapping element; a slot outside every
+    ///      mapping has an empty chain and is its own root. Mapping recording is on while the
+    ///      state diff records, so this runs before it stops.
     function _collectRoots(StepOut memory o, Vm.AccountAccess[] memory acc) internal {
         uint256 n;
         for (uint256 i; i < acc.length; ++i) {
@@ -707,57 +710,110 @@ abstract contract MineFlipHarness is DeployProtocol {
                 if (acc[i].storageAccesses[j].isWrite) ++n;
             }
         }
+        // Each distinct written slot of the step once (the step is a self-call, so only what it
+        // returns stays in the caller's memory).
+        uint256 size = 2;
+        while (size < 2 * n + 2) size <<= 1;
+        bytes32[] memory seen = new bytes32[](size);
         o.wrAcc = new address[](n);
-        o.wrRoot = new bytes32[](n);
+        o.wrSlot = new bytes32[](n);
+        o.wrChain = new bytes[](n);
         uint256 k;
         for (uint256 i; i < acc.length; ++i) {
             for (uint256 j; j < acc[i].storageAccesses.length; ++j) {
                 Vm.StorageAccess memory st = acc[i].storageAccesses[j];
                 if (!st.isWrite || st.reverted || st.previousValue == st.newValue || harness[st.account]) continue;
+                if (!_insert(seen, _hash(st.account, st.slot))) continue;
                 o.wrAcc[k] = st.account;
-                o.wrRoot[k] = _rootOf(st.account, st.slot);
+                o.wrSlot[k] = st.slot;
+                o.wrChain[k] = _chainOf(st.account, st.slot);
                 ++k;
             }
         }
-        address[] memory a = o.wrAcc;
-        bytes32[] memory r = o.wrRoot;
+        address[] memory wa = o.wrAcc;
+        bytes32[] memory ws = o.wrSlot;
+        bytes[] memory wc = o.wrChain;
         assembly ("memory-safe") {
-            mstore(a, k)
-            mstore(r, k)
+            mstore(wa, k)
+            mstore(ws, k)
+            mstore(wc, k)
         }
     }
 
-    function _rootOf(address account, bytes32 slot) internal returns (bytes32) {
-        for (uint256 depth; depth < 8; ++depth) {
-            (bool found,, bytes32 parent) = vm.getMappingKeyAndParentOf(account, slot);
-            if (!found && uint256(slot) > type(uint64).max) {
-                for (uint256 j = 1; j < 64 && !found; ++j) {
-                    (found,, parent) = vm.getMappingKeyAndParentOf(account, bytes32(uint256(slot) - j));
-                }
-            }
-            if (!found) return slot;
-            slot = parent;
+    /// @dev `vm.getMappingKeyAndParentOf` through a raw staticcall that reuses the free memory
+    ///      instead of allocating a result per call (a step looks up to 64 slots per written slot
+    ///      and its frame's memory is bounded).
+    function _mapParent(address account, bytes32 slot) private view returns (bool found, bytes32 key, bytes32 parent) {
+        bytes4 sel = bytes4(keccak256("getMappingKeyAndParentOf(address,bytes32)"));
+        address cheat = address(vm);
+        assembly ("memory-safe") {
+            let p := mload(0x40)
+            mstore(p, sel)
+            mstore(add(p, 4), account)
+            mstore(add(p, 0x24), slot)
+            if iszero(staticcall(gas(), cheat, p, 0x44, p, 0x60)) { revert(0, 0) }
+            found := mload(p)
+            key := mload(add(p, 0x20))
+            parent := mload(add(p, 0x40))
         }
-        return slot;
+    }
+
+    /// @dev Empty for a slot outside every mapping; else abi.encode(rootSlot, keys, offsets).
+    function _chainOf(address account, bytes32 slot) internal returns (bytes memory) {
+        bytes32[] memory keys = new bytes32[](8);
+        uint256[] memory offsets = new uint256[](8);
+        uint256 depth;
+        bytes32 s = slot;
+        while (depth < 8) {
+            bool found;
+            bytes32 key;
+            bytes32 parent;
+            uint256 off;
+            uint256 limit = uint256(s) > type(uint64).max ? 64 : 1;
+            for (; off < limit && !found; ++off) {
+                if (uint256(s) < off) break;
+                (found, key, parent) = _mapParent(account, bytes32(uint256(s) - off));
+            }
+            if (!found) break;
+            keys[depth] = key;
+            offsets[depth] = off - 1;
+            ++depth;
+            s = parent;
+        }
+        if (depth == 0) return "";
+        // Reverse into root-outward order.
+        bytes32[] memory k = new bytes32[](depth);
+        uint256[] memory o = new uint256[](depth);
+        for (uint256 i; i < depth; ++i) {
+            k[i] = keys[depth - 1 - i];
+            o[i] = offsets[depth - 1 - i];
+        }
+        return abi.encode(uint256(s), k, o);
     }
 
     function _foldWrote(Outcome memory o, StepOut memory st) internal pure {
         for (uint256 i; i < st.wrAcc.length; ++i) {
-            if (!_insert(o.wroteTable, _hash(st.wrAcc[i], st.wrRoot[i]))) continue;
-            require(o.wroteCount < o.wroteAcc.length, "harness: raise the written-root capacity");
-            o.wroteAcc[o.wroteCount] = st.wrAcc[i];
-            o.wroteRoot[o.wroteCount] = st.wrRoot[i];
+            if (!_insert(o.wroteTable, _hash(st.wrAcc[i], st.wrSlot[i]))) continue;
+            require(o.wroteCount < o.wroteMarker.length, "harness: raise the written-slot capacity");
+            bytes memory chain = st.wrChain[i];
+            if (chain.length == 0) {
+                o.wroteMarker[o.wroteCount] =
+                    abi.encode(st.wrAcc[i], uint256(st.wrSlot[i]), uint256(st.wrSlot[i]), new bytes32[](0), new uint256[](0));
+            } else {
+                (uint256 rootSlot, bytes32[] memory ks, uint256[] memory os) =
+                    abi.decode(chain, (uint256, bytes32[], uint256[]));
+                o.wroteMarker[o.wroteCount] = abi.encode(st.wrAcc[i], uint256(st.wrSlot[i]), rootSlot, ks, os);
+            }
             ++o.wroteCount;
         }
     }
 
-    /// @dev A variant's written root variables, once each, before the rollback that ends it.
-    ///      Not for a reference (kind 0) or a control run under other words.
+    /// @dev A variant's written slots, once each, after its last crank call and before the
+    ///      rollback that ends it; only when it committed a crank call. Not for a reference
+    ///      (kind 0) or a control run under other words.
     function _emitWrote(Outcome memory o, uint8 kind) internal {
-        if (kind == K_REFERENCE || wordSalt != 0) return;
-        for (uint256 i; i < o.wroteCount; ++i) {
-            emit log_named_bytes("rng-chunk-wrote", abi.encode(o.wroteAcc[i], o.wroteRoot[i]));
-        }
+        if (kind == K_REFERENCE || wordSalt != 0 || o.calls == 0) return;
+        for (uint256 i; i < o.wroteCount; ++i) emit log_named_bytes("rng-chunk-wrote", o.wroteMarker[i]);
     }
 
     function _head(bytes memory d) internal pure returns (bytes memory h) {
@@ -946,8 +1002,7 @@ abstract contract MineFlipHarness is DeployProtocol {
         o.apos = new uint256[](MAX_RECORDS);
         o.advs = new uint256[](MAX_RECORDS / 8);
         o.stops = new uint256[](MAX_RECORDS / 8);
-        o.wroteAcc = new address[](CAPACITY);
-        o.wroteRoot = new bytes32[](CAPACITY);
+        o.wroteMarker = new bytes[](CAPACITY);
         o.wroteTable = new bytes32[](CAPACITY * 2);
     }
 
