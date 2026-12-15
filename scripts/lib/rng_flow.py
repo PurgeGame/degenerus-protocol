@@ -3775,6 +3775,186 @@ class Flow:
         self._meter_memo = out
         return out
 
+    def _ctx_graph(self):
+        """(function of each value, parameter flags, callers per function, return edges): the
+        call structure the context-matched walks (_ctx_walker) read. Return edges run from a
+        callee's return position to the result it gives its caller (the identity graph has only
+        the callee's summary there)."""
+        memo = getattr(self, "_ctxg_memo", None)
+        if memo is not None and memo[0] == len(self.Vk):
+            return memo[1]
+        N = len(self.Vk)
+        fidof, isparam = [None] * N, [False] * N
+        for v, k in enumerate(self.Vk):
+            if k[0] in ("L", "T", "R"):
+                fidof[v] = k[1]
+            if k[0] == "L":
+                isparam[v] = str(k[2]).split(".")[0].split("#")[0] in self.flist[k[1]].params
+        callers, retf = defaultdict(set), defaultdict(set)
+        for fi in self.flist:
+            for cs in fi.calls:
+                gs = list(cs.callees)
+                for inner in self.helper_sites.get(id(cs), ()):
+                    gs += list(self.ctx_callees.get((id(inner), id(cs)), ()))
+                for g in gs:
+                    callers[g.fid].add(fi.fid)
+                low = cs.kind not in ("internal", "library", "high")
+                for g in cs.callees:
+                    n_ = self.nret(g)
+                    for pos, lv in enumerate(cs.lvals):
+                        if lv is None:
+                            continue
+                        ps = range(n_) if (low or (len(cs.lvals) == 1 and n_ > 1)) else ([pos] if pos < n_ else [])
+                        for p_ in list(ps) + ["all"]:
+                            rv = self.V.get(("R", g.fid, p_))
+                            if rv is not None:
+                                retf[rv].add(lv)
+        out = (fidof, isparam, callers, retf)
+        self._ctxg_memo = (N, out)
+        return out
+
+    def _ctx_walker(self, cut, rets, bad, noexp, extra=None):
+        """A forward walk over the identity graph (less the `cut` edges, never into a value `bad`
+        holds, not on from a value `noexp` holds) that matches calls and returns: an edge into a
+        callee's parameter is a call, an edge out of a callee's parameter (a memory argument's
+        round trip, _spurious_back included) or, with `rets`, from its return position to the
+        caller's result is a return. Entering a callee, the walk takes the callee's same-level
+        summary (what it reaches inside, and the values its returns reach) and goes on only at the
+        returns into the calling function; a walk that starts inside a function returns to any
+        caller. Returns walk(starts, inside=None, exits=(), barrier=()) -> the values reached;
+        starts are (value, function of the condition it is defined under or None): a callee
+        parameter bound under the caller's condition is the call from that caller. With
+        `inside` (a function test), the walk stays in the functions it admits and leaves them only
+        into a function in `exits` (the miner a worker returns to), after which it is unrestricted but never enters a
+        value in `barrier`."""
+        fidof, isparam, callers, retf = self._ctx_graph()
+        spall = getattr(self, "_spurious_back", set())
+        fwd = defaultdict(set)
+        for dst, srcs in self.bwd.items():
+            for y in srcs:
+                fwd[y].add(dst)
+        for t_, gs_ in (extra or {}).items():
+            for g2 in gs_:
+                fwd[g2].add(t_)
+
+        def kind(y, z):
+            fy, fz = fidof[y], fidof[z]
+            if (z, y) in spall:
+                return "ret"
+            if fy is None or fz is None:
+                return "plain"
+            if fy == fz:
+                return "intra"
+            if isparam[z] and not isparam[y]:
+                return "call"
+            if isparam[y] and not isparam[z]:
+                return "ret"
+            a, b = fz in callers.get(fy, ()), fy in callers.get(fz, ())
+            if a and not b:
+                return "ret"
+            if b and not a:
+                return "call"
+            return "plain"
+
+        def succs(y):
+            for z in fwd.get(y, ()):
+                if (z, y) in cut or bad(z):
+                    continue
+                yield z, kind(y, z)
+            if rets:
+                for z in retf.get(y, ()):
+                    if not bad(z):
+                        yield z, "ret"
+        SUM = {}
+
+        def summary(e):
+            """(return targets, values reached, escapes) of the callee entered at e."""
+            r = SUM.get(e)
+            if r == "busy":
+                return None                 # recursion: the caller walks it unmatched
+            if r is not None:
+                return r
+            SUM[e] = "busy"
+            g = fidof[e]
+            seen, st, ex, vis, esc = {e}, [e], set(), set(), set()
+            while st:
+                y = st.pop()
+                vis.add(y)
+                if noexp(y):
+                    continue
+                for z, k in succs(y):
+                    if k == "intra":
+                        if z not in seen:
+                            seen.add(z)
+                            st.append(z)
+                    elif k == "call":
+                        s_ = summary(z)
+                        if s_ is None:
+                            esc.add(z)
+                            continue
+                        vis |= s_[1]
+                        esc |= s_[2]
+                        for w in s_[0]:
+                            if fidof[w] == g and w not in seen:
+                                seen.add(w)
+                                st.append(w)
+                    elif k == "ret":
+                        ex.add(z)
+                    else:
+                        esc.add(z)
+            r = (frozenset(ex), frozenset(vis), frozenset(esc))
+            SUM[e] = r
+            return r
+
+        def walk(starts, inside=None, exits=(), barrier=()):
+            r0 = inside is not None
+            vis, seen, st = set(), set(), []
+
+            def push(z, rin):
+                if (z, rin) not in seen:
+                    seen.add((z, rin))
+                    st.append((z, rin))
+            for h, f_ in starts:
+                if f_ is not None and fidof[h] is not None and fidof[h] != f_:
+                    s_ = summary(h)
+                    if s_ is not None:
+                        vis |= s_[1]
+                        for w in s_[0]:
+                            if fidof[w] == f_:
+                                push(w, r0)
+                        for w in s_[2]:
+                            push(w, r0)
+                        continue
+                push(h, r0)
+            while st:
+                y, rin = st.pop()
+                vis.add(y)
+                if noexp(y):
+                    continue
+                for z, k in succs(y):
+                    if r0 and z in barrier:
+                        continue
+                    if k == "call":
+                        s_ = summary(z)
+                        if s_ is None:
+                            push(z, rin)
+                            continue
+                        vis |= s_[1]
+                        for w in s_[0]:
+                            if fidof[w] == fidof[y]:
+                                push(w, rin)
+                        for w in s_[2]:
+                            push(w, rin)
+                        continue
+                    fz = fidof[z]
+                    if rin and fz is not None and not inside(fz):
+                        if fz in exits:
+                            push(z, False)
+                        continue
+                    push(z, rin)
+            return vis
+        return walk
+
     def _chunk_local_facts(self, D):
         """{"heads": {label: "chunk-local" | "resume-anchored"}, "reach": {D index: chunk-local labels},
         "stops": {D index: worker selectors}, "runs": {D index: worker selectors}}.
@@ -3825,12 +4005,6 @@ class Flow:
         # reach: the identity graph (data and the conditions a value is defined under) without the
         # cut edges into chunk conditions, as the chunk slice reads it: a stop-carrying value that
         # decides a branch reaches what the branch decides (`bonus = processed == 0 ? 1 : 0`)
-        cut = self._chunk_cut
-        rev = defaultdict(set)
-        for dst, srcs in self.bwd.items():
-            for y in srcs:
-                if (dst, y) not in cut:
-                    rev[y].add(dst)
         opd = defaultdict(set)
         for i, d in enumerate(D):
             for x in d["operands"]:
@@ -3868,26 +4042,18 @@ class Flow:
         for i, labs_ in direct.items():
             if counts(i):
                 reach[i] |= labs_
+        # (context-matched: a memory argument's round trip returns only to the call that passed it,
+        # or to any caller when the walk started inside the callee; _ctx_walker)
+        rwalk = self._ctx_walker(cut=self._chunk_cut - getattr(self, "_spurious_back", set()), rets=False,
+                                 bad=lambda z: z in C or self.Vk[z][0] in ("S", "RS") or z in dead_outs,
+                                 noexp=lambda y: y in neutral)
         for x, lab_ in seeds.items():
-            seen, stack = {x}, [x]
-            while stack:
-                y = stack.pop()
+            for y in rwalk([(x, None)]):
                 for i in opd.get(y, ()):
                     if counts(i):
                         reach[i].add(lab_)
-                if y in neutral:
-                    continue
-                for z in rev.get(y, ()):
-                    if z in seen or z in C or self.Vk[z][0] in ("S", "RS") or z in dead_outs:
-                        continue
-                    seen.add(z)
-                    stack.append(z)
         lab = {}
         # crossing: which workers' chunk conditions a decision's slice crosses (identity graph)
-        rbwd = defaultdict(set)
-        for dst, srcs in self.bwd.items():
-            for y in srcs:
-                rbwd[y].add(dst)
         cond_fid = {}
         for fi in self.flist:
             for vs in fi.cond_of.values():
@@ -3899,28 +4065,33 @@ class Flow:
             f_ = cond_fid.get(c)
             labs_ = {"*"} if f_ is None or f_ in miner else (in_worker.get(f_) or {"*"})
             for g_ in labs_:
-                groups[g_] |= hs
+                groups[g_] |= {(h, f_) for h in hs}
         # a decision's stop set: the groups whose cut heads its own cut slice reaches: what the
         # slice crosses, the gas meter and the selector guards (_chunk_extra) included, but not
         # through another cut edge or storage (another call's state). Over-listing is safe, under-
-        # listing is not.
-        for t_, gs_ in getattr(self, "_chunk_extra", {}).items():
-            for g2 in gs_:
-                rbwd[g2].add(t_)
+        # listing is not. The walk is context-matched (_ctx_walker): a value leaves a callee through
+        # a memory argument or its return only to the call that entered it (to any caller when the
+        # head is in the callee), so one caller's stop does not pass to another caller's argument
+        # through a shared helper. A worker's group stays in that worker's call (the functions its
+        # dispatch target's closure holds) and leaves it only through the result it hands the miner;
+        # there it does not pass the miner's gas meter: what a worker's progress changes in a later
+        # pass through the meter is that pass's own admission (its chunk conditions) and the
+        # meter's sinks (`meter_sinks`), not a crossing of this worker's chunk condition.
+        swalk = self._ctx_walker(cut=self._chunk_cut - getattr(self, "_spurious_back", set()), rets=True,
+                                 bad=lambda z: self.Vk[z][0] in ("S", "RS"), noexp=self._is_leaf,
+                                 extra=getattr(self, "_chunk_extra", {}))
+        mfid = next(iter(miner)) if miner else None
+        mvars = {v for v, k in enumerate(self.Vk) if k[0] in ("L", "T") and k[1] == mfid
+                 and (str(k[2]).startswith("meter") or str(k[2]).startswith("#out"))}
         stops = defaultdict(set)
         for g_, hs in groups.items():
-            seen, stack = set(hs), list(hs)
-            while stack:
-                y = stack.pop()
+            if g_ == "*":
+                vis = swalk(list(hs))
+            else:
+                vis = swalk(list(hs), inside=lambda f, g_=g_: g_ in in_worker.get(f, ()), exits=miner, barrier=mvars)
+            for y in vis:
                 for i in opd.get(y, ()):
                     stops[i].add(g_)
-                if self._is_leaf(y):
-                    continue
-                for z in rbwd.get(y, ()):
-                    if z in seen or (z, y) in cut or self.Vk[z][0] in ("S", "RS"):
-                        continue
-                    seen.add(z)
-                    stack.append(z)
         runs = defaultdict(set)
         for i, d in enumerate(D):
             for fid in d["fids"]:
