@@ -118,7 +118,7 @@ contract RngFreezeAndRemovalProofs is DeployProtocol {
     ///         fire (it is structurally vacuous); the freeze it protected holds by
     ///         construction and is asserted directly here. The crank relaxed RESOLVE, not
     ///         PLACEMENT — placement stays frozen as before.
-    function testPlacementNeverBindsToAWordedIndex() public {
+    function testPlacementNeverBindsToAWordedIndexOnTheSeededBuffers() public {
         // Land a word at INDEX: it becomes the read buffer, the write side flips to INDEX ^ 1.
         _injectLootboxRngWord(INDEX, FIXED_WORD);
         assertGt(_injectedWord(INDEX), 0, "active index has a word");
@@ -636,4 +636,55 @@ contract RngFreezeAndRemovalProofs is DeployProtocol {
     }
 
 
+}
+
+/// @dev The placement witness on the real protocol: the word lands through a real daily request and
+///      the mock coordinator; no buffer, flag or index is stored. A bet placed after the word has
+///      landed binds to the unworded write buffer, and the crank then consumes the word.
+contract RngFreezeWitness is DeployProtocol {
+    uint256 private constant WORD = uint256(keccak256("rng_freeze_witness_word"));
+    address private player;
+
+    function setUp() public {
+        _deployProtocol();
+        vm.warp(block.timestamp + 1 days);
+        player = makeAddr("freeze_witness_player");
+        vm.deal(player, 1000 ether);
+        mockVRF.fundSubscription(1, 1_000 ether);
+    }
+
+    function _requestInFlight() private {
+        for (uint256 i; i < 200 && !game.rngLocked(); ++i) {
+            (bool ok,) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
+            if (!ok) vm.warp(block.timestamp + 1 days + 1);
+        }
+        require(game.rngLocked(), "witness: a daily request must be in flight");
+    }
+
+    function testPlacementNeverBindsToAWordedIndex() public {
+        _requestInFlight();
+        mockVRF.fulfillRandomWords(mockVRF.lastRequestId(), WORD);
+        uint48 readBuffer = RecyclingState.readBuffer(address(game));
+        uint48 writeBuffer = readBuffer ^ 1;
+        assertTrue(
+            RecyclingState.currentWord(address(game)) != 0 || RecyclingState.word(address(game), readBuffer) != 0,
+            "the request's word has landed"
+        );
+        uint64 readBetsBefore = DQ.lastBetId(vm, address(game), readBuffer);
+        uint64 writeBetsBefore = DQ.lastBetId(vm, address(game), writeBuffer);
+
+        uint128 betAmount = 0.01 ether;
+        vm.prank(player);
+        game.betDegenerette{value: betAmount}(0, 0, betAmount, 1, uint8(3));
+
+        assertEq(DQ.lastBetId(vm, address(game), readBuffer), readBetsBefore, "no bet binds to the worded buffer");
+        assertEq(DQ.lastBetId(vm, address(game), writeBuffer), writeBetsBefore + 1, "the bet binds to the unworded write buffer");
+        assertEq(RecyclingState.word(address(game), writeBuffer), 0, "the bet's buffer has no word yet");
+
+        for (uint256 i; i < 300 && game.rngLocked(); ++i) {
+            (bool ok,) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
+            if (!ok) break;
+        }
+        assertFalse(game.rngLocked(), "the crank consumed the word");
+    }
 }
