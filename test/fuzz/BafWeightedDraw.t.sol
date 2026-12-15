@@ -195,7 +195,12 @@ contract BafWeightedDrawTest is DeployProtocol {
         _arm(3);
         _selfDeposit(alice, 100); // day-2 deposit stakes day 3: enters
 
-        _warpToDay(3);
+        // The day boundary is crossed by the real daily request (no header store): once it opens
+        // logical day 3, a deposit stakes day 4.
+        _warpWallToDay(3);
+        for (uint256 i; i < 150 && !game.rngLocked(); ++i) game.mineRun(0);
+        assertTrue(game.rngLocked(), "the daily request is in flight");
+        assertEq(game.currentDayView_g542950(), 3, "the request opened logical day 3");
         vm.recordLogs();
         _selfDeposit(bob, 100_000); // stakes day 4: locked out of day 3's book
 
@@ -207,6 +212,9 @@ contract BafWeightedDrawTest is DeployProtocol {
             coinflip.bafDrawWinner(uint256(keccak256("boundary_word"))), game.walletIdOf_g3120(alice),
             "the sole in-window entry still wins"
         );
+        // The word lands and the crank consumes it: the request window closes inside the test.
+        mockVRF.fulfillRandomWords(mockVRF.lastRequestId(), uint256(keccak256("boundary_fulfil")));
+        _mineAll(150);
     }
 
     // ---------------------------------------------------------------------
@@ -389,6 +397,15 @@ contract BafWeightedDrawTest is DeployProtocol {
     }
 
     /// @dev Wall clock just inside GameTimeLib day `d`.
+    function _warpWallToDay(uint24 d) internal {
+        vm.warp(
+            (uint256(d - 1) + ContractAddresses.DEPLOY_DAY_BOUNDARY) *
+                1 days +
+                82_620 +
+                1
+        );
+    }
+
     function _warpToDay(uint24 d) internal {
         _setRequestedFixtureDay(d);
         vm.warp(
