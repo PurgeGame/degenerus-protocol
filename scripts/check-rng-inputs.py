@@ -1555,7 +1555,7 @@ def open_crank_exec_problem(facts, g, ref, d, v, w):
         if x not in written:
             return (f"no matched gas-varying variant of {ref} (kinds {sorted(GAS_VARIANTS)}) shows a crank call writing "
                     f"{x}" + (f", a write {v} copies whose leaves carry gas" if x != v else "") + " (rng-chunk-wrote, "
-                    "corroborated by a traced SSTORE)")
+                    f"corroborated by a traced SSTORE: only {rng_gates.CORROBORATION_PREFIX}* tests are traced at -vvvvv)")
     return None
 
 
@@ -6636,7 +6636,9 @@ def _open_crank_exec_self_test(root, facts, base):
          "typeLabel": "mapping(uint256 => struct G.Stake)"},
         {"label": "lo", "slot": 10, "offset": 0, "bytes": "8", "encoding": "inplace", "typeLabel": "uint64"},
         {"label": "hi", "slot": 10, "offset": 8, "bytes": "8", "encoding": "inplace", "typeLabel": "uint64"},
-        {"label": "t2", "slot": 11, "offset": 0, "bytes": "32", "encoding": "inplace", "typeLabel": "uint256"}]))
+        {"label": "t2", "slot": 11, "offset": 0, "bytes": "32", "encoding": "inplace", "typeLabel": "uint256"},
+        {"label": "owed", "slot": 12, "offset": 0, "bytes": "32", "encoding": "mapping",
+         "typeLabel": "mapping(uint32 => uint256[13])"}]))
     ref = "test/fuzz/MineFlipDeterminism.t.sol::test_det"
     fx = copy.deepcopy(facts)
     fx["write_leaves"]["GAME.mineRun(uint32)"]["G.hop"] = {"key": [], "value": ["G.cursor", "G.queue"], "control": []}
@@ -6750,6 +6752,13 @@ def _open_crank_exec_self_test(root, facts, base):
              {"to": "G", "data": rg.calldata("0x2"), "steps": [{"storage_change": {
                  "key": hex(10), "had_value": "0x1100", "value": "0x1101", "reason": "SSTORE"}}]}]},
                    rg.wrote_frame(ad["G"], 10), rg.matched_frame(1)]), [[[["G"], hex(10), "0x1"]]]),
+        ("a mapping to uint256[13]: a chain to its last word (offset 12) is read (the limit is the array's length)",
+         wrote_of([rg.marker_frame(1), mine_w(rg.chain_slot(12, [(k7, 12)])),
+                   rg.wrote_frame(ad["G"], rg.chain_slot(12, [(k7, 12)]), [(k7, 12)], 12), rg.matched_frame(1)]),
+         [[[["G"], hex(12), "-"]]]),
+        ("a mapping to uint256[13]: an offset past its last word (13) is refused",
+         wrote_of([rg.marker_frame(1), mine_w(rg.chain_slot(12, [(k7, 13)])),
+                   rg.wrote_frame(ad["G"], rg.chain_slot(12, [(k7, 13)]), [(k7, 13)], 12), rg.matched_frame(1)]), [[]]),
         ("7b-2 a matched marker before the crank call that wrote the slot does not cover it (the write marker after "
          "it is not counted)",
          wrote_of([rg.marker_frame(1), mine_w(6), rg.matched_frame(1), mine_w(5), W5]), [[]]),

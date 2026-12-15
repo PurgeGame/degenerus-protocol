@@ -296,6 +296,9 @@ WROTE_KEY = "rng-chunk-wrote"
 # the determinism witnesses' files (check-rng-inputs CHUNK_WITNESSES): the runner records their
 # Execution steps (-vvvvv) so traced SSTOREs corroborate their write markers
 CHUNK_WITNESS_FILES = ("test/fuzz/MineFlipDeterminism.t.sol", "test/fuzz/MineFlipDeterminismDegenesis.t.sol")
+# only their tests named with this prefix run at -vvvvv: small dedicated corroboration runs (a
+# reference and gas-varying variants over a small state) whose SSTOREs corroborate write markers
+CORROBORATION_PREFIX = "test_corroborate"
 BYTES_MARKER_SIG = "log_named_bytes(string,bytes)"
 MARKER_SIG = "log_named_uint(string,uint256)"
 
@@ -581,7 +584,7 @@ def chain_ok(root_dir, keys, root_hex, chain) -> bool:
     attributed later); otherwise the root is a mapping's declared slot in the golden layout of the
     account's contract (keys: its deployment keys), the chain has that mapping's nesting depth,
     every offset but the last is 0 and the last stays within the value's word span (a struct:
-    below MAX_STRUCT_WORDS; an elementary value: 0)."""
+    below MAX_STRUCT_WORDS; a fixed array: its own last word; an elementary value: 0; _value_words)."""
     if not chain:
         return True
     try:
@@ -1029,6 +1032,7 @@ _RNG_LAYOUT: dict = {}
 _GOLDEN: dict = {}
 OTHER_MAP_KEYS = 1 << 12          # keys tried for mappings outside the machinery (ids, days)
 MAX_STRUCT_WORDS = 8
+MAX_VALUE_WORDS = 64          # the widest mapping value a seeded or marked slot is matched within
 
 
 def default_profile_text(root) -> str:
@@ -1065,11 +1069,39 @@ def golden_rows(root, key):
     return _GOLDEN[k_]
 
 
+_ELEM_BYTES = {"address": 20, "bool": 1}
+
+
 def _value_words(type_label: str) -> int:
     """The largest offset (in words) a mapping chain may add after the last key of a mapping of
-    this type: within a struct value up to MAX_STRUCT_WORDS - 1, else 0."""
-    last = type_label.rsplit("=>", 1)[-1].strip().rstrip(")").strip()
-    return MAX_STRUCT_WORDS - 1 if last.startswith("struct") else 0
+    this type: within a struct value up to MAX_STRUCT_WORDS - 1; within a fixed-size array of
+    elementary values the array's own last word (uint256[13]: 12; smaller elements packed per
+    innermost array); a dynamic array or an elementary value: 0; a fixed array of structs or
+    of an unknown element: 0 (fails closed past its first word)."""
+    last = type_label.rsplit("=>", 1)[-1].strip()
+    while last.endswith(")") and last.count(")") > last.count("("):
+        last = last[:-1].strip()
+    if last.startswith("struct") and "[" not in last:
+        return MAX_STRUCT_WORDS - 1
+    m_ = re.fullmatch(r"(\w+)((?:\[\d*\])+)", last)
+    if not m_:
+        return 0
+    dims = re.findall(r"\[(\d*)\]", m_.group(2))
+    if not dims or any(d == "" for d in dims):
+        return 0
+    base = m_.group(1)
+    size = 32 if re.fullmatch(r"u?int256|bytes32", base) else \
+        int(base[4:] or 256) // 8 if re.fullmatch(r"uint\d*", base) else \
+        int(base[3:] or 256) // 8 if re.fullmatch(r"int\d*", base) else \
+        int(base[5:]) if re.fullmatch(r"bytes\d+", base) else _ELEM_BYTES.get(base)
+    if size is None:
+        return 0
+    inner = int(dims[0])                    # Solidity: T[a][b] is b arrays of T[a]
+    per = -(-inner // (32 // size)) if size < 32 else inner      # elements share a slot when they fit
+    outer = 1
+    for d in dims[1:]:
+        outer *= int(d)
+    return max(0, per * outer - 1)
 
 
 def rng_layout(root: Path) -> dict:
@@ -1156,11 +1188,11 @@ def rng_hits(row: dict, layout: dict) -> list:
         hits += [v[0] for v in vars_]
         hits += [n for base, n in lay["arrays"] if 0 <= s_ - base < ARRAY_SPAN]
         # a mapping entry, or a member slot of a struct entry (up to 8 words)
-        hits += [lay["maps"][s_ - j] for j in range(MAX_STRUCT_WORDS) if s_ - j in lay.get("maps", {})]
+        hits += [lay["maps"][s_ - j] for j in range(MAX_VALUE_WORDS) if s_ - j in lay.get("maps", {})]
         # fail closed: a slot no variable of the account explains exactly (a large or nested key)
         if not vars_ and not hits and s_ not in lay.get("known", ()) \
                 and not any(0 <= s_ - b_ < ARRAY_SPAN for b_ in lay.get("karrays", ())) \
-                and not any(s_ - j in lay.get("kmaps", {}) and j <= lay["kmaps"][s_ - j] for j in range(MAX_STRUCT_WORDS)):
+                and not any(s_ - j in lay.get("kmaps", {}) and j <= lay["kmaps"][s_ - j] for j in range(MAX_VALUE_WORDS)):
             return ["?"]
     return sorted(set(hits))
 

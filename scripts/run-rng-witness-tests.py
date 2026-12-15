@@ -635,12 +635,16 @@ def _evidence_cases():
         fresh = {"format": g.EVIDENCE_FORMAT, "test": "t::a", "passed": True, "sources_sha256": g.sources_digest(Path(d)),
                  "run_config": g.synth_run_config(Path(d)), **x}
         cw = ["GAME.mineRun(uint32)", "GAME.minerAction()", "SDGNRS.gameAdvance(uint32)"]
-        sp = split_by_verbosity(["py", "groups.py", "--log-dir", "L", "--file", "test/a.t.sol", "--file",
-                             "test/fuzz/MineFlipDeterminism.t.sol", "--match-test", "^(x)"])
-        cases += [("the determinism witnesses run at -vvvvv (traced SSTOREs), every other witness at -vvvv",
-                   [(n_, v_, [a for a in c_ if a.endswith(".sol")]) for n_, c_, v_ in sp]
-                   == [("traced", "-vvvv", ["test/a.t.sol"]), ("steps", "-vvvvv", ["test/fuzz/MineFlipDeterminism.t.sol"])]
-                   and all(c_[-2:] == ["--match-test", "^(x)"] for _n, c_, _v in sp))]
+        det = "test/fuzz/MineFlipDeterminism.t.sol"
+        sp = split_by_verbosity(["py", "groups.py", "--log-dir", "L", "--file", "test/a.t.sol", "--file", det,
+                                 "--match-test", "^(x)"],
+                                [("test/a.t.sol", "test_x"), (det, "test_chunking"), (det, "test_corroborate_gas")])
+        cases += [("only the determinism witnesses' corroboration tests run at -vvvvv (traced SSTOREs); every "
+                   "other test, their other determinism tests included, at -vvvv",
+                   [(n_, v_, [a for a in c_ if a.endswith(".sol")], c_[-1]) for n_, c_, v_ in sp]
+                   == [("traced", "-vvvv", ["test/a.t.sol", det], r"^(?:test_chunking|test_x)\b"),
+                       ("steps", "-vvvvv", [det], r"^(?:test_corroborate_gas)\b")]
+                   and all(c_[:4] == ["py", "groups.py", "--log-dir", "L"] for _n, c_, _v in sp))]
         cases += [("chunk evidence is read only from evidence of this tree's sources",
                    set(g.chunk_evidence({"t::a": fresh, "t::b": dict(fresh, test="t::b", sources_sha256="0")}, Path(d), cw))
                    == {"t::a"})]
@@ -765,28 +769,30 @@ def main():
     return 0
 
 
-def split_by_verbosity(cmd):
-    """[(name, command, verbosity)]: the determinism witnesses (rng_gates.CHUNK_WITNESS_FILES) at
-    -vvvvv, so Foundry records the Execution steps whose SSTOREs corroborate their rng-chunk-wrote
-    markers; every other witness at -vvvv. Each command keeps the base arguments and the
-    --match-test of cmd with only its own --file arguments."""
-    base, files, tail, i = [], [], [], 0
+def split_by_verbosity(cmd, tests):
+    """[(name, command, verbosity)]: the dedicated corroboration tests of the determinism witnesses
+    (names starting rng_gates.CORROBORATION_PREFIX in rng_gates.CHUNK_WITNESS_FILES) at -vvvvv, so
+    Foundry records the Execution steps whose SSTOREs corroborate their rng-chunk-wrote markers;
+    every other witness, the determinism witnesses' other tests included, at -vvvv (a full
+    determinism run at -vvvvv is ~27 bytes per gas: hundreds of GB). Each command keeps the base
+    arguments of cmd, with its own --file arguments and a --match-test of its own names."""
+    base, i = [], 0
     while i < len(cmd):
-        if cmd[i] == "--file":
-            files.append(cmd[i + 1])
-            i += 2
-        elif cmd[i] == "--match-test":
-            tail = cmd[i:i + 2]
+        if cmd[i] in ("--file", "--match-test"):
             i += 2
         else:
             base.append(cmd[i])
             i += 1
-    deep = [f for f in files if f in rng_gates.CHUNK_WITNESS_FILES]
-    rest = [f for f in files if f not in rng_gates.CHUNK_WITNESS_FILES]
+    deep = sorted((p, f) for p, f in tests if p in rng_gates.CHUNK_WITNESS_FILES
+                  and f.startswith(rng_gates.CORROBORATION_PREFIX))
+    rest = sorted(t for t in tests if t not in deep)
     out = []
-    for name, fs, v in (("traced", rest, "-vvvv"), ("steps", deep, "-vvvvv")):
-        if fs:
-            out.append((name, base + [a for f in fs for a in ("--file", f)] + tail, v))
+    for name, ts, v in (("traced", rest, "-vvvv"), ("steps", deep, "-vvvvv")):
+        if ts:
+            files = sorted({p for p, _ in ts})
+            names = sorted({f for _, f in ts})
+            out.append((name, base + [a for f in files for a in ("--file", f)]
+                        + ["--match-test", "^(?:" + "|".join(re.escape(n) for n in names) + r")\b"], v))
     return out
 
 
@@ -799,7 +805,7 @@ def evidence_run(root, cmd, log_dir, tests, out_dir: Path, json_out):
     run_env = dict(os.environ)
     config_sha = rng_gates.forge_config_sha(root, env=run_env)     # the configuration this run sees
     rc = 0
-    for name, files, verbosity in split_by_verbosity(cmd):
+    for name, files, verbosity in split_by_verbosity(cmd, tests):
         sub = log_dir / name
         sub.mkdir(parents=True, exist_ok=True)
         run_cmd = files + ["--json", verbosity]
