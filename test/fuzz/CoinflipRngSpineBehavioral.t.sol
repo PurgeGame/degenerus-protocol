@@ -165,7 +165,7 @@ contract CoinflipRngSpineBehavioral is DeployProtocol {
     ///         two otherwise-identical resolutions on twin epochs; the live result still
     ///         equals the pure-function mirror, unchanged by the player's actions. The
     ///         only inputs that move the result are the frozen (bonus, rngWord, epoch).
-    function testDayResultIndependentOfPlayerControllableState() public {
+    function testDayResultIndependentOfPlayerControllableStateOnTheDirectResolution() public {
         // Pre-state resolution: a clean epoch resolved against the mirror.
         uint24 epoch1 = 90;
         uint256 word = _wordForRoll(epoch1, 7, true);
@@ -286,5 +286,68 @@ contract CoinflipRngSpineBehavioral is DeployProtocol {
             }
         }
         revert("no bit-disagreement word found");
+    }
+}
+
+/// @dev The independence witness on the real protocol: a real daily request, a player's purchase and
+///      flip stake inside the request window, the word's delivery and the crank's consumption. The
+///      day result the crank stores follows the word alone: the win bit is the word's low bit and
+///      the reward is the mirror's, for the day bonus the advance module picked.
+contract CoinflipSpineWitness is DeployProtocol {
+    uint16 internal constant EXTRA_MIN_PERCENT = 78;
+    uint16 internal constant EXTRA_RANGE = 38;
+
+    function setUp() public {
+        _deployProtocol();
+        vm.warp(block.timestamp + 1 days);
+        mockVRF.fundSubscription(1, 1_000 ether);
+    }
+
+    function _reward(uint8 bonus, uint256 rngWord) private pure returns (uint16 reward) {
+        uint256 seedWord = uint256(keccak256(abi.encode(RngTags.FLIP_REWARD, rngWord)));
+        uint256 roll = seedWord % 20;
+        if (roll == 0) reward = 50;
+        else if (roll == 1) reward = 150;
+        else reward = uint16((seedWord % EXTRA_RANGE) + EXTRA_MIN_PERCENT);
+        reward += bonus;
+    }
+
+    function _requestInFlight() private {
+        for (uint256 i; i < 200 && !game.rngLocked(); ++i) {
+            (bool ok,) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
+            if (!ok) vm.warp(block.timestamp + 1 days + 1);
+        }
+        require(game.rngLocked(), "witness: a daily request must be in flight");
+    }
+
+    function testDayResultIndependentOfPlayerControllableState() public {
+        _requestInFlight();
+        uint24 day = game.currentDayView_g542950();
+        uint16[3] memory seenBefore;
+        for (uint24 k; k < 3; ++k) (seenBefore[k],) = coinflip.getCoinflipDayResult(day + k - 1);
+
+        // The player acts inside the window: a real purchase and a real flip stake.
+        address player = makeAddr("mech03_player");
+        vm.deal(player, 100 ether);
+        vm.prank(player);
+        game.purchaseOrderFor{value: 10 ether}(0, 400, 0, bytes32(0), MintPaymentKind.DirectEth, false);
+
+        uint256 word = uint256(keccak256("coinflip_spine_witness_word")) | 1;
+        mockVRF.fulfillRandomWords(mockVRF.lastRequestId(), word);
+        for (uint256 i; i < 300 && game.rngLocked(); ++i) {
+            (bool ok,) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
+            if (!ok) break;
+        }
+        assertFalse(game.rngLocked(), "the crank consumed the word");
+
+        uint256 resolved;
+        for (uint24 k; k < 3; ++k) {
+            (uint16 r, bool win) = coinflip.getCoinflipDayResult(day + k - 1);
+            if (seenBefore[k] != 0 || r == 0) continue;
+            ++resolved;
+            assertTrue(win, "the word's low bit is set: the flip wins");
+            assertTrue(r == _reward(0, word) || r == _reward(2, word) || r == _reward(6, word), "the reward is the mirror's");
+        }
+        assertEq(resolved, 1, "exactly one day resolved from the word");
     }
 }

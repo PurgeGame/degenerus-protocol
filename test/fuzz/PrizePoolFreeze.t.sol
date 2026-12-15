@@ -306,7 +306,7 @@ contract FreezeLifecycleTest is Test {
     // Freeze branch routing tests
     // =====================================================================
 
-    function testFrozenPurchaseBranchRoutesPending() public {
+    function testFrozenPurchaseBranchRoutesPendingOnTheHarness() public {
         harness.exposed_setPrizePools(5000, 10000);
         _settle();
         harness.setFrozen(true);
@@ -494,6 +494,41 @@ contract FrozenPassPurchasesTest is DeployProtocol {
             if (!ok) vm.warp(block.timestamp + 1 days + 1);
         }
         require(game.rngLocked(), "fixture: a daily request must be in flight");
+    }
+
+    /// @dev The freeze branch on the real protocol, with no state cheat: a whale pass bought after
+    ///      the daily request books its shares in the pending buffer and leaves the live pools
+    ///      alone; the word's consumption folds the buffer back in.
+    function testFrozenPurchaseBranchRoutesPending() public {
+        vm.prank(whale);
+        game.purchaseWhalePass{value: 100 ether}(0, 1, bytes32(0));
+
+        _requestInFlight();
+        assertTrue(game.rngLocked(), "the daily lock is held");
+
+        (uint256 liveNext, uint256 liveFuture, uint256 liveRaw) = _live();
+        (uint256 pendNext0, uint256 pendFuture0,) = _pending();
+
+        vm.prank(whale);
+        game.purchaseWhalePass{value: 100 ether}(0, 1, bytes32(0));
+        (, , uint256 liveRaw1) = _live();
+        (uint256 pendNext1, uint256 pendFuture1,) = _pending();
+        assertEq(liveRaw1, liveRaw, "the live pools do not move under the freeze");
+        assertGt(pendNext1 + pendFuture1, pendNext0 + pendFuture0, "its shares land in the pending buffer");
+        assertGt(pendFuture1, pendFuture0, "the future share is booked pending");
+
+        for (uint256 i; i < 300 && game.rngLocked(); ++i) {
+            uint256 reqId = mockVRF.lastRequestId();
+            (,, bool fulfilled) = mockVRF.pendingRequests(reqId);
+            if (!fulfilled) mockVRF.fulfillRandomWords(reqId, uint256(keccak256(abi.encode(reqId))));
+            (bool ok,) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
+            if (!ok) break;
+        }
+        assertFalse(game.rngLocked(), "the day unlocked");
+        (uint256 foldNext, uint256 foldFuture,) = _live();
+        (,, uint256 pendRaw) = _pending();
+        assertEq(pendRaw, SENTINEL, "the unlock emptied the pending buffer");
+        assertGe(foldNext + foldFuture + 1, liveNext + liveFuture, "folded pools hold the frozen shares");
     }
 
     function testFrozenPassPurchasesRoutePending() public {
