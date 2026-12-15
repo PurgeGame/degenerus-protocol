@@ -40,6 +40,10 @@ RM = "contracts/modules/DegenerusGameRngModule.sol"
 AF = "contracts/modules/GameAfkingModule.sol"
 DG = "contracts/modules/DegenerusGameDegeneretteModule.sol"
 JK = "contracts/DegenerusJackpots.sol"
+DS = "contracts/modules/DegenerusGameDegenesisModule.sol"
+SDGNRS_POKE = ("    uint256 public mutantGate;\n    uint256 internal mutantPoked;\n\n"
+               "    function mutantSetGate(uint256 v) external {\n        mutantGate = v;\n    }\n\n"
+               "    function mutantPoke() external {\n        if (mutantGate != 0) revert Unauthorized();\n        mutantPoked += 1;\n    }\n\n")
 
 QUESTS_HOOK = """
     function mutantPeek(uint256 n) external returns (uint256 s) {
@@ -697,6 +701,106 @@ MUTANTS = [
        "    mapping(uint256 => uint256) internal mutantValueMap;\n\n    receive() external payable {\n"
        "        mutantValueMap[msg.value & 7] = 1;\n")],
      ["mutantValueMap"]),
+    ("SA", "the subscriber worker probes the Admin through BoundedCall.callRemaining and records whether the probe (which reverts on the subscription ID) failed",
+     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
+       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantAdminMark;\n"),
+      (AF, "import {IStETH} from \"../interfaces/IStETH.sol\";\n",
+       "import {IStETH} from \"../interfaces/IStETH.sol\";\n\ninterface IMutantAdminProbe {\n    function mutantProbe() external view;\n}\n"),
+      (AF, "    {\n        return _runSubscriberWork(processDay, gasAllowance);\n",
+       "    {\n        (bool mutantOk,) = BoundedCall.callRemaining(MineFlipGas.start(gasAllowance), ContractAddresses.ADMIN, 30_000, 0,\n"
+       "            abi.encodeWithSelector(IMutantAdminProbe.mutantProbe.selector), 0);\n"
+       "        mutantAdminMark = mutantOk ? 1 : 2;\n        return _runSubscriberWork(processDay, gasAllowance);\n"),
+      ("contracts/DegenerusAdmin.sol", "    function shutdownVrf() external {\n",
+       "    function mutantProbe() external view {\n        if (subscriptionId == 0) revert NotAuthorized();\n    }\n\n"
+       "    function shutdownVrf() external {\n")],
+     ["mutantAdminMark"]),
+    ("SB", "the Degenesis worker sends a stored amount of ETH into an sDGNRS function that keys a stored value by its msg.value",
+     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
+       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantSend;\n"),
+      (DS, "import {IsDGNRS} from \"../interfaces/IsDGNRS.sol\";\n",
+       "import {IsDGNRS} from \"../interfaces/IsDGNRS.sol\";\n\ninterface IMutantDeposit {\n    function mutantDeposit() external payable;\n}\n"),
+      (DS, "        MineFlipGas.Meter memory meter = MineFlipGas.start(gasAllowance);\n",
+       "        MineFlipGas.Meter memory meter = MineFlipGas.start(gasAllowance);\n"
+       "        if (mutantSend != 0) IMutantDeposit(ContractAddresses.SDGNRS).mutantDeposit{value: mutantSend}();\n"),
+      ("contracts/sDGNRS.sol", "    receive() external payable {\n",
+       "    mapping(uint256 => uint256) internal mutantValueMap2;\n\n"
+       "    function mutantDeposit() external payable {\n        mutantValueMap2[msg.value & 7] = 1;\n    }\n\n"
+       "    receive() external payable {\n")],
+     ["mutantValueMap2"]),
+    ("SC", "the Degenesis worker swallows a failed sDGNRS poke unless a stored strict flag is set (`if (!ok && strict) revert`): not a rethrow",
+     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
+       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantStrict;\n"),
+      (DS, "import {IsDGNRS} from \"../interfaces/IsDGNRS.sol\";\n",
+       "import {IsDGNRS} from \"../interfaces/IsDGNRS.sol\";\n\ninterface IMutantPoke {\n    function mutantPoke() external;\n}\n"),
+      (DS, "        MineFlipGas.Meter memory meter = MineFlipGas.start(gasAllowance);\n",
+       "        MineFlipGas.Meter memory meter = MineFlipGas.start(gasAllowance);\n"
+       "        (bool mutantOk,) = ContractAddresses.SDGNRS.call(abi.encodeWithSelector(IMutantPoke.mutantPoke.selector));\n"
+       "        if (!mutantOk && mutantStrict != 0) revert E();\n"),
+      ("contracts/sDGNRS.sol", "    receive() external payable {\n", SDGNRS_POKE + "    receive() external payable {\n")],
+     ["mutantPoked"]),
+    ("SH", "the Degenesis worker rethrows a failed sDGNRS poke only under a stored strict flag (`if (strict) { if (!ok) revert; }`): not every flag-false path aborts",
+     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
+       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantStrict;\n"),
+      (DS, "import {IsDGNRS} from \"../interfaces/IsDGNRS.sol\";\n",
+       "import {IsDGNRS} from \"../interfaces/IsDGNRS.sol\";\n\ninterface IMutantPoke {\n    function mutantPoke() external;\n}\n"),
+      (DS, "        MineFlipGas.Meter memory meter = MineFlipGas.start(gasAllowance);\n",
+       "        MineFlipGas.Meter memory meter = MineFlipGas.start(gasAllowance);\n"
+       "        (bool mutantOk,) = ContractAddresses.SDGNRS.call(abi.encodeWithSelector(IMutantPoke.mutantPoke.selector));\n"
+       "        if (mutantStrict != 0) {\n            if (!mutantOk) revert E();\n        }\n"),
+      ("contracts/sDGNRS.sol", "    receive() external payable {\n", SDGNRS_POKE + "    receive() external payable {\n")],
+     ["mutantPoked"]),
+    ("SD", "the Degenesis worker sends a stored amount of ETH with an assembly call into an sDGNRS function keyed by its msg.value",
+     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
+       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantSend;\n"),
+      (DS, "import {IsDGNRS} from \"../interfaces/IsDGNRS.sol\";\n",
+       "import {IsDGNRS} from \"../interfaces/IsDGNRS.sol\";\n\ninterface IMutantDeposit {\n    function mutantDeposit() external payable;\n}\n"),
+      (DS, "        MineFlipGas.Meter memory meter = MineFlipGas.start(gasAllowance);\n",
+       "        MineFlipGas.Meter memory meter = MineFlipGas.start(gasAllowance);\n"
+       "        {\n            bytes memory mutantD = abi.encodeWithSelector(IMutantDeposit.mutantDeposit.selector);\n"
+       "            address mutantT = ContractAddresses.SDGNRS;\n            uint256 mutantAmt = mutantSend;\n"
+       "            bool mutantOk;\n            assembly {\n"
+       "                mutantOk := call(gas(), mutantT, mutantAmt, add(mutantD, 32), mload(mutantD), 0, 0)\n"
+       "            }\n            if (!mutantOk) revert E();\n        }\n"),
+      ("contracts/sDGNRS.sol", "    receive() external payable {\n",
+       "    mapping(uint256 => uint256) internal mutantValueMap2;\n\n"
+       "    function mutantDeposit() external payable {\n        mutantValueMap2[msg.value & 7] = 1;\n    }\n\n"
+       "    receive() external payable {\n")],
+     ["mutantValueMap2"]),
+    ("SE", "the Degenesis worker sends a stored amount of ETH into an sDGNRS function that keys a stored value by msg.value three internal calls down",
+     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
+       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantSend;\n"),
+      (DS, "import {IsDGNRS} from \"../interfaces/IsDGNRS.sol\";\n",
+       "import {IsDGNRS} from \"../interfaces/IsDGNRS.sol\";\n\ninterface IMutantDeposit {\n    function mutantDeposit() external payable;\n}\n"),
+      (DS, "        MineFlipGas.Meter memory meter = MineFlipGas.start(gasAllowance);\n",
+       "        MineFlipGas.Meter memory meter = MineFlipGas.start(gasAllowance);\n"
+       "        if (mutantSend != 0) IMutantDeposit(ContractAddresses.SDGNRS).mutantDeposit{value: mutantSend}();\n"),
+      ("contracts/sDGNRS.sol", "    receive() external payable {\n",
+       "    mapping(uint256 => uint256) internal mutantValueMap2;\n\n"
+       "    function mutantDeposit() external payable {\n        _mutantH1();\n    }\n\n"
+       "    function _mutantH1() private {\n        _mutantH2();\n    }\n\n"
+       "    function _mutantH2() private {\n        _mutantH3();\n    }\n\n"
+       "    function _mutantH3() private {\n        mutantValueMap2[msg.value & 7] = 1;\n    }\n\n"
+       "    receive() external payable {\n")],
+     ["mutantValueMap2"]),
+    ("SF", "the Degenesis worker tests a stored floor once to record a flag and again to revert: the floor decides whether its later write persists",
+     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
+       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantFloor3;\n    uint256 internal mutantSeen3;\n"
+       "    uint256 internal mutantMark3;\n"),
+      (DS, "        MineFlipGas.Meter memory meter = MineFlipGas.start(gasAllowance);\n",
+       "        MineFlipGas.Meter memory meter = MineFlipGas.start(gasAllowance);\n"
+       "        bool mutantC = mutantFloor3 > block.number;\n        if (mutantC) mutantSeen3 = 1;\n"
+       "        if (mutantC) revert E();\n        mutantMark3 = 1;\n")],
+     ["mutantMark3"]),
+    ("SI", "the redemption worker caps each call at four claims computed in two steps from the start and, on reaching the cap, rewinds the cursor through a callee",
+     [("contracts/sDGNRS.sol", "        while (cursor < total) {\n",
+       "        uint256 mutantBase = initialCursor + 1;\n        uint256 mutantEnd = mutantBase + 3;\n"
+       "        while (cursor < total && cursor < mutantEnd) {\n"),
+      ("contracts/sDGNRS.sol", "        if (result.done) {\n",
+       "        if (cursor == mutantEnd) _mutantPark2(initialCursor);\n        if (result.done) {\n"),
+      ("contracts/sDGNRS.sol", "    /// @dev Release the batch's rounding dust",
+       "    function _mutantPark2(uint256 start) private {\n        _redemptionCursor = uint32(start);\n"
+       "        _settlingReserveLeft = 0;\n    }\n\n    /// @dev Release the batch's rounding dust")],
+     ["_mutantPark2"]),
     ("W8", "the miner's failure arm folds word data into the unpaid gas the bounty is sized from",
      [(GM, "            if (!ok) {\n                unpaidAttemptGas = MineFlipGas.consumed(beforeCall, gasleft());\n",
        "            if (!ok) {\n                unpaidAttemptGas = MineFlipGas.consumed(beforeCall, gasleft()) "
