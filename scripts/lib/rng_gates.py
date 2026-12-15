@@ -892,11 +892,14 @@ RNG_MACHINERY = {
                                "rngRequestDay", "lastDailyRequestWallDay", "lastVrfProcessedTimestamp", "vrfRequestId",
                                "vrfReissuedAt", "lootboxRngPacked", "rngDayTags", "degenesisWord", "rngWordByDay",
                                # stored word-derived results (golden layout review, round 18)
-                               "dailyFoilDraw", "playerClaimWord")),
+                               "dailyFoilDraw", "playerClaimWord",
+                               # traits and entries the word's draws pick from (round 18b ruling)
+                               "traitBucketLive", "traitBucketStale", "lvlTraitEntry", "deadTraitCount",
+                               "decBattleEntries", "decBattleHeap", "protocolBoonEntries")),
     "CRAPS": ("CrapsBattle", ("_rngSlotCursor", "_rngSlots")),
     "COINFLIP": ("Coinflip", ("coinflipDayResultPacked", "bafDrawHeader", "bafDrawEntry")),
     "PARIMUTUEL": ("DegenerusParimutuel", ("growthOutcomeWords",)),
-    "WWXRP": ("WWXRP", ("_drawHeader", "_drawEntry")),
+    "WWXRP": ("WWXRP", ("_drawHeader", "_drawEntry", "_incinEntry")),
     "GNRUS": ("GNRUS", ("_voterWord",)),
 }
 # mapping entries of the machinery are matched by key: keys below MAP_KEYS (days, wallet ids,
