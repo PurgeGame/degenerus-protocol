@@ -259,6 +259,13 @@ MATCHED_KEY = "rng-chunk-matched"
 # the deploy fixture's end: DeployProtocol emits `log_named_uint("rng-fixture-end", 0)` from the
 # test contract after its fixture seeding; only fixture-phase state cheats before it are exempt
 FIXTURE_KEY = "rng-fixture-end"
+# the storage a variant's crank calls wrote: after a variant's last crank call (before the
+# rollback that ends it), the test contract emits, once per distinct written root variable,
+# `log_named_bytes("rng-chunk-wrote", abi.encode(address account, uint256 rootSlot))`; rootSlot is
+# the written slot resolved to its root (mapping slots through Foundry's mapping recording to the
+# declared slot; otherwise the raw slot, which the gate attributes to a plain or array variable)
+WROTE_KEY = "rng-chunk-wrote"
+BYTES_MARKER_SIG = "log_named_bytes(string,bytes)"
 MARKER_SIG = "log_named_uint(string,uint256)"
 
 
@@ -505,6 +512,32 @@ def _marker(data: str):
     return {MARKER_KEY: ("variant", val), MATCHED_KEY: ("matched", val), FIXTURE_KEY: ("fixture-end", val)}.get(key)
 
 
+def _wrote_marker(data: str):
+    """(account, root slot hex) of a `log_named_bytes(WROTE_KEY, abi.encode(address, uint256))`
+    log's data, else None."""
+    d = data[2:]
+    try:
+        ks, vs = int(_word(d, 0), 16) * 2, int(_word(d, 1), 16) * 2
+        n = int(d[ks:ks + 64], 16)
+        key = bytes.fromhex(d[ks + 64:ks + 64 + 2 * n]).decode()
+        bl = int(d[vs:vs + 64], 16)
+        body = d[vs + 64:vs + 64 + 2 * bl]
+    except (ValueError, UnicodeDecodeError):
+        return None
+    if key != WROTE_KEY or bl != 64 or len(body) != 128:
+        return None
+    return "0x" + body[24:64].lower(), "0x" + body[64:128].lower()
+
+
+def wrote_frame(account: str, slot: int) -> dict:
+    """A self-test frame: the test contract emitting the `rng-chunk-wrote` marker."""
+    kb = WROTE_KEY.encode()
+    sk = f"{len(kb):064x}" + kb.hex() + "00" * ((32 - len(kb) % 32) % 32)
+    body = f"{64:064x}" + f"{int(account, 16):064x}" + f"{slot:064x}"
+    data = f"{64:064x}" + f"{64 + len(sk) // 2:064x}" + sk + body
+    return {"to": TEST_CONTRACT, "data": calldata("0x55555555"), "logs": [(BYTES_MARKER_SIG, "0x" + data)]}
+
+
 def _cheat_args(sig: str, data: str):
     """(target address, first four bytes of the mocked calldata or None) of a cheatcode call."""
     ti = STATE_CHEATS.get(sig, 0)
@@ -532,6 +565,7 @@ def extract_evidence(traces, addresses: dict) -> dict:
     req, ful = selector(REQUEST_SIG), selector(FULFIL_SIG)
     applied = {"0x" + keccak(s.encode()).hex(): s.split("(")[0] for s in APPLIED_EVENTS}
     marker_topic = "0x" + keccak(MARKER_SIG.encode()).hex()
+    bytes_topic = "0x" + keccak(BYTES_MARKER_SIG.encode()).hex()
     cheats = {selector(s): s for s in list(MOCK_CHEATS) + list(STATE_CHEATS) + list(CLOCK_CHEATS) + list(CLEAR_CHEATS)
               + list(SNAPSHOT_CHEATS) + list(ROLLBACK_CHEATS) + list(DELETE_CHEATS) + list(LOAD_CHEATS)}
     calls, events, cheat_rows, created, workers, markers = [], [], [], [], [], []
@@ -598,6 +632,11 @@ def extract_evidence(traces, addresses: dict) -> dict:
                         m = _marker(raw.get("data") or "0x")
                         if m is not None:
                             markers.append({"seq": s, "phase": phase, "kind": m[0], "variant": m[1], "kept": kept[i]})
+                    elif topics and topics[0].lower() == bytes_topic:
+                        m = _wrote_marker(raw.get("data") or "0x")
+                        if m is not None:
+                            markers.append({"seq": s, "phase": phase, "kind": "wrote", "account": m[0], "slot": m[1],
+                                            "kept": kept[i]})
             if kind != "CALL":
                 continue
             frm = (t.get("caller") or "").lower()
@@ -938,7 +977,8 @@ def chunk_variants(ev: dict, crank, root=None) -> list:
     calls of the history: calls with one `seg` ran with nothing but crank calls between them);
     `left_work` that the call stopped after a finished dispatch and the next call of the history,
     in the same `seg`, progressed in a worker this call did not report done (the stop was the
-    miner's own: work was left). `matched`: the test contract emitted `log_named_uint(MATCHED_KEY,
+    miner's own: work was left). `wrote`: [[deployment keys, root slot]] of the variant's `rng-chunk-wrote` markers (WROTE_KEY).
+    `matched`: the test contract emitted `log_named_uint(MATCHED_KEY,
     k)` after the marker (before the next marker of the same k), no edit of a protocol account
     stands in the replayed history from the test's start to the variant's end (_state_edit, the
     window check's rule) and no mock of a protocol address is live inside the variant. A stop token is
@@ -1038,7 +1078,13 @@ def chunk_variants(ev: dict, crank, root=None) -> list:
                          + ("~" if st["unfinished"] else ""))
             rows.append({"stop": st["stop"], "broke": st["broke"], "unfinished": st["unfinished"], "left_work": left,
                          "ran": st["ran"], "resumed": resumed, "mined": st["mined"], "seg": seg})
+        by_ad = defaultdict(list)
+        for k, a in (ev.get("addresses") or {}).items():
+            by_ad[str(a).lower()].append(k)
+        wrote = sorted({(tuple(sorted(by_ad.get(x["account"], []))), x["slot"]) for x in mk
+                        if x.get("kind") == "wrote" and lo < x["seq"] < hi})
         out.append({"variant": m["variant"], "matched": matched and not touched, "refused": refused,
+                    "wrote": [[list(k_), s_] for k_, s_ in wrote],
                     "stopped_at": "|".join(stops),
                     "stops": stops, "failed_calls": failed, "calls": rows})
     return out
