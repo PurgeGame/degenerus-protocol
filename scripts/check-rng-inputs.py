@@ -1296,6 +1296,10 @@ def crank_payable(root, w):
     return _PAYABLE[k_]
 
 
+# the midday credit ledger: the one midday write whose key and value may take the caller
+MIDDAY_CREDIT = "GAME.middayRngCredit"
+
+
 def crank_write_problem(facts, w, v, dd=None, root=ROOT, gas_ok=False):
     """None when the reviewed write facts (write_leaves[w][x] = {"key": [..], "value": [..],
     "control": [..], "chunk": [..]}) show the crank's writes of v take neither the crank's caller,
@@ -1306,7 +1310,10 @@ def crank_write_problem(facts, w, v, dd=None, root=ROOT, gas_ok=False):
     split-out exceptions (CALLER_SPLITS): the writes in the reviewed midday_writes
     (RULED-MIDDAY-CREDIT: the midday request a miner opens with donated credit) and in the
     reviewed bounty_writes (the miner's own bounty account) may take the caller, and only the
-    caller, as a leaf; the caller anywhere else still fails. The midday exemption is per entry: a
+    caller, as a leaf: in a midday entry only as a control leaf (the request opening), plus key and
+    value on the credit ledger MIDDAY_CREDIT; in a bounty entry as key, value or control (the
+    miner's own stake writes come only through bounty_writes). Both hold only for the row's own
+    write (v), never through a hop into another write; the caller anywhere else still fails. The midday exemption is per entry: a
     write that reads a midday-written variable may carry the caller through that entry, since later
     effects of when the request opens are the ruled choice itself. Under USER 11-04 the crank's gas
     and gasMultiplierBps are accepted as `abort` leaves (conditions whose arm reverts the whole
@@ -1367,15 +1374,16 @@ def crank_write_problem(facts, w, v, dd=None, root=ROOT, gas_ok=False):
             for y in kvc + ch + ab:
                 in_chunk = chunk_ok and y in ch and y not in kvc
                 in_abort = abort_ok and y in gas_leaves and y in ab and y not in kvc
-                if y == "SV:msg.sender" and f_ is not None and not in_chunk:
-                    caller_ok.setdefault(y, set()).add(f_)       # the caller inside a split entry
+                if y == "SV:msg.sender" and f_ is not None and not in_chunk and x == v and (
+                        f_ == "bounty_writes" or x == MIDDAY_CREDIT or (y in e["control"] and y not in e["key"] + e["value"])):
+                    caller_ok.setdefault(y, set()).add(f_)       # the caller inside the row's own split entry
                 elif y == "SV:msg.value" and payable is False:
                     pass                                         # a non-payable entry's value is 0
                 elif in_abort and not in_chunk:
                     caller_ok.setdefault(y, set()).add("abort")  # gas that only reverts the call
                 elif y in gas_leaves and gas_ok:
                     caller_ok.setdefault(y, set()).add("exec")   # the execution form shows it
-                elif y in gas_leaves and f_ == "bounty_writes" and "SV:msg.sender" in e["key"] \
+                elif y in gas_leaves and f_ == "bounty_writes" and x == v and "SV:msg.sender" in e["key"] \
                         and y in e["key"] + e["value"] and y not in e["control"]:
                     caller_ok.setdefault(y, set()).add("bounty")  # the bounty ruling: the miner's own reward
                 else:
@@ -1457,8 +1465,13 @@ def open_crank_exec_problem(facts, g, ref, d, v, w):
     witness's evidence for this tree (chunk_evidence_for) has a matched variant of a gas-varying
     kind (GAS_VARIANTS: min-gas, min-plus, random, miners and their terminal runs; never the
     reference or a control) whose `rng-chunk-wrote` markers name a root slot that storage_var
-    attributes to v: the determinism assertion then covers that variable's final storage across
-    gas, miners, entries and order. Fails closed."""
+    attributes to v, and the same for every crank-written variable v's write reaches whose own
+    leaves carry gas (_gas_hops): the determinism assertion then covers those variables' final
+    storage across gas, miners, entries and order. The markers count only when the trace
+    corroborates them (chunk_variants: a traced SSTORE of that slot in a kept mined crank call of
+    the variant, the mapping chain reaching it, after the variant's last crank call). Gas
+    acceptance in any leaf kind here is the coordinator's decision (round 18b), on that
+    corroborated, per-hop evidence. Fails closed."""
     why = crank_write_problem(facts, w, v, g.dec[d], g.root, gas_ok=True)
     if why:
         return why
@@ -1470,14 +1483,41 @@ def open_crank_exec_problem(facts, g, ref, d, v, w):
     if not pairs & set(home):
         return f"{ref} is not a test of {sorted(pairs)}"
     ev = chunk_evidence_for(g, ref)
+    written = set()
     for var in (ev or {}).get("variants", []):
         if not isinstance(var, dict) or var.get("matched") is not True or var.get("variant") not in GAS_VARIANTS:
             continue
         for keys, slot in var.get("wrote") or []:
-            if any(storage_var(g.root, k, slot) == v for k in keys or []):
-                return None
-    return (f"no matched gas-varying variant of {ref} (kinds {sorted(GAS_VARIANTS)}) shows a crank call writing {v} "
-            "(rng-chunk-wrote)")
+            written |= {storage_var(g.root, k, slot) for k in keys or []}
+    for x in [v] + sorted(_gas_hops(facts, w, v) - {v}):
+        if x not in written:
+            return (f"no matched gas-varying variant of {ref} (kinds {sorted(GAS_VARIANTS)}) shows a crank call writing "
+                    f"{x}" + (f", a write {v} copies whose leaves carry gas" if x != v else "") + " (rng-chunk-wrote, "
+                    "corroborated by a traced SSTORE)")
+    return None
+
+
+def _gas_hops(facts, w, v):
+    """The crank-written variables v's write reaches through its leaves (write_leaves and the
+    caller splits), v included, whose entries carry the crank's gas or multiplier in any leaf
+    kind: the execution form excuses gas only on writes its evidence shows."""
+    gas = {"SV:gasleft"} | {f"CALLDATA:{c}#gasMultiplierBps" for c in CRANK}
+    fields = [facts.get("write_leaves") or {}] + [facts.get(f_) or {} for f_ in CALLER_SPLITS]
+    seen, todo, out = set(), [v], set()
+    while todo:
+        x = todo.pop()
+        if x in seen:
+            continue
+        seen.add(x)
+        for fl in fields:
+            e = (fl.get(w) or {}).get(x) if isinstance(fl, dict) else None
+            if not isinstance(e, dict):
+                continue
+            ls = [y for k_ in ("key", "value", "control", "chunk", "abort") for y in (e.get(k_) or [])]
+            if gas & set(ls):
+                out.add(x)
+            todo += [y for y in ls if not y.startswith(("SV:", "CALLDATA:"))]
+    return out
 
 
 def mix_problem(dd, v):
@@ -1532,6 +1572,7 @@ MINEFLIP_FN = ("contracts/modules/GameMiner.sol", "GameMiner._mineFlip")
 # (the Degenesis one runs the same variants on the Degenesis deploy)
 CHUNK_WITNESSES = frozenset({("test/fuzz/MineFlipDeterminism.t.sol", "MineFlipDeterminism"),
                              ("test/fuzz/MineFlipDeterminismDegenesis.t.sol", "MineFlipDeterminismDegenesis")})
+assert {f_ for f_, _c in CHUNK_WITNESSES} == set(rng_gates.CHUNK_WITNESS_FILES)
 # the Coinflip credit the miner pays its bounty through: a "bounty" role holds only in the miner
 # or in this entry's closure
 BOUNTY_CREDIT = "COINFLIP.creditFlip_g317(uint32,uint256)"
@@ -1788,14 +1829,19 @@ def _quiet_pair(c, later):
 
 
 def _runs_after_stop(c, later, rw, stop=None):
-    """A later call runs the decision after the stop call c (_runs_decision), in c's quiet
-    segment; for a stop at a worker the run list names (stop), the later call must have run that
-    worker itself (the run list over-lists, 6a F9: another listed worker running proves nothing
-    about the stopped one's path)."""
+    """A later call runs the decision after the stop call c, in c's quiet segment. For a stop at a
+    worker s, the later call must have run s itself, and s must run the decision: listed in the
+    reviewed chunk_run_workers, or `*` listed (the miner's own frame) and the call mined. Another
+    listed worker running proves nothing about the stopped one's path, and the run lists come from
+    context-insensitive closures (6a F9): fails closed. A `*` stop (the miner's own) needs a later
+    call that runs the decision (_runs_decision)."""
     if not _quiet_pair(c, later):
         return False
-    if stop is not None and stop != "*" and _sel(stop) in {_sel(x) for x in rw if x != "*"}:
-        return _sel(stop) in {_sel(x) for x in (later.get("ran") or [])}
+    if stop is not None and stop != "*":
+        s_ = _sel(stop)
+        if s_ not in {_sel(x) for x in (later.get("ran") or [])}:
+            return False
+        return s_ in {_sel(x) for x in rw if x != "*"} or ("*" in rw and later.get("mined") is True)
     return _runs_decision(later, rw)
 
 
@@ -5991,7 +6037,8 @@ def self_test():
         chunkw = lambda ref: (lambda t: t + "R\tRULED-CHUNK-SPLIT\ta.sol::F.flag()::branch::f & 1\tG.flags\tGAME.setFlag(uint8)\t"  # noqa: E731
                               f"test:{ref}\tprogress\n")
 
-        full_calls = [{"stop": "0xaaaaaaaa", "unfinished": True, "ran": ["0xaaaaaaaa"]}, {"stop": "-", "ran": ["0xbbbbbbbb"]}]
+        full_calls = [{"stop": "0xaaaaaaaa", "unfinished": True, "ran": ["0xaaaaaaaa"]},
+                      {"stop": "-", "ran": ["0xaaaaaaaa", "0xbbbbbbbb"]}]
 
         def cfx(cbi=None, arm214="break-only", eff213=None, evidence=True, stops=("0x1", "0x2"), crank=True,
                 local=(), calls=None, head_workers=None, roles=None, ref="test/fuzz/MineFlipDeterminism.t.sol::test_det"):
@@ -6007,7 +6054,7 @@ def self_test():
                     f["decisions"][3]["chunk_miner_roles"] = roles
                 f["decisions"][3].update(crank_reach=crank, chunk_break_inputs=["G.flags"] if cbi is None else cbi,
                                          chunk_local_reach=local, chunk_stop_workers=["0xaaaaaaaa"],
-                                         chunk_run_workers=["0xbbbbbbbb"])
+                                         chunk_run_workers=["0xaaaaaaaa", "0xbbbbbbbb"])
                 f["write_kinds"]["GAME.setFlag(uint8)"]["G.flags"].update(mask="1ff")
                 CHUNK_EVIDENCE.clear()
                 if evidence:
@@ -6447,11 +6494,14 @@ def _open_crank_exec_self_test(root, facts, base):
     (root / "scripts/layout/golden").mkdir(parents=True, exist_ok=True)
     (root / "scripts/layout/golden/G.json").write_text(json.dumps([
         {"label": "cursor", "slot": 5, "offset": 0, "bytes": "32", "encoding": "inplace", "typeLabel": "uint256"},
+        {"label": "hop", "slot": 6, "offset": 0, "bytes": "32", "encoding": "inplace", "typeLabel": "uint256"},
         {"label": "queue", "slot": 8, "offset": 0, "bytes": "32", "encoding": "dynamic_array", "typeLabel": "uint256[]"},
         {"label": "stake", "slot": 9, "offset": 0, "bytes": "32", "encoding": "mapping",
          "typeLabel": "mapping(uint256 => uint256)"}]))
     ref = "test/fuzz/MineFlipDeterminism.t.sol::test_det"
     fx = copy.deepcopy(facts)
+    fx["write_leaves"]["GAME.mineRun(uint32)"]["G.hop"] = {"key": [], "value": ["G.cursor", "G.queue"], "control": []}
+    fx["write_leaves"]["GAME.mineRun(uint32)"]["G.queue"] = {"key": [], "value": ["SV:gasleft"], "control": []}
     fx["write_leaves"]["GAME.mineRun(uint32)"]["G.cursor"] = {"key": [], "value": ["G.cursor", "SV:gasleft"],
                                                               "control": ["CALLDATA:GAME.mineRun(uint32)#gasMultiplierBps"]}
     mf = root / "m.tsv"
@@ -6478,6 +6528,10 @@ def _open_crank_exec_self_test(root, facts, base):
         ("open crank, execution form: an array data slot attributes to its array (queue) and passes",
          ev((3, True, [qdata])), "G.queue", True),
         ("open crank, execution form: without evidence fails", None, "G.cursor", False),
+        ("open crank, execution form: a hop whose leaves carry gas needs its own write marker (only the target written: "
+         "fails)", ev((1, True, [6, 5])), "G.hop", False),
+        ("open crank, execution form: the target and its gas-carrying hop both written passes", ev((1, True, [6, 5, qdata])),
+         "G.hop", True),
     ]
     ok = True
     for label, e_, v, want in cases:
@@ -6501,17 +6555,47 @@ def _open_crank_exec_self_test(root, facts, base):
     print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: open crank: the same gas leaves fail the static "
           "form and pass only with the execution evidence")
     ok = ok and hit
-    # the runner's reader: wrote markers inside a variant, attributed to its keys
-    ad = {k: rng_gates.synth_address(k) for k in ("GAME", "G", "GAME_MINER_MODULE")}
-    x = rng_gates.extract_evidence(rng_gates.synth_traces(ad, [
-        rng_gates.marker_frame(1), {"to": "GAME", "data": rng_gates.calldata("mineRun(uint32)", 0)},
-        rng_gates.wrote_frame(ad["G"], 5), rng_gates.matched_frame(1), rng_gates.wrote_frame(ad["G"], 9)]), ad)
-    vs = rng_gates.chunk_variants({"passed": True, "addresses": ad, **x}, [("GAME", rng_gates.selector("mineRun(uint32)"))],
-                                  root)
-    hit = [v_["wrote"] for v_ in vs] == [[[["G"], "0x" + f"{5:064x}"], [["G"], "0x" + f"{9:064x}"]]]
-    print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: rng-chunk-wrote markers are read per variant "
-          "with the written account's keys")
-    ok = ok and hit
+    # the runner's reader: write markers count only when a traced SSTORE of a kept mined crank call
+    # of the variant corroborates them, after its last crank call, with a chain reaching the slot
+    rg = rng_gates
+    ad = {k: rg.synth_address(k) for k in ("GAME", "G", "GAME_MINER_MODULE")}
+    k7 = f"{7:064x}"
+    mslot = rg.chain_slot(9, [(k7, 1)])                     # G.stake[7], second word of its struct
+    sst = lambda *sl: [{"storage_change": {"key": hex(x), "value": "0x1", "reason": "SSTORE"}} for x in sl]  # noqa: E731
+    crank_ = [("GAME", rg.selector("mineRun(uint32)")), ("GAME", rg.selector("minerAction()"))]
+
+    def wrote_of(frames):
+        x_ = rg.extract_evidence(rg.synth_traces(ad, frames), ad)
+        return [v_["wrote"] for v_ in rg.chunk_variants({"passed": True, "addresses": ad, **x_}, crank_, root)]
+    mine_w = lambda *sl: {"to": "GAME", "data": rg.calldata("mineRun(uint32)", 0), "sub": [  # noqa: E731
+        {"to": "G", "data": rg.calldata("0x2"), "steps": sst(*sl)}]}
+    W5, W9 = rg.wrote_frame(ad["G"], 5), rg.wrote_frame(ad["G"], mslot, [(k7, 1)], 9)
+    rcases = [
+        ("write markers: a marker corroborated by a traced SSTORE in a kept mined crank call is read with its keys",
+         wrote_of([rg.marker_frame(1), mine_w(5), W5, rg.matched_frame(1)]), [[[["G"], hex(5)]]]),
+        ("write markers: a mapping entry's marker carries its chain; the gate recomputes the slot and keeps the root",
+         wrote_of([rg.marker_frame(1), mine_w(mslot), W9, rg.matched_frame(1)]), [[[["G"], hex(9)]]]),
+        ("write markers: a chain that does not reach the written slot is refused",
+         wrote_of([rg.marker_frame(1), mine_w(mslot), rg.wrote_frame(ad["G"], mslot, [(k7, 2)], 9), rg.matched_frame(1)]),
+         [[]]),
+        ("W1 write markers in a variant with no crank call are refused (self-reported)",
+         wrote_of([rg.marker_frame(1), rg.wrote_frame(ad["GAME"], 3), rg.matched_frame(1)]), [[]]),
+        ("write markers without a traced SSTORE of that slot are refused", wrote_of([rg.marker_frame(1), mine_w(6), W5]), [[]]),
+        ("write markers before the variant's last crank call are refused",
+         wrote_of([rg.marker_frame(1), mine_w(5), W5, mine_w(6)]), [[]]),
+        ("write markers corroborated only by a minerAction() call (no mining) are refused",
+         wrote_of([rg.marker_frame(1), {"to": "GAME", "data": rg.calldata("minerAction()"), "sub": [
+             {"to": "G", "data": rg.calldata("0x2"), "steps": sst(5)}]}, W5]), [[]]),
+        ("write markers corroborated only by a frame that reverted are refused",
+         wrote_of([rg.marker_frame(1), {"to": "GAME", "data": rg.calldata("mineRun(uint32)", 0), "sub": [
+             {"to": "G", "data": rg.calldata("0x2"), "ok": False, "steps": sst(5)}]}, W5]), [[]]),
+    ]
+    for label, got, want in rcases:
+        hit = got == want
+        print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: {label}")
+        if not hit:
+            print("   ", got)
+        ok = ok and hit
     CHUNK_EVIDENCE.clear()
     CREDIT_FIELDS = saved
     return ok
@@ -6535,12 +6619,18 @@ def _caller_split_self_test():
         return f
     allc = frozenset({"write_leaves", "midday_writes", "bounty_writes"})
     ab = lambda abort, **kw: dict(e(**kw), abort=list(abort))  # noqa: E731
-    m_caller = {"G.middayCredit": e(key=["SV:msg.sender"])}
+    m_caller = {MIDDAY_CREDIT: e(key=["SV:msg.sender"])}
     cases = [
-        ("open crank: the caller keying a write in midday_writes passes (RULED-MIDDAY-CREDIT)",
-         allc, fx({"G.x": e()}, m_caller), "G.middayCredit", True),
-        ("open crank: a write reading a midday write passes when the caller is only in the midday entry",
-         allc, fx({"G.x": e(value=["G.middayCredit"])}, m_caller), "G.x", True),
+        ("open crank: the caller keying the midday credit ledger in midday_writes passes (RULED-MIDDAY-CREDIT)",
+         allc, fx({"G.x": e()}, m_caller), MIDDAY_CREDIT, True),
+        ("open crank: the caller controlling another midday write passes (the request opening)",
+         allc, fx({"G.x": e()}, {"G.req": e(control=["SV:msg.sender"])}), "G.req", True),
+        ("open crank: the caller keying another midday write fails (key and value only on the credit ledger)",
+         allc, fx({"G.x": e()}, {"G.req": e(key=["SV:msg.sender"])}), "G.req", False),
+        ("open crank: a write reading a midday write fails when the caller reaches it through that hop "
+         "(no propagation)", allc, fx({"G.x": e(value=[MIDDAY_CREDIT])}, m_caller), "G.x", False),
+        ("open crank: a write reading a bounty write fails when the caller reaches it through that hop",
+         allc, fx({"G.x": e(value=["COINFLIP.stake"])}, {}, {"COINFLIP.stake": e(key=["SV:msg.sender"])}), "G.x", False),
         ("open crank: the caller in a write_leaves entry fails, naming RULED-MIDDAY-CREDIT",
          allc, fx({"G.x": e(control=["SV:msg.sender"])}, m_caller), "G.x", "RULED-MIDDAY-CREDIT"),
         ("open crank: gas in a midday entry still fails (only the caller is ruled)",
@@ -6693,14 +6783,14 @@ def _chunk_evidence_self_test():
                                "chunk_local_reach": ["F.w:i"]}
     rowp = lambda ev, dd: chunk_row_evidence_problem(ev, dd, "t") is None  # noqa: E731
     resp = lambda ev, dd, f=hw1: chunk_resume_problem(f, ev, dd, "t", dd["chunk_local_reach"]) is None  # noqa: E731
-    two = [M(1), mine([wk("GAME_TICKET_MODULE", TICK, True, False)]), mine([wk("GAME_DEGENERETTE_MODULE", DEG)]), OK(1)]
+    two = [M(1), mine([wk("GAME_TICKET_MODULE", TICK, True, False)]), mine([wk("GAME_TICKET_MODULE", TICK), wk("GAME_DEGENERETTE_MODULE", DEG)]), OK(1)]
     cases = [
         ("chunk evidence: a stop inside a worker with its list unfinished, then a later call running the decision's "
-         "worker, in a matched variant passes", rowp(chunks(two)[0], row([TICK], [DEG])), True),
+         "worker, in a matched variant passes", rowp(chunks(two)[0], row([TICK], [TICK, DEG])), True),
         ("chunk evidence: a variant without the matched marker (no equality assertion after it) fails (6b #6)",
-         rowp(chunks(two[:-1])[0], row([TICK], [DEG])), False),
+         rowp(chunks(two[:-1])[0], row([TICK], [TICK, DEG])), False),
         ("chunk evidence: a matched marker for another variant does not match this one (6b #6)",
-         rowp(chunks(two[:-1] + [OK(2)])[0], row([TICK], [DEG])), False),
+         rowp(chunks(two[:-1] + [OK(2)])[0], row([TICK], [TICK, DEG])), False),
         ("chunk evidence: the decision's worker running only before the stop fails",
          rowp(chunks(two)[0], row([DEG], [TICK])), False),
         ("chunk evidence: without crossing facts fails closed", rowp(chunks(two)[0], {"id": "d"}), False),
@@ -6722,15 +6812,15 @@ def _chunk_evidence_self_test():
          rowp(chunks(two[:-1])[0], row([TICK], ["*"])), False),
         ("run workers `*`: a later mining call rolled back by a probe is no run",
          rowp(chunks([M(1), mine([wk("GAME_TICKET_MODULE", TICK, True, False)]), snap,
-                      mine([wk("GAME_DEGENERETTE_MODULE", DEG)]), roll, OK(1)])[0], row([TICK], ["*"])), False),
+                      mine([wk("GAME_TICKET_MODULE", TICK), wk("GAME_DEGENERETTE_MODULE", DEG)]), roll, OK(1)])[0], row([TICK], ["*"])), False),
         ("run workers `*`: evidence without the `mined` flag (an older reader) fails closed",
          rowp({"variants": [dict(v, calls=[{k: x for k, x in c.items() if k != "mined"} for c in v["calls"]])
                             for v in chunks(two)[0]["variants"]]}, row([TICK], ["*"])), False),
         ("an empty stop-worker list (no chunk condition on the decision's path) fails closed",
          rowp(chunks(two)[0], row([], [DEG])), False),
         ("stop workers `*` only, run workers `*`: a miner's own stop then a later mining call passes",
-         rowp(chunks([M(1), mine([wk("GAME_TICKET_MODULE", TICK)]), mine([wk("GAME_DEGENERETTE_MODULE", DEG)]),
-                      mine([wk("GAME_DEGENERETTE_MODULE", DEG)]), OK(1)])[0], row(["*"], ["*"])), True),
+         rowp(chunks([M(1), mine([wk("GAME_TICKET_MODULE", TICK)]), mine([wk("GAME_TICKET_MODULE", TICK), wk("GAME_DEGENERETTE_MODULE", DEG)]),
+                      mine([wk("GAME_TICKET_MODULE", TICK), wk("GAME_DEGENERETTE_MODULE", DEG)]), OK(1)])[0], row(["*"], ["*"])), True),
         ("resumption with run workers `*`: the resuming mining call runs the decision (passes)",
          resp(chunks([M(1), mine([wk("GAME_TICKET_MODULE", TICK, True, False)]),
                       mine([wk("GAME_TICKET_MODULE", TICK, True, True)]), OK(1)])[0], rres(("*",))), True),
@@ -6751,14 +6841,14 @@ def _chunk_evidence_self_test():
               row(["*"], [TICK])), False),
         ("`*`: a finished dispatch, then (no player call or clock move between) a call progressing in another worker, "
          "is the miner's own stop",
-         rowp(chunks([M(1), mine([wk("GAME_TICKET_MODULE", TICK)]), mine([wk("GAME_DEGENERETTE_MODULE", DEG)]),
+         rowp(chunks([M(1), mine([wk("GAME_TICKET_MODULE", TICK)]), mine([wk("GAME_TICKET_MODULE", TICK), wk("GAME_DEGENERETTE_MODULE", DEG)]),
                       OK(1)])[0], row(["*"], [DEG])), True),
         ("`*`: a player call between the two calls (new work) is no evidence of work left",
          rowp(chunks([M(1), mine([wk("GAME_TICKET_MODULE", TICK)]), {"to": "COINFLIP", "data": g.calldata("deposit(uint256)", 1)},
-                      mine([wk("GAME_DEGENERETTE_MODULE", DEG)]), OK(1)])[0], row(["*"], [DEG])), False),
+                      mine([wk("GAME_TICKET_MODULE", TICK), wk("GAME_DEGENERETTE_MODULE", DEG)]), OK(1)])[0], row(["*"], [DEG])), False),
         ("`*`: a clock move between the two calls (new work falls due) is no evidence of work left",
          rowp(chunks([M(1), mine([wk("GAME_TICKET_MODULE", TICK)]), {"to": g.CHEATCODE, "data": g.calldata("warp(uint256)", 9)},
-                      mine([wk("GAME_DEGENERETTE_MODULE", DEG)]), OK(1)])[0], row(["*"], [DEG])), False),
+                      mine([wk("GAME_TICKET_MODULE", TICK), wk("GAME_DEGENERETTE_MODULE", DEG)]), OK(1)])[0], row(["*"], [DEG])), False),
         # P3: a dispatch whose worker reverted: the frame it called is rolled back, and it is no dispatch
         ("P3 a frame inside a reverted worker never counts as run",
          rowp(chunks([M(1), mine([wk("GAME_DEGENERETTE_MODULE", DEG, ok=False)]),
@@ -6767,29 +6857,29 @@ def _chunk_evidence_self_test():
         # P4: a rollback to a snapshot taken before the marker ends the variant
         ("P4 a call after a rollback to before the variant's marker is not in the variant",
          rowp(chunks([snap, M(1), mine([wk("GAME_TICKET_MODULE", TICK, True, False)]), roll,
-                      mine([wk("GAME_DEGENERETTE_MODULE", DEG)]), OK(1)])[0], row([TICK], [DEG])), False),
+                      mine([wk("GAME_TICKET_MODULE", TICK), wk("GAME_DEGENERETTE_MODULE", DEG)]), OK(1)])[0], row([TICK], [TICK, DEG])), False),
         ("P4 control: a probe rolled back to a snapshot inside the variant is dropped, the variant goes on",
          rowp(chunks([M(1), mine([wk("GAME_TICKET_MODULE", TICK, True, False)]), snap,
-                      mine([wk("GAME_BOON_MODULE", INNER)]), roll, mine([wk("GAME_DEGENERETTE_MODULE", DEG)]),
-                      OK(1)])[0], row([TICK], [DEG])), True),
+                      mine([wk("GAME_BOON_MODULE", INNER)]), roll, mine([wk("GAME_TICKET_MODULE", TICK), wk("GAME_DEGENERETTE_MODULE", DEG)]),
+                      OK(1)])[0], row([TICK], [TICK, DEG])), True),
         ("P4 a probe rolled back inside the variant cannot serve as the later run",
          rowp(chunks([M(1), mine([wk("GAME_TICKET_MODULE", TICK, True, False)]), snap,
-                      mine([wk("GAME_DEGENERETTE_MODULE", DEG)]), roll, OK(1)])[0], row([TICK], [DEG])), False),
+                      mine([wk("GAME_TICKET_MODULE", TICK), wk("GAME_DEGENERETTE_MODULE", DEG)]), roll, OK(1)])[0], row([TICK], [TICK, DEG])), False),
         # P5: a nested failure a worker swallows is not the call's stop
         ("P5 a failure a worker swallows is no stop (the stop is the miner's last dispatch)",
          rowp(chunks([M(1), mine([wk("GAME_TICKET_MODULE", TICK, sub=[wk("GAME_BOON_MODULE", INNER, ok=False)]),
                                   wk("GAME_DEGENERETTE_MODULE", DEG)]),
-                      mine([wk("GAME_DEGENERETTE_MODULE", DEG)]), OK(1)])[0], row([INNER], [DEG])), False),
+                      mine([wk("GAME_TICKET_MODULE", TICK), wk("GAME_DEGENERETTE_MODULE", DEG)]), OK(1)])[0], row([INNER], [DEG])), False),
         # P9: a crank call inside a player call that reverts is rolled back with it
         ("P9 a crank call inside a later-reverted outside frame is no stop",
          rowp(chunks([M(1), {"to": helper, "data": g.calldata("0x22222222"), "ok": False,
                              "sub": [mine([wk("GAME_TICKET_MODULE", TICK, True, False)])]},
-                      mine([wk("GAME_DEGENERETTE_MODULE", DEG)]), OK(1)])[0], row([TICK], [DEG])), False),
+                      mine([wk("GAME_TICKET_MODULE", TICK), wk("GAME_DEGENERETTE_MODULE", DEG)]), OK(1)])[0], row([TICK], [TICK, DEG])), False),
         # P10: markers only from the test contract's own frames
         ("P10 a marker emitted inside a protocol frame (an outside hook the crank calls) is ignored",
          (lambda x: [m_["variant"] for m_ in x["markers"]] == [1, 1])(chunks(
              [M(1), mine([wk("GAME_TICKET_MODULE", TICK, True, False, sub=[dict(M(2), kind="CALL")])]),
-              mine([wk("GAME_DEGENERETTE_MODULE", DEG)]), OK(1)])[1]), True),
+              mine([wk("GAME_TICKET_MODULE", TICK), wk("GAME_DEGENERETTE_MODULE", DEG)]), OK(1)])[1]), True),
         ("P10 a marker from another contract outside the protocol (a test helper) is ignored",
          chunks([M(1, to=helper), mine([wk("GAME_TICKET_MODULE", TICK)])])[1]["markers"] == [], True),
         # P11: stops compare by worker, not by the calldata's gas allowance
@@ -6800,14 +6890,14 @@ def _chunk_evidence_self_test():
         ("chunk evidence: a variant during which a protocol address's storage is edited (vm.store) is not matched",
          rowp(chunks([M(1), mine([wk("GAME_TICKET_MODULE", TICK, True, False)]),
                       {"to": g.CHEATCODE, "data": g.calldata("store(address,bytes32,bytes32)", int(ad["GAME"], 16), 1, 2)},
-                      mine([wk("GAME_DEGENERETTE_MODULE", DEG)]), OK(1)])[0], row([TICK], [DEG])), False),
+                      mine([wk("GAME_TICKET_MODULE", TICK), wk("GAME_DEGENERETTE_MODULE", DEG)]), OK(1)])[0], row([TICK], [TICK, DEG])), False),
         ("chunk evidence: sDGNRS.gameAdvance counts once, its inner mineRun's dispatches are its stops",
          rowp(chunks([M(1), {"to": "SDGNRS", "data": g.calldata("gameAdvance(uint32)", 0),
                              "sub": [mine([wk("GAME_TICKET_MODULE", TICK, True, False)])]},
-                      mine([wk("GAME_DEGENERETTE_MODULE", DEG)]), OK(1)])[0], row([TICK], [DEG])), True),
+                      mine([wk("GAME_TICKET_MODULE", TICK), wk("GAME_DEGENERETTE_MODULE", DEG)]), OK(1)])[0], row([TICK], [TICK, DEG])), True),
         ("chunk evidence: the miner inlined in the Game (no module frame): the Game frame's dispatches are the stops",
          rowp(chunks([M(1), {"to": "GAME", "data": g.calldata(MINE, 0), "sub": [wk("GAME_TICKET_MODULE", TICK, True, False)]},
-                      mine([wk("GAME_DEGENERETTE_MODULE", DEG)]), OK(1)])[0], row([TICK], [DEG])), True),
+                      mine([wk("GAME_TICKET_MODULE", TICK), wk("GAME_DEGENERETTE_MODULE", DEG)]), OK(1)])[0], row([TICK], [TICK, DEG])), True),
         # 6a F9: every worker a head lists must show its own resumption
         ("resumption: every worker the head lists needs its own stop and resumption (6a F9)",
          resp(chunks([M(1), mine([wk("GAME_TICKET_MODULE", TICK, True, False)]),
@@ -6836,13 +6926,13 @@ def _chunk_evidence_self_test():
         return {"to": g.CHEATCODE, "data": g.calldata("etch(address,bytes)", int(ad[key], 16), 64, 1) + "00" * 32}
     warp = {"to": g.CHEATCODE, "data": g.calldata("warp(uint256)", 999)}
     player = {"to": "COINFLIP", "data": g.calldata("deposit(uint256)", 1)}
-    fx_end = M(0, g.FIXTURE_KEY)
+    fx_end = g.fixture_end_frame()
 
     def chunks_setup(frames, setup):
         x = g.extract_evidence(g.synth_traces(ad, frames, setup=setup), ad)
         return {"variants": g.chunk_variants({"passed": True, "addresses": ad, **x}, crank, ROOT)}
     ev_r5, x_r5 = chunks([M(1), mine([wk("GAME_TICKET_MODULE", TICK)]), player,
-                          mine([wk("GAME_DEGENERETTE_MODULE", DEG)]), OK(1)])
+                          mine([wk("GAME_TICKET_MODULE", TICK), wk("GAME_DEGENERETTE_MODULE", DEG)]), OK(1)])
     for c_ in x_r5["calls"]:
         if c_["sel"] == S("deposit(uint256)"):
             c_["from"], c_["from_keys"] = ad["GAME"], ["GAME"]       # vm.prank(address(game))
@@ -6850,55 +6940,59 @@ def _chunk_evidence_self_test():
     stopT = mine([wk("GAME_TICKET_MODULE", TICK, True, False)])
     cases += [
         ("R1a a test-body vm.store on a protocol address before the variant's marker unmatches it",
-         rowp(chunks([store_("GAME")] + two)[0], row([TICK], [DEG])), False),
+         rowp(chunks([store_("GAME")] + two)[0], row([TICK], [TICK, DEG])), False),
         ("R1b an etch of a protocol module in Setup unmatches the variants (they ran stub code)",
-         rowp(chunks_setup(two, [etch_("GAME_TICKET_MODULE")]), row([TICK], [DEG])), False),
+         rowp(chunks_setup(two, [etch_("GAME_TICKET_MODULE")]), row([TICK], [TICK, DEG])), False),
         ("R1c a test-body etch of a protocol module before the marker unmatches the variant",
-         rowp(chunks([etch_("GAME_TICKET_MODULE")] + two)[0], row([TICK], [DEG])), False),
+         rowp(chunks([etch_("GAME_TICKET_MODULE")] + two)[0], row([TICK], [TICK, DEG])), False),
         ("R1 control: a test-body vm.store rolled back (to a snapshot taken before it) before the marker does not",
-         rowp(chunks([snap, store_("GAME"), roll] + two)[0], row([TICK], [DEG])), True),
+         rowp(chunks([snap, store_("GAME"), roll] + two)[0], row([TICK], [TICK, DEG])), True),
         ("R1 control: the deploy fixture's Setup store before its rng-fixture-end marker does not",
-         rowp(chunks_setup(two, [store_("GAME"), fx_end]), row([TICK], [DEG])), True),
+         rowp(chunks_setup(two, [store_("GAME"), fx_end]), row([TICK], [TICK, DEG])), True),
         ("setUp seeding of a non-RNG Game slot after the fixture-end marker leaves the variant matched",
-         rowp(chunks_setup(two, [fx_end, store_("GAME")]), row([TICK], [DEG])), True),
+         rowp(chunks_setup(two, [fx_end, store_("GAME")]), row([TICK], [TICK, DEG])), True),
         ("setUp seeding of lootboxRngPacked (slot 24) refuses the variants (RNG machinery)",
-         rowp(chunks_setup(two, [fx_end, store_("GAME", 24)]), row([TICK], [DEG])), False),
+         rowp(chunks_setup(two, [fx_end, store_("GAME", 24)]), row([TICK], [TICK, DEG])), False),
         ("setUp seeding of the RNG request day with no fixture-end marker refuses the variants",
-         rowp(chunks_setup(two, [store_("GAME", 4)]), row([TICK], [DEG])), False),
+         rowp(chunks_setup(two, [store_("GAME", 4)]), row([TICK], [TICK, DEG])), False),
         ("a mock of a protocol address in setUp (cleared) unmatches the variants",
          rowp(chunks_setup(two, [{"to": g.CHEATCODE, "data": g.calldata("mockCall(address,bytes4,bytes)", int(ad["COINFLIP"], 16),
                                                                        0, 96, 0)},
-                                 {"to": g.CHEATCODE, "data": g.calldata("clearMockedCalls()")}]), row([TICK], [DEG])), False),
+                                 {"to": g.CHEATCODE, "data": g.calldata("clearMockedCalls()")}]), row([TICK], [TICK, DEG])), False),
         ("a test-body deal of a protocol balance before the marker unmatches the variant",
          rowp(chunks([{"to": g.CHEATCODE, "data": g.calldata("deal(address,uint256)", int(ad["GAME"], 16), 5)}] + two)[0],
-              row([TICK], [DEG])), False),
+              row([TICK], [TICK, DEG])), False),
         ("R4 a worker stop and the later run separated by a clock move and a player call fail (another day's work)",
-         rowp(chunks([M(1), stopT, warp, player, mine([wk("GAME_DEGENERETTE_MODULE", DEG)]), OK(1)])[0],
-              row([TICK], [DEG])), False),
+         rowp(chunks([M(1), stopT, warp, player, mine([wk("GAME_TICKET_MODULE", TICK), wk("GAME_DEGENERETTE_MODULE", DEG)]), OK(1)])[0],
+              row([TICK], [TICK, DEG])), False),
         ("R4 a clock move alone between the worker stop and the run fails",
-         rowp(chunks([M(1), stopT, warp, mine([wk("GAME_DEGENERETTE_MODULE", DEG)]), OK(1)])[0], row([TICK], [DEG])),
+         rowp(chunks([M(1), stopT, warp, mine([wk("GAME_TICKET_MODULE", TICK), wk("GAME_DEGENERETTE_MODULE", DEG)]), OK(1)])[0], row([TICK], [TICK, DEG])),
          False),
         ("R4 a player call alone between the worker stop and the run fails",
-         rowp(chunks([M(1), stopT, player, mine([wk("GAME_DEGENERETTE_MODULE", DEG)]), OK(1)])[0], row([TICK], [DEG])),
+         rowp(chunks([M(1), stopT, player, mine([wk("GAME_TICKET_MODULE", TICK), wk("GAME_DEGENERETTE_MODULE", DEG)]), OK(1)])[0], row([TICK], [TICK, DEG])),
          False),
         ("R4 a resumption across a clock move fails (the stop and the resumption are in different segments)",
          resp(chunks([M(1), stopT, warp, mine([wk("GAME_TICKET_MODULE", TICK, True, True)]), OK(1)])[0], rres()), False),
         ("R4 a `*` stop's run after an input that follows the next call fails",
          rowp(chunks([M(1), mine([wk("GAME_TICKET_MODULE", TICK)]), mine([wk("GAME_BOON_MODULE", INNER)]), player,
-                      mine([wk("GAME_DEGENERETTE_MODULE", DEG)]), OK(1)])[0], row(["*"], [DEG])), False),
+                      mine([wk("GAME_TICKET_MODULE", TICK), wk("GAME_DEGENERETTE_MODULE", DEG)]), OK(1)])[0], row(["*"], [DEG])), False),
         ("R5 control: an outside player call between the calls is no `*` stop",
          rowp(ev_r5, row(["*"], [DEG])), False),
         ("R5 the same call pranked as a protocol address (from GAME) is still an input: no `*` stop",
          rowp(ev_r5p, row(["*"], [DEG])), False),
         ("6a F9: a stop at a worker the run list names needs a later call that ran that worker, not another listed one",
-         rowp(chunks(two)[0], row([TICK], [TICK, DEG])), False),
+         rowp(chunks([M(1), stopT, mine([wk("GAME_DEGENERETTE_MODULE", DEG)]), OK(1)])[0], row([TICK], [TICK, DEG])),
+         False),
         ("6a F9 control: the stopped worker running again in a later call passes",
          rowp(chunks([M(1), stopT, mine([wk("GAME_TICKET_MODULE", TICK)]), OK(1)])[0], row([TICK], [TICK, DEG])), True),
-        ("6a F9 control: a stop at a worker the run list does not name may be followed by any listed run worker",
-         rowp(chunks(two)[0], row([TICK], [DEG, INNER])), True),
+        ("6a F9: a stop at a worker the run list does not name fails, whatever listed worker runs later",
+         rowp(chunks(two)[0], row([TICK], [DEG, INNER])), False),
+        ("6a F9: a stop at a listed worker followed only by other listed workers fails (the stopped worker must run)",
+         rowp(chunks([M(1), stopT, mine([wk("GAME_DEGENERETTE_MODULE", DEG)]), OK(1)])[0], row([TICK], [TICK, DEG])),
+         False),
         ("evidence without the quiet segment (`seg`) fails closed",
          rowp({"variants": [dict(v, calls=[{k: x for k, x in c.items() if k != "seg"} for c in v["calls"]])
-                            for v in chunks(two)[0]["variants"]]}, row([TICK], [DEG])), False),
+                            for v in chunks(two)[0]["variants"]]}, row([TICK], [TICK, DEG])), False),
     ]
 
     # 6b #5: the bounty role holds only in the miner or the Coinflip credit's closure, as an amount

@@ -265,6 +265,9 @@ FIXTURE_KEY = "rng-fixture-end"
 # the written slot resolved to its root (mapping slots through Foundry's mapping recording to the
 # declared slot; otherwise the raw slot, which the gate attributes to a plain or array variable)
 WROTE_KEY = "rng-chunk-wrote"
+# the determinism witnesses' files (check-rng-inputs CHUNK_WITNESSES): the runner records their
+# Execution steps (-vvvvv) so traced SSTOREs corroborate their write markers
+CHUNK_WITNESS_FILES = ("test/fuzz/MineFlipDeterminism.t.sol", "test/fuzz/MineFlipDeterminismDegenesis.t.sol")
 BYTES_MARKER_SIG = "log_named_bytes(string,bytes)"
 MARKER_SIG = "log_named_uint(string,uint256)"
 
@@ -513,30 +516,49 @@ def _marker(data: str):
 
 
 def _wrote_marker(data: str):
-    """(account, root slot hex) of a `log_named_bytes(WROTE_KEY, abi.encode(address, uint256))`
-    log's data, else None."""
+    """(account, written slot hex, root slot hex, [(key hex, offset)]) of a
+    `log_named_bytes(WROTE_KEY, abi.encode(address account, uint256 slot, uint256 rootSlot,
+    bytes32[] keys, uint256[] offsets))` log's data, else None. The chain runs from the root out:
+    s = rootSlot; s = uint(keccak256(abi.encode(keys[i], s))) + offsets[i]; the last s is slot."""
     d = data[2:]
     try:
         ks, vs = int(_word(d, 0), 16) * 2, int(_word(d, 1), 16) * 2
         n = int(d[ks:ks + 64], 16)
         key = bytes.fromhex(d[ks + 64:ks + 64 + 2 * n]).decode()
         bl = int(d[vs:vs + 64], 16)
-        body = d[vs + 64:vs + 64 + 2 * bl]
+        b_ = d[vs + 64:vs + 64 + 2 * bl]
+        acct, slot, root = "0x" + _word(b_, 0)[24:], int(_word(b_, 1), 16), int(_word(b_, 2), 16)
+        ko, oo = int(_word(b_, 3), 16) * 2, int(_word(b_, 4), 16) * 2
+        nk, no = int(b_[ko:ko + 64], 16), int(b_[oo:oo + 64], 16)
+        keys = [b_[ko + 64 * (j + 1):ko + 64 * (j + 2)] for j in range(nk)]
+        offs = [int(b_[oo + 64 * (j + 1):oo + 64 * (j + 2)], 16) for j in range(no)]
     except (ValueError, UnicodeDecodeError):
         return None
-    if key != WROTE_KEY or bl != 64 or len(body) != 128:
+    if key != WROTE_KEY or nk != no or any(len(k) != 64 for k in keys):
         return None
-    return "0x" + body[24:64].lower(), "0x" + body[64:128].lower()
+    return acct.lower(), hex(slot), hex(root), list(zip(keys, offs))
 
 
-def wrote_frame(account: str, slot: int) -> dict:
-    """A self-test frame: the test contract emitting the `rng-chunk-wrote` marker."""
+def chain_slot(root: int, chain) -> int:
+    """The slot a mapping chain reaches from root (see _wrote_marker)."""
+    s_ = root
+    for k_hex, off in chain:
+        s_ = (int.from_bytes(keccak(bytes.fromhex(k_hex) + s_.to_bytes(32, "big")), "big") + off) % (1 << 256)
+    return s_
+
+
+def wrote_frame(account: str, slot: int, chain=(), root=None) -> dict:
+    """A self-test frame: the test contract emitting an `rng-chunk-wrote` marker for a written slot
+    with its mapping chain from root (root defaults to slot, no chain)."""
+    root = slot if root is None else root
     kb = WROTE_KEY.encode()
     sk = f"{len(kb):064x}" + kb.hex() + "00" * ((32 - len(kb) % 32) % 32)
-    body = f"{64:064x}" + f"{int(account, 16):064x}" + f"{slot:064x}"
-    data = f"{64:064x}" + f"{64 + len(sk) // 2:064x}" + sk + body
+    keys = "".join(k for k, _o in chain)
+    offs = "".join(f"{o:064x}" for _k, o in chain)
+    head = f"{int(account, 16):064x}{slot:064x}{root:064x}{5 * 32:064x}{(5 + 1 + len(chain)) * 32:064x}"
+    body = head + f"{len(chain):064x}" + keys + f"{len(chain):064x}" + offs
+    data = f"{64:064x}" + f"{64 + len(sk) // 2:064x}" + sk + f"{len(body) // 2:064x}" + body
     return {"to": TEST_CONTRACT, "data": calldata("0x55555555"), "logs": [(BYTES_MARKER_SIG, "0x" + data)]}
-
 
 def _cheat_args(sig: str, data: str):
     """(target address, first four bytes of the mocked calldata or None) of a cheatcode call."""
@@ -568,7 +590,7 @@ def extract_evidence(traces, addresses: dict) -> dict:
     bytes_topic = "0x" + keccak(BYTES_MARKER_SIG.encode()).hex()
     cheats = {selector(s): s for s in list(MOCK_CHEATS) + list(STATE_CHEATS) + list(CLOCK_CHEATS) + list(CLEAR_CHEATS)
               + list(SNAPSHOT_CHEATS) + list(ROLLBACK_CHEATS) + list(DELETE_CHEATS) + list(LOAD_CHEATS)}
-    calls, events, cheat_rows, created, workers, markers = [], [], [], [], [], []
+    calls, events, cheat_rows, created, workers, markers, sstores = [], [], [], [], [], [], []
     ext_sels = {selector(x) for x in EXTERNAL_WORKER_SIGS}
     code_sha = {}
     seq = 0
@@ -624,19 +646,38 @@ def extract_evidence(traces, addresses: dict) -> dict:
                                 "data_sha": hashlib.sha256(bytes.fromhex(data[:len(data) // 2 * 2])).hexdigest()[:16]})
             # markers: only the test contract's own frames, never inside a protocol frame (a hook
             # the protocol calls, even back into the test contract, cannot mark)
+            if t.get("steps"):
+                # the frame's own SSTOREs in its storage context (a delegatecall writes its caller's
+                # account); Foundry records steps only at -vvvvv, and never in setUp traces
+                ss = sorted({int(str(st["storage_change"]["key"]), 16) for st in t["steps"] if isinstance(st, dict)
+                             and isinstance(st.get("storage_change"), dict)
+                             and st["storage_change"].get("reason") == "SSTORE"})
+                if ss:
+                    sstores.append({"seq": s, "account": ctx[i], "kept": kept[i], "slots": [hex(x) for x in ss]})
             if ctx[i] == test_addr and not prot[i]:
-                for lg in n.get("logs", []):
+                # a log's place among the frame's own calls (Foundry's `ordering`): after the last
+                # child call before it, so a marker the frame emits itself orders with its calls
+                lpos, last = {}, None
+                for o_ in n.get("ordering") or []:
+                    if isinstance(o_, dict) and "Call" in o_:
+                        ch_ = n.get("children", [])
+                        last = ch_[o_["Call"]] if o_["Call"] < len(ch_) else last
+                    elif isinstance(o_, dict) and "Log" in o_:
+                        lpos[o_["Log"]] = (base + ends[last] if last is not None else s) + 0.5
+                for li, lg in enumerate(n.get("logs", [])):
+                    s_log = lpos.get(li, s)
                     raw = lg.get("raw_log") or {}
                     topics = raw.get("topics") or []
                     if topics and topics[0].lower() == marker_topic:
                         m = _marker(raw.get("data") or "0x")
                         if m is not None:
-                            markers.append({"seq": s, "phase": phase, "kind": m[0], "variant": m[1], "kept": kept[i]})
+                            markers.append({"seq": s_log, "phase": phase, "kind": m[0], "variant": m[1],
+                                            "kept": kept[i], "root": n.get("parent") is None})
                     elif topics and topics[0].lower() == bytes_topic:
                         m = _wrote_marker(raw.get("data") or "0x")
                         if m is not None:
-                            markers.append({"seq": s, "phase": phase, "kind": "wrote", "account": m[0], "slot": m[1],
-                                            "kept": kept[i]})
+                            markers.append({"seq": s_log, "phase": phase, "kind": "wrote", "account": m[0], "slot": m[1],
+                                            "root": m[2], "chain": [list(x) for x in m[3]], "kept": kept[i]})
             if kind != "CALL":
                 continue
             frm = (t.get("caller") or "").lower()
@@ -694,6 +735,7 @@ def extract_evidence(traces, addresses: dict) -> dict:
             calls.append(row)
     ev = {"calls": calls, "events": events, "cheats": cheat_rows, "created": sorted(set(created)), "code_sha": code_sha,
           "workers": workers, "markers": markers}
+    ev["sstores"] = sstores
     ev["seeded"] = seeded_rows(ev, {a: sorted(ks) for a, ks in by_addr.items()})
     return ev
 
@@ -848,9 +890,18 @@ def _mocks(cheats, prot: set, hi):
 RNG_MACHINERY = {
     "GAME": ("DegenerusGame", ("rngRequestTime", "rngLockedFlag", "rngFlagsAndNudges", "rngWordCurrent",
                                "rngRequestDay", "lastDailyRequestWallDay", "lastVrfProcessedTimestamp", "vrfRequestId",
-                               "vrfReissuedAt", "lootboxRngPacked", "rngDayTags", "degenesisWord", "rngWordByDay")),
+                               "vrfReissuedAt", "lootboxRngPacked", "rngDayTags", "degenesisWord", "rngWordByDay",
+                               # stored word-derived results (golden layout review, round 18)
+                               "dailyFoilDraw", "playerClaimWord")),
     "CRAPS": ("CrapsBattle", ("_rngSlotCursor", "_rngSlots")),
+    "COINFLIP": ("Coinflip", ("coinflipDayResultPacked", "bafDrawHeader", "bafDrawEntry")),
+    "PARIMUTUEL": ("DegenerusParimutuel", ("growthOutcomeWords",)),
+    "WWXRP": ("WWXRP", ("_drawHeader", "_drawEntry")),
+    "GNRUS": ("GNRUS", ("_voterWord",)),
 }
+# mapping entries of the machinery are matched by key: keys below MAP_KEYS (days, wallet ids,
+# entry indexes a test seeds); a mapping entry with a larger key is not attributed
+MAP_KEYS = 1 << 16
 ARRAY_SPAN = 1 << 32
 _RNG_LAYOUT: dict = {}
 
@@ -873,16 +924,22 @@ def rng_layout(root: Path) -> dict:
         if any(n not in rows for n in names):
             out[key] = None
             continue
-        plain, arrays = defaultdict(list), []
+        plain, arrays, maps = defaultdict(list), [], {}
         for n in names:
             r = rows[n]
+            if r.get("encoding") == "mapping":
+                b_ = int(r["slot"]).to_bytes(32, "big")
+                for k_i in range(MAP_KEYS):
+                    maps[int.from_bytes(keccak(k_i.to_bytes(32, "big") + b_), "big")] = n
+                plain[int(r["slot"])].append((n, 0, 32))       # the declared slot itself
+                continue
             slot, off, size = int(r["slot"]), int(r.get("offset", 0)), int(r.get("bytes", 32))
             span = max(1, -(-size // 32)) if size > 32 or r.get("encoding") != "inplace" else 1
             for s_ in range(slot, slot + span):
                 plain[s_].append((n, off if span == 1 else 0, size if span == 1 else 32))
                 if "[]" in str(r.get("typeLabel", "")) or r.get("encoding") == "dynamic_array":
                     arrays.append((int.from_bytes(keccak(s_.to_bytes(32, "big")), "big"), n))
-        out[key] = {"plain": dict(plain), "arrays": arrays, "all": list(names)}
+        out[key] = {"plain": dict(plain), "arrays": arrays, "maps": maps, "all": list(names)}
     _RNG_LAYOUT[k_] = out
     return out
 
@@ -914,7 +971,31 @@ def rng_hits(row: dict, layout: dict) -> list:
             vars_ = [v for v in vars_ if changed >> (8 * v[1]) & ((1 << (8 * v[2])) - 1)]
         hits += [v[0] for v in vars_]
         hits += [n for base, n in lay["arrays"] if 0 <= s_ - base < ARRAY_SPAN]
+        # a mapping entry, or a member slot of a struct entry (up to 8 words)
+        hits += [lay["maps"][s_ - j] for j in range(8) if s_ - j in lay.get("maps", {})]
     return sorted(set(hits))
+
+
+# the shared deploy fixture's own seeding (DeployProtocol._seedLogicalFixtureDay and the Craps
+# cursor seed), by (key, slot, byte mask of what it may change): the only setUp writes exempt
+# from the RNG check, and only before the single `rng-fixture-end` marker
+FIXTURE_SEEDING = {
+    ("GAME", 4): (0xff << 24) | (0xffffff << 216),        # dailyComplete flag, lastDailyRequestWallDay
+    ("GAME", 0): 0xffffff << 24,                          # the header's dailyIdx
+    ("GAME", 12): 0xffffffffffff << 128,                  # lastDailyCompletedAt
+    ("GAME", 39): 0xffffff << 216,                        # the afking endpoint day
+    ("CRAPS", 11): (1 << 64) - 1,                         # the Craps cursor (_minerSlot)
+}
+
+
+def _fixture_row(r: dict) -> bool:
+    """A seeded row the shared fixture makes: a store into an allowlisted (key, slot) whose changed
+    bytes (from the vm.load right before it) stay inside the allowlisted mask."""
+    if r.get("cheat") != "store" or not r.get("slot") or r.get("old") is None or r.get("value") is None:
+        return False
+    s_ = int(r["slot"], 16)
+    changed = int(r["old"], 16) ^ int(r["value"], 16)
+    return any((k, s_) in FIXTURE_SEEDING and changed & ~FIXTURE_SEEDING[(k, s_)] == 0 for k in r.get("keys") or [])
 
 
 def rng_seeding_problem(ev: dict, root) -> str | None:
@@ -923,13 +1004,18 @@ def rng_seeding_problem(ev: dict, root) -> str | None:
     VRF words, the request day and time, the request id, the lootbox RNG word and buffer flags,
     the Craps RNG slots), or cannot be attributed. Such a witness proves nothing about RNG timing:
     every row credited to it is refused."""
+    marks = [m for m in ev.get("markers") or [] if m.get("kind") == "fixture-end" and m.get("kept")]
+    if len(marks) > 1:
+        return "the test emits rng-fixture-end more than once (only the shared fixture emits it, once)"
+    if marks and not (marks[0].get("phase") == "Setup" and marks[0].get("root") is True):
+        return "rng-fixture-end is emitted outside the setUp frame of the test contract (DeployProtocol's position)"
     fx = fixture_end(ev)
     rows = ev.get("seeded")
     if not isinstance(rows, list):
         return "the evidence records no setUp seeding (seeded) to check for RNG machinery"
     layout = rng_layout(root) if root is not None else {k: None for k in RNG_MACHINERY}
     for r in rows:
-        if fx is not None and r["seq"] < fx:
+        if fx is not None and r["seq"] < fx and _fixture_row(r):
             continue
         hits = rng_hits(r, layout)
         if hits:
@@ -1081,8 +1167,21 @@ def chunk_variants(ev: dict, crank, root=None) -> list:
         by_ad = defaultdict(list)
         for k, a in (ev.get("addresses") or {}).items():
             by_ad[str(a).lower()].append(k)
-        wrote = sorted({(tuple(sorted(by_ad.get(x["account"], []))), x["slot"]) for x in mk
-                        if x.get("kind") == "wrote" and lo < x["seq"] < hi})
+        # a write marker counts only after the variant's last crank call, in a variant with at least
+        # one kept mined crank call, when its chain reaches its slot and a traced SSTORE of a kept
+        # frame inside one of the variant's mined crank calls wrote that slot of that account
+        mined_c = [c for c in cranks if info[c["seq"]]["mined"]]
+        last_end = max((c["end"] for c in cranks), default=None)
+        done_ = set()
+        for c in mined_c:
+            for r_ in ev.get("sstores") or []:
+                if c["seq"] <= r_["seq"] <= c["end"] and r_.get("kept"):
+                    done_ |= {(r_["account"], int(x, 16)) for x in r_["slots"]}
+        wrote = sorted({(tuple(sorted(by_ad.get(x["account"], []))), x.get("root") or x["slot"]) for x in mk
+                        if x.get("kind") == "wrote" and lo < x["seq"] < hi and mined_c and x["seq"] > last_end
+                        and x.get("root") is not None
+                        and chain_slot(int(x["root"], 16), x.get("chain") or []) == int(x["slot"], 16)
+                        and (x["account"], int(x["slot"], 16)) in done_})
         out.append({"variant": m["variant"], "matched": matched and not touched, "refused": refused,
                     "wrote": [[list(k_), s_] for k_, s_ in wrote],
                     "stopped_at": "|".join(stops),
@@ -1228,11 +1327,19 @@ def synth_traces(addresses: dict, frames: list, created=None, setup=()) -> list:
                               "output": f.get("out", "0x"), "steps": f.get("steps", [])},
                     "logs": [{"raw_log": {"topics": ["0x" + keccak(e.encode()).hex()],
                                           "data": ws if isinstance(ws, str) else "0x" + "".join(f"{x:064x}" for x in ws)}}
-                             for e, ws in f.get("logs", [])]}
+                             for e, ws in f.get("logs", [])], "ordering": []}
+            node["ordering"] = [{"Log": j} for j in range(len(node["logs"]))]
             arena.append(node)
             if parent is not None:
                 arena[parent]["children"].append(i)
+                arena[parent]["ordering"].append({"Call": len(arena[parent]["children"]) - 1})
             for sub in f.get("sub", []):
+                if sub.get("inline"):
+                    # the frame emits these logs itself, at this point among its calls
+                    for e, ws in sub.get("logs", []):
+                        node["logs"].append({"raw_log": {"topics": ["0x" + keccak(e.encode()).hex()], "data": ws}})
+                        node["ordering"].append({"Log": len(node["logs"]) - 1})
+                    continue
                 add(sub, i, depth + 1, addr(f.get("to")) if f.get("kind", "CALL") != "DELEGATECALL" else caller)
             return i
         add({"to": TEST_CONTRACT, "data": "0x0a9254e4" if top_kind == "Setup" else "0x2b483bc0",
@@ -1275,6 +1382,12 @@ def marker_frame(k: int, key: str = MARKER_KEY, to: str = TEST_CONTRACT) -> dict
     kb = key.encode()
     data = f"{64:064x}{k:064x}{len(kb):064x}" + kb.hex() + "00" * ((32 - len(kb) % 32) % 32)
     return {"to": to, "data": calldata("0x55555555"), "logs": [(MARKER_SIG, "0x" + data)]}
+
+
+def fixture_end_frame() -> dict:
+    """A self-test frame: the setUp frame itself emitting `rng-fixture-end` (DeployProtocol's
+    emit, inline in setUp, not a call)."""
+    return dict(marker_frame(0, FIXTURE_KEY), inline=True)
 
 
 def matched_frame(k: int) -> dict:

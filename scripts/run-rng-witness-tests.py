@@ -170,7 +170,7 @@ def _evidence_cases():
     """(label, passes) for the evidence rules on synthetic Foundry-shaped traces, each read through
     extract_evidence (the runner's reader) and judged by window_problem (the gate's rule)."""
     g = rng_gates
-    keys = ("GAME", "SDGNRS", "COINFLIP", "VRF_COORDINATOR", "OTHER", "CRAPS")
+    keys = ("GAME", "SDGNRS", "COINFLIP", "VRF_COORDINATOR", "OTHER", "CRAPS", "PARIMUTUEL")
     ad = {k: g.synth_address(k) for k in keys}
     W = g.calldata("deposit(uint256)", 1)
     sel = g.selector("deposit(uint256)")
@@ -323,7 +323,8 @@ def _evidence_cases():
     def cheat(sig, *words):
         return {"to": g.CHEATCODE, "data": g.calldata(sig, *words)}
     gid = int(ad["GAME"], 16)
-    fx_end = g.marker_frame(0, g.FIXTURE_KEY)
+    fx_end = g.fixture_end_frame()
+    load4 = dict(cheat("load(address,bytes32)", gid, 4), out=f"0x{0:064x}")
 
     def seed_call(slots):
         # a call to the Game while it holds the seeder; slots: the SSTOREs Foundry recorded (None:
@@ -391,8 +392,27 @@ def _evidence_cases():
                          cheat("store(address,bytes32,bytes32)", gid, 0, 1 << (8 * 19))])) is not None),
         ("setUp: a header store (slot 0) with no load before it refuses (its bytes cannot be told apart)",
          judge(ev_setup([fx_end, cheat("store(address,bytes32,bytes32)", gid, 0, 9 << 24)])) is not None),
-        ("setUp: the shared fixture's RNG seeding before its rng-fixture-end marker passes",
-         judge(ev_setup([cheat("store(address,bytes32,bytes32)", gid, 4, 9), fx_end])) is None),
+        ("setUp: the shared fixture's seeding (slot 4's lastDailyRequestWallDay, after a load) before its "
+         "rng-fixture-end marker passes", judge(ev_setup([load4, cheat("store(address,bytes32,bytes32)", gid, 4, 9 << 216),
+                                                          fx_end])) is None),
+        ("S1 setUp seeding rngWordCurrent and then emitting rng-fixture-end itself refuses (not the fixture's allowlist)",
+         judge(ev_setup([cheat("store(address,bytes32,bytes32)", gid, 3, 0xBEEF), fx_end])) is not None),
+        ("setUp: a store into slot 4 changing rngRequestDay before the marker refuses (outside the fixture's byte mask)",
+         judge(ev_setup([load4, cheat("store(address,bytes32,bytes32)", gid, 4, 7), fx_end])) is not None),
+        ("setUp: a fixture store with no vm.load before it is not the fixture's (bytes unknown): refuses",
+         judge(ev_setup([cheat("store(address,bytes32,bytes32)", gid, 4, 9 << 216), fx_end])) is not None),
+        ("setUp: a second rng-fixture-end marker refuses", judge(ev_setup([fx_end, fx_end])) is not None),
+        ("setUp: rng-fixture-end from a call frame (not the setUp frame itself) refuses",
+         judge(ev_setup([g.marker_frame(0, g.FIXTURE_KEY)])) is not None),
+        ("S2 setUp seeding a Coinflip day result (coinflipDayResultPacked[5]) refuses",
+         judge(ev_setup([fx_end, cheat("store(address,bytes32,bytes32)", int(ad["COINFLIP"], 16),
+                                       int.from_bytes(g.keccak((5).to_bytes(32, "big") + (1).to_bytes(32, "big")), "big"),
+                                       0xFFFF)])) is not None),
+        ("S2 setUp seeding the Parimutuel outcome words (declared slot) refuses",
+         judge(ev_setup([fx_end, cheat("store(address,bytes32,bytes32)", int(ad["PARIMUTUEL"], 16), 1, 0xFFFF)]))
+         is not None),
+        ("S2 setUp seeding a Game daily foil draw (dailyFoilDraw[1], slot 594) refuses",
+         judge(ev_setup([fx_end, cheat("store(address,bytes32,bytes32)", gid, 594, 1)])) is not None),
         ("setUp: with no fixture-end marker, RNG seeding refuses", judge(ev_setup([cheat("store(address,bytes32,bytes32)",
                                                                                         gid, 4, 9)])) is not None),
         ("setUp: a fixture-end marker from a helper contract exempts no RNG seeding",
@@ -543,6 +563,12 @@ def _evidence_cases():
         fresh = {"format": g.EVIDENCE_FORMAT, "test": "t::a", "passed": True, "sources_sha256": g.sources_digest(Path(d)),
                  "run_config": g.synth_run_config(Path(d)), **x}
         cw = ["GAME.mineRun(uint32)", "GAME.minerAction()", "SDGNRS.gameAdvance(uint32)"]
+        sp = split_by_verbosity(["py", "groups.py", "--log-dir", "L", "--file", "test/a.t.sol", "--file",
+                             "test/fuzz/MineFlipDeterminism.t.sol", "--match-test", "^(x)"])
+        cases += [("the determinism witnesses run at -vvvvv (traced SSTOREs), every other witness at -vvvv",
+                   [(n_, v_, [a for a in c_ if a.endswith(".sol")]) for n_, c_, v_ in sp]
+                   == [("traced", "-vvvv", ["test/a.t.sol"]), ("steps", "-vvvvv", ["test/fuzz/MineFlipDeterminism.t.sol"])]
+                   and all(c_[-2:] == ["--match-test", "^(x)"] for _n, c_, _v in sp))]
         cases += [("chunk evidence is read only from evidence of this tree's sources",
                    set(g.chunk_evidence({"t::a": fresh, "t::b": dict(fresh, test="t::b", sources_sha256="0")}, Path(d), cw))
                    == {"t::a"})]
@@ -667,6 +693,31 @@ def main():
     return 0
 
 
+def split_by_verbosity(cmd):
+    """[(name, command, verbosity)]: the determinism witnesses (rng_gates.CHUNK_WITNESS_FILES) at
+    -vvvvv, so Foundry records the Execution steps whose SSTOREs corroborate their rng-chunk-wrote
+    markers; every other witness at -vvvv. Each command keeps the base arguments and the
+    --match-test of cmd with only its own --file arguments."""
+    base, files, tail, i = [], [], [], 0
+    while i < len(cmd):
+        if cmd[i] == "--file":
+            files.append(cmd[i + 1])
+            i += 2
+        elif cmd[i] == "--match-test":
+            tail = cmd[i:i + 2]
+            i += 2
+        else:
+            base.append(cmd[i])
+            i += 1
+    deep = [f for f in files if f in rng_gates.CHUNK_WITNESS_FILES]
+    rest = [f for f in files if f not in rng_gates.CHUNK_WITNESS_FILES]
+    out = []
+    for name, fs, v in (("traced", rest, "-vvvv"), ("steps", deep, "-vvvvv")):
+        if fs:
+            out.append((name, base + [a for f in fs for a in ("--file", f)] + tail, v))
+    return out
+
+
 def evidence_run(root, cmd, log_dir, tests, out_dir: Path, json_out):
     """The witness run with Foundry tracing; results and evidence come from the JSON logs (the
     group runner's text totals are absent in JSON mode, so its exit code is not the verdict)."""
@@ -675,10 +726,15 @@ def evidence_run(root, cmd, log_dir, tests, out_dir: Path, json_out):
     import os
     run_env = dict(os.environ)
     config_sha = rng_gates.forge_config_sha(root, env=run_env)     # the configuration this run sees
-    cmd = cmd + ["--json", "-vvvv"]
-    print("running:", " ".join(cmd), flush=True)
-    with (log_dir / "runner.out").open("w") as fh:
-        rc = subprocess.run(cmd, cwd=root, stdout=fh, stderr=subprocess.STDOUT).returncode
+    rc = 0
+    for name, files, verbosity in split_by_verbosity(cmd):
+        sub = log_dir / name
+        sub.mkdir(parents=True, exist_ok=True)
+        run_cmd = files + ["--json", verbosity]
+        run_cmd[run_cmd.index("--log-dir") + 1] = str(sub)
+        print("running:", " ".join(run_cmd), flush=True)
+        with (sub / "runner.out").open("w") as fh:
+            rc = max(rc, subprocess.run(run_cmd, cwd=root, stdout=fh, stderr=subprocess.STDOUT).returncode)
     config = rng_gates.run_config(run_env, forge_version(), config_sha, patched_pins(log_dir))
     why = rng_gates.run_config_problem({"run_config": config}, root)
     if why:
