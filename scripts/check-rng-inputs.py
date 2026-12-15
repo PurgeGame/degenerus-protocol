@@ -1313,9 +1313,9 @@ def crank_write_problem(facts, w, v, dd=None, root=ROOT, gas_ok=False):
     caller, as a leaf: in a midday entry only as a control leaf (the request opening), plus key and
     value on the credit ledger MIDDAY_CREDIT; in a bounty entry as key, value or control (the
     miner's own stake writes come only through bounty_writes). Both hold only for the row's own
-    write (v), never through a hop into another write; the caller anywhere else still fails. The midday exemption is per entry: a
-    write that reads a midday-written variable may carry the caller through that entry, since later
-    effects of when the request opens are the ruled choice itself. Under USER 11-04 the crank's gas
+    write (v), never through a hop into another write: a write that reads a midday- or
+    bounty-written variable whose entry carries the caller fails on the caller (6b item 5); the
+    caller anywhere else still fails. Under USER 11-04 the crank's gas
     and gasMultiplierBps are accepted as `abort` leaves (conditions whose arm reverts the whole
     crank call), when the reviewed abort leaves are credited (ABORT_FIELD); every other abort leaf
     keeps the usual rules. SV:msg.value is dropped only for a crank entry whose source declares it
