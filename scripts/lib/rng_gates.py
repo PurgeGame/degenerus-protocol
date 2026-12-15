@@ -190,7 +190,10 @@ def test_exists(root: Path, ref: str) -> bool:
 #    "cheats": [{"seq", "phase", "cheat", "sig", "target", "data4"?, "id"?, "code_sha"?}],
 #    "workers": [{"seq", "end", "parent", "to", "keys", "sel", "ok", "kept", "kind", "progressed", "done",
 #                 "data_sha"}],
-#    "markers": [{"seq", "kind": "variant"|"matched", "variant", "kept"}]}
+#    "markers": [{"seq", "phase", "kind": "variant"|"matched"|"fixture-end", "variant", "kept"}],
+#    "seeded":  [{"seq", "phase", "cheat", "target", "keys", "slot", "value", "old"}]}
+# (cheats of store/coolSlot/load carry "slot" and "value"; calls carry "outer" and, when Foundry
+# recorded steps, "sstores")
 # seq orders every frame of the Deployment, Setup and Execution traces (pre-order); end is the
 # last seq inside the frame; parent the seq of the enclosing frame; ok is the frame's own success,
 # kept that the frame and every frame around it succeeded (its writes persisted); revert the
@@ -220,6 +223,9 @@ STATE_CHEATS = {"store(address,bytes32,bytes32)": 0, "copyStorage(address,addres
                 "setNonceUnsafe(address,uint64)": 0, "resetNonce(address)": 0, "loadAllocs(string)": None}
 # block clock moves: new work can fall due across them
 CLOCK_CHEATS = ("warp(uint256)", "roll(uint256)")
+# reads of an account's storage: the word a test loads right before it stores tells which bytes
+# the store changes
+LOAD_CHEATS = ("load(address,bytes32)",)
 CLEAR_CHEATS = ("clearMockedCalls()",)
 SNAPSHOT_CHEATS = ("snapshot()", "snapshotState()")
 ROLLBACK_CHEATS = ("revertTo(uint256)", "revertToState(uint256)", "revertToAndDelete(uint256)",
@@ -250,6 +256,9 @@ def _result_flags(out: str):
 # when the test contract emits them in its own frame, outside every protocol frame
 MARKER_KEY = "rng-chunk-variant"
 MATCHED_KEY = "rng-chunk-matched"
+# the deploy fixture's end: DeployProtocol emits `log_named_uint("rng-fixture-end", 0)` from the
+# test contract after its fixture seeding; only fixture-phase state cheats before it are exempt
+FIXTURE_KEY = "rng-fixture-end"
 MARKER_SIG = "log_named_uint(string,uint256)"
 
 
@@ -309,12 +318,37 @@ _DIGESTS: dict[str, str] = {}
 DIGEST_TREES = ("contracts", "test", "lib/forge-std/src", "node_modules/@openzeppelin")
 DIGEST_FILES = ("foundry.toml", "remappings.txt", "scripts/test-foundry-groups.py", "scripts/run-rng-witness-tests.py",
                 "scripts/lib/rng_gates.py", "scripts/lib/patchForFoundry.js", "scripts/lib/predictAddresses.js",
-                "scripts/lib/selectProfile.js", "scripts/lib/deploymentProfiles.js")
+                "scripts/lib/selectProfile.js", "scripts/lib/deploymentProfiles.js", "package-lock.json")
+_JS_IMPORT = re.compile(r"""(?:\bfrom\s*|\bimport\s*\(?\s*)["'](\.{1,2}/[^"']+)["']""")
+
+
+def js_closure(root: Path, files) -> list:
+    """The digested JS files and every local module they import, transitively (relative
+    `import .. from "./x.js"`, `import "./x.js"`, `import("./x.js")`), as root-relative paths;
+    package imports are pinned by package-lock.json."""
+    root = Path(root).resolve()
+    todo = [root / f for f in files if f.endswith(".js")]
+    seen = set()
+    while todo:
+        p = todo.pop()
+        try:
+            p = p.resolve()
+        except OSError:
+            continue
+        if p in seen or not p.is_file() or not p.is_relative_to(root):
+            continue
+        seen.add(p)
+        for m in _JS_IMPORT.finditer(p.read_text(errors="replace")):
+            q = p.parent / m.group(1)
+            if q.suffix in (".js", ".mjs", ".cjs", ""):
+                todo.append(q if q.suffix else q.with_suffix(".js"))
+    return sorted(str(p.relative_to(root)) for p in seen)
 
 
 def sources_digest(root: Path) -> str:
-    """sha256 over the paths and bytes of every .sol file under DIGEST_TREES and of DIGEST_FILES (a
-    missing file is hashed as absent); cached per root."""
+    """sha256 over the paths and bytes of every .sol file under DIGEST_TREES, of DIGEST_FILES (a
+    missing file is hashed as absent) and of the local modules the digested JS files import
+    (js_closure); cached per root."""
     key = str(Path(root).resolve())
     if key not in _DIGESTS:
         h = hashlib.sha256()
@@ -325,6 +359,9 @@ def sources_digest(root: Path) -> str:
         for rel in DIGEST_FILES:
             p = Path(root) / rel
             h.update(rel.encode() + b"\0" + (p.read_bytes() if p.is_file() else b"<absent>") + b"\0")
+        for rel in js_closure(root, DIGEST_FILES):
+            if rel not in DIGEST_FILES:
+                h.update(rel.encode() + b"\0" + (Path(root) / rel).read_bytes() + b"\0")
         _DIGESTS[key] = h.hexdigest()
     return _DIGESTS[key]
 
@@ -345,14 +382,40 @@ def facts_digest(root: Path) -> str:
 
 
 # the run environment a witness run records (run_config) and the gate requires: the pinned
-# Foundry build, the default Foundry profile, the default deployment profile, and no environment
-# override of what foundry.toml sets (the digest covers foundry.toml)
+# Foundry build, the default Foundry profile, the default deployment profile, no environment
+# override of what foundry.toml sets (the digest covers foundry.toml), and the effective Foundry
+# configuration (`forge config --json`) the gate's own clean environment gives
 RUN_ENV_KEYS = ("PROFILE", "FOUNDRY_PROFILE", "FOUNDRY_ISOLATE", "FOUNDRY_FUZZ_RUNS", "FOUNDRY_FUZZ_SEED",
                 "FOUNDRY_INVARIANT_RUNS", "FOUNDRY_INVARIANT_DEPTH", "FOUNDRY_INVARIANT_FAIL_ON_REVERT", "FOUNDRY_SOLC",
                 "FOUNDRY_SOLC_VERSION", "FOUNDRY_VIA_IR", "FOUNDRY_OPTIMIZER", "FOUNDRY_OPTIMIZER_RUNS",
                 "FOUNDRY_EVM_VERSION", "FOUNDRY_GAS_LIMIT", "FOUNDRY_BLOCK_GAS_LIMIT", "FOUNDRY_CONFIG",
                 "FOUNDRY_ROOT", "NATIVE_PAID_MULTIPLIER", "DAPP_ROOT", "DAPP_CONFIG")
 DEFAULT_DEPLOY_PROFILE = "eip170"
+# every variable of these families is recorded (RPC values redacted) and any but the two defaults
+# rejected: Foundry reads FOUNDRY_* / DAPP_* for every config key (block timestamp, sender, ..)
+RUN_ENV_PREFIXES = ("FOUNDRY_", "DAPP_", "ETH_RPC", "MAINNET_RPC")
+_FORGE_CONFIG: dict = {}
+
+
+def forge_config_sha(root: Path, env=None):
+    """sha256 of `forge config --json` (keys sorted) run in root, in env (default: a clean one with
+    only PATH and HOME), or None when forge cannot run. Cached per root for the clean env."""
+    import os
+    clean = env is None
+    key = str(Path(root).resolve())
+    if clean and key in _FORGE_CONFIG:
+        return _FORGE_CONFIG[key]
+    env = {k: os.environ[k] for k in ("PATH", "HOME") if k in os.environ} if clean else env
+    try:
+        import subprocess
+        r = subprocess.run(["forge", "config", "--json"], cwd=root, env=env, capture_output=True, text=True, timeout=120)
+        out = hashlib.sha256(json.dumps(json.loads(r.stdout), sort_keys=True).encode()).hexdigest() \
+            if r.returncode == 0 else None
+    except (OSError, ValueError, Exception):  # noqa: B014
+        out = None
+    if clean:
+        _FORGE_CONFIG[key] = out
+    return out
 
 
 def toolchain_pin(root: Path):
@@ -363,11 +426,16 @@ def toolchain_pin(root: Path):
     return m.group(1) if m else None
 
 
-def run_config(env=None, forge_version=None) -> dict:
-    """What a witness run records about its environment."""
+def run_config(env=None, forge_version=None, config_sha=None, patched_pins=None) -> dict:
+    """What a witness run records about its environment: the forge build, every variable of
+    RUN_ENV_KEYS and RUN_ENV_PREFIXES (RPC values redacted), the hash of the effective Foundry
+    configuration it ran with, and the hash of the patched ContractAddresses.sol it compiled."""
     import os
     env = os.environ if env is None else env
-    return {"forge_version": forge_version, "env": {k: env[k] for k in RUN_ENV_KEYS if env.get(k) not in (None, "")}}
+    rec = {k: ("<redacted>" if "RPC" in k else v) for k, v in env.items()
+           if v not in (None, "") and (k in RUN_ENV_KEYS or k.startswith(RUN_ENV_PREFIXES))}
+    return {"forge_version": forge_version, "env": rec, "forge_config_sha256": config_sha,
+            "patched_pins_sha256": patched_pins}
 
 
 def run_config_problem(ev: dict, root: Path):
@@ -390,7 +458,15 @@ def run_config_problem(ev: dict, root: Path):
     ok_ = {("PROFILE", DEFAULT_DEPLOY_PROFILE), ("FOUNDRY_PROFILE", "default")}
     bad = sorted(k for k in env if (k, env[k]) not in ok_)
     if bad:
-        return f"the evidence run overrode {bad} in its environment (profile, fuzz seed, compiler or gas settings)"
+        return f"the evidence run overrode {bad} in its environment (profile, fuzz seed, compiler, block or gas settings)"
+    want = forge_config_sha(root)
+    if not want:
+        return "forge cannot report this tree's configuration (forge config --json) to check the run against"
+    if rc.get("forge_config_sha256") != want:
+        return "the evidence run's effective Foundry configuration (forge config --json) is not this tree's"
+    pins = rc.get("patched_pins_sha256")
+    if not (isinstance(pins, str) and re.fullmatch(r"[0-9a-f]{64}", pins)):
+        return f"the evidence records no single patched ContractAddresses.sol of the run ({pins!r})"
     return None
 
 
@@ -417,8 +493,8 @@ def _word(data: str, i: int) -> str:
 
 
 def _marker(data: str):
-    """("variant" or "matched", k) of a `log_named_uint(MARKER_KEY or MATCHED_KEY, k)` log's data,
-    else None."""
+    """("variant", "matched" or "fixture-end", k) of a `log_named_uint(MARKER_KEY, MATCHED_KEY or
+    FIXTURE_KEY, k)` log's data, else None."""
     d = data[2:]
     try:
         off, val = int(_word(d, 0), 16) * 2, int(_word(d, 1), 16)
@@ -426,7 +502,7 @@ def _marker(data: str):
         key = bytes.fromhex(d[off + 64:off + 64 + 2 * n]).decode()
     except (ValueError, UnicodeDecodeError):
         return None
-    return {MARKER_KEY: ("variant", val), MATCHED_KEY: ("matched", val)}.get(key)
+    return {MARKER_KEY: ("variant", val), MATCHED_KEY: ("matched", val), FIXTURE_KEY: ("fixture-end", val)}.get(key)
 
 
 def _cheat_args(sig: str, data: str):
@@ -457,7 +533,7 @@ def extract_evidence(traces, addresses: dict) -> dict:
     applied = {"0x" + keccak(s.encode()).hex(): s.split("(")[0] for s in APPLIED_EVENTS}
     marker_topic = "0x" + keccak(MARKER_SIG.encode()).hex()
     cheats = {selector(s): s for s in list(MOCK_CHEATS) + list(STATE_CHEATS) + list(CLOCK_CHEATS) + list(CLEAR_CHEATS)
-              + list(SNAPSHOT_CHEATS) + list(ROLLBACK_CHEATS) + list(DELETE_CHEATS)}
+              + list(SNAPSHOT_CHEATS) + list(ROLLBACK_CHEATS) + list(DELETE_CHEATS) + list(LOAD_CHEATS)}
     calls, events, cheat_rows, created, workers, markers = [], [], [], [], [], []
     ext_sels = {selector(x) for x in EXTERNAL_WORKER_SIGS}
     code_sha = {}
@@ -484,8 +560,8 @@ def extract_evidence(traces, addresses: dict) -> dict:
         for n in arena:
             i, t = n["idx"], n["trace"]
             s = base + i
-            par = n.get("parent")
-            par = None if par is None else base + par
+            p_node = n.get("parent")
+            par = None if p_node is None else base + p_node
             seq = max(seq, s + 1)
             kind = t.get("kind", "")
             to = (t.get("address") or "").lower()
@@ -521,7 +597,7 @@ def extract_evidence(traces, addresses: dict) -> dict:
                     if topics and topics[0].lower() == marker_topic:
                         m = _marker(raw.get("data") or "0x")
                         if m is not None:
-                            markers.append({"seq": s, "kind": m[0], "variant": m[1], "kept": kept[i]})
+                            markers.append({"seq": s, "phase": phase, "kind": m[0], "variant": m[1], "kept": kept[i]})
             if kind != "CALL":
                 continue
             frm = (t.get("caller") or "").lower()
@@ -546,14 +622,30 @@ def extract_evidence(traces, addresses: dict) -> dict:
                         row["id"] = int(out[:64], 16)
                     if (sig in ROLLBACK_CHEATS or sig in DELETE_CHEATS) and len(data) >= 72:
                         row["id"] = int(data[8:72], 16)
+                    if sig in ("store(address,bytes32,bytes32)", "coolSlot(address,bytes32)", *LOAD_CHEATS) \
+                            and len(_word(data[8:], 1)) == 64:
+                        row["slot"] = "0x" + _word(data[8:], 1)
+                    if sig == "store(address,bytes32,bytes32)" and len(_word(data[8:], 2)) == 64:
+                        row["value"] = "0x" + _word(data[8:], 2)
+                    if sig in LOAD_CHEATS and len(out) >= 64:
+                        row["value"] = "0x" + out[:64]
                     cheat_rows.append(row)
                 continue
             if to not in by_addr and frm not in by_addr and sel != req:
                 continue
-            row = {"seq": s, "end": base + ends[i], "parent": par, "phase": phase, "depth": t.get("depth"), "to": to,
+            # outer: no protocol frame encloses the call (a player's, the test's or a helper's own
+            # call, whatever caller a prank gives it)
+            row = {"seq": s, "end": base + ends[i], "parent": par, "outer": p_node is None or not prot[p_node],
+                   "phase": phase, "depth": t.get("depth"), "to": to,
                    "keys": sorted(by_addr.get(to, [])), "from": frm, "from_keys": sorted(by_addr.get(frm, [])),
                    "sel": sel, "ok": bool(t.get("success")), "kept": kept[i],
                    "revert": None if t.get("success") else ("0x" + out[:8] if len(out) >= 8 else "0x")}
+            if t.get("steps"):
+                # the frame's own SSTOREs, when Foundry recorded steps (never in setUp traces)
+                row["sstores"] = sorted({"0x" + f"{int(str(st['storage_change']['key']), 16):064x}"
+                                         for st in t["steps"] if isinstance(st, dict)
+                                         and isinstance(st.get("storage_change"), dict)
+                                         and st["storage_change"].get("reason") == "SSTORE"})
             if sel == req and t.get("success") and len(out) >= 64:
                 row["request_id"] = int(out[:64], 16)
             if sel == ful and len(data) >= 8 + 64 * 4:
@@ -561,8 +653,10 @@ def extract_evidence(traces, addresses: dict) -> dict:
                 w = _word(data[8:], 3)
                 row["word"] = "0x" + w if len(w) == 64 else None
             calls.append(row)
-    return {"calls": calls, "events": events, "cheats": cheat_rows, "created": sorted(set(created)), "code_sha": code_sha,
-            "workers": workers, "markers": markers}
+    ev = {"calls": calls, "events": events, "cheats": cheat_rows, "created": sorted(set(created)), "code_sha": code_sha,
+          "workers": workers, "markers": markers}
+    ev["seeded"] = seeded_rows(ev, {a: sorted(ks) for a, ks in by_addr.items()})
+    return ev
 
 
 HIST_CHEATS = {s.split("(")[0] for s in SNAPSHOT_CHEATS + ROLLBACK_CHEATS + DELETE_CHEATS}
@@ -610,35 +704,198 @@ def _protocol(ev: dict) -> set:
     return {str(a).lower() for a in (ev.get("addresses") or {}).values()}
 
 
-# trace phases of the deploy fixture: its storage seeding (DeployProtocol's header-only
-# post-Degenesis day, vm.store on the Game and Craps) is the shared, reviewed starting state
+# trace phases of the deploy fixture and the test's own setUp
 FIXTURE_PHASES = ("Deployment", "Setup")
 
 
-def _state_edit(x: dict, prot: set, code_sha: dict) -> bool:
-    """A cheat row that edits a protocol account's state or code: a state cheat on a protocol
-    address (or on every account) made by the test itself (not in the fixture phases), or an etch
-    of a protocol address, in any phase, with code other than the code the address was created
-    with."""
+def fixture_end(ev: dict):
+    """The seq of the first kept `rng-fixture-end` marker the test contract emitted in a fixture
+    phase (Deployment, Setup), or None. It marks where the shared deploy fixture (DeployProtocol
+    and its kin) ends: that fixture's own seeding of RNG machinery (its seeded day's request day
+    and header) is the reviewed starting state."""
+    return min((m["seq"] for m in ev.get("markers") or [] if m.get("kind") == "fixture-end" and m.get("kept")
+                and m.get("phase") in FIXTURE_PHASES), default=None)
+
+
+def _seeder_etches(ev: dict) -> dict:
+    """{seq of a foreign etch: seq of the etch restoring the address's own created code} for the
+    "etch a seeder, seed, etch back" pattern: the foreign etch, every call to that address while
+    it holds the seeder, and the restoring etch all run in the fixture phases (so the test body
+    never runs the seeder)."""
+    code_sha = ev.get("code_sha") or {}
+    etches = sorted((x for x in ev.get("cheats") or [] if str(x.get("sig", "")).startswith("etch(")),
+                    key=lambda x: x["seq"])
+    out = {}
+    for i, x in enumerate(etches):
+        tgt = (x.get("target") or "").lower()
+        own = code_sha.get(tgt)
+        if x.get("phase") not in FIXTURE_PHASES or (own and x.get("code_sha") == own):
+            continue
+        y = next((e for e in etches[i + 1:] if (e.get("target") or "").lower() == tgt), None)
+        if y is None or y.get("phase") not in FIXTURE_PHASES or not own or y.get("code_sha") != own:
+            continue
+        if all(c.get("phase") in FIXTURE_PHASES for c in ev.get("calls") or []
+               if c["to"] == tgt and x["seq"] < c["seq"] < y["seq"]):
+            out[x["seq"]] = y["seq"]
+    return out
+
+
+def seeded_rows(ev: dict, by_addr: dict) -> list:
+    """The setUp seeding of protocol accounts (by_addr: {address: [keys]}), one row per state cheat
+    a fixture phase makes on a protocol address (or on every account), and per slot a seeder etch
+    wrote (the seeder calls' SSTOREs when Foundry recorded them; else one row with slot None:
+    unattributed): {"seq", "phase", "cheat", "target", "keys", "slot", "value", "old"}. `old` is
+    the word a `vm.load` of the same slot returned right before the store (no call and no other
+    store between), when there is one."""
+    cheats = sorted(ev.get("cheats") or [], key=lambda x: x["seq"])
+    calls = ev.get("calls") or []
+    out = []
+    for i, x in enumerate(cheats):
+        sig = x.get("sig") or ""
+        tgt = (x.get("target") or "").lower()
+        if sig not in STATE_CHEATS or x.get("phase") not in FIXTURE_PHASES:
+            continue
+        if STATE_CHEATS[sig] is not None and tgt not in by_addr:
+            continue
+        row = {"seq": x["seq"], "phase": x.get("phase"), "cheat": x["cheat"], "target": x.get("target"),
+               "keys": by_addr.get(tgt, []), "slot": x.get("slot"), "value": x.get("value"), "old": None}
+        if sig.startswith("store(") and x.get("slot"):
+            for y in reversed(cheats[:i]):
+                if (y.get("target") or "").lower() != tgt or y.get("slot") != x["slot"]:
+                    continue
+                if y.get("sig") in LOAD_CHEATS and not any(y["seq"] < c["seq"] < x["seq"] for c in calls):
+                    row["old"] = y.get("value")
+                break
+        out.append(row)
+    for xs, ys in _seeder_etches(ev).items():
+        x = next(c for c in cheats if c["seq"] == xs)
+        tgt = (x.get("target") or "").lower()
+        inside = [c for c in calls if c["to"] == tgt and xs < c["seq"] < ys]
+        slots = sorted({s_ for c in inside for s_ in (c.get("sstores") or [])})
+        known = inside and all(isinstance(c.get("sstores"), list) for c in inside)
+        for s_ in (slots if known else [None]):
+            out.append({"seq": xs, "phase": x.get("phase"), "cheat": "etch-seeder", "target": x.get("target"),
+                        "keys": by_addr.get(tgt, []), "slot": s_, "value": None, "old": None})
+    return sorted(out, key=lambda r: r["seq"])
+
+
+def _state_edit(x: dict, prot: set, code_sha: dict, seeders=frozenset()) -> bool:
+    """A cheat row that edits a protocol account so the rest of the test no longer runs the
+    protocol as deployed: code substitution in any phase (an etch of a protocol address with code
+    other than its own created code, unless it is a seeder etch restored within the fixture
+    phases: `seeders`), or a state cheat the test body (not a fixture phase) makes on a protocol
+    address or on every account. setUp state cheats are seeding (seeded_rows), judged by
+    rng_seeding_problem; mocks are judged by _mocks."""
     sig = x.get("sig") or ""
     tgt = (x.get("target") or "").lower()
     if sig in STATE_CHEATS:
         return (STATE_CHEATS[sig] is None or tgt in prot) and x.get("phase") not in FIXTURE_PHASES
     if sig.startswith("etch(") and tgt in prot:
         own = code_sha.get(tgt)
-        return not (x.get("code_sha") and own and x["code_sha"] == own)
+        return not (x.get("code_sha") and own and x["code_sha"] == own) and x["seq"] not in seeders
     return False
 
 
-def _mock_live(cheats, prot: set, lo: int, hi: int):
-    """A mock of a protocol address that is live at some point in [lo, hi]: set before hi and not
-    cleared (clearMockedCalls) before lo. Mocks are cheatcode settings: rollbacks never end them."""
-    for x in cheats:
-        if x["seq"] > hi:
-            break
-        if x.get("sig") in MOCK_CHEATS and x.get("cheat") != "etch" and (x.get("target") or "").lower() in prot:
-            if not any(y["cheat"] == "clearMockedCalls" and x["seq"] < y["seq"] < lo for y in cheats):
-                return x
+def _mocks(cheats, prot: set, hi):
+    """The first mock of a protocol address set before seq hi, in any phase (code substitution:
+    a cleared mock still ran in its place), or None."""
+    return next((x for x in cheats if x["seq"] < hi and x.get("sig") in MOCK_CHEATS and x.get("cheat") != "etch"
+                 and (x.get("target") or "").lower() in prot), None)
+
+
+# the RNG machinery a setUp may never seed (rng_seeding_problem): per deployment key, the storage
+# layout (scripts/layout/golden/<contract>.json) and the variables named. Fixed arrays cover
+# their slots; a dynamic array (or a fixed array of them) also its data slots keccak(slot) + i.
+RNG_MACHINERY = {
+    "GAME": ("DegenerusGame", ("rngRequestTime", "rngLockedFlag", "rngFlagsAndNudges", "rngWordCurrent",
+                               "rngRequestDay", "lastDailyRequestWallDay", "lastVrfProcessedTimestamp", "vrfRequestId",
+                               "vrfReissuedAt", "lootboxRngPacked", "rngDayTags", "degenesisWord", "rngWordByDay")),
+    "CRAPS": ("CrapsBattle", ("_rngSlotCursor", "_rngSlots")),
+}
+ARRAY_SPAN = 1 << 32
+_RNG_LAYOUT: dict = {}
+
+
+def rng_layout(root: Path) -> dict:
+    """{key: {"plain": {slot: [(var, byte offset, bytes)]}, "arrays": [(data base, var)],
+    "all": [var]}} of RNG_MACHINERY from the tree's golden layouts; a key whose layout or a named
+    variable is missing maps to None (every seeding of it is unattributable)."""
+    k_ = str(Path(root).resolve())
+    if k_ in _RNG_LAYOUT:
+        return _RNG_LAYOUT[k_]
+    out = {}
+    for key, (contract, names) in RNG_MACHINERY.items():
+        p = Path(root) / "scripts" / "layout" / "golden" / f"{contract}.json"
+        try:
+            rows = {r["label"]: r for r in json.loads(p.read_text())}
+        except (OSError, ValueError, TypeError, KeyError):
+            out[key] = None
+            continue
+        if any(n not in rows for n in names):
+            out[key] = None
+            continue
+        plain, arrays = defaultdict(list), []
+        for n in names:
+            r = rows[n]
+            slot, off, size = int(r["slot"]), int(r.get("offset", 0)), int(r.get("bytes", 32))
+            span = max(1, -(-size // 32)) if size > 32 or r.get("encoding") != "inplace" else 1
+            for s_ in range(slot, slot + span):
+                plain[s_].append((n, off if span == 1 else 0, size if span == 1 else 32))
+                if "[]" in str(r.get("typeLabel", "")) or r.get("encoding") == "dynamic_array":
+                    arrays.append((int.from_bytes(keccak(s_.to_bytes(32, "big")), "big"), n))
+        out[key] = {"plain": dict(plain), "arrays": arrays, "all": list(names)}
+    _RNG_LAYOUT[k_] = out
+    return out
+
+
+def rng_hits(row: dict, layout: dict) -> list:
+    """The RNG machinery variables a seeded row writes ("?" when that cannot be told)."""
+    keys = [k for k in row.get("keys") or [] if k in RNG_MACHINERY]
+    if row.get("cheat") == "loadAllocs":
+        return ["?"]
+    if not keys:
+        return []
+    hits = []
+    for k in keys:
+        lay = layout.get(k)
+        if lay is None:
+            return ["?"]
+        c = row.get("cheat")
+        if c in ("deal", "setNonce", "setNonceUnsafe", "resetNonce"):
+            continue
+        if c in ("copyStorage", "setArbitraryStorage", "cool"):
+            hits += lay["all"]                     # every slot of the account
+            continue
+        if row.get("slot") is None:
+            return ["?"]
+        s_ = int(row["slot"], 16)
+        vars_ = lay["plain"].get(s_, [])
+        if vars_ and c == "store" and row.get("old") and row.get("value"):
+            changed = int(row["old"], 16) ^ int(row["value"], 16)
+            vars_ = [v for v in vars_ if changed >> (8 * v[1]) & ((1 << (8 * v[2])) - 1)]
+        hits += [v[0] for v in vars_]
+        hits += [n for base, n in lay["arrays"] if 0 <= s_ - base < ARRAY_SPAN]
+    return sorted(set(hits))
+
+
+def rng_seeding_problem(ev: dict, root) -> str | None:
+    """None unless a setUp seeding row (seeded_rows) after the shared fixture's end (the
+    `rng-fixture-end` marker; with no marker, every one) writes the RNG machinery (RNG_MACHINERY:
+    VRF words, the request day and time, the request id, the lootbox RNG word and buffer flags,
+    the Craps RNG slots), or cannot be attributed. Such a witness proves nothing about RNG timing:
+    every row credited to it is refused."""
+    fx = fixture_end(ev)
+    rows = ev.get("seeded")
+    if not isinstance(rows, list):
+        return "the evidence records no setUp seeding (seeded) to check for RNG machinery"
+    layout = rng_layout(root) if root is not None else {k: None for k in RNG_MACHINERY}
+    for r in rows:
+        if fx is not None and r["seq"] < fx:
+            continue
+        hits = rng_hits(r, layout)
+        if hits:
+            return (f"setUp seeds the RNG machinery: {r['cheat']} on {r.get('keys') or r.get('target')} "
+                    f"slot {r.get('slot')} writes {hits[:4]}" + (" (unattributable)" if hits == ["?"] else ""))
     return None
 
 
@@ -661,10 +918,11 @@ def _call_stop(c, inner_w, inner_c, game_sels):
             "mined": m is not None and m["sel"] != selector("minerAction()")}
 
 
-def chunk_variants(ev: dict, crank) -> list:
+def chunk_variants(ev: dict, crank, root=None) -> list:
     """The crank's stop points per marked variant of a test's evidence: [{"variant": k, "matched":
     bool, "stopped_at": "<stop>|<stop>|..", "stops": [...], "failed_calls": n, "calls": [{"stop":
-    <worker selector or ->, "broke", "unfinished", "left_work", "mined", "ran": [..], "resumed": [..]}]}].
+    <worker selector or ->, "broke", "unfinished", "left_work", "mined", "seg", "ran": [..], "resumed":
+    [..]}]}].
 
     A variant runs from its marker (`log_named_uint(MARKER_KEY, k)` by the test contract) to the
     next marker or to the first rollback to a snapshot taken before its marker (or unknown),
@@ -675,12 +933,15 @@ def chunk_variants(ev: dict, crank) -> list:
     last dispatch, `broke` whether it failed, `unfinished` whether it broke or returned done false;
     `ran` every kept dispatch that did not return progressed false; `resumed` every kept dispatch
     that progressed in a worker an earlier call of the history left unfinished; `mined` that the
-    call ran the miner's loop (mineRun, not minerAction()); `left_work` that
-    the call stopped after a finished dispatch and the next call of the history, with no protocol
-    call from outside (a player, the coordinator) and no clock move between them, progressed in a
-    worker this call did not report done (the stop was the miner's own: work was left). `matched`: the test contract emitted
-    `log_named_uint(MATCHED_KEY, k)` after the marker (before the next marker of the same k), and
-    no state edit or mock of a protocol address touched the variant. A stop token is
+    call ran the miner's loop (mineRun, not minerAction()); `seg` the call's quiet segment (it
+    grows at each outside call into a deployed address, by any caller, or clock move between two
+    calls of the history: calls with one `seg` ran with nothing but crank calls between them);
+    `left_work` that the call stopped after a finished dispatch and the next call of the history,
+    in the same `seg`, progressed in a worker this call did not report done (the stop was the
+    miner's own: work was left). `matched`: the test contract emitted `log_named_uint(MATCHED_KEY,
+    k)` after the marker (before the next marker of the same k), no edit of a protocol account
+    stands in the replayed history from the test's start to the variant's end (_state_edit, the
+    window check's rule) and no mock of a protocol address is live inside the variant. A stop token is
     `KEY.selector` with `!` when it broke and `~` when it left its worker unfinished. Empty when
     the test marks no variant or did not pass."""
     if not ev.get("passed"):
@@ -708,10 +969,15 @@ def chunk_variants(ev: dict, crank) -> list:
     def in_outer(sq):
         i = bisect.bisect_right(o_seq, sq) - 1
         return i >= 0 and outer[i]["seq"] <= sq <= outer[i]["end"]
-    # inputs between crank calls: a kept call into the protocol from outside it (a player, a test
-    # helper) or from the coordinator, outside every crank call
-    inputs = [c for c in calls if c["kept"] and c["keys"] and not in_outer(c["seq"])
-              and (not c["from_keys"] or "VRF_COORDINATOR" in c["from_keys"])]
+    # inputs between crank calls: a kept call into a deployed address with no protocol frame above
+    # it, whatever its caller (a pranked caller included), other than a crank call; evidence
+    # without the `outer` flag counts every such call
+    o_set = set(o_seq)
+    inputs = [c for c in calls if c["kept"] and c["keys"] and c.get("outer", True) and c["seq"] not in o_set
+              and not in_outer(c["seq"])]
+    seeders = _seeder_etches(ev)
+    edits = [x for x in cheats if _state_edit(x, prot, code_sha, seeders)]
+    refused = rng_seeding_problem(ev, root)
     clocks = [x["seq"] for x in cheats if x.get("sig") in CLOCK_CHEATS]
     w_seq, c_seq = [w["seq"] for w in workers], [x["seq"] for x in calls]
     info = {}
@@ -739,8 +1005,10 @@ def chunk_variants(ev: dict, crank) -> list:
         same_k = [x["seq"] for x in marks if x["seq"] > lo and x["variant"] == m["variant"]]
         nxt = same_k[0] if same_k else float("inf")
         matched = any(x["variant"] == m["variant"] and lo < x["seq"] < nxt for x in oks)
-        touched = any(lo < x["seq"] < hi and _state_edit(x, prot, code_sha) for x in cheats) \
-            or _mock_live(cheats, prot, lo, hi) is not None
+        # the window check's rules over the state the variant ran on: any edit of a protocol
+        # account in the history from the test's start to the variant's end, or a mock of one live
+        # inside the variant
+        touched = bool(_replay(edits, cheats, hi)[1]) or _mocks(cheats, prot, hi) is not None or refused is not None
         stops, rows, unfinished = [], [], {}
         between = sorted([x["seq"] for x in chain if x["seq"] not in info] + clocks)
 
@@ -748,7 +1016,10 @@ def chunk_variants(ev: dict, crank) -> list:
             # no outside protocol call of the history and no clock move strictly between a and b
             i_ = bisect.bisect_right(between, a)
             return i_ >= len(between) or between[i_] >= b
+        seg = 0
         for i, c in enumerate(cranks):
+            if i and not quiet(cranks[i - 1]["end"], c["seq"]):
+                seg += 1           # an input or a clock move lies between this call and the last
             st = info[c["seq"]]
             resumed = [w["sel"] for w in st["direct"] if w["kept"] and w.get("progressed") is True
                        and unfinished.get(w["sel"])]
@@ -766,14 +1037,15 @@ def chunk_variants(ev: dict, crank) -> list:
             stops.append("-" if w is None else f"{w['keys'][0]}.{w['sel']}" + ("!" if st["broke"] else "")
                          + ("~" if st["unfinished"] else ""))
             rows.append({"stop": st["stop"], "broke": st["broke"], "unfinished": st["unfinished"], "left_work": left,
-                         "ran": st["ran"], "resumed": resumed, "mined": st["mined"]})
-        out.append({"variant": m["variant"], "matched": matched and not touched, "stopped_at": "|".join(stops),
+                         "ran": st["ran"], "resumed": resumed, "mined": st["mined"], "seg": seg})
+        out.append({"variant": m["variant"], "matched": matched and not touched, "refused": refused,
+                    "stopped_at": "|".join(stops),
                     "stops": stops, "failed_calls": failed, "calls": rows})
     return out
 
 
 def window_problem(ev: dict, key: str, sel: str, crank, mode: str = "call", revert: str | None = None,
-                   window: str = "consume") -> str | None:
+                   window: str = "consume", root=None) -> str | None:
     """None when the evidence shows the writer `key`/`sel` executing inside a request window.
 
     A request is a kept call with the coordinator request selector made by a deployed contract
@@ -788,10 +1060,12 @@ def window_problem(ev: dict, key: str, sel: str, crank, mode: str = "call", reve
     fulfilment) in the same history. mode "refused": the call itself reverts with the selector
     `revert`, after a request and ending before its consumption (if any). Either way nothing
     edits a protocol account in that history before the window ends (_state_edit: a state cheat
-    the test body makes, or an etch in any phase with other code than the account was created
-    with, on any deployed address: the writer, a module it delegatecalls, anything the window
-    runs), and no mock of a deployed address is live between the request and the window's end
-    (mocks outlive rollbacks; clearMockedCalls ends them). The test must have passed."""
+    the test body makes, or code substitution in any phase: an etch with other code than the
+    account was created with, unless a seeder etch restored within setUp, on any deployed
+    address: the writer, a module it delegatecalls, anything the window runs), no deployed
+    address is mocked before the window's end (in any phase, cleared or not), and no setUp
+    seeding writes the RNG machinery (rng_seeding_problem; setUp state cheats are otherwise
+    allowed and recorded in `seeded`). The test must have passed."""
     if not ev.get("passed"):
         return "the witness test did not pass in the evidence run"
     addr = (ev.get("addresses") or {}).get(key)
@@ -806,10 +1080,13 @@ def window_problem(ev: dict, key: str, sel: str, crank, mode: str = "call", reve
     if not any(c["sel"] == req and c["kept"] and c["from_keys"] and "request_id" in c for c in all_calls):
         return "no coordinator request runs in the test"
     prot, code_sha = _protocol(ev), ev.get("code_sha") or {}
+    why = rng_seeding_problem(ev, root)
+    if why:
+        return why
     is_crank = lambda c: any(k in c["keys"] and c["sel"] == s_ for k, s_ in crank)  # noqa: E731
     is_writer = lambda c: addr == c["to"] and c["sel"] == sel and not c["from_keys"]  # noqa: E731
     rel = [c for c in all_calls if c["sel"] in (req, ful) or is_crank(c) or is_writer(c)]
-    edits = [x for x in cheats if _state_edit(x, prot, code_sha)]
+    edits = [x for x in cheats if _state_edit(x, prot, code_sha, _seeder_etches(ev))]
     evs = list(ev.get("events") or [])
     ended, cur = _replay(rel + evs + edits, cheats)
     stats = Counter()
@@ -836,8 +1113,8 @@ def window_problem(ev: dict, key: str, sel: str, crank, mode: str = "call", reve
 
         def clean(r, upto):
             # nothing edited a protocol account in this history before the window's end, and no
-            # mock of a protocol address was live inside the window
-            return not any(x["seq"] < upto for x in hedits) and _mock_live(cheats, prot, r["seq"], upto) is None
+            # protocol address was mocked before it
+            return not any(x["seq"] < upto for x in hedits) and _mocks(cheats, prot, upto) is None
         for c in calls:
             if not is_writer(c):
                 continue
@@ -902,7 +1179,7 @@ def synth_traces(addresses: dict, frames: list, created=None, setup=()) -> list:
             node = {"parent": parent, "children": [], "idx": i,
                     "trace": {"depth": depth, "success": f.get("ok", True), "caller": caller,
                               "address": addr(f.get("to")), "kind": f.get("kind", "CALL"), "data": f.get("data", "0x"),
-                              "output": f.get("out", "0x")},
+                              "output": f.get("out", "0x"), "steps": f.get("steps", [])},
                     "logs": [{"raw_log": {"topics": ["0x" + keccak(e.encode()).hex()],
                                           "data": ws if isinstance(ws, str) else "0x" + "".join(f"{x:064x}" for x in ws)}}
                              for e, ws in f.get("logs", [])]}
@@ -961,7 +1238,8 @@ def matched_frame(k: int) -> dict:
 def synth_run_config(root: Path) -> dict:
     """A run_config the gate credits for root (self-tests)."""
     pin = toolchain_pin(root) or "0"
-    return run_config({}, f"forge Version: 1.6.0-nightly\nCommit SHA: {pin}\n")
+    return run_config({}, f"forge Version: 1.6.0-nightly\nCommit SHA: {pin}\n", _FORGE_CONFIG.get(str(Path(root).resolve())),
+                      "0" * 64)
 
 
 def evidence_problem(ev, root: Path):
@@ -988,7 +1266,7 @@ def chunk_evidence(evs: dict, root: Path, crank_writers, enums=frozenset()) -> d
     for ref, ev in evs.items():
         if evidence_problem(ev, root):
             continue
-        v = chunk_variants(ev, crank)
+        v = chunk_variants(ev, crank, root)
         if v:
             out[ref] = {"variants": v, "sources_sha256": ev["sources_sha256"]}
     return out
