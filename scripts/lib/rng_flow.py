@@ -135,7 +135,11 @@ Stages (see docs/TESTING.md, "Randomness completeness gates"):
    the cut edges into chunk conditions; not through storage or another chunk condition; chunk
    conditions and the meter library are not counted), `chunk_stop_workers` the miner's dispatch
    targets holding a chunk condition whose cut heads its slice reaches (`*` for the miner's own),
-   through the gas meter and the selector guards but not through storage or another cut edge,
+   through the gas meter and the selector guards but not through storage or another cut edge
+   (both walks match calls and returns: a callee hands a value back through a memory argument
+   or, for the stop sets, its return only to the call that entered it; a worker's stop stays in
+   that worker's call and leaves it only through the result the miner reads, never through the
+   miner's own gas meter: a later pass's admission is that pass's chunk condition),
    `chunk_run_workers` the dispatch
    targets whose closure runs it (`*` when the miner's own frame runs it: every crank call).
    `write_leaves`: {writer: {input: {"key": leaves, "value": leaves, "control": leaves}
@@ -149,7 +153,12 @@ Stages (see docs/TESTING.md, "Randomness completeness gates"):
    ID) in `bounty_writes` (same shape; a callee shared with other crank paths stays in
    write_leaves without the bounty's arguments). An abort in a frame that reverts alone decides
    only that frame's writes; the inputs of an abort that reverts the whole crank call are listed
-   as "abort" (not "control") for every crank write;
+   as "abort" (not "control") for every crank write. In the miner's loop a condition that only
+   decides whether a later pass runs in this call (through the loop's back edge: each pass
+   reselects its action from state, so the work moves to the next call) or that reaches a node
+   only past a chunk condition's stop is chunk timing (_miner_core_ctrl), and which worker a pass
+   dispatches is decided by the selector's guards of the actions that encode it (the miner's
+   if-chain over the action is implied by the action);
 5. writers: per input, the entries that can write it, with the guard facts common to every write,
    the writes reachable without the crank, and the buffer side of every write;
 6. requests: every function that reaches the coordinator request, with the seals that dominate it
@@ -3214,6 +3223,12 @@ class Flow:
         # arguments (a callee that never writes the argument, or whose writes the site's out summary
         # carries): the gas meter passed to every helper is the main one
         self._chunk_cut |= getattr(self, "_spurious_back", set())
+        # and the miner's control edges that only decide whether a later pass runs in this call or
+        # stop a pass at a chunk condition's break (_miner_core_ctrl)
+        self._chunk_cut |= self._miner_boundary_pairs()
+        # and a call result's dependence on what reaches it inside the callee only through the
+        # callee's chunk conditions (where it stops: _chunk_summary_pairs)
+        self._chunk_cut |= self._chunk_summary_pairs()
         # an equality test on a constant-return selector's result takes only the guards of that
         # constant's return sites (_selector_edges): the other values' guards are cut
         self._chunk_extra = {}
@@ -3300,8 +3315,49 @@ class Flow:
                     defs = fi.defs.get(k[2], []) if k[0] == "L" else []
                     if len(defs) == 1 and isinstance(defs[0], Unary) and self.val(fi, defs[0].rvalue) in res:
                         out.add((fi.fid, v))
+                        continue
+                    # a combined test `more && canRun(..)` (true: go on) or `done || !canRun(..)`
+                    # (true: stop): its refusal arm is taken when the meter refuses or the work
+                    # test ends the loop; it is an admission check when that arm is stop-only
+                    if self._admission_polarity(fi, v, res) is not None:
+                        out.add((fi.fid, v))
         self._adm_memo = out
         return out
+
+    def _admission_results(self, fi):
+        """The values of fi that are a MineFlipGas.canRun result."""
+        res = set()
+        for cs in fi.calls:
+            fn = getattr(getattr(cs.op, "function", None), "name", None)
+            if fn == "canRun" and any(g.decl.startswith("MineFlipGas.") for g in cs.callees) and cs.lvals:
+                res |= {x for x in cs.lvals if x is not None}
+        return res
+
+    def _admission_polarity(self, fi, v, res, depth=0):
+        """+1 when v is true exactly where a meter admission (a canRun result in `res`) admits,
+        conjoined with other tests (`a && canRun(..)`: true means go on); -1 when v is true where
+        it refuses, disjoined with other tests (`a || !canRun(..)`: true means stop); else None."""
+        if depth > 6 or v is None:
+            return None
+        if v in res:
+            return 1
+        k = self.Vk[v]
+        defs = fi.defs.get(k[2], []) if k[0] == "L" else []
+        if len(defs) != 1:
+            return None
+        d = defs[0]
+        if isinstance(d, Unary) and str(d.type).endswith("BANG"):
+            p_ = self._admission_polarity(fi, self.val(fi, d.rvalue), res, depth + 1)
+            return None if p_ is None else -p_
+        if isinstance(d, Assignment) and not isinstance(d.rvalue, Constant):
+            return self._admission_polarity(fi, self.val(fi, d.rvalue), res, depth + 1)
+        if isinstance(d, Binary) and d.type in (BinaryType.ANDAND, BinaryType.OROR):
+            ps = [self._admission_polarity(fi, self.val(fi, x), res, depth + 1)
+                  for x in (d.variable_left, d.variable_right) if not isinstance(x, Constant)]
+            want = 1 if d.type == BinaryType.ANDAND else -1
+            if want in ps and all(p_ in (None, want) for p_ in ps):
+                return want
+        return None
 
     def _stop_region(self, fi, start):
         """(nodes, problems) of a chunk-stop arm: what runs from its first node until a loop break
@@ -3649,6 +3705,9 @@ class Flow:
                 k = self.Vk[v]
                 defs = fi.defs.get(k[2], []) if k[0] == "L" else []
                 negated = len(defs) == 1 and isinstance(defs[0], Unary)
+                pol = self._admission_polarity(fi, v, self._admission_results(fi))
+                if pol is not None:
+                    negated = pol < 0
                 items.append(("admission", fi, node, v, t if negated else f_))
         for fi in self.flist:
             if fi.decl.split("(")[0] != "GameMiner._mineFlip":
@@ -3774,6 +3833,347 @@ class Flow:
         out |= {x for x, k in enumerate(self.Vk) if len(k) > 1 and isinstance(k[1], int) and k[1] in mlib}
         self._meter_memo = out
         return out
+
+    def _chunk_summary_pairs(self):
+        """Edges (call result, source) the chunk slices cut: the call summaries (_summaries) taken
+        again with the control edges out of the chunk conditions dropped inside every callee; a
+        source the full summary gives a result (an argument, a storage or block value) and the
+        chunk summary does not reaches it only through where the callee stops (the gas meter
+        passed to a worker's helper decides how far it gets, not what it computes)."""
+        C = getattr(self, "_chunk_C", set())
+        if not C:
+            return set()
+        P2, R2 = defaultdict(set), defaultdict(set)
+        lval_site = self._lval_site
+        saved = (self.P_ret, self.RetDeps)
+
+        def site_srcs2(cs, pos, D):
+            self.P_ret, self.RetDeps = P2, R2
+            try:
+                return self._site_srcs(cs, pos, D)
+            finally:
+                self.P_ret, self.RetDeps = saved
+        changed, rounds = True, 0
+        while changed and rounds < 60:
+            changed = False
+            rounds += 1
+            for fi in self.flist:
+                pidx = {v: i for i, v in enumerate(self._param_vids(fi))}
+                for pos in list(range(self.nret(fi))) + [("out", i) for i in fi.outparams]:
+                    if isinstance(pos, tuple):
+                        pn = fi.f.parameters[pos[1]].name or f"#p{pos[1]}"
+                        starts = {self.vid(("L", fi.fid, pn))}
+                        pall = self.V.get(("L", fi.fid, pn + "#all"))
+                        if pall is not None:
+                            starts.add(pall)
+                    else:
+                        starts = {self.ret_vid(fi, pos)}
+                    seen, stack, P, D = set(starts), list(starts), set(), set()
+                    while stack:
+                        x = stack.pop()
+                        if x in pidx:
+                            P.add(pidx[x])
+                        if self.Vk[x][0] in ("S", "SV", "RS", "VAL"):
+                            D.add(x)
+                            continue
+                        nxt = set(fi.deps.get(x, ())) | fi.sdeps.get(x, set()) | (fi.cdeps.get(x, set()) - C)
+                        for cs, cpos in lval_site.get(x, ()):
+                            nxt |= site_srcs2(cs, cpos, D)
+                        for y in nxt:
+                            if y not in seen:
+                                seen.add(y)
+                                stack.append(y)
+                    key = (fi.fid, pos)
+                    if isinstance(pos, tuple):
+                        P.discard(pos[1])
+                    if P - P2[key] or D - R2[key]:
+                        P2[key] |= P
+                        R2[key] |= D
+                        changed = True
+        self._chunk_summ = (P2, R2)
+        pairs = set()
+        for fi in self.flist:
+            for cs in fi.calls:
+                for pos, lv in list(enumerate(cs.lvals)) + [(("out", i), o) for i, o in cs.outs]:
+                    if lv is None:
+                        continue
+                    D1, D2 = set(), set()
+                    full = self._site_srcs(cs, pos, D1) | D1
+                    cut = site_srcs2(cs, pos, D2) | D2
+                    pairs |= {(lv, y) for y in full - cut if y is not None}
+        return pairs
+
+    def _miner_core_ctrl(self):
+        """{node: condition nodes} for GameMiner._mineFlip on its graph with the loop's back edges
+        removed (a pass ends at the latch) and the break arm of every chunk condition removed (the
+        condition always lets the pass go on): the conditions that decide what runs in a pass.
+        A dependence on the full graph that is not here only decides whether a later pass runs in
+        this call (the back edge: every pass reselects from state, so the work moves to the next
+        call) or reaches its node only past a chunk condition's stop (a chunk boundary). None
+        without the miner."""
+        C = getattr(self, "_chunk_C", set())
+        memo = getattr(self, "_mcore_memo", None)
+        if memo is not None and memo[0] == (id(C), len(C)):
+            return memo[1]
+        self._mcore_memo = ((id(C), len(C)), None)
+        M = next((fi for fi in self.flist if fi.decl.split("(")[0] == "GameMiner._mineFlip"), None)
+        if M is None or not M.nodes:
+            return None
+        loops = [h for h in M.nodes if h.type == NodeType.IFLOOP]
+        body = {}
+        for h in loops:
+            b_, st_ = set(), list(h.sons)
+            while st_:
+                y = st_.pop()
+                if y in b_ or y is h:
+                    continue
+                b_.add(y)
+                st_.extend(y.sons)
+            body[h] = {y for y in b_ if self._reaches(y, h)}
+        back = {(x, h) for h in loops for x in h.fathers if x in body[h]}
+        in_loop = set().union(*body.values()) if body else set()
+
+        def leaves_pass(s_, h):
+            """every path from s_ leaves the loop of h (a break, a return, an abort) before the latch"""
+            seen, st_ = set(), [s_]
+            while st_:
+                y = st_.pop()
+                if y in seen:
+                    continue
+                seen.add(y)
+                if y is h or (y, h) in back:
+                    return False
+                if y not in body[h]:
+                    continue
+                st_.extend(y.sons)
+            return True
+        drop = set(back)
+        for a in M.nodes:
+            if a.type != NodeType.IF or not (M.cond_of.get(a, set()) & C):
+                continue
+            h = next((h for h in loops if a in body[h]), None)
+            if h is None or len(a.sons) != 2:
+                continue
+            stop = [s_ for s_ in a.sons if leaves_pass(s_, h)]
+            if len(stop) == 1:
+                drop.add((a, stop[0]))
+        sons = {n: [y for y in n.sons if (n, y) not in drop] for n in M.nodes}
+        exits = [n for n in M.nodes if not sons[n] and not self._aborts(n, True)]
+        live, stack = set(), list(exits)
+        fathers = defaultdict(list)
+        for n in M.nodes:
+            for y in sons[n]:
+                fathers[y].append(n)
+        while stack:
+            n = stack.pop()
+            if n in live:
+                continue
+            live.add(n)
+            stack.extend(fathers[n])
+        EXIT = object()
+        pdom = {n: set(live) | {EXIT} for n in live}
+        order = [n for n in M.nodes if n in live]
+        changed = True
+        while changed:
+            changed = False
+            for n in reversed(order):
+                succ = [y for y in sons[n] if y in live]
+                new = (set.intersection(*(pdom[y] for y in succ)) | {n}) if succ else {n, EXIT}
+                if new != pdom[n]:
+                    pdom[n] = new
+                    changed = True
+        ipdom = {}
+        for n in live:
+            cands = [c for c in pdom[n] if c is not n and c is not EXIT]
+            ipdom[n] = max(cands, key=lambda c: len(pdom[c])) if cands else None
+        ctrl = defaultdict(set)
+        split = {n for (n, v, op, k) in M.conds if k == "split"}
+        for a in live:
+            if a.type not in (NodeType.IF, NodeType.IFLOOP) and a not in split:
+                continue
+            for b in sons[a]:
+                if b not in live or b in pdom[a]:
+                    continue
+                stop_, cur, guard = ipdom.get(a), b, 0
+                while cur is not None and cur is not stop_ and guard < 10000:
+                    ctrl[cur].add(a)
+                    cur = ipdom.get(cur)
+                    guard += 1
+        # a node no pass reaches on the reduced graph (only past a stop) keeps no core condition
+        self._mcore_memo = ((id(C), len(C)), (M, ctrl, in_loop))
+        return self._mcore_memo[1]
+
+    def _miner_action_conds(self):
+        """(condition ids of the miner that are a function of the pass's selected action, S): a
+        test of the selected action against an enum member (through copies, `!`, `&&`, `||`), and
+        a flag every definition of which assigns a constant under such conditions only
+        (`basicResult`, `externalWorker`): given the actions possible at a node (S, the selection's
+        forward narrowing) they decide nothing the selector's guards of those actions do not.
+        None without the selection facts."""
+        memo = getattr(self, "_mac_memo", "unset")
+        if memo != "unset":
+            return memo
+        self._mac_memo = None
+        sel = self._midday_selection()
+        if sel is None:
+            return None
+        M, S, tracked = sel["miner"], sel["S"], set(sel["tracked"])
+        det = set(tracked)
+        loopc = {v for n_, vs in M.cond_of.items() if n_.type == NodeType.IFLOOP for v in vs}
+        enum_k = lambda v: self._enum_const(M, v) is not None
+        changed = True
+        while changed:
+            changed = False
+            for name, ds in M.defs.items():
+                if name in det or not ds:
+                    continue
+                ok = True
+                for d in ds:
+                    if isinstance(d, Binary) and d.type in (BinaryType.EQUAL, BinaryType.NOT_EQUAL):
+                        a_, b_ = d.variable_left, d.variable_right
+                        ok = (getattr(a_, "name", None) in det and (enum_k(b_) or getattr(b_, "name", None) in det)) or \
+                             (getattr(b_, "name", None) in det and enum_k(a_))
+                    elif isinstance(d, Binary) and d.type in (BinaryType.ANDAND, BinaryType.OROR):
+                        ok = all(getattr(x, "name", None) in det for x in (d.variable_left, d.variable_right))
+                    elif isinstance(d, Unary) and str(d.type).endswith("BANG"):
+                        ok = getattr(d.rvalue, "name", None) in det
+                    elif isinstance(d, Assignment):
+                        rv = d.rvalue
+                        if isinstance(rv, Constant):
+                            # a constant flag: decided only by action-determined conditions
+                            # (its in-pass conditions: the loop's own test decides only whether a
+                            # pass runs, the chunk stops nothing about the value)
+                            n_ = getattr(d, "node", None)
+                            cv, _bv, u = self._ctrl_cond_vids_core(M, n_) if n_ is not None else (set(), set(), True)
+                            cv = set(cv) - loopc
+                            ok = not u and all(self.Vk[c][0] in ("L", "T") and self.Vk[c][2] in det for c in cv)
+                        else:
+                            ok = getattr(rv, "name", None) in det
+                    else:
+                        ok = False
+                    if not ok:
+                        break
+                if ok:
+                    det.add(name)
+                    changed = True
+        vids = set()
+        for n_, vs in M.cond_of.items():
+            for v in vs:
+                if self.Vk[v][0] in ("L", "T") and self.Vk[v][2] in det:
+                    vids.add(v)
+        self._mac_memo = (vids, S, set(sel["cur"]))
+        return self._mac_memo
+
+    def _selector_guards(self, gfid):
+        """{enum member name: condition ids deciding a return of it (None: one has no condition
+        value)} for a selector function (every return an enum constant), else None."""
+        memo = self.__dict__.setdefault("_selg_memo", {})
+        if gfid in memo:
+            return memo[gfid]
+        fi = self.flist[gfid]
+        rets = {}
+        for op in fi.returns_ops:
+            vals = list(op.values)
+            lab = None
+            if len(vals) == 1 and getattr(vals[0], "name", None):
+                ds = fi.defs.get(vals[0].name, [])
+                if len(ds) == 1 and isinstance(ds[0], Member) and type(ds[0].variable_left).__name__ == "EnumContract":
+                    lab = str(ds[0].variable_right)
+            if lab is None:
+                memo[gfid] = None
+                return None
+            rets.setdefault(lab, []).append(op.node)
+        out = {}
+        for lab, nodes in rets.items():
+            gs, unk = set(), False
+            for n in nodes:
+                cv, u = self._ctrl_cond_vids(fi, n)
+                gs |= cv
+                unk = unk or u
+            out[lab] = None if unk else gs
+        memo[gfid] = out or None
+        return memo[gfid]
+
+    def _ctrl_cond_vids_core(self, g, node):
+        """(core condition ids, boundary-only condition ids, unknown) for node of g: as
+        _ctrl_cond_vids, split for the miner (_miner_core_ctrl) into the conditions that decide
+        what a pass runs and those that only decide whether it runs in this call; every other
+        function has no boundary-only conditions."""
+        cv, u = self._ctrl_cond_vids(g, node)
+        mc = self._miner_core_ctrl()
+        if mc is None or g is not mc[0]:
+            return cv, set(), u
+        M, ctrl, _in = mc
+        core, seen, stack = set(), set(), [node]
+        while stack:
+            n = stack.pop()
+            for c in ctrl.get(n, ()):
+                if c in seen:
+                    continue
+                seen.add(c)
+                core |= g.cond_of.get(c) or {v for (n_, v, _op, k_) in g.conds
+                                             if n_ is c and v is not None and k_ in ("branch", "try", "split")}
+                stack.append(c)
+        core &= set(cv)
+        return core, set(cv) - core, u
+
+    def _miner_site_conds(self, cs, targets, cv, bv, sel, node=None):
+        """(conditions, boundary-only conditions) deciding a miner call site (or, with `node`, a
+        miner write): which worker a pass runs is the action the selection returned, so the
+        miner's own tests of that action (_miner_action_conds) are replaced by the selector's
+        guards of the actions possible there: for a dispatch, the actions that encode the
+        target's selector (acts_of); elsewhere the actions the forward narrowing leaves at the
+        node. An unknown action set keeps the conditions as they are."""
+        mac = self._miner_action_conds()
+        ms_ = self._midday_selection()
+        sg = (self._selector_guards(ms_["selector"]) if ms_ else None) or {}
+        if mac is None or not sg:
+            return cv, bv
+        det, S, cur = mac
+        acts = set()
+        if node is None and cs.kind not in ("internal", "library"):
+            for t in targets:
+                a_ = sel["acts_of"].get((id(cs), t))
+                if not a_:
+                    return cv, bv
+                acts |= set(a_)
+        else:
+            n_ = node if node is not None else cs.node
+            st = S.get(n_)
+            if st is None:
+                return cv, bv
+            for v in cur:
+                acts |= set(st.get(v, ()))
+        gs_ = [sg.get(str(k).split(".")[-1]) for k in acts]
+        if not acts or any(g_ is None for g_ in gs_):
+            return cv, bv
+        add_ = set().union(*gs_)
+        return (set(cv) - det) | add_, set(bv) - det
+
+    def _miner_boundary_pairs(self):
+        """Control edges (value, condition) of the miner that only decide whether a pass runs in
+        this call (_miner_core_ctrl): cut in the crank's chunk slices like a chunk condition's."""
+        mc = self._miner_core_ctrl()
+        if mc is None:
+            return set()
+        M, ctrl, _in = mc
+        direct = lambda n, c_: {v for c in c_.get(n, ()) for v in M.cond_of.get(c, set())}
+        keep, every = defaultdict(set), defaultdict(set)
+        for n in M.nodes:
+            full, core = direct(n, M.ctrl), direct(n, ctrl)
+            xs = []
+            for op in n.irs:
+                lv = getattr(op, "lvalue", None)
+                x = self.val(M, lv) if lv is not None else None
+                if x is not None:
+                    xs.append(x)
+            for cs in M.calls:
+                if cs.node is n:
+                    xs += [o for _i, o in cs.outs] + ([cs.asmret] if cs.asmret is not None else [])
+            for x in xs:
+                every[x] |= full
+                keep[x] |= core
+        return {(x, c) for x, cs_ in every.items() for c in cs_ - keep[x]}
 
     def _ctx_graph(self):
         """(function of each value, parameter flags, callers per function, return edges): the
@@ -11738,14 +12138,18 @@ class Flow:
                         anc.add(y)
                         stack.append(y)
             tgt = anc | {gfid}
-            vs, unknown = set(), False
+            vs, unknown, bvs = set(), False, set()
             for h in anc:
                 gi = self.flist[h]
                 for cs, ts, *more in sites[h]:
                     if ts & tgt:
-                        cv, u = self._ctrl_cond_vids(gi, cs.node)
+                        cv, bv, u = self._ctrl_cond_vids_core(gi, cs.node) if chunk is not None else (
+                            *self._ctrl_cond_vids(gi, cs.node)[:1], set(), self._ctrl_cond_vids(gi, cs.node)[1])
+                        if sel and h == sel["miner"].fid:
+                            cv, bv = self._miner_site_conds(cs, ts & tgt, cv, bv, sel)
                         unknown = unknown or u
                         vs |= cv
+                        bvs |= bv
                         for (wf, wn) in (more[0] if more else ()):
                             cv2, u2 = self._ctrl_cond_vids(wf, wn)
                             unknown = unknown or u2
@@ -11761,7 +12165,12 @@ class Flow:
                             if sel["influenced"](cs.node, acts):
                                 vs.add(sel["sender"])
                             vs |= {y for y, a in sel["spec"].items() if sel["influenced"](cs.node, acts, a)}
-            memo[gfid] = (bits_of(vs), unknown)
+            # (a condition that only decides whether this pass runs in this call is chunk timing:
+            # its leaves enter the full slice only)
+            b_ = bits_of(vs)
+            if bvs - vs:
+                b_ = (b_[0] | bits_of(bvs - vs)[0], b_[1])
+            memo[gfid] = (b_, unknown)
             return memo[gfid]
         abort_of.whole = whole_bits
         return abort_of, path_bits, pointer, bits_of
@@ -12428,12 +12837,17 @@ class Flow:
                 abort_of, path_bits, pointer, bits_of = ctl_state
                 abort_bits = abort_of(fid)
                 pb, pu = path_bits(fid)
-                cv, cu = self._ctrl_cond_vids(g, w[4])
+                cv, bv, cu = self._ctrl_cond_vids_core(g, w[4]) if crank else (
+                    *self._ctrl_cond_vids(g, w[4])[:1], set(), self._ctrl_cond_vids(g, w[4])[1])
+                if sv and fid == sv["miner"].fid:
+                    cv, bv = self._miner_site_conds(None, (), cv, bv, sv, node=w[4])
                 if sv and fid == sv["miner"].fid:
                     if sv["influenced"](w[4]):
                         cv = set(cv) | {sv["sender"]}
                     cv = set(cv) | {y for y, a in sv["spec"].items() if sv["influenced"](w[4], None, a)}
                 wb = bits_of(cv)
+                if bv - set(cv):
+                    wb = (wb[0] | bits_of(bv - set(cv))[0], wb[1])
                 cfull = abort_bits[0] | pb[0] | wb[0]
                 ccut = abort_bits[1] | pb[1] | wb[1]
                 cnames = "unknown" if (pointer or pu or cu) else self._leaf_names(self._decode(ccut), {fid}, entry_fi, name, frame)
