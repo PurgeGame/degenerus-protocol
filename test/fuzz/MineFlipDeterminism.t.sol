@@ -149,7 +149,9 @@ contract MineFlipIdProbe is RngTwinHandler {
 ///         Its identity records (RngTwinHandler._idSpec) must match the reference in order and
 ///         the Game's trait buckets at the certificate must equal the reference's; its amount
 ///         differences are listed. A control run under other words must differ in both.
-///         Each run starts with `log_named_uint("rng-chunk-variant", k)` (0 for a reference).
+///         Each run starts with `log_named_uint("rng-chunk-variant", k)` (0 for a reference);
+///         after the assertion that variant k equals the reference, the test emits
+///         `log_named_uint("rng-chunk-matched", k)`.
 contract MineFlipDeterminism is DeployProtocol {
 
     address private constant KEEPER = address(0x3141);
@@ -1767,6 +1769,7 @@ contract MineFlipDeterminism is DeployProtocol {
     function testFuzz_MinimumGasCallsMatchTheReference(uint256 entropy) public {
         (Outcome memory v, Outcome memory r, uint256 diffs) = _differential(K_MIN_GAS, entropy, MIN_DAYS);
         assertEq(diffs, 0, "minimum-gas calls diverged from the large-call reference");
+        emit log_named_uint("rng-chunk-matched", K_MIN_GAS);
         _assertChunkedElsewhere(v, r);
         _assertKinds(v.firsts, REQUIRED_KINDS);
         _assertResumes(v, REQUIRED_RESUMES);
@@ -1783,6 +1786,7 @@ contract MineFlipDeterminism is DeployProtocol {
         _toGrowthWindow();
         (Outcome memory v, Outcome memory r, uint256 diffs) = _differentialAt(K_MIN_GAS, entropy, 1);
         assertEq(diffs, 0, "minimum-gas calls on the growth settlement day diverged from the reference");
+        emit log_named_uint("rng-chunk-matched", K_MIN_GAS);
         _assertChunkedElsewhere(v, r);
         assertTrue(v.firsts & (uint256(1) << 18) != 0, "the growth settlement ran as its own unit");
     }
@@ -1794,6 +1798,7 @@ contract MineFlipDeterminism is DeployProtocol {
     function testFuzz_MinimumPlusOffsetsAndAdmissionEdges(uint256 entropy) public {
         (Outcome memory v, Outcome memory r, uint256 diffs) = _differential(K_MIN_PLUS, entropy, MIN_DAYS);
         assertEq(diffs, 0, "near-minimum calls diverged from the large-call reference");
+        emit log_named_uint("rng-chunk-matched", K_MIN_PLUS);
         _assertChunkedElsewhere(v, r);
     }
 
@@ -1803,6 +1808,7 @@ contract MineFlipDeterminism is DeployProtocol {
     function testFuzz_RandomGasAndMultiplierMatchTheReference(uint256 entropy) public {
         (Outcome memory v, Outcome memory r, uint256 diffs) = _differential(K_RANDOM, entropy, DAYS);
         assertEq(diffs, 0, "random-gas calls diverged from the large-call reference");
+        emit log_named_uint("rng-chunk-matched", K_RANDOM);
         _assertChunkedElsewhere(v, r);
     }
 
@@ -1816,6 +1822,7 @@ contract MineFlipDeterminism is DeployProtocol {
     function testFuzz_MinersEntriesAndOrderMatchTheReference(uint256 entropy) public {
         (Outcome memory v, Outcome memory r, uint256 diffs) = _differential(K_MINERS, entropy, DAYS);
         assertEq(diffs, 0, "miner, entry or order changed an outcome");
+        emit log_named_uint("rng-chunk-matched", K_MINERS);
         _assertChunkedElsewhere(v, r);
         assertGt(v.noops, 0, "no-op calls ran");
         assertEq(v.entriesOk & 0x1f, 0x1f, "every entry (mineRun, gameAdvance, the three hostile routes) mined");
@@ -1828,6 +1835,7 @@ contract MineFlipDeterminism is DeployProtocol {
         vm.fee(1 gwei);
         (Outcome memory v, Outcome memory r, uint256 diffs) = _differential(K_BOUNTY, entropy, DAYS);
         assertEq(diffs, 0, "a paid miner's bounty changed something beyond its own stake");
+        emit log_named_uint("rng-chunk-matched", K_BOUNTY);
         _assertChunkedElsewhere(v, r);
         (bytes32[] memory vr,) = _filtered(v, K_REFERENCE);
         (bytes32[] memory fr,) = _filtered(v, K_BOUNTY);
@@ -1929,6 +1937,7 @@ contract MineFlipDeterminism is DeployProtocol {
         for (uint256 i; i < 4; ++i) {
             uint256 diffs = this.terminalVariant(kinds[i], uint256(keccak256(abi.encode(entropy, i))), snap);
             assertEq(diffs, 0, string.concat("terminal variant diverged: kind ", vm.toString(kinds[i])));
+            emit log_named_uint("rng-chunk-matched", 100 + uint256(kinds[i]));
         }
     }
 
