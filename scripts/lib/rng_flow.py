@@ -145,7 +145,11 @@ Stages (see docs/TESTING.md, "Randomness completeness gates"):
    its transaction). For the crank, msg.sender is its caller only where it is read in the crank's
    own call frame; the selection's caller (the mid-day credit guard) is followed per use, and the
    writes only the RequestMidday dispatch targets reach are listed apart in `midday_writes`
-   (same shape), with an abort in a frame that reverts alone deciding only that frame's writes;
+   and those of the miner's bounty credit (its callee's closure, bound with the caller's wallet
+   ID) in `bounty_writes` (same shape; a callee shared with other crank paths stays in
+   write_leaves without the bounty's arguments). An abort in a frame that reverts alone decides
+   only that frame's writes; the inputs of an abort that reverts the whole crank call are listed
+   as "abort" (not "control") for every crank write;
 5. writers: per input, the entries that can write it, with the guard facts common to every write,
    the writes reachable without the crank, and the buffer side of every write;
 6. requests: every function that reaches the coordinator request, with the seals that dominate it
@@ -3767,18 +3771,14 @@ class Flow:
                     sel = getattr(g.f, "solidity_signature", None)
                     if sel:
                         workers[g.fid] = f"{self.selector(sel):08x}"
-        succ = self._succ_ctx()
         in_worker = defaultdict(set)
         wwrites = {}
         for r, sel in workers.items():
-            seen, stack = {r}, [r]
-            while stack:
-                x = stack.pop()
+            # with call contexts respected, as entry_closure: calldata a router forwards reaches
+            # only the module function of the router's own selector
+            seen = self._ctx_closure(r)
+            for x in seen:
                 in_worker[x].add(sel)
-                for y in succ.get(x, ()):
-                    if y not in seen:
-                        seen.add(y)
-                        stack.append(y)
             wwrites[sel] = set()
             for x in seen:
                 wwrites[sel] |= self.Wna.get(x, set())
@@ -11054,21 +11054,27 @@ class Flow:
             # this entry's own copy: the abort conditions it adds are its own, and the memos
             # computed under them are too
             chunk = (set(chunk[0]), chunk[1], {}, {}, set(chunk[4]), chunk[5])
+        whole_vs = set()                        # aborts that revert the whole crank call
+        whole = self._whole_call_fids(fi, E) if chunk is not None else set()
         for h in E:
             gi = self.flist[h]
             if chunk is not None and frames.get(h) != "control":
                 # an abort in the crank's own frame reverts its whole transaction (changes
-                # nothing); one in a worker frame the miner's break-only site swallows stops the
-                # chunk: neither decides a write, both go to the chunk leaves
+                # nothing: its inputs are listed as "abort"); one in a worker frame the miner's
+                # break-only site swallows stops the chunk: neither decides a write
                 for v in self._abort_cond_vids(gi):
                     chunk[0].add(v)
                     chunk[4].add(v)
+                if h in whole:
+                    whole_vs |= self._abort_cond_vids(gi)
             if chunk is not None and frames.get(h) == "control":
                 # an abort in a frame that reverts alone undoes only that frame's writes
                 for r in cover.get(h, ()):
                     frame_aborts[r] |= self._abort_cond_vids(gi)
-                continue
-            abort_vs |= self._abort_cond_vids(gi)
+            elif chunk is not None and h in whole:
+                pass
+            else:
+                abort_vs |= self._abort_cond_vids(gi)
             for n in gi.nodes:
                 if any(isinstance(op, InternalDynamicCall) for op in n.irs):
                     pointer = True
@@ -11078,6 +11084,7 @@ class Flow:
                     rev[t].add(h)
                 sites[h].append((cs, ts))
         abort_bits = bits_of(abort_vs)
+        whole_bits = bits_of(whole_vs)[0]
         memo = {}
         fmemo = {}
 
@@ -11181,7 +11188,30 @@ class Flow:
                                 vs.add(sel["sender"])
             memo[gfid] = (bits_of(vs), unknown)
             return memo[gfid]
+        abort_of.whole = whole_bits
         return abort_of, path_bits, pointer, bits_of
+
+    def _whole_call_fids(self, fi, E):
+        """Functions of the crank's closure whose abort reverts the whole crank call: reached from
+        the entry without entering a frame that reverts alone (a `try` or swallowed low-level
+        callee) or a worker frame of the miner's break-only swallow sites."""
+        stop = set(self._isolated_roots())
+        for key, lst in self._swallow_arms.items():
+            for fi_, cs, _p in lst:
+                if fi_.decl.split("(")[0] != "GameMiner._mineFlip":
+                    continue
+                stop |= {g.fid for g in cs.callees}
+                for inner in self.helper_sites.get(id(cs), ()):
+                    stop |= {g.fid for g in self.ctx_callees.get((id(inner), id(cs)), ())}
+        succ = self._succ_ctx()
+        seen, st = {fi.fid}, [fi.fid]
+        while st:
+            x = st.pop()
+            for y in succ.get(x, ()):
+                if y in E and y not in seen and y not in stop:
+                    seen.add(y)
+                    st.append(y)
+        return seen
 
     def _abort_frames(self, E):
         """{fid in E: "control" | "chunk"}: "control" when the function runs inside a frame that
@@ -11231,7 +11261,7 @@ class Flow:
         wcut = {(x, c) for (x, c) in getattr(self, "_chunk_ctl_pairs", set()) if c in WC} | getattr(self, "_chunk_cut", set())
         wreach = set(WC) | {w for (_x, w) in wcut}
         chunk = (WC, wcut, {}, {}, wreach, getattr(self, "_chunk_extra", {}))
-        self._midday_out = {}
+        self._midday_out, self._bounty_out = {}, {}
         for key, fi, c in self.entry_list:
             name = f"{key}.{fi.f.full_name}"
             crank = name in self.CRANK_ENTRIES
@@ -11240,18 +11270,21 @@ class Flow:
             if crank:
                 sv = self._crank_selection_view(fi, chunk, "main")
                 if sv is not None:
-                    views = [("main", sv), ("midday", self._crank_selection_view(fi, chunk, "midday"))]
+                    views = [("main", sv), ("midday", self._crank_selection_view(fi, chunk, "midday")),
+                             ("bounty", self._crank_selection_view(fi, chunk, "bounty"))]
             for vname, sv in views:
                 res = self._write_leaf_view(fi, name, crank, frame, sv, chunk, input_names, entry_fi)
                 if not res:
                     continue
                 res = {k: (v if v == "unknown" else {p: (x if x == "unknown" else sorted(x)) for p, x in v.items()
-                                                     if p != "chunk" or crank})
+                                                     if p not in ("chunk", "abort") or crank})
                        for k, v in sorted(res.items())}
                 if vname == "main":
                     out[name] = res
-                else:
+                elif vname == "midday":
                     self._midday_out[name] = res
+                else:
+                    self._bounty_out[name] = res
         return out
 
     @staticmethod
@@ -11607,9 +11640,13 @@ class Flow:
                 sig = getattr(g.f, "solidity_signature", None)
                 a_ = encs.get(self.selector(sig)) if sig and cs.kind not in ("internal", "library") else None
                 acts_of[(id(cs), g.fid)] = frozenset(a_) if a_ else None
+        # the miner's bounty: the Coinflip credit of the caller's wallet ID after the loop
+        bsites = [cs for cs in M.calls if cs.kind == "high" and getattr(getattr(cs.op, "function", None), "name", None)
+                  in self.BOUNTY_SINKS and self._bounty_call_ok(M, cs.op)]
         self._midday_memo = {"miner": M, "sender": sender, "sites": sites, "R": R, "S": S, "tracked": tracked,
                              "relevant": relevant, "cut": cut, "extra": dict(extra), "carried": carried,
                              "midday_roots": roots, "selector": gfid, "acts_of": acts_of,
+                             "bounty_sites": bsites, "bounty_roots": {g.fid for cs in bsites for g in cs.callees},
                              "cur": cur, "influenced": influenced}
         return self._midday_memo
 
@@ -11655,6 +11692,7 @@ class Flow:
         if M.fid not in E:
             return None
         roots = set(sel["midday_roots"]) & E
+        broots = set(sel["bounty_roots"]) & E
         succ = self._succ_ctx()
 
         def bfs(starts, stop=frozenset()):
@@ -11667,9 +11705,22 @@ class Flow:
                         st.append(y)
             return seen
         rcl = bfs(roots)
-        X = rcl - bfs([fi.fid], stop=frozenset(roots)) if roots else set()
+        bcl = bfs(broots)
+        X = (rcl | bcl) - bfs([fi.fid], stop=frozenset(roots | broots)) if roots | broots else set()
         cut = set(sel["cut"])
         if mode == "main":
+            # the bounty credit's own arguments (the caller's wallet ID, the reward) bind only in
+            # the bounty view, also where its callee is shared with other crank paths
+            for cs in sel["bounty_sites"]:
+                for (gi, i, var) in cs.bindings:
+                    pv = self._param_vids(gi)[i]
+                    if var is None:
+                        for a_ in cs.args:
+                            cut |= {(pv, y) for y in a_ if y is not None}
+                        continue
+                    x = self.val(cs.fi, var)
+                    if x is not None:
+                        cut.add((pv, cs.fi.whole.get(x, x)))
             Lrm = {self.V[k] for k in (("SV", "msg.sender", f) for f in X) if k in self.V}
             for x in range(len(self.Vk)):
                 k = self.Vk[x]
@@ -11722,7 +11773,7 @@ class Flow:
                 "exclude": frozenset(X) if mode == "main" else frozenset(),
                 "full": (set(), cut, {}, {}, reach_add, {k_: set(v_) for k_, v_ in sel["extra"].items()}),
                 "chunk": (chunk[0], chunk[1] | cut, {}, {}, set(chunk[4]) | reach_add, dict(extra)),
-                "visit": (E - X) if mode == "main" else rcl}
+                "visit": (E - X) if mode == "main" else (rcl if mode == "midday" else bcl)}
 
     def _write_leaf_view(self, fi, name, crank, frame, sv, chunk, input_names, entry_fi):
         """One entry's write leaves (see _write_leaves) over sv["visit"] (else its closure)."""
@@ -11776,6 +11827,12 @@ class Flow:
                         cur["control"] |= cnames
                     if crank:
                         cur["chunk"] |= self._leaf_names(self._decode(allfull & ~allcut), {fid}, entry_fi, name, frame)
+                        cur.setdefault("abort", set()).update(
+                            self._leaf_names(self._decode(getattr(abort_of, "whole", 0)), {fid}, entry_fi, name, frame))
+        for v in res.values():
+            if v != "unknown" and "abort" in v and v["control"] != "unknown":
+                # an input that also keys, fills or decides the write is listed there
+                v["abort"] -= set(v["key"]) | set(v["value"]) | set(v["control"])
         return res
 
     def _early_return_param(self, g):
@@ -12196,6 +12253,7 @@ class Flow:
             "writer_facts": wfacts,
             "write_leaves": self._write_leaves(input_names, entry_fi),
             "midday_writes": dict(getattr(self, "_midday_out", {})),
+            "bounty_writes": dict(getattr(self, "_bounty_out", {})),
             "swallow_sites": dict(sorted(self.swallow.items())),
             "swallow_arm": arms,
             "chunk_stop_arms": self._stop_arms,
@@ -12277,6 +12335,24 @@ class Flow:
                     stack.append(y)
             out[f"CALLDATA:{key[1]}#{key[2]}"] = seen
         return out
+
+    def _ctx_closure(self, fid):
+        """Functions reached from fid entered with its own signature, call contexts respected."""
+        memo = self.__dict__.setdefault("_ctxc_memo", {})
+        if fid in memo:
+            return memo[fid]
+        start = (fid, self.flist[fid].f.solidity_signature, None)
+        seen, stack = {start}, [start]
+        while stack:
+            f, sig, hs = stack.pop()
+            for cs in self.flist[f].calls:
+                for g, s2, h2 in self.callees_in_ctx(cs, sig, hs):
+                    st = (g.fid, s2, h2)
+                    if st not in seen:
+                        seen.add(st)
+                        stack.append(st)
+        memo[fid] = {x[0] for x in seen}
+        return memo[fid]
 
     def entry_closure(self, fi):
         """Functions an entry reaches, with call contexts respected (forwarded calldata reaches
