@@ -1039,6 +1039,8 @@ def _witness(facts, r, row, g):
             return f"{w} is not the permissionless crank"
         if v.startswith(("CALLDATA:", "SV:")):
             return f"{v} is the crank's own calldata, caller or gas, which must not select (not ruled by OPEN-CRANK)"
+        if "test" in parts:
+            return open_crank_exec_problem(facts, g, parts["test"], d, v, w)
         return crank_write_problem(facts, w, v, g.dec[d], g.root)
     if c == "RULED-VRF-COORDINATOR-SWAP":
         fn = g.dec[d]["function"].split("(")[0]
@@ -1294,7 +1296,7 @@ def crank_payable(root, w):
     return _PAYABLE[k_]
 
 
-def crank_write_problem(facts, w, v, dd=None, root=ROOT):
+def crank_write_problem(facts, w, v, dd=None, root=ROOT, gas_ok=False):
     """None when the reviewed write facts (write_leaves[w][x] = {"key": [..], "value": [..],
     "control": [..], "chunk": [..]}) show the crank's writes of v take neither the crank's caller,
     its gas, its value nor any crank entry's calldata into their key, value or controlling
@@ -1312,7 +1314,13 @@ def crank_write_problem(facts, w, v, dd=None, root=ROOT):
     keeps the usual rules. SV:msg.value is dropped only for a crank entry whose source declares it
     without `payable` in every deployed contract (crank_payable; its value is then always 0, and a
     callee's msg.value is what the protocol sends, whose sources are leaves of their own); an
-    entry that cannot be resolved keeps it. A crank-written variable is followed through
+    entry that cannot be resolved keeps it. The bounty ruling (coordinator 12-15): inside a
+    credited bounty_writes entry keyed by the caller (SV:msg.sender among its key leaves: the
+    miner's own wallet id), the crank's gas and multiplier are accepted as key and value leaves,
+    the miner's own bounty accounting (the reward follows the gas and picks the stake page or
+    lane); never in a control leaf there, never in any other write. gas_ok (the execution form,
+    open_crank_exec_problem) accepts the gas and multiplier anywhere, since the determinism
+    witness then shows the write. A crank-written variable is followed through
     whichever of write_leaves and the splits holds it. Fails closed when a field is absent
     (midday_writes is required), unknown, not reviewed, or lacks the control leaves."""
     wl = facts.get("write_leaves") if "write_leaves" in CREDIT_FIELDS else None
@@ -1365,6 +1373,11 @@ def crank_write_problem(facts, w, v, dd=None, root=ROOT):
                     pass                                         # a non-payable entry's value is 0
                 elif in_abort and not in_chunk:
                     caller_ok.setdefault(y, set()).add("abort")  # gas that only reverts the call
+                elif y in gas_leaves and gas_ok:
+                    caller_ok.setdefault(y, set()).add("exec")   # the execution form shows it
+                elif y in gas_leaves and f_ == "bounty_writes" and "SV:msg.sender" in e["key"] \
+                        and y in e["key"] + e["value"] and y not in e["control"]:
+                    caller_ok.setdefault(y, set()).add("bounty")  # the bounty ruling: the miner's own reward
                 else:
                     (chunk if in_chunk else leaves).add(y)
                 if not y.startswith(("SV:", "CALLDATA:")):
@@ -1389,6 +1402,82 @@ def crank_write_problem(facts, w, v, dd=None, root=ROOT):
     if stray:
         return f"the crank copies {stray[:3]}, which players write outside the crank, into {v}, and the decision does not list them"
     return None
+
+
+# MineFlipDeterminism variant kinds whose crank calls vary gas, multiplier, miner, entry or order
+# (min-gas 1, min-plus 2, random 3, miners 4; their terminal runs 101-104); never the reference
+# (0), a control under other words (200 + kind) or another kind
+GAS_VARIANTS = frozenset({1, 2, 3, 4, 101, 102, 103, 104})
+_LAYOUTS: dict = {}
+
+
+def storage_var(root, key, slot_hex):
+    """`KEY.variable` of the root slot a write marker names, from the golden storage layout of the
+    contract deployed at key (scripts/layout/golden/<contract>.json): a plain variable whose slots
+    hold it (structs and fixed arrays span theirs), a mapping's declared slot, a dynamic array's
+    length slot or a data slot keccak(slot) + i (i < 2^32). None when no layout or no single
+    variable holds it (an ERC-7201 namespaced root has no layout row: it fails closed)."""
+    try:
+        s_ = int(str(slot_hex), 16)
+    except ValueError:
+        return None
+    names = set()
+    for c in sorted(_module_map(root).get(key, ())) or [key]:
+        p = Path(root) / "scripts" / "layout" / "golden" / f"{c}.json"
+        k_ = str(p)
+        if k_ not in _LAYOUTS:
+            try:
+                _LAYOUTS[k_] = json.loads(p.read_text())
+            except (OSError, ValueError):
+                _LAYOUTS[k_] = None
+        rows = _LAYOUTS[k_]
+        if not isinstance(rows, list):
+            continue
+        for r in rows:
+            try:
+                base, size, enc = int(r["slot"]), int(r.get("bytes", 32)), r.get("encoding", "inplace")
+            except (KeyError, TypeError, ValueError):
+                continue
+            span = max(1, -(-size // 32)) if enc == "inplace" else 1
+            hit = base <= s_ < base + span
+            if not hit and (enc == "dynamic_array" or "[]" in str(r.get("typeLabel", ""))):
+                for b_ in range(base, base + span):
+                    d0 = int.from_bytes(rng_gates.keccak(b_.to_bytes(32, "big")), "big")
+                    hit = hit or 0 <= s_ - d0 < (1 << 32)
+            if hit:
+                names.add(f"{key}.{r['label']}")
+    return names.pop() if len(names) == 1 else None
+
+
+def open_crank_exec_problem(facts, g, ref, d, v, w):
+    """RULED-OPEN-CRANK, execution form (`test:` a CHUNK_WITNESSES test): the crank's write of v
+    passes when (1) its write facts (crank_write_problem with gas_ok) carry no problem leaf except
+    the crank's gas or multiplier (any kind), the caller inside midday_writes or bounty_writes,
+    msg.value on a non-payable entry, and player inputs the hop rules handle; and (2) the
+    witness's evidence for this tree (chunk_evidence_for) has a matched variant of a gas-varying
+    kind (GAS_VARIANTS: min-gas, min-plus, random, miners and their terminal runs; never the
+    reference or a control) whose `rng-chunk-wrote` markers name a root slot that storage_var
+    attributes to v: the determinism assertion then covers that variable's final storage across
+    gas, miners, entries and order. Fails closed."""
+    why = crank_write_problem(facts, w, v, g.dec[d], g.root, gas_ok=True)
+    if why:
+        return why
+    rel, _, fn = ref.partition("::")
+    pairs = {c_ for f_, c_ in CHUNK_WITNESSES if f_ == rel}
+    if not pairs or not test_exists(g.root, ref) or not _TEST_NAME.fullmatch(fn):
+        return f"the line does not name a determinism witness test ({sorted(f_ for f_, _c in CHUNK_WITNESSES)})"
+    home = [c for c, x in _test_model(g.root).items() if x[2] == rel and fn in x[1]]
+    if not pairs & set(home):
+        return f"{ref} is not a test of {sorted(pairs)}"
+    ev = chunk_evidence_for(g, ref)
+    for var in (ev or {}).get("variants", []):
+        if not isinstance(var, dict) or var.get("matched") is not True or var.get("variant") not in GAS_VARIANTS:
+            continue
+        for keys, slot in var.get("wrote") or []:
+            if any(storage_var(g.root, k, slot) == v for k in keys or []):
+                return None
+    return (f"no matched gas-varying variant of {ref} (kinds {sorted(GAS_VARIANTS)}) shows a crank call writing {v} "
+            "(rng-chunk-wrote)")
 
 
 def mix_problem(dd, v):
@@ -6275,6 +6364,7 @@ def self_test():
                 print("   ", why)
             ok = ok and hit
         ok = _chunk_evidence_self_test() and ok
+        ok = _open_crank_exec_self_test(root, facts, base) and ok
         ok = _tree_binding_self_test() and ok
         ok = _caller_split_self_test() and ok
         # the coordinator swap's stall guard, enforced in the source (variants of the Admin)
@@ -6347,6 +6437,86 @@ def self_test():
     return ok
 
 
+def _open_crank_exec_self_test(root, facts, base):
+    """RULED-OPEN-CRANK execution form: the write facts pass with gas excused, and a matched
+    gas-varying variant of the determinism witness wrote the variable (rng-chunk-wrote)."""
+    global CREDIT_FIELDS
+    import copy
+    saved = CREDIT_FIELDS
+    CREDIT_FIELDS = frozenset({"write_leaves", "midday_writes"})
+    (root / "scripts/layout/golden").mkdir(parents=True, exist_ok=True)
+    (root / "scripts/layout/golden/G.json").write_text(json.dumps([
+        {"label": "cursor", "slot": 5, "offset": 0, "bytes": "32", "encoding": "inplace", "typeLabel": "uint256"},
+        {"label": "queue", "slot": 8, "offset": 0, "bytes": "32", "encoding": "dynamic_array", "typeLabel": "uint256[]"},
+        {"label": "stake", "slot": 9, "offset": 0, "bytes": "32", "encoding": "mapping",
+         "typeLabel": "mapping(uint256 => uint256)"}]))
+    ref = "test/fuzz/MineFlipDeterminism.t.sol::test_det"
+    fx = copy.deepcopy(facts)
+    fx["write_leaves"]["GAME.mineRun(uint32)"]["G.cursor"] = {"key": [], "value": ["G.cursor", "SV:gasleft"],
+                                                              "control": ["CALLDATA:GAME.mineRun(uint32)#gasMultiplierBps"]}
+    mf = root / "m.tsv"
+    mf.write_text(base)
+    g_ = Gate(fx, parse(mf), root)
+    d = fx["decisions"][0]["id"]
+    qdata = int.from_bytes(rng_gates.keccak((8).to_bytes(32, "big")), "big") + 3
+
+    def ev(*variants):
+        return {"sources_sha256": rng_gates.sources_digest(root), "variants": [
+            {"variant": k, "matched": m, "wrote": [[["G"], hex(sl)] for sl in slots], "calls": []}
+            for k, m, slots in variants]}
+    cases = [
+        ("open crank, execution form: a matched min-gas variant wrote the variable (gas in its leaves excused): passes",
+         ev((1, True, [5])), "G.cursor", True),
+        ("open crank, execution form: written only in the reference run fails", ev((0, True, [5])), "G.cursor", False),
+        ("open crank, execution form: written only in a control run under other words fails",
+         ev((201, True, [5])), "G.cursor", False),
+        ("open crank, execution form: a matched gas variant that never wrote the variable fails",
+         ev((1, True, [])), "G.cursor", False),
+        ("open crank, execution form: written in an unmatched gas variant fails", ev((1, False, [5])), "G.cursor", False),
+        ("open crank, execution form: the written slot belongs to another variable (queue's data) fails",
+         ev((1, True, [qdata])), "G.cursor", False),
+        ("open crank, execution form: an array data slot attributes to its array (queue) and passes",
+         ev((3, True, [qdata])), "G.queue", True),
+        ("open crank, execution form: without evidence fails", None, "G.cursor", False),
+    ]
+    ok = True
+    for label, e_, v, want in cases:
+        CHUNK_EVIDENCE.clear()
+        if e_ is not None:
+            CHUNK_EVIDENCE[ref] = e_
+        why = open_crank_exec_problem(fx, g_, ref, d, v, "GAME.mineRun(uint32)")
+        hit = (why is None) == want
+        print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: {label}")
+        if not hit:
+            print("   ", why)
+        ok = ok and hit
+    CHUNK_EVIDENCE[ref] = ev((1, True, [5]))
+    for label, ref_, want in [("open crank, execution form: a test outside the determinism witnesses fails",
+                               "test/t.t.sol::test_sep", False)]:
+        hit = (open_crank_exec_problem(fx, g_, ref_, d, "G.cursor", "GAME.mineRun(uint32)") is None) == want
+        print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: {label}")
+        ok = ok and hit
+    hit = open_crank_exec_problem(fx, g_, ref, d, "G.cursor", "GAME.mineRun(uint32)") is None and \
+        crank_write_problem(fx, "GAME.mineRun(uint32)", "G.cursor", None, root) is not None
+    print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: open crank: the same gas leaves fail the static "
+          "form and pass only with the execution evidence")
+    ok = ok and hit
+    # the runner's reader: wrote markers inside a variant, attributed to its keys
+    ad = {k: rng_gates.synth_address(k) for k in ("GAME", "G", "GAME_MINER_MODULE")}
+    x = rng_gates.extract_evidence(rng_gates.synth_traces(ad, [
+        rng_gates.marker_frame(1), {"to": "GAME", "data": rng_gates.calldata("mineRun(uint32)", 0)},
+        rng_gates.wrote_frame(ad["G"], 5), rng_gates.matched_frame(1), rng_gates.wrote_frame(ad["G"], 9)]), ad)
+    vs = rng_gates.chunk_variants({"passed": True, "addresses": ad, **x}, [("GAME", rng_gates.selector("mineRun(uint32)"))],
+                                  root)
+    hit = [v_["wrote"] for v_ in vs] == [[[["G"], "0x" + f"{5:064x}"], [["G"], "0x" + f"{9:064x}"]]]
+    print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: rng-chunk-wrote markers are read per variant "
+          "with the written account's keys")
+    ok = ok and hit
+    CHUNK_EVIDENCE.clear()
+    CREDIT_FIELDS = saved
+    return ok
+
+
 def _caller_split_self_test():
     """RULED-OPEN-CRANK with the caller split out (CALLER_SPLITS): the caller is a leaf only in the
     reviewed midday_writes (RULED-MIDDAY-CREDIT) and bounty_writes entries."""
@@ -6387,8 +6557,15 @@ def _caller_split_self_test():
          allc - {"bounty_writes"}, fx({"G.x": e()}, {}, {"COINFLIP.stake": e(key=["SV:msg.sender"])}), "G.x", False),
         ("open crank: without bounty_writes, a bounty write with the caller in write_leaves still fails",
          allc, fx({"COINFLIP.stake": e(key=["SV:msg.sender"])}, {}), "COINFLIP.stake", False),
-        ("open crank: the caller value in a bounty entry plus gas there still fails",
-         allc, fx({}, {}, {"COINFLIP.stake": e(key=["SV:msg.sender"], value=["SV:gasleft"])}), "COINFLIP.stake", False),
+        ("open crank: gas as the value of a bounty write keyed by the caller passes (the bounty ruling)",
+         allc, fx({}, {}, {"COINFLIP.stake": e(key=["SV:msg.sender", f"CALLDATA:{W}#gasMultiplierBps"],
+                                               value=["SV:gasleft"])}), "COINFLIP.stake", True),
+        ("open crank: gas in a bounty write not keyed by the caller fails",
+         allc, fx({}, {}, {"COINFLIP.stake": e(value=["SV:gasleft"])}), "COINFLIP.stake", False),
+        ("open crank: gas in a control leaf of a bounty write fails (only key and value are ruled)",
+         allc, fx({}, {}, {"COINFLIP.stake": e(key=["SV:msg.sender"], control=["SV:gasleft"])}), "COINFLIP.stake", False),
+        ("open crank: gas in the key or value of a non-bounty write still fails",
+         allc, fx({"G.x": e(key=["SV:msg.sender"], value=["SV:gasleft"])}, {"G.x": e()}), "G.x", False),
         # USER 11-04: gas only as an abort leaf
         ("open crank: gas and the multiplier as abort leaves pass with abort leaves credited (USER 11-04)",
          allc | {ABORT_FIELD}, fx({"G.x": ab(["SV:gasleft", f"CALLDATA:{W}#gasMultiplierBps"])}), "G.x", True),
