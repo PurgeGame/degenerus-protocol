@@ -220,14 +220,19 @@ Reviewed classes (lines only; a line whose reason starts with `auto:` never sett
                     in _purchase or a function it runs and not on the foil arm; a witness test. Both
                     forms need execution evidence as for KEY-SEPARATED.
                     RULED-DEITY-MENU: checked: a deity menu decision, the writer giveBoon, its
-                    calldata or storage. RULED-CHUNK-SPLIT: SV:gasleft, the crank's
-                    gasMultiplierBps and directAction's forwarded data on a crank decision, every gas
-                    read pinned by scripts/lib/check_gas_meter.py, gas never in a key slice nor mixed
-                    with word data; or (crank-progress form) an input the reviewed
-                    chunk_break_inputs of a crank decision list, every GameMiner._mineFlip swallow
-                    site break-only with bounty-only effects (swallow_arm; a failure names the site
-                    GameMiner.sol:<line>), and the MineFlipDeterminism witness with trace evidence
-                    of chunks stopping at different workers (chunk_progress_problem). A ruling with no machine check
+                    calldata or storage. RULED-CHUNK-SPLIT (chunk_progress_problem): an input the
+                    reviewed chunk_break_inputs of a crank decision (reviewed crank_reach) list,
+                    every GameMiner._mineFlip swallow site break-only with bounty-only effects
+                    (swallow_arm; a failure names the site GameMiner.sol:<line>) and the reviewed
+                    swallow_sites covering every low-level call there, and the MineFlipDeterminism
+                    witness with trace evidence of this tree: matched variants stopping at
+                    different workers, for every chunk condition the decision crosses a stop there
+                    with work left and a later run of the decision's function, and for every
+                    chunk-local value reaching it the resumption of every worker holding it (or a
+                    reviewed miner role). The crank's gas (SV:gasleft, gasMultiplierBps,
+                    directAction's forwarded data) takes the same form, with every gas read pinned
+                    by scripts/lib/check_gas_meter.py, gas never in a key slice nor mixed with word
+                    data, and the meter never reaching the decision by data (meter_sinks). A ruling with no machine check
                     must name its input, its decisions (never `*`) and pin its writers, is never a
                     D-line class, and never settles an input that chooses the decision's key).
   UNSURE            not settled; fails (I-10) with its reason.
@@ -235,7 +240,9 @@ Reviewed classes (lines only; a line whose reason starts with `auto:` never sett
 
 Analysis fields under review (controls, controls_writes, operands_cmp, key_inputs, key_mixed,
 value_mixed, write_leaves, window_requests, amount_sink, amount_arg, outcome_dependent,
-chunk_break_inputs, swallow_arm, meter_sinks) are credited only when listed in CREDIT_FIELDS; until their analysis
+chunk_break_inputs, swallow_arm, swallow_sites, meter_sinks, chunk_miner_roles, crank_reach,
+chunk_local_reach, chunk_head_workers, chunk_stop_workers, chunk_run_workers) are credited only
+when listed in CREDIT_FIELDS; until their analysis
 passes review the checks that need them (RULED-OPEN-CRANK, AMOUNT-RULED on word branches, the
 caller-amount and keyed-store mixing forms, the crank-progress form of RULED-CHUNK-SPLIT) fail
 closed, as they do when a field is absent or "unknown".
@@ -634,7 +641,7 @@ class Gate:
         if w.startswith("ANY.") or v.startswith(("SV:", "CALLDATA:")):
             return None          # the crank's gas and calldata may only move chunk boundaries
         if w in CRANK:
-            return "RULED-OPEN-CRANK" if crank_write_problem(self.f, w, v, self.dec[d]) is None else None
+            return "RULED-OPEN-CRANK" if crank_write_problem(self.f, w, v, self.dec[d], self.root) is None else None
         f = self.f
         if not f.get("writer_complete", {}).get(w, False):
             return None
@@ -1009,8 +1016,8 @@ def _witness(facts, r, row, g):
         # a ruling without a check settles only rows it names exactly, and never a key choice
         if r["d"] == "*" or r["d"].startswith("fn:"):
             return f"{c} needs exact decisions"
-        if v in g.dec[d].get("selector_inputs", []):
-            return f"{v} chooses the key, slot or target of {d}; {c} has no check that covers a key choice"
+        if v in g.dec[d].get("selector_inputs", [v]):
+            return f"{v} chooses the key, slot or target of {d} (or no selector facts); {c} has no check that covers a key choice"
         return None
     if c in ("KEY-SEPARATED", "SEALED-BEFORE"):
         if "test" not in parts or not test_exists(g.root, parts["test"]):
@@ -1032,7 +1039,7 @@ def _witness(facts, r, row, g):
             return f"{w} is not the permissionless crank"
         if v.startswith(("CALLDATA:", "SV:")):
             return f"{v} is the crank's own calldata, caller or gas, which must not select (not ruled by OPEN-CRANK)"
-        return crank_write_problem(facts, w, v, g.dec[d])
+        return crank_write_problem(facts, w, v, g.dec[d], g.root)
     if c == "RULED-VRF-COORDINATOR-SWAP":
         fn = g.dec[d]["function"].split("(")[0]
         if v in SWAP_STAKE and fn in SWAP_GOVERNANCE_FNS:
@@ -1084,20 +1091,23 @@ def _witness(facts, r, row, g):
         if mixed:
             return f"the caller enters a hash or modulo in {mixed}"
         dd = g.dec[d]
+        sel_in = dd.get("selector_inputs")
+        if not isinstance(sel_in, list):
+            return f"no selector facts (selector_inputs) for {d} (fails closed)"
         # guard only: outside the data slice and the key choice; on a store also outside the
         # reviewed stored-value facts (the data slice omits a value picked through a merge)
         vi_ = trusted(dd, "value_inputs") if dd["kind"] == "store" else None
-        guard_only = v not in dd.get("data_inputs", [v]) and v not in dd.get("selector_inputs", []) \
+        guard_only = v not in dd.get("data_inputs", [v]) and v not in sel_in \
             and (dd["kind"] != "store" or (isinstance(vi_, list) and v not in vi_))
-        if dd["kind"] in ("index", "slot", "target") and not guard_only and v not in dd.get("selector_inputs", []):
+        if dd["kind"] in ("index", "slot", "target") and not guard_only and v not in sel_in:
             return f"the caller reaches {dd['kind']} decision {d} as data outside its key"
-        if dd["kind"] in ("store", "outside-call-arg") and v in dd.get("mixed_inputs", []) \
-                and not (dd["kind"] == "store" and v in dd.get("selector_inputs", [])):
+        if dd["kind"] in ("store", "outside-call-arg") and v in dd.get("mixed_inputs", [v]) \
+                and not (dd["kind"] == "store" and v in sel_in):
             return f"the caller is mixed with word data in {dd['kind']} decision {d} outside a store keyed by the caller"
         why = mix_problem(dd, v)
         if why:
             return why
-        if dd["kind"] == "store" and not guard_only and v not in dd.get("selector_inputs", []):
+        if dd["kind"] == "store" and not guard_only and v not in sel_in:
             # the caller sizing an unkeyed store (a total): only reviewed key and value facts
             # show it reaches no key and no word data
             ki, vm = trusted(dd, "key_inputs"), trusted(dd, "value_mixed")
@@ -1112,10 +1122,10 @@ def _witness(facts, r, row, g):
         if stray:
             return f"a block value enters a hash or modulo in {stray}"
         dd = g.dec[d]
-        if dd["kind"] in ("index", "slot", "target") and (v in dd.get("data_inputs", [v]) or v in dd.get("selector_inputs", [])):
+        if dd["kind"] in ("index", "slot", "target") and (v in dd.get("data_inputs", [v]) or v in dd.get("selector_inputs", [v])):
             return f"{v} reaches the key, slot or target of {d} as data or picks it through a merge"
-        if dd["kind"] == "store" and v in dd.get("selector_inputs", []):
-            return f"{v} chooses the store key of {d}"
+        if dd["kind"] == "store" and v in dd.get("selector_inputs", [v]):
+            return f"{v} chooses the store key of {d} (or no selector facts)"
         return mix_problem(dd, v)
     if c == "FORWARDED":
         # the forwarder's data passes when every forwarded entry's own row on the decision passes
@@ -1212,26 +1222,29 @@ def _witness(facts, r, row, g):
             (v == f"CALLDATA:{FORWARDER}#data" and w == FORWARDER)
         if not gas:
             return chunk_progress_problem(facts, g, r, dd, v)
-        if v == f"CALLDATA:{FORWARDER}#data" and not dd.get("crank_reach"):
-            return f"{d} is not in the crank's call closure (the forwarded call is not mineRun)"
-        if v in dd.get("selector_inputs", []):
-            return f"gas ({v}) chooses the key, slot or target of {d}"
+        # the crank's gas may only move where a chunk stops: the decision must be in the crank's
+        # closure, gas must reach it only through break-only chunk conditions (never through the
+        # meter's data or another branch), and the determinism witness must show stops there
+        if trusted(dd, "crank_reach") is not True:
+            return f"{d} is not in the crank's call closure (or no reviewed crank_reach facts): gas there is not chunk timing"
+        if v in dd.get("selector_inputs", [v]):
+            return f"gas ({v}) chooses the key, slot or target of {d} (or no selector facts)"
         why = mix_problem(dd, v)
         if why:
             return why
         if not gas_pins_ok(g.root):
             return "a gas read is not pinned by scripts/lib/check_gas_meter.py"
-        return None
+        return chunk_progress_problem(facts, g, r, dd, v, gas=True)
     if c == "RULED-EXTERNAL-DEPENDENCY":
         if w != "ANY.outside-contract-state":
             return f"{w} is not outside-contract state"
         dd = g.dec[d]
         if dd["kind"] in ("index", "slot"):
             return f"decision {d} is an index"
-        if dd["kind"] == "target" and (v in dd.get("data_inputs", [v]) or v in dd.get("selector_inputs", [])):
+        if dd["kind"] == "target" and (v in dd.get("data_inputs", [v]) or v in dd.get("selector_inputs", [v])):
             return f"outside state reaches the call target of {d} as data or picks it through a merge"
-        if dd["kind"] == "store" and v in dd.get("selector_inputs", []):
-            return f"outside state chooses the store key of {d}"
+        if dd["kind"] == "store" and v in dd.get("selector_inputs", [v]):
+            return f"outside state chooses the store key of {d} (or no selector facts)"
         return mix_problem(dd, v)
     return None
 
@@ -1239,7 +1252,7 @@ def _witness(facts, r, row, g):
 CRANK_AMBIENT = ("SV:msg.sender", "SV:tx.origin", "SV:gasleft", "SV:msg.value")
 
 
-def crank_write_problem(facts, w, v, dd=None):
+def crank_write_problem(facts, w, v, dd=None, root=ROOT):
     """None when the reviewed write facts (write_leaves[w][x] = {"key": [..], "value": [..],
     "control": [..]}) show the crank's writes of v take neither the crank's caller, its gas, its
     value nor any crank entry's calldata into their key, value or controlling conditions, followed
@@ -1255,7 +1268,7 @@ def crank_write_problem(facts, w, v, dd=None):
     # branches, the meter's admission checks) move only where a chunk stops: the crank's gas may
     # do that (owner ruling), so they are exempt from the ambient check while the miner's sites
     # are reviewed break-only with bounty-only effects; otherwise they count as control leaves
-    chunk_ok = miner_sites_problem(facts) is None
+    chunk_ok = miner_sites_problem(facts, root) is None
     seen, todo, leaves, chunk = set(), [v], set(), set()
     while todo:
         x = todo.pop()
@@ -1322,7 +1335,7 @@ def mix_problem(dd, v):
         if wordy:
             return (f"{v} is compared in {dd['id']} with the {wordy[0]} side, which is not word-free: "
                     f"the word is measured against {v}")
-    if k == "store" and mixed and v in dd.get("selector_inputs", []):
+    if k == "store" and mixed and v in dd.get("selector_inputs", [v]):
         km = trusted(dd, "key_mixed")
         if km is None or v in km:
             return f"{v} is mixed with word data and chooses the store key of {dd['id']}"
@@ -1337,31 +1350,68 @@ def mix_problem(dd, v):
 # the crank's chunk-split worker dispatch and its differential determinism witness
 MINEFLIP_FN = ("contracts/modules/GameMiner.sol", "GameMiner._mineFlip")
 CHUNK_WITNESS = ("test/fuzz/MineFlipDeterminism.t.sol", "MineFlipDeterminism")
-# trace evidence per witness test (`path::test` -> {"variants": [{"stopped_at": <worker>}, ..]}):
-# the crank's stop points per marked variant, from the witness runner's evidence of this tree's
-# sources for passing tests (rng_gates.chunk_evidence; main fills it from --witness-evidence);
-# empty, the form fails closed
+# the Coinflip credit the miner pays its bounty through: a "bounty" role holds only in the miner
+# or in this entry's closure
+BOUNTY_CREDIT = "COINFLIP.creditFlip_g317(uint32,uint256)"
+# trace evidence per witness test (`path::test` -> {"variants": [..], "sources_sha256": ..}): the
+# crank's stop points per marked variant (rng_gates.chunk_variants). Self-tests set it directly;
+# otherwise it is read from WITNESS_EVIDENCE for the tree the gate checks (rng_gates.chunk_evidence,
+# evidence of this tree's sources and pinned run environment only); empty, the form fails closed
 CHUNK_EVIDENCE: dict = {}
+_CHUNK_CACHE: dict = {}
+
+
+def chunk_evidence_for(g, ref):
+    """The chunk evidence of witness `ref` for the tree g.root, or None: CHUNK_EVIDENCE (self-tests)
+    or the witness evidence, read for that tree (never for the tree the script was loaded from)."""
+    ev = CHUNK_EVIDENCE.get(ref)
+    if ev is None and WITNESS_EVIDENCE is not None and not isinstance(WITNESS_EVIDENCE, dict):
+        key = (str(WITNESS_EVIDENCE), str(Path(g.root).resolve()))
+        if key not in _CHUNK_CACHE:
+            _CHUNK_CACHE[key] = rng_gates.chunk_evidence(rng_gates.load_evidence(Path(WITNESS_EVIDENCE)), g.root,
+                                                         sorted(CRANK), _enum_names(g.root))
+        ev = _CHUNK_CACHE[key].get(ref)
+    if ev is None or ev.get("sources_sha256") != rng_gates.sources_digest(g.root):
+        return None
+    return ev
+
+
+_LOWLEVEL = re.compile(r"\.\s*(?:call|delegatecall|staticcall)\s*[{(]|\btry\b")
+
+
+def mineflip_call_sites(root):
+    """The number of low-level calls and try statements in GameMiner._mineFlip's source (comments
+    and strings blanked), or None when the function is not found."""
+    body = rng_gates.file_functions(Path(root) / MINEFLIP_FN[0]).get(MINEFLIP_FN[1].split(".")[-1])
+    if body is None:
+        return None
+    return len(_LOWLEVEL.findall(rng_gates.strip_comments_strings(body)))
 
 
 def mineflip_sites(facts):
     """{site key: "GameMiner.sol:<line>"} of the swallow sites in the miner's dispatch function
-    (identified from the facts' swallow_sites keys by file and function, never by line)."""
+    (identified from the reviewed swallow_sites keys by file and function, never by line)."""
     out = {}
-    for k_ in facts.get("swallow_sites", {}) or {}:
+    for k_ in trusted(facts, "swallow_sites") or {}:
         parts = k_.split(":", 3)
         if len(parts) >= 3 and parts[0] == MINEFLIP_FN[0] and parts[2].split("(")[0] == MINEFLIP_FN[1]:
             out[k_] = f"{Path(parts[0]).name}:{parts[1]}"
     return out
 
 
-def miner_sites_problem(facts):
+def miner_sites_problem(facts, root=ROOT):
     """None when the reviewed swallow_arm facts show every swallow site of GameMiner._mineFlip
-    break-only with bounty-only effects; else why not (or ("SITE", tokens, why))."""
+    break-only with bounty-only effects, and the reviewed swallow_sites list one site per low-level
+    call or try in that function's source (a site the analysis missed fails closed); else why not
+    (or ("SITE", tokens, why))."""
     sw = trusted(facts, "swallow_arm")
     sites = mineflip_sites(facts)
     if not isinstance(sw, dict) or not sites:
-        return "no reviewed swallow_arm facts for the miner's dispatch sites (GameMiner._mineFlip)"
+        return "no reviewed swallow_arm and swallow_sites facts for the miner's dispatch sites (GameMiner._mineFlip)"
+    n = mineflip_call_sites(root)
+    if n is None or n != len(set(sites.values())):
+        return (f"the reviewed swallow_sites list {len(set(sites.values()))} sites in {MINEFLIP_FN[1]}, and its source has "
+                f"{n} low-level calls or try statements")
     bad = sorted(tok for k_, tok in sites.items() if not isinstance(sw.get(k_), dict) or sw[k_].get("arm") != "break-only"
                  or any(not str(e).startswith("bounty:") for e in sw[k_].get("effects", ["?"])))
     if bad:
@@ -1369,29 +1419,36 @@ def miner_sites_problem(facts):
     return None
 
 
-def chunk_progress_problem(facts, g, r, dd, v):
+def chunk_progress_problem(facts, g, r, dd, v, gas=False):
     """RULED-CHUNK-SPLIT on a crank decision whose input matters only through where a chunk stops
-    (any input): settled only when (1) the reviewed chunk_break_inputs of the decision list v (every
-    path from v to the decision runs through a break-only swallow site's failure edge); (2) every
-    swallow site of GameMiner._mineFlip is "break-only" in the reviewed swallow_arm fact and its only
-    effects are `bounty:` sinks; (3) the line names the differential determinism witness
-    (test:test/fuzz/MineFlipDeterminism.t.sol::<test*|invariant*> of MineFlipDeterminism) and it calls
-    a crank entry; (4) that witness has trace evidence of crank calls stopping at different workers
-    across its variants; (5) no chunk-local value reaches the decision by data (chunk_local_reach),
-    unless the evidence shows each such value's worker resuming (chunk_resume_problem); (6) per
-    row: a variant stops at a worker holding a chunk condition the decision's slice crosses and a
-    later call of that variant runs the decision's function (chunk_row_evidence_problem).
-    Absent or "unknown" facts fail closed. Returns ("SITE", tokens, why) when
-    only a swallow site that is not break-only stands in the way."""
-    if not dd.get("crank_reach"):
-        return f"{v} is not gas, and {dd['id']} is not in the crank's closure"
-    why = miner_sites_problem(facts)
+    (any input; gas: the crank's gas, its multiplier or the forwarder's payload): settled only when
+    (0) the reviewed crank_reach shows the decision in the crank's closure; (1) the reviewed
+    chunk_break_inputs of the decision list v (every path from v to the decision runs through a
+    break-only swallow site's failure edge); (2) every swallow site of GameMiner._mineFlip is
+    "break-only" in the reviewed swallow_arm fact, its only effects are `bounty:` sinks, and the
+    reviewed swallow_sites cover every low-level call there (miner_sites_problem); (2b) for the
+    crank's gas, caller or calldata, the reviewed meter_sinks leave the decision out (the meter
+    reaches it only through chunk conditions); (3) the line names the differential determinism
+    witness (test:test/fuzz/MineFlipDeterminism.t.sol::<test*|invariant*> of MineFlipDeterminism)
+    and it calls a crank entry; (4) that witness has trace evidence, for this tree, of matched
+    variants whose crank calls stopped at different workers; (5) no chunk-local value reaches the
+    decision by data (the reviewed chunk_local_reach), unless the value is the miner's own (an
+    empty chunk_head_workers entry) with a reviewed role (miner_held_problem) or the evidence shows
+    each of its workers resuming (chunk_resume_problem); (6) per row: for every chunk condition the
+    decision's slice crosses, a matched variant stops there and a later call of it runs the
+    decision's function (chunk_row_evidence_problem). Absent, unreviewed or "unknown" facts fail
+    closed. Returns ("SITE", tokens, why) when only a swallow site that is not break-only stands in
+    the way."""
+    if trusted(dd, "crank_reach") is not True:
+        return f"{dd['id']} is not in the crank's closure (or no reviewed crank_reach facts)"
+    why = miner_sites_problem(facts, g.root)
     if why:
         return why
     cbi = trusted(dd, "chunk_break_inputs")
     if not isinstance(cbi, list) or v not in cbi:
         return f"{v} is not in the reviewed chunk_break_inputs of {dd['id']}"
-    if v in CRANK_AMBIENT or v.startswith(tuple(f"CALLDATA:{c}" for c in CRANK)):
+    if gas or v in CRANK_AMBIENT or v.startswith(tuple(f"CALLDATA:{c}" for c in CRANK)) \
+            or v == f"CALLDATA:{FORWARDER}#data":
         # the crank's gas and calldata reach the gas meter; the meter must reach this decision
         # only through chunk conditions (meter_sinks lists where else it reaches)
         ms = trusted(facts, "meter_sinks")
@@ -1408,22 +1465,29 @@ def chunk_progress_problem(facts, g, r, dd, v):
         return f"{ref} is not a test of {CHUNK_WITNESS[1]}"
     if not any(_calls_writer(g.root, ref, x, False) for x in sorted(CRANK)):
         return f"the determinism witness {ref} calls no crank entry"
-    ev = CHUNK_EVIDENCE.get(ref)
-    stops = {json.dumps(x.get("stopped_at"), sort_keys=True) for x in (ev or {}).get("variants", []) if isinstance(x, dict)}
+    ev = chunk_evidence_for(g, ref)
+    stops = {json.dumps(x.get("stopped_at"), sort_keys=True) for x in (ev or {}).get("variants", [])
+             if isinstance(x, dict) and x.get("matched") is True}
     if len(stops - {"null"}) < 2:
-        return f"no trace evidence that {ref}'s crank calls stopped at different workers across variants"
+        return f"no trace evidence, for this tree, that {ref}'s matched variants' crank calls stopped at different workers"
     # the stop point must not reach a selection by data: a chunk-local value (a fresh counter, a
     # literal start) that reaches this decision makes where the chunk stopped part of the selection
-    cl = dd.get("chunk_local_reach")
+    cl = trusted(dd, "chunk_local_reach")
     if not isinstance(cl, list):
-        return f"no chunk-local facts for {dd['id']} (fails closed)"
+        return f"no reviewed chunk-local facts for {dd['id']} (fails closed)"
     if cl:
-        # values the miner itself carries (no worker resumes them) pass only where the reviewed
-        # chunk_miner_roles show the bounty, the loop bound or stop control
-        hw = facts.get("chunk_head_workers")
-        held = [x for x in cl if isinstance(hw, dict) and not hw.get(x)]
+        # values the miner itself carries (an empty worker list: no worker resumes them) pass only
+        # where the reviewed chunk_miner_roles show the bounty, the loop bound or stop control; a
+        # value without an entry fails closed
+        hw = trusted(facts, "chunk_head_workers")
+        if not isinstance(hw, dict):
+            return "no reviewed chunk_head_workers facts (fails closed)"
+        missing = [x for x in cl if not isinstance(hw.get(x), list)]
+        if missing:
+            return f"no chunk_head_workers entry for the chunk-local value {missing[0]} reaching {dd['id']} (fails closed)"
+        held = [x for x in cl if not hw[x]]
         if held:
-            why = miner_held_problem(dd, held)
+            why = miner_held_problem(facts, g, dd, held)
             if why:
                 return f"a chunk-local value ({held[0]}) reaches {dd['id']} by data, and {why}"
             cl = [x for x in cl if x not in held]
@@ -1438,12 +1502,37 @@ def chunk_progress_problem(facts, g, r, dd, v):
 MINER_ROLES = ("bounty", "loop-bound", "stop-control")
 
 
-def miner_held_problem(dd, held):
+def held_amount_problem(g, dd, x):
+    """None when a value the miner carries can reach decision dd only as an amount: on a store,
+    the reviewed amount_sink of a variable that chooses no key anywhere; on an outside call's
+    argument, the reviewed amount_arg; never a key, slot or target; on a word or stored-selection
+    branch, control or require never (no operand facts place a chunk-local value on a word-free
+    side, so it fails closed)."""
+    k = dd["kind"]
+    if k in ("index", "slot", "target"):
+        return f"{x} reaches the {k} of {dd['id']}"
+    if k in ("branch", "control", "require"):
+        return None if dd["level"] not in ("W", "S") else \
+            f"{x} reaches a {dd['level']}-level {k} ({dd['id']}), where it could move a threshold the word is measured against"
+    if k == "store":
+        if trusted(dd, "amount_sink") is not True:
+            return f"no reviewed amount_sink fact shows {dd['id']} stores an amount"
+        keyish = sorted(set(dd.get("containers") or ["?"]) & (_key_vars(g) | {"?"}))
+        if keyish:
+            return f"the store {dd['id']} writes {keyish}, which chooses a key elsewhere (or is unknown)"
+        return None
+    if k == "outside-call-arg":
+        return None if trusted(dd, "amount_arg") is True else f"no reviewed amount_arg fact shows {dd['id']} passes an amount"
+    return f"{x} reaches a {k} decision {dd['id']}"
+
+
+def miner_held_problem(facts, g, dd, held):
     """None when every value the miner itself carries across its dispatch (held: chunk-local values
     no worker holds) has, on this decision, a role in the reviewed chunk_miner_roles fact that
     makes it chunk timing: "bounty" (every effect it reaches in the miner, by data or through the
-    branches it decides, is the miner's credit or its events, by data only their amount),
-    "loop-bound" (the miner loop's counter
+    branches it decides, is the miner's credit or its events, by data only their amount; held only
+    on a decision of GameMiner._mineFlip or of the Coinflip credit's closure (BOUNTY_CREDIT), and
+    only as an amount there: held_amount_problem), "loop-bound" (the miner loop's counter
     against a constant at its head) or "stop-control" (a miner branch whose arms write, emit and
     call nothing but the meter, view functions and the bounty, ending in a break, return or revert
     or feeding chunk conditions; or a ternary choosing between a stored and a fresh evaluation of
@@ -1451,55 +1540,52 @@ def miner_held_problem(dd, held):
     roles = trusted(dd, "chunk_miner_roles")
     if not isinstance(roles, dict):
         return f"no reviewed chunk_miner_roles for {dd['id']} (fails closed)"
+    fn = str(dd.get("function", "")).split("(")[0]
     for x in held:
         r = roles.get(x)
         if r not in MINER_ROLES:
             return f"{x} has role {r or 'none'} on {dd['id']}: not the bounty, the loop bound or stop control"
+        if r == "bounty":
+            if fn != MINEFLIP_FN[1] and fn not in writer_closure_q(g.root, BOUNTY_CREDIT):
+                return f"{x} has the bounty role on {dd['id']}, outside the miner and the Coinflip credit ({BOUNTY_CREDIT})"
+            why = held_amount_problem(g, dd, x)
+            if why:
+                return f"{x} has the bounty role on {dd['id']}, and {why}"
     return None
 
 
+def _matched_calls(ev):
+    for var in (ev or {}).get("variants", []):
+        if isinstance(var, dict) and var.get("matched") is True and isinstance(var.get("calls"), list):
+            yield var["calls"]
+
+
 def chunk_resume_problem(facts, ev, dd, ref, cl):
-    """None when, for every chunk-local value reaching the decision (cl), the witness evidence has a
-    variant whose results matched the reference (`matched`) in which one crank call stopped inside
-    the value's worker (chunk_head_workers: the worker entries whose closure holds the value's
-    function) and a later call of that variant resumed the same worker (`resumed`: it progressed
-    from where the earlier call left it unfinished) and ran the decision's function
-    (chunk_run_workers). A value no worker holds (the miner's own) never passes. Fails closed."""
-    hw = facts.get("chunk_head_workers")
-    rw = dd.get("chunk_run_workers")
+    """None when, for every chunk-local value reaching the decision (cl) and EVERY worker the
+    reviewed chunk_head_workers list for it (the worker entries whose closure holds the value's
+    function: the analysis does not say which one holds it on this path), the witness evidence has
+    a matched variant in which one crank call stopped inside that worker with its list unfinished
+    and a later call of that variant resumed it (`resumed`: it progressed from where an earlier
+    call left it unfinished) and ran the decision's function (the reviewed chunk_run_workers). A
+    value no worker holds (the miner's own) never passes. Fails closed."""
+    hw = trusted(facts, "chunk_head_workers")
+    rw = trusted(dd, "chunk_run_workers")
     if not isinstance(hw, dict):
-        return "no chunk_head_workers facts (fails closed)"
+        return "no reviewed chunk_head_workers facts (fails closed)"
     if not isinstance(rw, list) or not rw:
-        return f"no chunk_run_workers for {dd['id']} (fails closed)"
+        return f"no reviewed chunk_run_workers for {dd['id']} (fails closed)"
     want_run = {_sel(x) for x in rw}
     for lab in cl:
         ws = hw.get(lab)
         if not isinstance(ws, list) or not ws:
             return f"no worker holds {lab} (no resumption can show it)"
-        want = {_sel(x) for x in ws}
-        found = False
-        for var in (ev or {}).get("variants", []):
-            if not isinstance(var, dict) or var.get("matched") is not True:
-                continue
-            calls = var.get("calls")
-            if not isinstance(calls, list):
-                continue
-            for i, c in enumerate(calls):
-                st = _sel(c.get("stop"))
-                if not st or st == "-" or st not in want:
-                    continue
-                for later in calls[i + 1:]:
-                    if st in {_sel(x) for x in (later.get("resumed") or [])} and \
-                            want_run & {_sel(x) for x in (later.get("ran") or [])}:
-                        found = True
-                        break
-                if found:
-                    break
-            if found:
-                break
-        if not found:
-            return (f"no variant of {ref} stops inside {lab}'s worker ({sorted(ws)[:2]}) and resumes it in a later "
-                    f"call that runs {dd['id']}'s function")
+        for wk in sorted({_sel(x) for x in ws}):
+            found = any(_sel(c.get("stop")) == wk and c.get("unfinished") is True and any(
+                wk in {_sel(x) for x in (later.get("resumed") or [])} and want_run & {_sel(x) for x in (later.get("ran") or [])}
+                for later in calls[i + 1:]) for calls in _matched_calls(ev) for i, c in enumerate(calls))
+            if not found:
+                return (f"no matched variant of {ref} stops inside {lab}'s worker 0x{wk} with work left and resumes it "
+                        f"in a later call that runs {dd['id']}'s function")
     return None
 
 
@@ -1508,30 +1594,30 @@ def _sel(x):
 
 
 def chunk_row_evidence_problem(ev, dd, ref):
-    """None when the witness evidence shows, for this decision, a variant in which one crank call
-    stopped at a worker holding a chunk condition the decision's slice crosses (chunk_stop_workers;
-    `*` for one of the miner's own conditions: any stop) and a later call of the same variant ran a
-    worker whose closure runs the decision's function (chunk_run_workers). The test passed (the
-    evidence holds only passing tests), so the variants' results matched its reference."""
-    sw = dd.get("chunk_stop_workers")
-    rw = dd.get("chunk_run_workers")
+    """None when the witness evidence shows, for this decision and EVERY chunk condition its slice
+    crosses (the reviewed chunk_stop_workers: a worker holding the condition, or `*` for one of the
+    miner's own), a matched variant in which one crank call stopped there with work left and a
+    later call of the same variant ran a worker whose closure runs the decision's function (the
+    reviewed chunk_run_workers). A stop at a worker is a call whose last dispatch is that worker
+    and left it unfinished (broke or returned done false); a stop at `*` is a call whose last
+    dispatch finished, followed (no outside protocol call or clock move between) by a call that
+    progressed (`left_work`)."""
+    sw = trusted(dd, "chunk_stop_workers")
+    rw = trusted(dd, "chunk_run_workers")
     if not isinstance(sw, list) or not isinstance(rw, list) or not sw or not rw:
-        return f"no chunk crossing facts (chunk_stop_workers, chunk_run_workers) for {dd['id']} (fails closed)"
-    any_stop = "*" in sw
-    want_stop = {_sel(x) for x in sw if x != "*"}
+        return f"no reviewed chunk crossing facts (chunk_stop_workers, chunk_run_workers) for {dd['id']} (fails closed)"
     want_run = {_sel(x) for x in rw}
-    for var in (ev or {}).get("variants", []):
-        calls = var.get("calls") if isinstance(var, dict) else None
-        if not isinstance(calls, list):
-            continue
-        for i, c in enumerate(calls):
-            st = _sel(c.get("stop"))
-            if not st or st == "-" or not (any_stop or st in want_stop):
-                continue
-            if any(want_run & {_sel(x) for x in (later.get("ran") or [])} for later in calls[i + 1:]):
-                return None
-    return (f"no variant of {ref} stops on {dd['id']}'s path (at {sorted(sw)[:3]}) and then runs its function "
-            f"(in {sorted(rw)[:3]}) in a later call")
+
+    def stops_at(c, s_):
+        if s_ == "*":
+            return c.get("left_work") is True and c.get("unfinished") is False and c.get("stop") not in (None, "-")
+        return _sel(c.get("stop")) == _sel(s_) and c.get("unfinished") is True
+    for s_ in sorted(set(sw)):
+        if not any(stops_at(c, s_) and any(want_run & {_sel(x) for x in (later.get("ran") or [])} for later in calls[i + 1:])
+                   for calls in _matched_calls(ev) for i, c in enumerate(calls)):
+            return (f"no matched variant of {ref} stops at {s_} (with work left) on {dd['id']}'s path and then runs its "
+                    f"function (in {sorted(rw)[:3]}) in a later call")
+    return None
 
 
 # -- ANALYSIS-ARTIFACT: typed witnesses checked against the facts and the source ---------------
@@ -1991,6 +2077,20 @@ WITNESS_EVIDENCE = None
 _EVIDENCE = {}
 
 
+def facts_tree_problem(facts, root):
+    """None when the facts describe the tree at root: their digest (scripts/lib/rng_flow.py
+    source_digest: the contracts, golden layouts, deployments/eip170.json and rng_flow.py) is
+    that tree's (rng_gates.facts_digest). Facts from --facts of another tree fail the gate."""
+    try:
+        want = rng_gates.facts_digest(root)
+    except OSError as e:
+        return f"cannot compute the facts digest of {root}: {e}"
+    if facts.get("digest") != want:
+        return (f"the facts carry digest {str(facts.get('digest'))[:16]}.., and this tree's sources give {want[:16]}..: "
+                "they describe another tree (or another rng_flow.py)")
+    return None
+
+
 def witness_evidence_problem(facts, g, parts, d, v, w):
     """A test-bound row (KEY-SEPARATED, SEALED-BEFORE, RULED-GIFT) settles only on execution
     evidence: the bound test's trace from the runner (rng_gates.window_problem), for this tree's
@@ -2011,8 +2111,9 @@ def witness_evidence_problem(facts, g, parts, d, v, w):
     ev = src.get(ref)
     if ev is None:
         return f"no execution evidence for {ref}"
-    if ev.get("sources_sha256") != rng_gates.sources_digest(g.root):
-        return f"the execution evidence for {ref} comes from other sources (stale)"
+    why = rng_gates.evidence_problem(ev, g.root)
+    if why:
+        return f"the execution evidence for {ref}: {why}"
     mode = parts.get("mode", "call")
     if mode not in ("call", "refused"):
         return f"unknown witness mode {mode}"
@@ -2066,9 +2167,12 @@ def _row_passes(facts, g, row):
 
 
 # Analysis fields the gate may credit from. `controls`, `controls_writes`, `operands_cmp`,
-# `key_inputs`/`value_inputs` (with `key_mixed`/`value_mixed`) and `write_leaves` are used only once
-# their analysis has passed review and the field is listed here; until then every check that needs
-# one fails closed, as it does when the field is absent or "unknown".
+# `key_inputs`/`value_inputs` (with `key_mixed`/`value_mixed`), `write_leaves` and the chunk facts
+# (`crank_reach`, `chunk_break_inputs`, `swallow_arm`, `swallow_sites`, `meter_sinks`,
+# `chunk_miner_roles`, `chunk_local_reach`, `chunk_head_workers`, `chunk_stop_workers`,
+# `chunk_run_workers`) are used only once their analysis has passed review and the field is listed
+# here; until then every check that needs one fails closed, as it does when the field is absent or
+# "unknown". A decision without `selector_inputs` counts every input as choosing its key.
 CREDIT_FIELDS: frozenset = frozenset()
 
 
@@ -2083,7 +2187,9 @@ def trusted(obj, name):
 def _key_vars(g):
     """Every input that chooses some decision's index key, raw slot, call target or store key."""
     if not hasattr(g, "_kv"):
-        g._kv = {x for dd in g.dec.values() for x in dd.get("selector_inputs", [])}
+        # a decision without selector facts counts every input as choosing its key
+        g._kv = {x for dd in g.dec.values() for x in (dd["selector_inputs"] if isinstance(dd.get("selector_inputs"), list)
+                                                      else dd.get("inputs", []))}
     return g._kv
 
 
@@ -2179,8 +2285,8 @@ def amount_problem(g, line, d, v):
     if v.startswith("SV:") and v != "SV:msg.value":
         return f"it cannot settle {v} (an ambient value: CALLER-IDENTITY, TIME-GATE or the gas ruling)"
     exempt = _key_exempt(g, line, d)
-    if v in dd.get("selector_inputs", []) and not exempt:
-        return f"{v} selects the key, slot or target of {d}"
+    if v in dd.get("selector_inputs", [v]) and not exempt:
+        return f"{v} selects the key, slot or target of {d} (or no selector facts)"
     if dd["level"] in ("W", "S"):
         if dd["kind"] in ("branch", "control", "require"):
             why = word_free_side(dd, v) or amount_controls_problem(g, dd, v)
@@ -2213,7 +2319,7 @@ def amount_value_problem(g, dd, v):
     if dd["kind"] == "store":
         reaches = (v in vi) if isinstance(vi, list) else True
     else:
-        reaches = v in dd.get("data_inputs", [v]) or v in dd.get("selector_inputs", [])
+        reaches = v in dd.get("data_inputs", [v]) or v in dd.get("selector_inputs", [v])
     if not reaches:
         return None
     field = "amount_sink" if dd["kind"] == "store" else "amount_arg"
@@ -3191,15 +3297,18 @@ def account_key_problem(g, r, d, v, w):
                 got is not f and f.name not in fn_closure(g.root, got.spec):
             return f"under profile {prof} the account reaches {got.spec}, and the named {f.spec} is not on its path"
     dd = g.dec[d]
+    sel_in = dd.get("selector_inputs")
+    if not isinstance(sel_in, list):
+        return f"no selector facts (selector_inputs) for {d} (fails closed)"
     # a guard only (not in the decision's data or key-choice slice) decides whether the access runs
     if dd["kind"] in ("index", "slot", "target") and v in dd.get("data_inputs", [v]) \
-            and v not in dd.get("selector_inputs", []):
+            and v not in sel_in:
         return f"{v} reaches {dd['kind']} decision {d} outside its key"
-    if dd["kind"] in ("store", "outside-call-arg") and v in dd.get("mixed_inputs", []):
+    if dd["kind"] in ("store", "outside-call-arg") and v in dd.get("mixed_inputs", [v]):
         # a store keyed by the id whose stored value is a literal: the mixing is in the key alone
-        if not (dd["kind"] == "store" and v in dd.get("selector_inputs", []) and _literal_store(g.root, dd) is None):
+        if not (dd["kind"] == "store" and v in sel_in and _literal_store(g.root, dd) is None):
             return f"{v} is mixed with word data in {dd['kind']} decision {d}" + \
-                (f" ({_literal_store(g.root, dd)})" if dd["kind"] == "store" and v in dd.get("selector_inputs", []) else "")
+                (f" ({_literal_store(g.root, dd)})" if dd["kind"] == "store" and v in sel_in else "")
     if dd["kind"] not in ("store", "outside-call-arg"):
         return mix_problem(dd, v)
     return None
@@ -3841,7 +3950,25 @@ def fn_closure(root, spec):
     return _WCLOS[key]
 
 
-def _closure(root, todo, m_):
+def writer_closure_q(root, w):
+    """writer_closure as `Contract.function` names (the contract that defines each function)."""
+    key = (str(root), "q:" + w)
+    if key not in _WCLOS:
+        mdl, mods = _model(root), _module_map(root)
+        m_ = re.fullmatch(r"(\w+)\.(\w+)\((.*)\)", w)
+        todo = []
+        if m_:
+            for c in sorted(mods.get(m_.group(1), ())) or ([m_.group(1)] if m_.group(1) in mdl["contracts"] else []):
+                f = resolve_fn(root, f"{c}.{m_.group(2)}({m_.group(3)})")
+                if f is not None:
+                    todo.append(f)
+        q = set()
+        _closure(root, todo, m_, q)
+        _WCLOS[key] = q
+    return _WCLOS[key]
+
+
+def _closure(root, todo, m_, qual=None):
     mdl, mods = _model(root), _module_map(root)
     names, seen = set(), set()
     libs = {c for c, i in mdl["contracts"].items() if i["kind"] == "library"}
@@ -3861,6 +3988,8 @@ def _closure(root, todo, m_):
             continue
         seen.add(id(f))
         names.add(f.name)
+        if qual is not None:
+            qual.add(f"{f.contract}.{f.name}")
         body, consts = f.body, _receiver_consts(root, f.contract)
         for cm in re.finditer(r"(?<![\w.])(\w+)\s*\(", body):
             todo += named([f.contract], cm.group(1))
@@ -4185,6 +4314,14 @@ def unsure_summary(facts, summary, path: Path):
     path.write_text("# input\twriter\tdecisions\tkinds\twindows\tfunctions\tdecision ids\n" + "\n".join(rows) + "\n")
 
 
+def _ci_pin(root: Path):
+    """A CI toolchain pin in a self-test tree (rng_gates.toolchain_pin), so synthetic evidence
+    carries a run environment the gate credits."""
+    (root / ".github" / "workflows").mkdir(parents=True, exist_ok=True)
+    (root / ".github" / "workflows" / "ci.yml").write_text(
+        "env:\n  AUDIT_FOUNDRY_VERSION: nightly-c07d504b4ae67754584f4e05ff0c547a43c50f7b\n")
+
+
 def self_test():
     global CREDIT_FIELDS, WITNESS_EVIDENCE
     saved0, saved_ev = CREDIT_FIELDS, WITNESS_EVIDENCE
@@ -4195,14 +4332,16 @@ def self_test():
     facts = {
         "decisions": [
             {"id": "a.sol::F.pick()::index::q[i]", "level": "W", "kind": "index", "function": "F.pick()",
-             "inputs": ["G.queue", "G.cursor"], "sides": {"G.queue": ["_readKey"]}, "windows": [""], "mixed_inputs": []},
+             "inputs": ["G.queue", "G.cursor"], "sides": {"G.queue": ["_readKey"]}, "windows": [""], "mixed_inputs": [],
+             "selector_inputs": []},
             {"id": "a.sol::F.pay()::branch::win", "level": "W", "kind": "branch", "function": "F.pay()",
              "inputs": ["G.stake"], "sides": {}, "windows": ["LOCK_ON"], "reads_word": True, "mixed_inputs": [],
              "selector_inputs": ["G.slot"]},
             {"id": "a.sol::F.amt()::branch::x > cap", "level": "Q", "kind": "branch", "function": "F.amt()",
-             "inputs": ["G.cap"], "sides": {}, "windows": [""], "mixed_inputs": []},
+             "inputs": ["G.cap"], "sides": {}, "windows": [""], "mixed_inputs": [], "selector_inputs": []},
             {"id": "a.sol::F.flag()::branch::f & 1", "level": "W", "kind": "branch", "function": "F.flag()",
-             "inputs": ["G.flags"], "sides": {}, "windows": [""], "read_masks": {"G.flags": "ff"}, "mixed_inputs": []},
+             "inputs": ["G.flags"], "sides": {}, "windows": [""], "read_masks": {"G.flags": "ff"}, "mixed_inputs": [],
+             "selector_inputs": []},
             {"id": "a.sol::F.reg()::index::w[id]", "level": "S", "kind": "index", "function": "F.reg()",
              "inputs": ["GAME.walletIds"], "sides": {}, "windows": [""], "read_masks": {"GAME.walletIds": "ffffffff"},
              "selector_inputs": [], "mixed_inputs": []},
@@ -4236,6 +4375,7 @@ def self_test():
     with tempfile.TemporaryDirectory() as d:
         root = Path(d)
         (root / "contracts").mkdir()
+        _ci_pin(root)
         (root / "contracts/C.sol").write_text(
             "contract C is E {\n    function _swap() internal { slot ^= 1; }\n"
             "    function _helper(uint256 a, bool isTerminal) internal { if (isTerminal) a = 1; }\n"
@@ -4427,6 +4567,14 @@ def self_test():
                                                          "// enum Fake { C }\n")
         (root / "test").mkdir()
         (root / "test/fuzz").mkdir()
+        # the miner's dispatch: two low-level calls (an outside worker and a module), as in
+        # GameMiner._mineFlip (the swallow-site count the facts must match)
+        (root / "contracts/modules").mkdir(parents=True, exist_ok=True)
+        (root / "contracts/modules/GameMiner.sol").write_text(
+            "contract GameMiner {\n    function _mineFlip(uint32 g) internal {\n        bool ok;\n        bytes memory r;\n"
+            "        // a commented target.call(d) does not count\n"
+            "        if (ext) (ok, r) = target.call{gas: g}(d);\n        else (ok, r) = target.delegatecall{gas: g}(d);\n"
+            "    }\n}\n")
         (root / "test/fuzz/MineFlipDeterminism.t.sol").write_text(
             "contract MineFlipDeterminism {\n    function test_det() public { game.mineRun(1); }\n"
             "    function test_nocrank() public { game.setCap(1); }\n}\n")
@@ -4558,6 +4706,10 @@ def self_test():
                         f["inputs"].update({"SV:block.timestamp": {"player": ["ANY.block-producer"]}}))),
             ("an unchecked ruling on an exact decision passes",
              lambda t: t + "R\tRULED-CLAIMANT-TIMING\ta.sol::F.amt()::branch::x > cap\tG.cap\tGAME.setCap(uint256)\t\tx\n", None),
+            ("an unchecked ruling on a decision without selector facts fails closed (absent selector_inputs counts the "
+             "input as choosing the key)",
+             lambda t: t + "R\tRULED-CLAIMANT-TIMING\ta.sol::F.amt()::branch::x > cap\tG.cap\tGAME.setCap(uint256)\t\tx\n", "I-05",
+             lambda f: f["decisions"][2].pop("selector_inputs")),
             ("an unchecked ruling on every decision (`*`) fails",
              lambda t: t + "R\tRULED-CLAIMANT-TIMING\t*\tG.cap\tGAME.setCap(uint256)\t\tx\n", "I-05"),
             ("an unchecked ruling on an input that chooses the decision's key fails",
@@ -4573,6 +4725,11 @@ def self_test():
              lambda t: t.replace("\tS\tGAME.walletIds\t-\t\t=", "\tS\tGAME.walletIds SV:msg.sender\t-\t\t=") +
              "R\tCALLER-IDENTITY\t*\tSV:msg.sender\tANY.caller\t\tcaller\n", None,
              lambda f: (f["decisions"][4].update(inputs=["GAME.walletIds", "SV:msg.sender"], selector_inputs=["SV:msg.sender"]),
+                        f["inputs"].update({"SV:msg.sender": {"player": ["ANY.caller"]}}))),
+            ("the caller on an index without selector facts fails closed",
+             lambda t: t.replace("\tS\tGAME.walletIds\t-\t\t=", "\tS\tGAME.walletIds SV:msg.sender\t-\t\t=") +
+             "R\tCALLER-IDENTITY\t*\tSV:msg.sender\tANY.caller\t\tcaller\n", "I-05",
+             lambda f: (f["decisions"][4].update(inputs=["GAME.walletIds", "SV:msg.sender"]), f["decisions"][4].pop("selector_inputs"),
                         f["inputs"].update({"SV:msg.sender": {"player": ["ANY.caller"]}}))),
             ("block time mixed with the word in a branch (`(word ^ block.timestamp) & 1`) fails",
              lambda t: t.replace("\tW\tG.flags\t-\t\t=", "\tW\tG.flags SV:block.timestamp*\t-\t\t=") +
@@ -4599,6 +4756,12 @@ def self_test():
              lambda t: t.replace("\tS\tGAME.walletIds\t-\t\t=", "\tS\tEXT.price GAME.walletIds\t-\t\t=") +
              "R\tRULED-EXTERNAL-DEPENDENCY\t*\tEXT.price\tANY.outside-contract-state\t\tdep\n", None,
              lambda f: (f["decisions"][4].update(kind="target", inputs=["GAME.walletIds", "EXT.price"], data_inputs=["GAME.walletIds"]),
+                        f["inputs"].update({"EXT.price": {"player": ["ANY.outside-contract-state"]}}))),
+            ("outside state on a call target without selector facts fails closed",
+             lambda t: t.replace("\tS\tGAME.walletIds\t-\t\t=", "\tS\tEXT.price GAME.walletIds\t-\t\t=") +
+             "R\tRULED-EXTERNAL-DEPENDENCY\t*\tEXT.price\tANY.outside-contract-state\t\tdep\n", "I-05",
+             lambda f: (f["decisions"][4].update(kind="target", inputs=["GAME.walletIds", "EXT.price"], data_inputs=["GAME.walletIds"]),
+                        f["decisions"][4].pop("selector_inputs"),
                         f["inputs"].update({"EXT.price": {"player": ["ANY.outside-contract-state"]}}))),
             ("gas in a key slice fails the chunk-split ruling",
              lambda t: t.replace("\tS\tGAME.walletIds\t-\t\t=", "\tS\tGAME.walletIds SV:gasleft\t-\t\t=") +
@@ -4749,7 +4912,7 @@ def self_test():
         ]
         helper = {"id": "a.sol::C._helper(uint256,bool)::branch::isTerminal", "level": "W", "kind": "branch",
                   "function": "C._helper(uint256,bool)", "inputs": ["G.stake"], "sides": {}, "windows": [""],
-                  "mixed_inputs": []}
+                  "mixed_inputs": [], "selector_inputs": []}
         hline = "D\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tW\tG.stake\t-\t\t=\n"
 
         def art(witness, dcol="fn:C._helper", cls="ANALYSIS-ARTIFACT"):
@@ -5153,7 +5316,7 @@ def self_test():
                                                           "CALLDATA:OWNER_GOVERNANCE.directAction(bytes,address[])#data"],
                                                "data_inputs": ["CALLDATA:GAME.giveBoon(uint32,uint32,uint8)#slot"],
                                                "value_inputs": ["CALLDATA:GAME.giveBoon(uint32,uint32,uint8)#slot"],
-                                               "sides": {}, "windows": [""]}),
+                                               "sides": {}, "windows": [""], "selector_inputs": []}),
                         f["inputs"].update({"CALLDATA:GAME.giveBoon(uint32,uint32,uint8)#slot": {"player": ["GAME.giveBoon(uint32,uint32,uint8)"]},
                                             "CALLDATA:GAME.other(uint32)#x": {"player": ["GAME.other(uint32)"]},
                                             "CALLDATA:OWNER_GOVERNANCE.directAction(bytes,address[])#data":
@@ -5513,7 +5676,7 @@ def self_test():
             f["writer_facts"]["COINFLIP.deposit(uint256)"]["G.stake"] = []
             f["decisions"] += [
                 {"id": rid, "level": "W", "kind": "branch", "function": "F.roll()", "inputs": ["G.stake"], "sides": {},
-                 "windows": [""], "operands_cmp": ops if ops is not None else free_ops,
+                 "windows": [""], "selector_inputs": [], "operands_cmp": ops if ops is not None else free_ops,
                  "controls": ctl if ctl is not None else [sid], "controls_writes": cw if cw is not None else ["G.pay"]},
                 {"id": sid, "level": "W", "kind": "store", "function": "F.roll()", "inputs": [], "sides": {}, "windows": [""],
                  "reads_word": True, "selector_inputs": [], "outcome_dependent": {rid: False}, "amount_sink": True,
@@ -5587,7 +5750,9 @@ def self_test():
             ok = ok and hit
         # checks that credit reviewed key, value and control facts (item 8)
         allf8 = allf | {"value_mixed", "key_inputs", "window_requests", "value_inputs", "amount_sink", "amount_arg",
-                        "swallow_arm", "chunk_break_inputs", "meter_sinks", "chunk_miner_roles"}
+                        "swallow_arm", "chunk_break_inputs", "meter_sinks", "chunk_miner_roles", "crank_reach",
+                        "swallow_sites", "chunk_local_reach", "chunk_head_workers", "chunk_stop_workers",
+                        "chunk_run_workers"}
         cflag = lambda ctl, cw: (lambda f: (f["decisions"][3].update(crank_reach=True, controls=ctl, controls_writes=cw),
                                             f["write_kinds"]["GAME.setFlag(uint8)"]["G.flags"].update(mask="1ff")))
         chunk = lambda test: (lambda t: t + "R\tRULED-CHUNK-SPLIT\ta.sol::F.flag()::branch::f & 1\tG.flags\tGAME.setFlag(uint8)\t"
@@ -5596,7 +5761,7 @@ def self_test():
                                f"test:test/fuzz/MineFlipDeterminism.t.sol::{test}\tprogress\n")
         site = lambda n: f"contracts/modules/GameMiner.sol:{n}:GameMiner._mineFlip(uint32):(ok,result) = target.call(callData)"
 
-        full_calls = [{"stop": "0xaaaaaaaa", "ran": ["0xaaaaaaaa"]}, {"stop": "-", "ran": ["0xbbbbbbbb"]}]
+        full_calls = [{"stop": "0xaaaaaaaa", "unfinished": True, "ran": ["0xaaaaaaaa"]}, {"stop": "-", "ran": ["0xbbbbbbbb"]}]
 
         def cfx(cbi=None, arm214="break-only", eff213=None, evidence=True, stops=("0x1", "0x2"), crank=True,
                 local=(), calls=None, head_workers=None, roles=None):
@@ -5617,6 +5782,7 @@ def self_test():
                 CHUNK_EVIDENCE.clear()
                 if evidence:
                     CHUNK_EVIDENCE["test/fuzz/MineFlipDeterminism.t.sol::test_det"] = {
+                        "sources_sha256": rng_gates.sources_digest(root),
                         "variants": [{"stopped_at": x, "calls": calls, "matched": True} for x in stops]}
             return fx_
         gasrow = lambda t: (chunk2("test_det")(t).replace("\tW\tG.flags\t-\t\t=", "\tW\tG.flags SV:gasleft\t-\t\t=") +
@@ -5687,21 +5853,23 @@ def self_test():
              cfx(stops=["0x1", "0x1"])),
             ("chunk-split progress form outside the crank fails", chunk2("test_det"), "I-05", cfx(crank=False)),
             ("chunk-split progress form whose evidence never stops on the row's path fails", chunk2("test_det"), "I-05",
-             cfx(calls=[{"stop": "0xcccccccc", "ran": ["0xcccccccc"]}, {"stop": "-", "ran": ["0xbbbbbbbb"]}])),
+             cfx(calls=[{"stop": "0xcccccccc", "unfinished": True, "ran": ["0xcccccccc"]}, {"stop": "-", "ran": ["0xbbbbbbbb"]}])),
             ("chunk-split progress form whose decision never runs after a stop on its path fails", chunk2("test_det"),
-             "I-05", cfx(calls=[{"stop": "-", "ran": ["0xbbbbbbbb"]}, {"stop": "0xaaaaaaaa", "ran": ["0xaaaaaaaa"]}])),
+             "I-05", cfx(calls=[{"stop": "-", "ran": ["0xbbbbbbbb"]},
+                               {"stop": "0xaaaaaaaa", "unfinished": True, "ran": ["0xaaaaaaaa"]}])),
             ("chunk-split progress form on a decision a chunk-local value reaches by data fails", chunk2("test_det"),
              "I-05", cfx(local=["W._work:processed"])),
             ("chunk-split progress form on a decision a chunk-local value reaches passes with its worker's resumption",
              chunk2("test_det"), None, cfx(local=["W._work:i"], head_workers={"W._work:i": ["0xaaaaaaaa"]},
-                                           calls=[{"stop": "0xaaaaaaaa", "ran": ["0xaaaaaaaa"]},
+                                           calls=[{"stop": "0xaaaaaaaa", "unfinished": True, "ran": ["0xaaaaaaaa"]},
                                                   {"stop": "-", "ran": ["0xaaaaaaaa", "0xbbbbbbbb"],
                                                    "resumed": ["0xaaaaaaaa"]}])),
             ("chunk-split progress form on a decision a chunk-local value reaches fails when its worker stops but "
              "never resumes", chunk2("test_det"), "I-05",
              cfx(local=["W._work:i"], head_workers={"W._work:i": ["0xaaaaaaaa"]})),
-            ("chunk-split progress form on a decision the miner's bounty value reaches passes with the reviewed role",
-             chunk2("test_det"), None, cfx(local=["GameMiner._mineFlip:unpaidAttemptGas"],
+            ("chunk-split progress form on a decision outside the miner and the Coinflip credit that the miner's "
+             "bounty value reaches fails even with the bounty role (6b #5)",
+             chunk2("test_det"), "I-05", cfx(local=["GameMiner._mineFlip:unpaidAttemptGas"],
                                            head_workers={"GameMiner._mineFlip:unpaidAttemptGas": []},
                                            roles={"GameMiner._mineFlip:unpaidAttemptGas": "bounty"})),
             ("chunk-split progress form on a decision the miner's loop counter bounds passes with the reviewed role",
@@ -5749,6 +5917,40 @@ def self_test():
              lambda f: (arms()(f), f["write_leaves"]["GAME.mineRun(uint32)"]["G.cursor"].update(
                  value=["SV:msg.sender"], chunk=["SV:msg.sender"]))),
         ]
+        # 6b #1: the crank's gas form is the chunk-split ruling on gas: the decision in the crank's
+        # closure, gas only through break-only chunk conditions (never the meter's data), and the
+        # determinism witness's evidence (the gas branch used to pass on selector and mix facts alone)
+        ms_ok = {"decisions": [], "storage": []}
+        gas_wild = lambda t: (chunk2("test_det")(t).replace("\tW\tG.flags\t-\t\t=", "\tW\tG.flags SV:gasleft\t-\t\t=")  # noqa: E731
+                              + "R\tRULED-CHUNK-SPLIT\t*\tSV:gasleft\tANY.caller-gas\t\tgas\n")
+        _GAS[str(root)] = True          # the fixture tree has no gas meter to pin
+        trusted_cases += [
+            ("the crank's gas as chunk timing, the meter only through chunk conditions and the witness's evidence, passes",
+             gasrow, None, gasfx(ms_ok)),
+            ("the crank's gas on a decision the gas meter reaches by data fails (6b #1)", gasrow, "I-05",
+             gasfx({"decisions": [3], "storage": []})),
+            ("the crank's gas on a decision outside the crank's closure fails (6b #1)", gasrow, "I-05",
+             lambda f: (gasfx(ms_ok)(f), f["decisions"][3].update(crank_reach=False))),
+            ("the crank's gas reaching a word pick other than through a break-only failure edge (the seeded canRun "
+             "arm writing mutantPick[word % 8]: gas not in chunk_break_inputs) fails (6b #1)", gasrow, "I-05",
+             lambda f: (gasfx(ms_ok)(f), f["decisions"][3].update(chunk_break_inputs=["G.flags"]))),
+            ("the crank's gas where a miner swallow site is not break-only (the seeded arm writes) fails (6b #1)",
+             gasrow, "SITE:GameMiner.sol:214", lambda f: (gasfx(ms_ok)(f), arms("unknown")(f))),
+            ("a wildcard gas line naming no determinism witness fails (`R RULED-CHUNK-SPLIT * SV:gasleft "
+             "ANY.caller-gas`, 6b #1)", gas_wild, "I-05", gasfx(ms_ok)),
+            ("the crank's gas without trace evidence fails", gasrow, "I-05",
+             lambda f: (gasfx(ms_ok)(f), CHUNK_EVIDENCE.clear())),
+            ("chunk evidence of other sources (another tree's digest) is not credited", gasrow, "I-05",
+             lambda f: (gasfx(ms_ok)(f), CHUNK_EVIDENCE["test/fuzz/MineFlipDeterminism.t.sol::test_det"].update(
+                 sources_sha256="0" * 64))),
+            ("the miner's swallow sites must cover every low-level call in _mineFlip (facts listing one of two fail)",
+             gasrow, "I-05", lambda f: (gasfx(ms_ok)(f), f["swallow_sites"].pop(site(213)))),
+            ("a decision without reviewed chunk_local_reach facts fails closed", chunk2("test_det"), "I-05",
+             lambda f: (cfx()(f), f["decisions"][3].pop("chunk_local_reach"))),
+            ("a chunk-local value with no chunk_head_workers entry fails closed (it is not the miner's own)",
+             chunk2("test_det"), "I-05", cfx(local=["GameMiner._mineFlip:moved"], head_workers={},
+                                             roles={"GameMiner._mineFlip:moved": "stop-control"})),
+        ]
         ksm = lambda wit: (lambda t: t + "Q\tR.mid()\tfresh\tmid\nR\tKEY-SEPARATED\ta.sol::F.pay()::branch::win\tG.stake\t"
                            f"COINFLIP.deposit(uint256)\t{wit}\tx\n")
         midreq = lambda f: f["requests"].update({"R.mid()": {"sealed_by": [], "sealed_in_tx": [], "facts": []}})
@@ -5769,6 +5971,10 @@ def self_test():
             ("block time in a store whose reviewed value facts leave it unmixed passes",
              tg("SV:block.timestamp", "ANY.block-producer", "TIME-GATE"), None,
              tgf("SV:block.timestamp", "ANY.block-producer", value_mixed=[], key_mixed=[])),
+            ("block time in a store without selector facts fails closed",
+             tg("SV:block.timestamp", "ANY.block-producer", "TIME-GATE"), "I-05",
+             lambda f: (tgf("SV:block.timestamp", "ANY.block-producer", value_mixed=[], key_mixed=[])(f),
+                        f["decisions"][4].pop("selector_inputs"))),
             ("outside state mixed into a stored value fails",
              tg("EXT.price", "ANY.outside-contract-state", "RULED-EXTERNAL-DEPENDENCY"), "I-05",
              tgf("EXT.price", "ANY.outside-contract-state")),
@@ -5828,6 +6034,9 @@ def self_test():
         trusted_cases += [
             ("amount reaching a stored amount sink of a variable keying nothing passes", amr(), None,
              amf(data_inputs=["G.stake"], amount_sink=True, containers=["G.pay"])),
+            ("amount on a store without selector facts fails closed", amr(), "I-05",
+             lambda f: (amf(data_inputs=["G.stake"], amount_sink=True, containers=["G.pay"])(f),
+                        f["decisions"][-1].pop("selector_inputs"))),
             ("amount reaching a stored value with no amount-sink fact fails (a flag, owner or id)", amr(), "I-05",
              amf(data_inputs=["G.stake"], containers=["G.pay"])),
             ("amount reaching a stored value whose amount-sink fact is false fails", amr(), "I-05",
@@ -5857,10 +6066,19 @@ def self_test():
         trusted_cases.append(("amount in value_inputs but not data_inputs fails while value_inputs is untrusted",
                               amr(), "I-05:novi", amf(data_inputs=["G.other"], value_inputs=["G.stake", "G.other"],
                                                        amount_sink=False, containers=["G.won"])))
+        for f6 in ("crank_reach", "swallow_sites", "chunk_local_reach", "chunk_stop_workers", "chunk_run_workers"):
+            trusted_cases.append((f"the chunk-split progress form fails while {f6} is not credited (6b: read without "
+                                  "trusted())", chunk2("test_det"), f"I-05:-{f6}", cfx()))
+        trusted_cases.append(("the chunk-split progress form with a worker head fails while chunk_head_workers is not "
+                              "credited", chunk2("test_det"), "I-05:-chunk_head_workers",
+                              cfx(local=["W._work:i"], head_workers={"W._work:i": ["0xaaaaaaaa"]},
+                                  calls=[{"stop": "0xaaaaaaaa", "unfinished": True, "ran": ["0xaaaaaaaa"]},
+                                         {"stop": "-", "ran": ["0xaaaaaaaa", "0xbbbbbbbb"], "resumed": ["0xaaaaaaaa"]}])))
         for label, mutate, code, fxm in trusted_cases:
             CREDIT_FIELDS = allf8 - {"value_inputs"} if code == "I-05:novi" else \
-                allf8 - {"chunk_miner_roles"} if code == "I-05:nominer" else allf8
-            code = "I-05" if code in ("I-05:novi", "I-05:nominer") else code
+                allf8 - {"chunk_miner_roles"} if code == "I-05:nominer" else \
+                allf8 - {code[6:]} if code and code.startswith("I-05:-") else allf8
+            code = "I-05" if code in ("I-05:novi", "I-05:nominer") or (code or "").startswith("I-05:-") else code
             fx = copy.deepcopy(facts)
             fxm(fx)
             mf = root / "m.tsv"
@@ -5877,6 +6095,7 @@ def self_test():
             if not hit:
                 print("   ", [f["code"] + " " + f["text"][:140] for f in fails[:4]])
             ok = ok and hit
+        _GAS.pop(str(root), None)
         # the crank's gas as chunk timing needs the meter to reach the decision only through chunk
         # conditions (meter_sinks); checked on chunk_progress_problem directly (the gas pin is apart)
         for label, ms, want in [
@@ -5900,77 +6119,8 @@ def self_test():
             if not hit:
                 print("   ", why)
             ok = ok and hit
-        # per-row chunk evidence from trace evidence: the runner's per-call stops and runs
-        sel_ = "0x12345678"
-        evx = {"passed": True, "markers": [{"seq": 0, "kept": True, "variant": "a"}], "cheats": [],
-               "calls": [{"seq": 1, "end": 5, "keys": ["GAME"], "sel": sel_, "ok": True},
-                         {"seq": 6, "end": 9, "keys": ["GAME"], "sel": sel_, "ok": True}],
-               "workers": [{"seq": 2, "end": 3, "ok": True, "keys": ["GAME_X"], "sel": "0xaaaaaaaa", "data_sha": "d"},
-                           {"seq": 7, "end": 8, "ok": True, "keys": ["GAME_Y"], "sel": "0xbbbbbbbb", "data_sha": "e"}]}
-        varx = {"variants": rng_gates.chunk_variants(evx, [("GAME", sel_)])}
-        for label, dd_, want in [
-            ("trace evidence: a stop on the row's path followed by a run of its function passes",
-             {"id": "d", "chunk_stop_workers": ["0xaaaaaaaa"], "chunk_run_workers": ["0xbbbbbbbb"]}, True),
-            ("trace evidence: the decision's function runs only before the stop fails",
-             {"id": "d", "chunk_stop_workers": ["0xbbbbbbbb"], "chunk_run_workers": ["0xaaaaaaaa"]}, False),
-            ("trace evidence without crossing facts fails", {"id": "d"}, False)]:
-            hit = (chunk_row_evidence_problem(varx, dd_, "t") is None) == want
-            print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: {label}")
-            ok = ok and hit
-        # resumption evidence for a decision a chunk-local value reaches (chunk_resume_problem): a
-        # worker frame's returned Result says whether it finished; a later call that progresses in
-        # a worker an earlier call left unfinished resumed it
-        def evr(done_first, second_sel="0xaaaaaaaa", prog2=True):
-            return {"passed": True, "markers": [{"seq": 0, "kept": True, "variant": "a"}], "cheats": [],
-                    "calls": [{"seq": 1, "end": 5, "keys": ["GAME"], "sel": sel_, "ok": True},
-                              {"seq": 6, "end": 12, "keys": ["GAME"], "sel": sel_, "ok": True}],
-                    "workers": [{"seq": 2, "end": 3, "ok": True, "keys": ["GAME_X"], "sel": "0xaaaaaaaa",
-                                 "data_sha": "d", "progressed": True, "done": done_first},
-                                {"seq": 7, "end": 8, "ok": True, "keys": ["GAME_X"], "sel": second_sel,
-                                 "data_sha": "d", "progressed": prog2, "done": True},
-                                {"seq": 9, "end": 10, "ok": True, "keys": ["GAME_Y"], "sel": "0xbbbbbbbb",
-                                 "data_sha": "e", "progressed": True, "done": True}]}
-        facts_hw = {"chunk_head_workers": {"F.work:i": ["0xaaaaaaaa"], "GameMiner._mineFlip:x": []}}
-        deg_sel = rng_gates.selector("runDegenesisWork_g1860(uint256)")
-        dd_r = {"id": "d", "chunk_stop_workers": ["0xaaaaaaaa"], "chunk_run_workers": ["0xaaaaaaaa"],
-                "chunk_local_reach": ["F.work:i"]}
-        for label, ev_, facts_, dd_, want in [
-            ("resumption: a worker stopped unfinished and resumed by a later call that runs the function passes",
-             {"variants": rng_gates.chunk_variants(evr(False), [("GAME", sel_)])}, facts_hw, dd_r, True),
-            ("resumption: a stop whose worker had finished (no resumption) fails",
-             {"variants": rng_gates.chunk_variants(evr(True), [("GAME", sel_)])}, facts_hw, dd_r, False),
-            ("resumption: a later call that runs another worker only fails",
-             {"variants": rng_gates.chunk_variants(evr(False, "0xcccccccc"), [("GAME", sel_)])}, facts_hw, dd_r, False),
-            ("resumption: a later call in the worker that makes no progress fails",
-             {"variants": rng_gates.chunk_variants(evr(False, prog2=False), [("GAME", sel_)])}, facts_hw, dd_r, False),
-            ("resumption: evidence without worker results (progressed, done) fails",
-             {"variants": rng_gates.chunk_variants({**evr(False), "workers": [
-                 {k: v for k, v in w.items() if k not in ("progressed", "done")} for w in evr(False)["workers"]]},
-                 [("GAME", sel_)])}, facts_hw, dd_r, False),
-            ("resumption: a variant not marked matched fails",
-             {"variants": [dict(v, matched=False) for v in rng_gates.chunk_variants(evr(False), [("GAME", sel_)])]},
-             facts_hw, dd_r, False),
-            ("resumption: a value no worker holds (the miner's own) fails",
-             {"variants": rng_gates.chunk_variants(evr(False), [("GAME", sel_)])}, facts_hw,
-             dict(dd_r, chunk_local_reach=["GameMiner._mineFlip:x"]), False),
-            ("resumption: no chunk_head_workers facts fails closed",
-             {"variants": rng_gates.chunk_variants(evr(False), [("GAME", sel_)])}, {}, dd_r, False),
-            ("resumption: the Degenesis orders cache (zero start, reloaded on a group start) passes once its worker "
-             "stops unfinished and a later call resumes it",
-             {"variants": rng_gates.chunk_variants({**evr(False), "workers": [
-                 dict(w, sel=deg_sel if w["sel"] == "0xaaaaaaaa" else w["sel"]) for w in evr(False, deg_sel)["workers"]]},
-                 [("GAME", sel_)])},
-             {"chunk_head_workers": {"DegenerusGameDegenesisModule.runDegenesisWork_g1860:orders": [deg_sel]}},
-             {"id": "d", "chunk_stop_workers": [deg_sel], "chunk_run_workers": [deg_sel],
-              "chunk_local_reach": ["DegenerusGameDegenesisModule.runDegenesisWork_g1860:orders"]}, True),
-            ("resumption: the decision's function runs in no resuming call fails",
-             {"variants": rng_gates.chunk_variants(evr(False), [("GAME", sel_)])}, facts_hw,
-             dict(dd_r, chunk_run_workers=["0xdddddddd"]), False)]:
-            hit = (chunk_resume_problem(facts_, ev_, dd_, "t", dd_["chunk_local_reach"]) is None) == want
-            print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: {label}")
-            if not hit:
-                print("   ", chunk_resume_problem(facts_, ev_, dd_, "t", dd_["chunk_local_reach"]))
-            ok = ok and hit
+        ok = _chunk_evidence_self_test() and ok
+        ok = _tree_binding_self_test() and ok
         # the coordinator swap's stall guard, enforced in the source (variants of the Admin)
         for label, old_, new_, want in [
             ("swap stall guard enforced on both proposal paths and before the swap passes", "", "", True),
@@ -6038,6 +6188,227 @@ def self_test():
     ok = _account_key_self_test() and ok
     ok = _source_checks_self_test(admin_src) and ok
     CREDIT_FIELDS, WITNESS_EVIDENCE = saved0, saved_ev
+    return ok
+
+
+def _tree_binding_self_test():
+    """Facts bind to the tree they describe (facts_tree_problem; the digest rng_flow.py stamps)."""
+    import hashlib as _h
+    ok = True
+    cases = []
+    # rng_gates.facts_digest is rng_flow.source_digest: run that function's own text on this tree
+    src = (ROOT / "scripts" / "lib" / "rng_flow.py")
+    if src.is_file():
+        m = re.search(r"^def source_digest\(.*?(?=^\S)", src.read_text(), re.S | re.M)
+        ns = {"Path": Path, "hashlib": _h, "__file__": str(src)}
+        exec(m.group(0), ns) if m else None
+        cases.append(("the gate's facts digest is rng_flow.py's source_digest on this tree",
+                      bool(m) and ns["source_digest"](ROOT) == rng_gates.facts_digest(ROOT)))
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        for rel, txt in (("contracts/A.sol", "contract A {}"), ("scripts/lib/rng_flow.py", "# analysis"),
+                         ("deployments/eip170.json", "{}"), ("scripts/layout/golden/A.json", "{}")):
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_text(txt)
+        good = {"digest": rng_gates.facts_digest(root)}
+        cases += [("facts carrying this tree's digest are bound to it", facts_tree_problem(good, root) is None),
+                  ("facts without a digest fail", facts_tree_problem({}, root) is not None)]
+        (root / "contracts/A.sol").write_text("contract A { uint x; }")
+        cases += [("facts of other contract sources fail (--facts from another tree)", facts_tree_problem(good, root) is not None)]
+    for label, hit in cases:
+        print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: {label}")
+        ok = ok and hit
+    return ok
+
+
+def _chunk_evidence_self_test():
+    """Chunk evidence read from Foundry-shaped traces (rng_gates.extract_evidence and
+    chunk_variants, the runner's reader) and judged by the gate (chunk_row_evidence_problem,
+    chunk_resume_problem, miner_held_problem). The real nesting: GAME.mineRun delegatecalls the
+    miner module, which dispatches each worker. Cases P1-P11 are reviewer 6b's probes."""
+    global CREDIT_FIELDS
+    saved = CREDIT_FIELDS
+    CREDIT_FIELDS = frozenset({"crank_reach", "swallow_sites", "swallow_arm", "chunk_local_reach", "chunk_head_workers",
+                               "chunk_stop_workers", "chunk_run_workers", "chunk_miner_roles", "amount_sink",
+                               "amount_arg"})
+    g = rng_gates
+    S = g.selector
+    MINE, ACT, ADV = S("mineRun(uint32)"), S("minerAction()"), S("gameAdvance(uint32)")
+    TICK, DEG = S("runTicketWork_g1150(uint24,uint256)"), S("runDegeneretteWork_g670(uint256)")
+    INNER = S("innerTicketBatch(uint256)")
+    keys = ["GAME", "GAME_MINER_MODULE", "GAME_TICKET_MODULE", "GAME_DEGENERETTE_MODULE", "GAME_BOON_MODULE",
+            "VRF_COORDINATOR", "COINFLIP", "SDGNRS"]
+    ad = {k: g.synth_address(k) for k in keys}
+    crank = [("GAME", MINE), ("GAME", ACT), ("SDGNRS", ADV)]
+    helper = "0x" + "ab" * 20
+
+    def res(progressed, done):
+        return "0x" + f"{int(progressed):064x}{int(done):064x}{0:064x}"
+
+    def wk(mod, sel, progressed=True, done=True, ok=True, sub=(), allow=1):
+        return {"to": mod, "kind": "DELEGATECALL", "data": g.calldata(sel, allow), "ok": ok,
+                "out": res(progressed, done) if ok else "0x" + S("WorkGasBound()")[2:], "sub": list(sub)}
+
+    def mine(workers, ok=True, sig=MINE):
+        return {"to": "GAME", "data": g.calldata(sig, 0), "ok": ok, "sub": [
+            {"to": "GAME_MINER_MODULE", "kind": "DELEGATECALL", "data": g.calldata(sig, 0), "out": "0x",
+             "sub": list(workers)}]}
+
+    def chunks(frames):
+        x = g.extract_evidence(g.synth_traces(ad, frames), ad)
+        return {"variants": g.chunk_variants({"passed": True, "addresses": ad, **x}, crank)}, x
+    M, OK = g.marker_frame, g.matched_frame
+    snap = {"to": g.CHEATCODE, "data": g.calldata("snapshotState()"), "out": f"0x{7:064x}"}
+    roll = {"to": g.CHEATCODE, "data": g.calldata("revertToState(uint256)", 7), "out": f"0x{1:064x}"}
+    row = lambda sw, rw: {"id": "d", "chunk_stop_workers": sw, "chunk_run_workers": rw}  # noqa: E731
+    hw1 = {"chunk_head_workers": {"F.w:i": [TICK]}}
+    rres = lambda rw=(TICK,): {"id": "d", "chunk_stop_workers": [TICK], "chunk_run_workers": list(rw),  # noqa: E731
+                               "chunk_local_reach": ["F.w:i"]}
+    rowp = lambda ev, dd: chunk_row_evidence_problem(ev, dd, "t") is None  # noqa: E731
+    resp = lambda ev, dd, f=hw1: chunk_resume_problem(f, ev, dd, "t", dd["chunk_local_reach"]) is None  # noqa: E731
+    two = [M(1), mine([wk("GAME_TICKET_MODULE", TICK, True, False)]), mine([wk("GAME_DEGENERETTE_MODULE", DEG)]), OK(1)]
+    cases = [
+        ("chunk evidence: a stop inside a worker with its list unfinished, then a later call running the decision's "
+         "worker, in a matched variant passes", rowp(chunks(two)[0], row([TICK], [DEG])), True),
+        ("chunk evidence: a variant without the matched marker (no equality assertion after it) fails (6b #6)",
+         rowp(chunks(two[:-1])[0], row([TICK], [DEG])), False),
+        ("chunk evidence: a matched marker for another variant does not match this one (6b #6)",
+         rowp(chunks(two[:-1] + [OK(2)])[0], row([TICK], [DEG])), False),
+        ("chunk evidence: the decision's worker running only before the stop fails",
+         rowp(chunks(two)[0], row([DEG], [TICK])), False),
+        ("chunk evidence: without crossing facts fails closed", rowp(chunks(two)[0], {"id": "d"}), False),
+        ("chunk evidence: every listed stop worker needs its own stop (a second worker never stopped at fails; 6a F1)",
+         rowp(chunks(two)[0], row([TICK, DEG], [DEG])), False),
+        # P1: real nesting, the resumed worker is a dispatch of the miner frame
+        ("P1 resumption through the miner module frame registers (a worker left unfinished, resumed and running the "
+         "decision's function, passes)",
+         resp(chunks([M(1), mine([wk("GAME_TICKET_MODULE", TICK, True, False)]),
+                      mine([wk("GAME_TICKET_MODULE", TICK, True, True)]), OK(1)])[0], rres()), True),
+        ("P1 control: a worker that finished is never resumed (fails)",
+         resp(chunks([M(1), mine([wk("GAME_TICKET_MODULE", TICK, True, True)]),
+                      mine([wk("GAME_TICKET_MODULE", TICK, True, True)]), OK(1)])[0], rres()), False),
+        # P2: minerAction() dispatches nothing: it is no stop
+        ("P2 minerAction() (no dispatch) is no stop for `*`",
+         rowp(chunks([M(1), mine([], sig=ACT), mine([wk("GAME_TICKET_MODULE", TICK)]), OK(1)])[0], row(["*"], [TICK])),
+         False),
+        # P2b: two calls that each finished their worker: the second running the same worker again
+        # shows no work the first left
+        ("P2b two complete calls of one worker are no `*` stop",
+         rowp(chunks([M(1), mine([wk("GAME_TICKET_MODULE", TICK)]), mine([wk("GAME_TICKET_MODULE", TICK)]), OK(1)])[0],
+              row(["*"], [TICK])), False),
+        ("`*`: a finished dispatch, then (no player call or clock move between) a call progressing in another worker, "
+         "is the miner's own stop",
+         rowp(chunks([M(1), mine([wk("GAME_TICKET_MODULE", TICK)]), mine([wk("GAME_DEGENERETTE_MODULE", DEG)]),
+                      OK(1)])[0], row(["*"], [DEG])), True),
+        ("`*`: a player call between the two calls (new work) is no evidence of work left",
+         rowp(chunks([M(1), mine([wk("GAME_TICKET_MODULE", TICK)]), {"to": "COINFLIP", "data": g.calldata("deposit(uint256)", 1)},
+                      mine([wk("GAME_DEGENERETTE_MODULE", DEG)]), OK(1)])[0], row(["*"], [DEG])), False),
+        ("`*`: a clock move between the two calls (new work falls due) is no evidence of work left",
+         rowp(chunks([M(1), mine([wk("GAME_TICKET_MODULE", TICK)]), {"to": g.CHEATCODE, "data": g.calldata("warp(uint256)", 9)},
+                      mine([wk("GAME_DEGENERETTE_MODULE", DEG)]), OK(1)])[0], row(["*"], [DEG])), False),
+        # P3: a dispatch whose worker reverted: the frame it called is rolled back, and it is no dispatch
+        ("P3 a frame inside a reverted worker never counts as run",
+         rowp(chunks([M(1), mine([wk("GAME_DEGENERETTE_MODULE", DEG, ok=False)]),
+                      mine([wk("GAME_DEGENERETTE_MODULE", DEG, ok=False, sub=[wk("GAME_TICKET_MODULE", INNER)])]),
+                      OK(1)])[0], row([DEG], [INNER])), False),
+        # P4: a rollback to a snapshot taken before the marker ends the variant
+        ("P4 a call after a rollback to before the variant's marker is not in the variant",
+         rowp(chunks([snap, M(1), mine([wk("GAME_TICKET_MODULE", TICK, True, False)]), roll,
+                      mine([wk("GAME_DEGENERETTE_MODULE", DEG)]), OK(1)])[0], row([TICK], [DEG])), False),
+        ("P4 control: a probe rolled back to a snapshot inside the variant is dropped, the variant goes on",
+         rowp(chunks([M(1), mine([wk("GAME_TICKET_MODULE", TICK, True, False)]), snap,
+                      mine([wk("GAME_BOON_MODULE", INNER)]), roll, mine([wk("GAME_DEGENERETTE_MODULE", DEG)]),
+                      OK(1)])[0], row([TICK], [DEG])), True),
+        ("P4 a probe rolled back inside the variant cannot serve as the later run",
+         rowp(chunks([M(1), mine([wk("GAME_TICKET_MODULE", TICK, True, False)]), snap,
+                      mine([wk("GAME_DEGENERETTE_MODULE", DEG)]), roll, OK(1)])[0], row([TICK], [DEG])), False),
+        # P5: a nested failure a worker swallows is not the call's stop
+        ("P5 a failure a worker swallows is no stop (the stop is the miner's last dispatch)",
+         rowp(chunks([M(1), mine([wk("GAME_TICKET_MODULE", TICK, sub=[wk("GAME_BOON_MODULE", INNER, ok=False)]),
+                                  wk("GAME_DEGENERETTE_MODULE", DEG)]),
+                      mine([wk("GAME_DEGENERETTE_MODULE", DEG)]), OK(1)])[0], row([INNER], [DEG])), False),
+        # P9: a crank call inside a player call that reverts is rolled back with it
+        ("P9 a crank call inside a later-reverted outside frame is no stop",
+         rowp(chunks([M(1), {"to": helper, "data": g.calldata("0x22222222"), "ok": False,
+                             "sub": [mine([wk("GAME_TICKET_MODULE", TICK, True, False)])]},
+                      mine([wk("GAME_DEGENERETTE_MODULE", DEG)]), OK(1)])[0], row([TICK], [DEG])), False),
+        # P10: markers only from the test contract's own frames
+        ("P10 a marker emitted inside a protocol frame (an outside hook the crank calls) is ignored",
+         (lambda x: [m_["variant"] for m_ in x["markers"]] == [1, 1])(chunks(
+             [M(1), mine([wk("GAME_TICKET_MODULE", TICK, True, False, sub=[dict(M(2), kind="CALL")])]),
+              mine([wk("GAME_DEGENERETTE_MODULE", DEG)]), OK(1)])[1]), True),
+        ("P10 a marker from another contract outside the protocol (a test helper) is ignored",
+         chunks([M(1, to=helper), mine([wk("GAME_TICKET_MODULE", TICK)])])[1]["markers"] == [], True),
+        # P11: stops compare by worker, not by the calldata's gas allowance
+        ("P11 two variants stopping at the same worker with different allowances are one stop point",
+         len({v["stopped_at"] for v in chunks([M(1), mine([wk("GAME_TICKET_MODULE", TICK, allow=1_000_000)]), OK(1),
+                                                 M(2), mine([wk("GAME_TICKET_MODULE", TICK, allow=2_000_000)]),
+                                                 OK(2)])[0]["variants"]}), 1),
+        ("chunk evidence: a variant during which a protocol address's storage is edited (vm.store) is not matched",
+         rowp(chunks([M(1), mine([wk("GAME_TICKET_MODULE", TICK, True, False)]),
+                      {"to": g.CHEATCODE, "data": g.calldata("store(address,bytes32,bytes32)", int(ad["GAME"], 16), 1, 2)},
+                      mine([wk("GAME_DEGENERETTE_MODULE", DEG)]), OK(1)])[0], row([TICK], [DEG])), False),
+        ("chunk evidence: sDGNRS.gameAdvance counts once, its inner mineRun's dispatches are its stops",
+         rowp(chunks([M(1), {"to": "SDGNRS", "data": g.calldata("gameAdvance(uint32)", 0),
+                             "sub": [mine([wk("GAME_TICKET_MODULE", TICK, True, False)])]},
+                      mine([wk("GAME_DEGENERETTE_MODULE", DEG)]), OK(1)])[0], row([TICK], [DEG])), True),
+        ("chunk evidence: the miner inlined in the Game (no module frame): the Game frame's dispatches are the stops",
+         rowp(chunks([M(1), {"to": "GAME", "data": g.calldata(MINE, 0), "sub": [wk("GAME_TICKET_MODULE", TICK, True, False)]},
+                      mine([wk("GAME_DEGENERETTE_MODULE", DEG)]), OK(1)])[0], row([TICK], [DEG])), True),
+        # 6a F9: every worker a head lists must show its own resumption
+        ("resumption: every worker the head lists needs its own stop and resumption (6a F9)",
+         resp(chunks([M(1), mine([wk("GAME_TICKET_MODULE", TICK, True, False)]),
+                      mine([wk("GAME_TICKET_MODULE", TICK, True, True)]), OK(1)])[0], rres(),
+              {"chunk_head_workers": {"F.w:i": [TICK, DEG]}}), False),
+        ("resumption: a head without a chunk_head_workers entry fails closed",
+         resp(chunks([M(1), mine([wk("GAME_TICKET_MODULE", TICK, True, False)]),
+                      mine([wk("GAME_TICKET_MODULE", TICK, True, True)]), OK(1)])[0], rres(), {"chunk_head_workers": {}}),
+         False),
+        ("resumption: a later call that progresses in no listed run worker fails",
+         resp(chunks([M(1), mine([wk("GAME_TICKET_MODULE", TICK, True, False)]),
+                      mine([wk("GAME_TICKET_MODULE", TICK, True, True)]), OK(1)])[0], rres((DEG,))), False),
+        ("resumption: a resuming call that makes no progress fails",
+         resp(chunks([M(1), mine([wk("GAME_TICKET_MODULE", TICK, True, False)]),
+                      mine([wk("GAME_TICKET_MODULE", TICK, False, True)]), OK(1)])[0], rres()), False),
+        ("resumption: worker frames without a decodable Result (progressed, done) never resume",
+         resp(chunks([M(1), mine([dict(wk("GAME_TICKET_MODULE", TICK, True, False), out="0x")]),
+                      mine([dict(wk("GAME_TICKET_MODULE", TICK, True, True), out="0x")]), OK(1)])[0], rres()), False),
+    ]
+
+    # 6b #5: the bounty role holds only in the miner or the Coinflip credit's closure, as an amount
+    class _G:
+        root, dec, f = ROOT, {}, {"decisions": []}
+    gq = _G()
+    lab = "GameMiner._mineFlip:unpaidAttemptGas"
+    roles = {lab: "bounty"}
+    store = {"id": "s", "kind": "store", "level": "W", "chunk_miner_roles": roles, "amount_sink": True,
+             "containers": ["COINFLIP.flipStake"]}
+    cf = "CoinflipCore._addFlipStake(uint32,uint256,uint256,bool)"
+    in_credit = cf.split("(")[0] in writer_closure_q(ROOT, BOUNTY_CREDIT) if (ROOT / "contracts").is_dir() else False
+    cases += [
+        ("bounty role on an amount store in the miner passes",
+         miner_held_problem({}, gq, dict(store, function="GameMiner._mineFlip(uint32)"), [lab]) is None, True),
+        ("bounty role on an amount store in the Coinflip credit's closure passes (CoinflipCore._addFlipStake is in it)",
+         in_credit and miner_held_problem({}, gq, dict(store, function=cf), [lab]) is None, True),
+        ("bounty role on a decision outside the miner and the credit fails (6b #5)",
+         miner_held_problem({}, gq, dict(store, function="F.flag()"), [lab]) is None, False),
+        ("bounty role on a W branch in the credit's closure fails (a threshold the word is measured against)",
+         miner_held_problem({}, gq, dict(store, function=cf, kind="branch"), [lab]) is None, False),
+        ("bounty role on an index (a key) in the miner fails",
+         miner_held_problem({}, gq, dict(store, function="GameMiner._mineFlip(uint32)", kind="index"), [lab]) is None, False),
+        ("bounty role on a store without a reviewed amount_sink fails",
+         miner_held_problem({}, gq, dict(store, function="GameMiner._mineFlip(uint32)", amount_sink="unknown"), [lab]) is None,
+         False),
+        ("loop-bound role needs no amount (the loop counter against a constant)",
+         miner_held_problem({}, gq, dict(store, function="F.flag()", kind="branch",
+                                         chunk_miner_roles={lab: "loop-bound"}), [lab]) is None, True),
+    ]
+    ok = True
+    for label, got, want in cases:
+        hit = got == want
+        print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: {label}")
+        ok = ok and hit
+    CREDIT_FIELDS = saved
     return ok
 
 
@@ -6116,6 +6487,7 @@ def _account_key_self_test():
                                              {"key": "HOME", "contract": "Home", "aliases": ["MODS"]}]) + "};\n")
     with tempfile.TemporaryDirectory() as d:
         root = Path(d)
+        _ci_pin(root)
         (root / "contracts").mkdir()
         (root / "scripts/lib").mkdir(parents=True)
         (root / "scripts/lib/deploymentProfiles.js").write_text(profs)
@@ -6127,7 +6499,7 @@ def _account_key_self_test():
                                            "    function test_none() public { }\n}\n")
         did = "a.sol::GamePurchase._onlyPurchase(uint32)::branch::q"
         shared = "a.sol::GamePurchase._purchaseForAccount(uint32,uint256)::branch::q"
-        g = SimpleNamespace(root=root, dec={"d": {"id": "d", "kind": "branch", "level": "Q"},
+        g = SimpleNamespace(root=root, dec={"d": {"id": "d", "kind": "branch", "level": "Q", "selector_inputs": []},
                                             did: {"id": did, "kind": "branch", "level": "Q",
                                                   "function": "GamePurchase._onlyPurchase(uint32)"},
                                             shared: {"id": shared, "kind": "branch", "level": "Q",
@@ -6615,10 +6987,10 @@ def main():
     if args.pin:
         print(f"adopted {adopt_pins(facts, Path(args.manifest))} review pins")
     WITNESS_EVIDENCE = args.witness_evidence
-    if WITNESS_EVIDENCE:
-        CHUNK_EVIDENCE.update(rng_gates.chunk_evidence(rng_gates.load_evidence(Path(WITNESS_EVIDENCE)), ROOT,
-                                                       sorted(CRANK), _enum_names(ROOT)))
     fails, summary = check(facts, Path(args.manifest))
+    why = facts_tree_problem(facts, ROOT)
+    if why:
+        fails.insert(0, {"code": "FACTS", "d": "", "v": "", "w": "", "text": why})
     if args.json_out:
         Path(args.json_out).write_text(json.dumps({"failures": fails, "summary": summary}))
     if args.unsure_out:
