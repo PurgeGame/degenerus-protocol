@@ -1268,6 +1268,32 @@ CALLER_SPLITS = {
 }
 
 
+# USER 11-04: the crank's gas or multiplier "may only move chunk boundaries or make it revert,
+# never make a failure policy commit". Leaves of conditions whose arm reverts the whole crank call
+# (the analysis's `abort` leaf kind, isolated frames excluded) may therefore be the crank's gas or
+# its gasMultiplierBps; credited only when ABORT_FIELD is in CREDIT_FIELDS
+ABORT_FIELD = "abort_leaves"
+ABORT_RULING = "USER 11-04 (gas may only move chunk boundaries or make the crank revert)"
+_PAYABLE: dict = {}
+
+
+def crank_payable(root, w):
+    """False when every contract a deployment profile deploys at the crank entry's key declares the
+    entry without `payable` in its source signature (so its msg.value is always 0), True when one
+    declares it payable, None when the entry cannot be resolved in some deployed contract."""
+    k_ = (str(root), w)
+    if k_ not in _PAYABLE:
+        m_ = re.fullmatch(r"(\w+)\.(\w+)\((.*)\)", w)
+        cs = sorted(_module_map(root).get(m_.group(1), ())) if m_ else []
+        res = None
+        if cs:
+            fs = [resolve_fn(root, f"{c}.{m_.group(2)}({m_.group(3)})") for c in cs]
+            if all(f is not None and f.vis in ("external", "public") for f in fs):
+                res = any(re.search(r"\bpayable\b", f.head.split("returns")[0]) for f in fs)
+        _PAYABLE[k_] = res
+    return _PAYABLE[k_]
+
+
 def crank_write_problem(facts, w, v, dd=None, root=ROOT):
     """None when the reviewed write facts (write_leaves[w][x] = {"key": [..], "value": [..],
     "control": [..], "chunk": [..]}) show the crank's writes of v take neither the crank's caller,
@@ -1278,8 +1304,16 @@ def crank_write_problem(facts, w, v, dd=None, root=ROOT):
     split-out exceptions (CALLER_SPLITS): the writes in the reviewed midday_writes
     (RULED-MIDDAY-CREDIT: the midday request a miner opens with donated credit) and in the
     reviewed bounty_writes (the miner's own bounty account) may take the caller, and only the
-    caller, as a leaf; the caller anywhere else still fails. A crank-written variable is followed
-    through whichever of write_leaves and the splits holds it. Fails closed when a field is absent
+    caller, as a leaf; the caller anywhere else still fails. The midday exemption is per entry: a
+    write that reads a midday-written variable may carry the caller through that entry, since later
+    effects of when the request opens are the ruled choice itself. Under USER 11-04 the crank's gas
+    and gasMultiplierBps are accepted as `abort` leaves (conditions whose arm reverts the whole
+    crank call), when the reviewed abort leaves are credited (ABORT_FIELD); every other abort leaf
+    keeps the usual rules. SV:msg.value is dropped only for a crank entry whose source declares it
+    without `payable` in every deployed contract (crank_payable; its value is then always 0, and a
+    callee's msg.value is what the protocol sends, whose sources are leaves of their own); an
+    entry that cannot be resolved keeps it. A crank-written variable is followed through
+    whichever of write_leaves and the splits holds it. Fails closed when a field is absent
     (midday_writes is required), unknown, not reviewed, or lacks the control leaves."""
     wl = facts.get("write_leaves") if "write_leaves" in CREDIT_FIELDS else None
     mine = wl.get(w) if isinstance(wl, dict) and isinstance(wl.get(w), dict) else None
@@ -1299,6 +1333,9 @@ def crank_write_problem(facts, w, v, dd=None, root=ROOT):
     # do that (owner ruling), so they are exempt from the ambient check while the miner's sites
     # are reviewed break-only with bounty-only effects; otherwise they count as control leaves
     chunk_ok = miner_sites_problem(facts, root) is None
+    abort_ok = ABORT_FIELD in CREDIT_FIELDS
+    gas_leaves = {"SV:gasleft"} | {f"CALLDATA:{c}#gasMultiplierBps" for c in CRANK}
+    payable = crank_payable(root, w)
     seen, todo, leaves, chunk, caller_ok = set(), [v], set(), set(), {}
     while todo:
         x = todo.pop()
@@ -1315,12 +1352,19 @@ def crank_write_problem(facts, w, v, dd=None, root=ROOT):
             if not isinstance(e, dict) or not all(isinstance(e.get(k_), list) for k_ in ("key", "value", "control")):
                 return f"no reviewed write facts with key, value and control leaves for {x} by the crank {w}"
             ch = e.get("chunk", [])
-            if not isinstance(ch, list):
-                return f"no reviewed chunk leaves for {x} by the crank {w}"
-            for y in e["key"] + e["value"] + e["control"] + ch:
-                in_chunk = chunk_ok and y in ch and y not in e["key"] + e["value"] + e["control"]
+            ab = e.get("abort", [])
+            if not isinstance(ch, list) or not isinstance(ab, list):
+                return f"no reviewed chunk or abort leaves for {x} by the crank {w}"
+            kvc = e["key"] + e["value"] + e["control"]
+            for y in kvc + ch + ab:
+                in_chunk = chunk_ok and y in ch and y not in kvc
+                in_abort = abort_ok and y in gas_leaves and y in ab and y not in kvc
                 if y == "SV:msg.sender" and f_ is not None and not in_chunk:
                     caller_ok.setdefault(y, set()).add(f_)       # the caller inside a split entry
+                elif y == "SV:msg.value" and payable is False:
+                    pass                                         # a non-payable entry's value is 0
+                elif in_abort and not in_chunk:
+                    caller_ok.setdefault(y, set()).add("abort")  # gas that only reverts the call
                 else:
                     (chunk if in_chunk else leaves).add(y)
                 if not y.startswith(("SV:", "CALLDATA:")):
@@ -1329,6 +1373,11 @@ def crank_write_problem(facts, w, v, dd=None, root=ROOT):
     if bad:
         why_ = (" (the caller is accepted only on writes in " + " and ".join(
             f"{f_} ({CALLER_SPLITS[f_][0]})" for f_ in CALLER_SPLITS) + ")") if "SV:msg.sender" in bad else ""
+        if gas_leaves & set(bad):
+            why_ += f" (gas is accepted only as an abort leaf, {ABORT_RULING}{'' if abort_ok else '; abort leaves not credited'})"
+        if "SV:msg.value" in bad:
+            why_ += (" (msg.value is dropped only for a crank entry whose source is not payable: "
+                     f"{'payable' if payable else 'not resolved'})")
         return (f"the crank's write of {v} takes {bad[:3]} into its key, value or condition (through the crank's own "
                 f"writes){why_}")
     leaves |= chunk
@@ -6315,6 +6364,7 @@ def _caller_split_self_test():
             f["bounty_writes"] = {W: bounty}
         return f
     allc = frozenset({"write_leaves", "midday_writes", "bounty_writes"})
+    ab = lambda abort, **kw: dict(e(**kw), abort=list(abort))  # noqa: E731
     m_caller = {"G.middayCredit": e(key=["SV:msg.sender"])}
     cases = [
         ("open crank: the caller keying a write in midday_writes passes (RULED-MIDDAY-CREDIT)",
@@ -6339,9 +6389,47 @@ def _caller_split_self_test():
          allc, fx({"COINFLIP.stake": e(key=["SV:msg.sender"])}, {}), "COINFLIP.stake", False),
         ("open crank: the caller value in a bounty entry plus gas there still fails",
          allc, fx({}, {}, {"COINFLIP.stake": e(key=["SV:msg.sender"], value=["SV:gasleft"])}), "COINFLIP.stake", False),
+        # USER 11-04: gas only as an abort leaf
+        ("open crank: gas and the multiplier as abort leaves pass with abort leaves credited (USER 11-04)",
+         allc | {ABORT_FIELD}, fx({"G.x": ab(["SV:gasleft", f"CALLDATA:{W}#gasMultiplierBps"])}), "G.x", True),
+        ("open crank: gas as an abort leaf fails while abort leaves are not credited",
+         allc, fx({"G.x": ab(["SV:gasleft"])}), "G.x", "USER 11-04"),
+        ("open crank: gas both an abort and a control leaf fails",
+         allc | {ABORT_FIELD}, fx({"G.x": ab(["SV:gasleft"], control=["SV:gasleft"])}), "G.x", False),
+        ("open crank: the caller as an abort leaf still fails (only gas and the multiplier are ruled)",
+         allc | {ABORT_FIELD}, fx({"G.x": ab(["SV:msg.sender"])}), "G.x", False),
+        ("open crank: a storage abort leaf is followed (its own caller leaf fails)",
+         allc | {ABORT_FIELD}, fx({"G.x": ab(["G.y"]), "G.y": e(control=["SV:msg.sender"])}), "G.x", False),
+        ("open crank: an entry with malformed abort leaves fails closed",
+         allc | {ABORT_FIELD}, fx({"G.x": dict(e(), abort="unknown")}), "G.x", False),
+        # msg.value: dropped only for an entry whose source is not payable
+        ("open crank: msg.value on the non-payable GAME.mineRun (this tree's source) is dropped",
+         allc, fx({"G.x": e(control=["SV:msg.value"])}), "G.x", True),
     ]
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        r_ = Path(d)
+        (r_ / "scripts/lib").mkdir(parents=True)
+        (r_ / "contracts").mkdir()
+        (r_ / "scripts/lib/deploymentProfiles.js").write_text(
+            '[{"key": "GAME", "contract": "G", "aliases": []}, {"key": "SDGNRS", "contract": "S", "aliases": []}]\n')
+        (r_ / "contracts/G.sol").write_text("contract G {\n    function mineRun(uint32 g) external payable { }\n}\n")
+        (r_ / "contracts/S.sol").write_text("contract S {\n    function other() external { }\n}\n")
+        for label, w_, want in [
+                ("open crank: a payable crank entry keeps msg.value as a leaf (fails)", W, False),
+                ("open crank: a crank entry its deployed contract does not declare keeps msg.value (fails closed)",
+                 "SDGNRS.gameAdvance(uint32)", False)]:
+            CREDIT_FIELDS = allc
+            f_ = {"write_leaves": {w_: {"G.x": e(control=["SV:msg.value"])}}, "inputs": {}, "nocrank_writes": {},
+                  "midday_writes": {w_: {}}}
+            why = crank_write_problem(f_, w_, "G.x", None, r_)
+            cases.append((label, None, None, None, (why is None) == want))
     ok = True
     for label, cf, facts_, v, want in cases:
+        if cf is None:                      # judged above, in its own tree
+            print(f"{GREEN + 'PASS' if want else RED + 'FAIL'}{NC} self-test: {label}")
+            ok = ok and want
+            continue
         CREDIT_FIELDS = cf
         why = crank_write_problem(facts_, W, v, None, ROOT)
         hit = (why is None) if want is True else (why is not None and (want is False or want in why))
