@@ -135,13 +135,17 @@ Stages (see docs/TESTING.md, "Randomness completeness gates"):
    the cut edges into chunk conditions; not through storage or another chunk condition; chunk
    conditions and the meter library are not counted), `chunk_stop_workers` the miner's dispatch
    targets holding a chunk condition whose cut heads its slice reaches (`*` for the miner's own),
-   not through storage, another cut edge or the gas meter, `chunk_run_workers` the dispatch
+   through the gas meter and the selector guards but not through storage or another cut edge,
+   `chunk_run_workers` the dispatch
    targets whose closure runs it (`*` when the miner's own frame runs it: every crank call).
    `write_leaves`: {writer: {input: {"key": leaves, "value": leaves, "control": leaves}
    or "unknown"}}, the leaves of the key and value slices of every write of the input in the
    writer's call closure, and of the conditions deciding whether such a write happens (see
    _write_leaves), named like decision inputs (calldata only the writer's own: the write runs in
-   its transaction);
+   its transaction). For the crank, msg.sender is its caller only where it is read in the crank's
+   own call frame; the selection's caller (the mid-day credit guard) is followed per use, and the
+   writes only the RequestMidday dispatch targets reach are listed apart in `midday_writes`
+   (same shape), with an abort in a frame that reverts alone deciding only that frame's writes;
 5. writers: per input, the entries that can write it, with the guard facts common to every write,
    the writes reachable without the crank, and the buffer side of every write;
 6. requests: every function that reaches the coordinator request, with the seals that dominate it
@@ -758,6 +762,12 @@ class Flow:
     def svid(self, domain, var):
         return self.vid(("S", domain, var.name))
 
+    def sender_vid(self, fi):
+        """msg.sender as read in fi: one leaf per function (named SV:msg.sender everywhere), so a
+        crank's write facts can tell its own caller from the protocol contract that calls a
+        function in another frame (_frame_fids)."""
+        return self.vid(("SV", "msg.sender", fi.fid))
+
     def val(self, fi, v):
         """Value id for an IR operand, or None for constants and code references."""
         if v is None or isinstance(v, Constant):
@@ -773,6 +783,8 @@ class Flow:
                 return self.vid(("L", fi.fid, "#calldata"))
             if v.name in ("this", "now"):
                 return None if v.name == "this" else self.vid(("SV", "block.timestamp"))
+            if v.name == "msg.sender":
+                return self.sender_vid(fi)
             return self.vid(("SV", v.name))
         if isinstance(v, (Function, Contract)):
             return None
@@ -1228,7 +1240,7 @@ class Flow:
                  "prevrandao": "block.prevrandao", "difficulty": "block.prevrandao",
                  "coinbase": "block.coinbase", "origin": "tx.origin", "caller": "msg.sender",
                  "basefee": "block.basefee"}.get(base, base)
-            sv = self.vid(("SV", k))
+            sv = self.sender_vid(fi) if k == "msg.sender" else self.vid(("SV", k))
             if lvx is not None:
                 fi.deps[lvx] |= srcs | {sv}
             return
@@ -3128,7 +3140,8 @@ class Flow:
                         bw = self._bounty_why.get((eff, n))
                         if bw:
                             why.append(bw + (f" at line {Site(fi, n).line}" if n is not None else ""))
-                        elif n is not None and fi.f.name == "_mineFlip" and name in self.BOUNTY_SINKS:
+                        elif n is not None and fi.decl.split("(")[0] == "GameMiner._mineFlip" \
+                                and name in self.BOUNTY_SINKS and self._bounty_sink_declared(fi, eff, n):
                             st = Site(fi, n)
                             effects.add(f"bounty:{st.file}:{st.line}")
                         else:
@@ -3302,9 +3315,36 @@ class Flow:
                 st_ = getattr(c, "son_true", None)
                 if st_ is None:
                     continue
-                # node is dominated by the true arm: every path from the entry to node passes st_
-                if self._dominated_by(fi, node, st_, c):
+                # node is dominated by the true arm (every path from the entry to node passes st_)
+                # and no path from the test to node defines L again (`stage = 2` after the test)
+                if self._dominated_by(fi, node, st_, c) and not self._redefined_between(fi, ln, st_, node):
                     return True
+        return False
+
+    def _redefined_between(self, fi, name, start, node):
+        """Some path from start to node (not through node) defines the local."""
+        dn = {getattr(d, "node", None) for d in fi.defs.get(name, [])}
+        seen, st = set(), [start]
+        while st:
+            y = st.pop()
+            if y in seen or y is node:
+                continue
+            seen.add(y)
+            if y in dn and self._reaches(y, node):
+                return True
+            st.extend(y.sons)
+        return False
+
+    def _reaches(self, a, b):
+        seen, st = set(), list(a.sons)
+        while st:
+            y = st.pop()
+            if y is b:
+                return True
+            if y in seen:
+                continue
+            seen.add(y)
+            st.extend(y.sons)
         return False
 
     def _dominated_by(self, fi, node, arm, ifnode):
@@ -3354,6 +3394,9 @@ class Flow:
         out, st, seen = [], list(getattr(op, "read", None) or []), set()
         if isinstance(op, Assignment):
             st = [op.rvalue]
+        elif not isinstance(op, TypeConversion) and not self._packs(op):
+            # arithmetic (`x = pos - 1`, `x += y`): not a copy of a position
+            return [("#arith", None)]
         while st:
             v = st.pop()
             nm = getattr(v, "name", None)
@@ -3361,7 +3404,11 @@ class Flow:
                 continue
             seen.add(nm)
             if nm in defs:
-                st.extend(getattr(defs[nm], "read", None) or [])
+                d_ = defs[nm]
+                if not isinstance(d_, (Assignment, TypeConversion)) and not self._packs(d_):
+                    out.append(("#arith", None))
+                    continue
+                st.extend(getattr(d_, "read", None) or [])
                 continue
             out.append((nm, v))
         return out
@@ -3373,19 +3420,88 @@ class Flow:
         svs = set(self._var_writes(g.fid))
         if not svs or (self._closure_effects(g.fid) - {"write"}):
             return f"{g.f.name} in a stop arm does more than store a position"
-        for j, a_ in enumerate(getattr(c.op, "arguments", None) or []):
+        pmap = self._setter_param_slots(g)
+        if pmap is None:
+            return f"{g.f.name} in a stop arm stores values that are not copies of its parameters"
+        args = list(getattr(c.op, "arguments", None) or [])
+        for j, a_ in enumerate(args):
+            dest = pmap.get(j)
+            if not dest:
+                continue                    # a key or unused parameter: it stores nothing
             if isinstance(a_, Constant):
-                if not self._stage_constant_ok(fi, c.node, a_.value, svs):
+                if not self._stage_constant_ok(fi, c.node, a_.value, dest):
                     return f"{g.f.name} in a stop arm stores the constant {a_.value} (line {Site(fi, c.node).line})"
                 continue
             nm = getattr(a_, "name", None)
             src = [(nm, a_)]
             if nm and nm.startswith(("TMP_", "REF_")):
                 src = self._node_sources(fi, c.node, next((o for o in c.node.irs if getattr(o, "lvalue", None) is a_), c.op))
-            if src and all(self._progress_local(fi, n_, svs) for n_, _v in src):
+            # the argument is the position of exactly the slot this parameter is stored to
+            if src and all(self._progress_local(fi, n_, dest) for n_, _v in src):
                 continue
-            return f"{g.f.name} in a stop arm stores a value that is not a position (line {Site(fi, c.node).line})"
+            return f"{g.f.name} in a stop arm stores a value that is not that slot's position (line {Site(fi, c.node).line})"
         return None
+
+    def _min_bound_cap(self, fi, b):
+        """{X} when the loop bound b is the smaller of a chunk and X: `b = X - c > K ? c + K : X`
+        (both of its definitions, on the two arms of that test), so a position reaching X ran
+        to the loop's natural end; else empty."""
+        ds = fi.defs.get(b, []) if b else []
+        if len(ds) != 2 or not all(isinstance(d, Assignment) for d in ds):
+            return set()
+        nodes = [getattr(d, "node", None) for d in ds]
+        for c in fi.nodes:
+            if c.type != NodeType.IF or getattr(c, "son_true", None) is None:
+                continue
+            cop = next((o for o in c.irs if isinstance(o, Condition)), None)
+            gt = next((o for o in c.irs if cop is not None and isinstance(o, Binary) and o.lvalue is cop.value), None)
+            if gt is None or gt.type != BinaryType.GREATER:
+                continue
+            sub = next((o for o in c.irs if isinstance(o, Binary) and o.lvalue is gt.variable_left
+                        and o.type == BinaryType.SUBTRACTION), None)
+            if sub is None:
+                continue
+            X, base_ = getattr(sub.variable_left, "name", None), getattr(sub.variable_right, "name", None)
+            K = gt.variable_right
+            arm_t = [d for d, m in zip(ds, nodes) if m is not None and self._dominated_by(fi, m, c.son_true, c)]
+            arm_f = [d for d, m in zip(ds, nodes) if m is not None and self._dominated_by(fi, m, c.son_false, c)]
+            if len(arm_t) != 1 or len(arm_f) != 1 or getattr(arm_f[0].rvalue, "name", None) != X:
+                continue
+            tn = arm_t[0].node
+            add = next((o for o in tn.irs if isinstance(o, Binary) and o.lvalue is arm_t[0].rvalue
+                        and o.type == BinaryType.ADDITION), None)
+            if add is None:
+                continue
+            ops_ = {getattr(add.variable_left, "name", None), getattr(add.variable_right, "name", None)}
+            kname = getattr(K, "name", None) if not isinstance(K, Constant) else str(K.value)
+            kops = {getattr(v, "name", None) if not isinstance(v, Constant) else str(v.value)
+                    for v in (add.variable_left, add.variable_right)}
+            if base_ in ops_ and kname in kops and X:
+                return {X}
+        return set()
+
+    def _setter_param_slots(self, g):
+        """{parameter index: state variables it is stored to} when every write of g (with its
+        callees) stores a copy (or cast) of one of its parameters; None otherwise (a value
+        computed, or read back from storage: `_bump() { cursor = cursor + 1; }`)."""
+        out = defaultdict(set)
+        names = list(g.params)
+        for n in g.nodes:
+            for w in g.writes:
+                if w[4] is not n:
+                    continue
+                info = self._winfo.get(id(w)) or {}
+                tg = {x if self.Vk[x][0] == "S" else self.Vk[x][1] for x in info.get("targets", set())
+                      if self.Vk[x][0] in ("S", "RS")}
+                src = self._node_sources(g, n, w[5])
+                if not src or any(nm_ not in names for nm_, _v in src):
+                    return None
+                for nm_, _v in src:
+                    out[names.index(nm_)] |= tg
+        for cs in g.calls:
+            if cs.kind in ("internal", "library") and any(self._var_writes(h.fid) for h in cs.callees):
+                return None                 # a write through a further callee: not a plain setter
+        return dict(out)
 
     def _flush_problem(self, c):
         """None when a flush call's callees only add amounts to storage: no event, log, outside or
@@ -3736,10 +3852,13 @@ class Flow:
             labs_ = {"*"} if f_ is None or f_ in miner else (in_worker.get(f_) or {"*"})
             for g_ in labs_:
                 groups[g_] |= hs
-        # a decision's stop set: the groups whose cut heads its own slice reaches, not through
-        # another cut edge, storage (another call's state) or the gas meter (it reaches decisions
-        # only through chunk conditions; meter_sinks lists the rest)
-        M = self._meter_vids()
+        # a decision's stop set: the groups whose cut heads its own cut slice reaches: what the
+        # slice crosses, the gas meter and the selector guards (_chunk_extra) included, but not
+        # through another cut edge or storage (another call's state). Over-listing is safe, under-
+        # listing is not.
+        for t_, gs_ in getattr(self, "_chunk_extra", {}).items():
+            for g2 in gs_:
+                rbwd[g2].add(t_)
         stops = defaultdict(set)
         for g_, hs in groups.items():
             seen, stack = set(hs), list(hs)
@@ -3750,7 +3869,7 @@ class Flow:
                 if self._is_leaf(y):
                     continue
                 for z in rbwd.get(y, ()):
-                    if z in seen or (z, y) in cut or z in M or self.Vk[z][0] in ("S", "RS"):
+                    if z in seen or (z, y) in cut or self.Vk[z][0] in ("S", "RS"):
                         continue
                     seen.add(z)
                     stack.append(z)
@@ -4133,6 +4252,20 @@ class Flow:
                 if not self._chunk_only_local(fi, nm, C, set(), depth + 1):
                     return False
         return True
+
+    def _bounty_sink_declared(self, fi, eff, n):
+        """The bounty effect at node n is the miner's own: an event declared by the miner's contract
+        (or one it inherits) with that name, or the Coinflip credit call (_bounty_call_ok)."""
+        kind, _sep, name = eff.partition(":")
+        for op in n.irs:
+            if kind == "event" and isinstance(op, EventCall) and op.name == name:
+                decls = [e for e in getattr(fi.f.contract, "events", []) if e.name == name]
+                return bool(decls) and all(getattr(getattr(e, "contract", None), "name", "") in
+                                           {c.name for c in [fi.f.contract] + list(fi.f.contract.inheritance)}
+                                           for e in decls)
+            if kind == "call" and isinstance(op, HighLevelCall) and getattr(op.function, "name", None) == name:
+                return self._bounty_call_ok(fi, op)
+        return False
 
     def _bounty_call_ok(self, fi, op):
         """op is the miner's credit (a BOUNTY_SINKS call on the Coinflip contract) whose arguments
@@ -5215,15 +5348,90 @@ class Flow:
                 slots |= s
         return slots, ""
 
-    def _derived(self, fi, n, base_names):
-        """Names at node n whose value comes from base_names (through the node's operations)."""
+    def _derived(self, fi, n, base_names, copies_only=False):
+        """Names at node n whose value comes from base_names (through the node's operations; with
+        `copies_only`, through copies and casts only, not arithmetic)."""
         got = set(base_names)
         for op in n.irs:
+            if copies_only and not (isinstance(op, (Assignment, TypeConversion, Member, Index)) or self._packs(op)):
+                continue
             rd = {getattr(r, "name", None) for r in (getattr(op, "read", None) or [])}
             lv = getattr(op, "lvalue", None)
             if lv is not None and rd & got:
                 got.add(lv.name)
         return got
+
+    @staticmethod
+    def _packs(op):
+        """A packing step that keeps a value whole in its field (`round | pos << 24`): an OR or a
+        left shift; an offset (`pos - 1`) or any other arithmetic is a new value."""
+        return isinstance(op, Binary) and op.type in (BinaryType.OR, BinaryType.LEFT_SHIFT)
+
+    def _ptr_targets(self, fi, name, depth=0):
+        """State variables a storage-pointer local or parameter of fi points to: its definitions
+        (a state variable or a reference into one), or, for a parameter, what every internal
+        caller passes; None when unknown."""
+        if depth > 4:
+            return None
+        var = next((v for v in list(fi.f.parameters) + list(getattr(fi.f, "local_variables", []) or [])
+                    if v.name == name), None)
+        if var is None or getattr(var, "location", None) != "storage":
+            return None
+        out = set()
+        if name in fi.params:
+            j = fi.params.index(name)
+            sites = self._callers_of().get(fi.fid, [])
+            if not sites:
+                return None
+            for cs in sites:
+                args = list(getattr(cs.op, "arguments", None) or [])
+                if j >= len(args):
+                    return None
+                t = self._ref_state(cs.fi, args[j], depth)
+                if t is None:
+                    return None
+                out |= t
+            return out
+        for d in fi.defs.get(name, []):
+            if not isinstance(d, Assignment):
+                return None
+            t = self._ref_state(fi, d.rvalue, depth)
+            if t is None:
+                return None
+            out |= t
+        return out or None
+
+    def _ref_state(self, fi, v, depth):
+        if isinstance(v, StateVariable):
+            return {self.svid(fi.domain, v)}
+        if isinstance(v, ReferenceVariable):
+            root, _f = self._ref_root(fi, v)
+            if isinstance(root, StateVariable):
+                return {self.svid(fi.domain, root)}
+            v = root
+        if isinstance(v, LocalVariable) and getattr(v, "location", None) == "storage":
+            return self._ptr_targets(fi, v.name, depth + 1)
+        return None
+
+    def _alias_store(self, fi, op, slots, svs):
+        """op writes, through a storage pointer, a state variable among svs (a resume slot reached
+        by another name)."""
+        lv = getattr(op, "lvalue", None)
+        if not isinstance(lv, ReferenceVariable) or isinstance(op, (Member, Index, Length)):
+            return False
+        root, f = self._ref_root(fi, lv)
+        if not (isinstance(root, LocalVariable) and getattr(root, "location", None) == "storage"):
+            return False
+        tg = self._ptr_targets(fi, root.name)
+        if tg is None:
+            return True                     # a pointer to unknown storage may be the slot
+        for s_ in slots:
+            if s_[0] == "P":
+                if f == s_[2] and (root.name == s_[1] or tg & (self._ptr_targets(fi, s_[1]) or set())):
+                    return True
+            elif tg & svs:
+                return True
+        return False
 
     def _stores_slot(self, fi, n, op, slot):
         """op at node n stores the slot."""
@@ -5278,14 +5486,37 @@ class Flow:
           it), or passes a test that skips the store only when the value is unchanged; or the loop
           stores it in step with each definition.
         - No store of the slot on those paths or in the loop takes another value (a rewind to the
-          start, a constant): a direct store, or a call of a setter (a function that only writes
-          the slot), whose arguments must come from the candidate.
+          start, a constant): a direct store, a store through a storage-pointer alias, or a call
+          of a setter (a function that only writes the slot), whose arguments must come from the
+          candidate. A callee that does more than write the slot is never a write-back; it may
+          store the slot only where a test shows the position reached the loop's bound. The
+          candidate counts through copies, casts and packing only: an offset (`pos - 1`) or a
+          copy taken before the position advances in the pass is another value (an in-loop store
+          of `pos + K` that the pass's `pos += K` follows is the step it takes).
         - Only an exit no chunk condition decides (it is not on a condition's leaving arm) may
           store or return a value that does not change in the loop (a jump: the same in any
           chunking). `starts`: check the paths from these nodes instead of the loop's exits (a
           caller writing back what a callee returned); there no jump is accepted."""
         names = self._cand_names(fi, cand)
         mirrors, zero_mirrors = self._mirrors(fi, L, cand, names) if L else (set(), set())
+        # a mirror copied before the position advances in the iteration lags it by a step: storing
+        # it stores an earlier position, so it does not count
+        if L:
+            heads_ = {n for n in L if any(p not in L for p in n.fathers)}
+            cdefs_ = [d[0] for d in self._cand_defs(fi, cand) if d[0] in L]
+            def _lags(m):
+                """m is copied before the position advances in the pass (a definition of the
+                candidate in the body follows it), so at an exit it holds an earlier position.
+                The loop's own increment (`++n` back to the head) after the copy is no lag: the
+                copy is the position the pass processed."""
+                mds = [d[0] for d in (self._cand_defs(fi, ("F",) + tuple(m.split(".", 1))) if "." in m else
+                                      [(getattr(x, "node", None), x) for x in fi.defs.get(m, [])]) if d[0] in L]
+                latch = {cd for cd in cdefs_ if any(y in heads_ for y in cd.sons)}
+                body = [cd for cd in cdefs_ if cd not in latch]
+                return any(not any(self._dominates_in(L, heads_, cd, md) and cd is not md for cd in body)
+                           for md in mds) if body else False
+            lag = {m for m in mirrors if _lags(m)}
+            mirrors, zero_mirrors = mirrors - lag, zero_mirrors - lag
         # the locals the start was decoded from (`cursor = uint32(active >> s)`, `active` loaded
         # from the slot) count only when the loop advances them too (a parallel counter): storing
         # one the loop never changes stores the start again
@@ -5295,29 +5526,144 @@ class Flow:
         copies = self._start_copies(fi, L, entry, cand) if entry else set()
 
         def der_at(n):
-            return self._derived(fi, n, base | self._node_ref_names(fi, n, cand=cand, mir=mirrors))
+            # through copies and casts only: `cursor = pos - 1` is not the position
+            return self._derived(fi, n, base | self._node_ref_names(fi, n, cand=cand, mir=mirrors), copies_only=True)
+
+        svs_ = set()
+        for s_ in slots:
+            if s_[0] == "S":
+                svs_.add(s_[1])
+            elif s_[0] == "G":
+                svs_ |= set(s_[1])
+            elif s_[0] == "P":
+                svs_ |= self._ptr_targets(fi, s_[1]) or set()
 
         def slot_stores(n):
-            """[(op, derived, invariant)] for the operations at n that store one of the slots
-            (directly, or through a setter call)."""
+            """[(op, derived, invariant)] for the operations at n that store one of the slots:
+            directly, through a storage-pointer alias of it, or through a callee (a setter's
+            arguments must come from the candidate; a callee that does more than write the slot
+            is never a write-back)."""
             der = der_at(n)
             out = []
             for op in n.irs:
-                if not any(self._stores_slot(fi, n, op, s_) for s_ in slots):
+                hit = any(self._stores_slot(fi, n, op, s_) for s_ in slots) or self._alias_store(fi, op, slots, svs_)
+                if not hit and isinstance(op, (InternalCall, LibraryCall)):
+                    # (a setter of another field of a packed word stores another slot)
+                    g = self.finfo.get(id(op.function))
+                    hit = g is not None and bool(self._var_writes(g.fid) & svs_) and not self._setter_shaped(g, slots)
+                if not hit:
                     continue
                 if isinstance(op, (InternalCall, LibraryCall)):
                     g = self.finfo.get(id(op.function))
                     if g is None or not self._setter_shaped(g, slots):
-                        continue            # a function doing more than writing the slot
+                        # a callee that also does other work: never a write-back; it may only
+                        # reset the slot to a constant once the loop ran to its end (a completion
+                        # test on the position dominates the call)
+                        out.append((op, completed(n), False))
+                        continue
                     vals = [a_ for a_ in (op.arguments or []) if not isinstance(a_, Constant)]
                     is_der = bool({getattr(r, "name", None) for r in vals} & der)
                     inv = all(self._invariant(fi, n, a_, L) for a_ in (op.arguments or []))
                 else:
                     vals = list(getattr(op, "read", None) or [])
-                    is_der = bool({getattr(r, "name", None) for r in vals} & der)
+                    is_der = bool({getattr(r, "name", None) for r in vals} & der) or step_ahead(n, op)
                     inv = isinstance(op, Assignment) and self._invariant(fi, n, op.rvalue, L)
                 out.append((op, is_der, inv))
             return out
+
+        def step_ahead(n, op):
+            """An in-loop store of `pos + K` that the pass's own `pos += K` follows in every pass
+            (`cursor = cur + 1; ..; ++cur;`): the position the step reaches, stored in step."""
+            if not L or n not in L or not isinstance(op, Assignment):
+                return False
+            v, seen = op.rvalue, 0
+            while seen < 4:
+                d = next((o for o in n.irs if getattr(o, "lvalue", None) is v), None)
+                if isinstance(d, TypeConversion):
+                    v, seen = d.variable, seen + 1
+                    continue
+                break
+            if not (isinstance(d, Binary) and d.type == BinaryType.ADDITION):
+                return False
+            pair = [(x, y) for x, y in ((d.variable_left, d.variable_right), (d.variable_right, d.variable_left))
+                    if getattr(x, "name", None) in names and isinstance(y, Constant)]
+            if not pair:
+                return False
+            k = str(pair[0][1].value)
+            heads_s = {m for m in L if any(p_ not in L for p_ in m.fathers)}
+            for dn_, dop in [(getattr(x, "node", None), x) for x in (fi.defs.get(next(iter(names)), []) if len(names) == 1 else [])]:
+                if dn_ in L and isinstance(dop, Binary) and dop.type == BinaryType.ADDITION and any(
+                        isinstance(y, Constant) and str(y.value) == k for y in (dop.variable_left, dop.variable_right)) and \
+                        self._dominates_in(L, heads_s, n, dn_) and self._postdom_in(L, heads_s, n, dn_):
+                    return True
+            return False
+
+        def opname(v):
+            """A field read through its reference is named `root.field`."""
+            if isinstance(v, ReferenceVariable):
+                root, f = self._ref_root(fi, v)
+                if root is not None and f is not None:
+                    return f"{root.name}.{f}"
+            return getattr(v, "name", None)
+        bound_ = set()
+        for n_ in (L or ()):
+            if n_.type == NodeType.IFLOOP:
+                for op_ in n_.irs:
+                    if isinstance(op_, Binary):
+                        bound_ |= {opname(r) for r in (op_.variable_left, op_.variable_right)}
+        bound_ -= names | {None}
+        bound_ |= {x for b_ in list(bound_) for x in self._min_bound_cap(fi, b_)}
+        # locals decoded from the candidate before the loop and advanced by it (`cursor =
+        # uint32(active >> s)`): a test of one is a test of the candidate's progress
+        co_ = set()
+        for nm_, ds_ in fi.defs.items():
+            if nm_.startswith(("TMP_", "REF_", "TUPLE_")) or nm_ in names or not L:
+                continue
+            outs_ = [d for d in ds_ if getattr(d, "node", None) not in L]
+            if outs_ and any(getattr(d, "node", None) in L for d in ds_) and all(
+                    names & self._derived(fi, d.node, names) and getattr(d.lvalue, "name", None) in
+                    self._derived(fi, d.node, names) for d in outs_ if getattr(d, "node", None) is not None):
+                co_.add(nm_)
+
+        def completed(n):
+            """n runs only when the position reached the loop's bound: under the true arm of
+            `pos == bound` (or `>=`), directly or through a bool or field set from it (the one
+            definition that reaches the test)."""
+            if not bound_:
+                return False
+            for c in fi.nodes:
+                if c.type != NodeType.IF or getattr(c, "son_true", None) is None:
+                    continue
+                if not self._dominated_by(fi, n, c.son_true, c):
+                    continue
+                cop = next((o for o in c.irs if isinstance(o, Condition)), None)
+                if cop is None:
+                    continue
+                v, dn = cop.value, c
+                ds = None
+                if isinstance(v, ReferenceVariable):
+                    root, f = self._ref_root(fi, v)
+                    ds = self._mem_fields(fi).get((root.name, f), {}).get("defs", []) if self._mem_root(root) else []
+                elif getattr(v, "name", None) and not v.name.startswith("TMP_"):
+                    ds = [(getattr(d, "node", None), d) for d in fi.defs.get(v.name, [])]
+                if ds is not None:
+                    ds = [(m, d) for (m, d) in ds if m is not None and (m is c or self._reaches(m, c))]
+                    if len(ds) != 1 or not isinstance(ds[0][1], Assignment):
+                        continue
+                    dn, v = ds[0][0], ds[0][1].rvalue
+                bop = next((o for o in dn.irs if isinstance(o, Binary) and o.lvalue is v), None)
+                if bop is None or bop.type not in (BinaryType.EQUAL, BinaryType.GREATER_EQUAL, BinaryType.LESS_EQUAL):
+                    continue
+                der = der_at(dn) | names | mirrors | co_
+                l_, r_ = opname(bop.variable_left), opname(bop.variable_right)
+                ln_, rn_ = getattr(bop.variable_left, "name", None), getattr(bop.variable_right, "name", None)
+                if bop.type == BinaryType.LESS_EQUAL:
+                    l_, r_, ln_, rn_ = r_, l_, rn_, ln_
+                if bop.type == BinaryType.EQUAL and l_ in bound_ and (r_ in der or rn_ in der):
+                    return True
+                if (l_ in der or ln_ in der) and r_ in bound_:
+                    return True
+            return False
 
         def store_node(n, lenient):
             ss = slot_stores(n)
@@ -5997,7 +6343,7 @@ class Flow:
                 if w in memo:
                     acc[v] |= memo[w]
                     continue
-                if w not in index and not self._reaches_set(w, reach, rmemo):
+                if w not in index and (self._is_leaf(w) or not self._reaches_set(w, reach, rmemo)):
                     acc[v] |= self._slice_bits(w)
                     continue
                 if w not in index:
@@ -8099,8 +8445,68 @@ class Flow:
             return len(fi.returns_ops) > 1
         if k[0] != "L":
             return False
-        n = len(fi.defs.get(k[2], []))
-        return n > 1 or (n == 1 and self._uncovered_use(fi, k[2]))
+        name = k[2]
+        n = len(fi.defs.get(name, []))
+        if n > 1 or (n == 1 and self._uncovered_use(fi, name)):
+            return True
+        # a field or element of a memory struct or array (`Ctx memory c; if (flag) c.k = 1;
+        # arr[c.k]`): written under a condition, read where the write may not have run
+        if name.startswith("REF_"):
+            var = next((getattr(op, "lvalue", None) for op in fi.defs.get(name, [])
+                        if not isinstance(op, (Member, Index, Length))), None)
+            if var is not None:
+                root, f = self._ref_root(fi, var)
+                if self._mem_root(root):
+                    return self._uncovered_field_use(fi, root, f)
+            return False
+        if "." in name and not name.startswith(("TMP_", "TUPLE_")) and not name.endswith(("#all", "#start")):
+            rn, f = name.split(".", 1)
+            root = next((v for v in list(fi.f.parameters) + list(getattr(fi.f, "local_variables", []) or [])
+                         if v.name == rn), None)
+            if root is not None and self._mem_root(root):
+                return self._uncovered_field_use(fi, root, f)
+        return False
+
+    def _uncovered_field_use(self, fi, root, f):
+        """A read of root.f (f None: any element) is reachable from the entry without a write of it
+        or of the root as a whole on the way. A memory parameter's fields come from the caller; an
+        array element is never covered (another element's write covers nothing)."""
+        if root.name in fi.params:
+            return False
+        if f is None:
+            return True
+        memo = self.__dict__.setdefault("_uncovf_memo", {})
+        key = (fi.fid, root.name, f)
+        if key in memo:
+            return memo[key]
+        mf = self._mem_fields(fi)
+        refs = {r.name for (_n, r) in mf.get((root.name, f), {}).get("reads", [])}
+        defs = {id(op) for (_n, op) in mf.get((root.name, f), {}).get("defs", [])} | \
+            {id(op) for (_n, op) in mf.get((root.name, "*"), {}).get("defs", [])}
+        res = False
+        entry = fi.f.entry_point
+        seen, st = set(), [entry] if entry is not None else []
+        while st and not res:
+            y = st.pop()
+            if y in seen:
+                continue
+            seen.add(y)
+            stop = False
+            for op in y.irs:
+                if id(op) in defs and not isinstance(op, (Member, Index)):
+                    if any(getattr(r, "name", None) in refs for r in (getattr(op, "read", None) or [])):
+                        res = True          # `c.k = c.k + 1` reads before it writes
+                    stop = True
+                    break
+                if not isinstance(op, (Member, Index)) and \
+                        any(getattr(r, "name", None) in refs for r in (getattr(op, "read", None) or [])):
+                    res = True
+                    break
+            if res or stop:
+                continue
+            st.extend(y.sons)
+        memo[key] = res
+        return res
 
     def _uncovered_use(self, fi, name):
         """Some use of the named local is reachable from the function's entry without passing a
@@ -10599,13 +11005,15 @@ class Flow:
             memo[g.fid] = out
         return memo[g.fid]
 
-    def _write_controls(self, fi, chunk=None):
+    def _write_controls(self, fi, chunk=None, sel=None):
         """(abort bits, path_bits, closure has a function-pointer call): the bits of the abort
         conditions anywhere in the entry's closure, and fid -> (bits of the conditions deciding
         whether a call path from the entry reaches fid, one of them unknown). With `chunk` (the
         crank: (conditions, cut edges, memo, reach memo)), each bit set is a pair (all leaves,
-        leaves with the chunk conditions dropped and the control edges into them cut)."""
-        E = self.entry_closure(fi)
+        leaves with the chunk conditions dropped and the control edges into them cut). With `sel`
+        (the crank's selection facts, _crank_selection_view), the selection's caller is followed
+        per use and the functions in sel["exclude"] are left out."""
+        E = self.entry_closure(fi) - (sel["exclude"] if sel else frozenset())
         rev = defaultdict(set)
         sites = defaultdict(list)
         pointer = False
@@ -10613,13 +11021,15 @@ class Flow:
         def bits_of(vs):
             full = cut = 0
             for v in vs:
-                b = self._slice_bits(v)
+                b = self._slice_bits_cut(v, *sel["full"]) if sel else self._slice_bits(v)
                 full |= b
                 if chunk is not None and v not in chunk[0]:
                     cut |= self._slice_bits_cut(v, *chunk)
             return full, (cut if chunk is not None else full)
         abort_vs = set()
+        frame_aborts = defaultdict(set)         # isolated root -> abort conditions in its frame
         frames = self._abort_frames(E) if chunk is not None else {}
+        cover = getattr(self, "_abort_cover", {}) if chunk is not None else {}
         if chunk is not None:
             # this entry's own copy: the abort conditions it adds are its own, and the memos
             # computed under them are too
@@ -10633,6 +11043,11 @@ class Flow:
                 for v in self._abort_cond_vids(gi):
                     chunk[0].add(v)
                     chunk[4].add(v)
+            if chunk is not None and frames.get(h) == "control":
+                # an abort in a frame that reverts alone undoes only that frame's writes
+                for r in cover.get(h, ()):
+                    frame_aborts[r] |= self._abort_cond_vids(gi)
+                continue
             abort_vs |= self._abort_cond_vids(gi)
             for n in gi.nodes:
                 if any(isinstance(op, InternalDynamicCall) for op in n.irs):
@@ -10644,6 +11059,76 @@ class Flow:
                 sites[h].append((cs, ts))
         abort_bits = bits_of(abort_vs)
         memo = {}
+        fmemo = {}
+
+        rmemo_ = {}
+        succ_ = self._succ_ctx() if chunk is not None else {}
+
+        def root_bits(r):
+            """The bits of the aborts in isolated frame r, their slices bound only through the
+            calls inside r's frame (and r's own callers): an argument another caller passes a
+            shared function is not what it holds when r runs it."""
+            if r in rmemo_:
+                return rmemo_[r]
+            vs = frame_aborts.get(r, set())
+            full, cutb = bits_of(vs)
+            if any(self.Vk[x][0] == "SV" and len(self.Vk[x]) > 2 for x in self._decode(full | cutb)):
+                sub, st_ = {r}, [r]
+                while st_:
+                    x = st_.pop()
+                    for y in succ_.get(x, ()):
+                        if y in E and y not in sub:
+                            sub.add(y)
+                            st_.append(y)
+                extra_cut = set()
+                if r not in self._frame_fids(fi):
+                    # r runs in another contract's frame: what its calls carry back of msg.sender
+                    # is that contract's caller, never the crank's
+                    for h in sub:
+                        for cs in self.flist[h].calls:
+                            for lv in list(cs.lvals) + ([cs.ok_vid] if cs.ok_vid is not None else []):
+                                for y in self.bwd.get(lv, ()):
+                                    if self.Vk[y][0] == "SV" and len(self.Vk[y]) > 2:
+                                        extra_cut.add((lv, y))
+                for h in sub - {r}:
+                    for cs in self._callers_of().get(h, ()):
+                        if cs.fi.fid in sub:
+                            continue
+                        for (gi, i, var) in cs.bindings:
+                            if gi.fid != h:
+                                continue
+                            pv = self._param_vids(gi)[i]
+                            if var is None:
+                                for a_ in cs.args:
+                                    extra_cut |= {(pv, y) for y in a_ if y is not None}
+                            else:
+                                xv = self.val(cs.fi, var)
+                                if xv is not None:
+                                    extra_cut.add((pv, cs.fi.whole.get(xv, xv)))
+                if extra_cut:
+                    reach_ = set(chunk[4]) | {x for (x, _y) in extra_cut}
+                    ftup = (set(), (sel["full"][1] if sel else set()) | extra_cut, {}, {},
+                            (sel["full"][4] if sel else set()) | reach_, sel["full"][5] if sel else {})
+                    ctup = (chunk[0], chunk[1] | extra_cut, {}, {}, reach_, chunk[5])
+                    full = cutb = 0
+                    for v in vs:
+                        full |= self._slice_bits_cut(v, *ftup)
+                        if v not in chunk[0]:
+                            cutb |= self._slice_bits_cut(v, *ctup)
+            rmemo_[r] = (full, cutb)
+            return rmemo_[r]
+
+        def abort_of(gfid):
+            """The abort bits deciding whether a write in gfid persists: the crank's own aborts
+            (chunk conditions) and those of every isolated frame gfid runs in."""
+            rs = frozenset(cover.get(gfid, ()))
+            if rs not in fmemo:
+                f0, f1 = abort_bits
+                for r in rs:
+                    b0, b1 = root_bits(r)
+                    f0, f1 = f0 | b0, f1 | b1
+                fmemo[rs] = (f0, f1)
+            return fmemo[rs]
 
         def path_bits(gfid):
             if gfid in memo:
@@ -10664,9 +11149,19 @@ class Flow:
                         cv, u = self._ctrl_cond_vids(gi, cs.node)
                         unknown = unknown or u
                         vs |= cv
+                        if sel and h == sel["miner"].fid:
+                            acts = set()
+                            for t in ts & tgt:
+                                a_ = sel["acts_of"].get((id(cs), t))
+                                if a_ is None:
+                                    acts = None
+                                    break
+                                acts |= a_
+                            if sel["influenced"](cs.node, acts):
+                                vs.add(sel["sender"])
             memo[gfid] = (bits_of(vs), unknown)
             return memo[gfid]
-        return abort_bits, path_bits, pointer, bits_of
+        return abort_of, path_bits, pointer, bits_of
 
     def _abort_frames(self, E):
         """{fid in E: "control" | "chunk"}: "control" when the function runs inside a frame that
@@ -10683,15 +11178,18 @@ class Flow:
                     miner_roots |= {g.fid for g in self.ctx_callees.get((id(inner), id(cs)), ())}
         succ = self._succ_ctx()
         out = {h: "chunk" for h in E}
+        cover = defaultdict(set)                # fid -> the isolated frames it runs in
         for r in roots - miner_roots:
             seen, stack = {r}, [r]
             while stack:
                 x = stack.pop()
                 out[x] = "control"
+                cover[x].add(r)
                 for y in succ.get(x, ()):
                     if y in E and y not in seen:
                         seen.add(y)
                         stack.append(y)
+        self._abort_cover = cover
         return out
 
     def _write_leaves(self, input_names, entry_fi):
@@ -10713,69 +11211,663 @@ class Flow:
         wcut = {(x, c) for (x, c) in getattr(self, "_chunk_ctl_pairs", set()) if c in WC} | getattr(self, "_chunk_cut", set())
         wreach = set(WC) | {w for (_x, w) in wcut}
         chunk = (WC, wcut, {}, {}, wreach, getattr(self, "_chunk_extra", {}))
+        self._midday_out = {}
         for key, fi, c in self.entry_list:
             name = f"{key}.{fi.f.full_name}"
             crank = name in self.CRANK_ENTRIES
-            res = {}
-            ctl_state = None
-            for fid in sorted(self.entry_closure(fi)):
-                g = self.flist[fid]
-                for w in g.writes:
-                    info = self._winfo.get(id(w))
-                    if info is None:
-                        continue
-                    tnames = {self.var_name(t) for t in info["targets"]}
-                    if not crank:
-                        tnames &= input_names
-                    if not tnames:
-                        continue
-                    roles = self._write_roles(w, leaves=True)
-                    if ctl_state is None:
-                        ctl_state = self._write_controls(fi, chunk if crank else None)
-                    abort_bits, path_bits, pointer, bits_of = ctl_state
-                    pb, pu = path_bits(fid)
-                    cv, cu = self._ctrl_cond_vids(g, w[4])
-                    wb = bits_of(cv)
-                    cfull = abort_bits[0] | pb[0] | wb[0]
-                    ccut = abort_bits[1] | pb[1] | wb[1]
-                    cnames = "unknown" if (pointer or pu or cu) else self._leaf_names(self._decode(ccut), {fid}, entry_fi, name)
-                    allfull, allcut = cfull, ccut
-                    for tn in tnames:
-                        cur = res.setdefault(tn, {"key": set(), "value": set(), "control": set(), "chunk": set()})
-                        if cur == "unknown":
-                            continue
-                        if roles is None:
-                            res[tn] = "unknown"
-                            continue
-                        for part, ops in (("key", roles[0]), ("value", roles[1])):
-                            bits = full = 0
-                            for x in ops:
-                                full |= self._slice_bits(x)
-                                bits |= self._slice_bits_cut(x, *chunk) if crank else self._slice_bits(x)
-                            allfull |= full
-                            allcut |= bits
-                            cur[part] |= self._leaf_names(self._decode(bits), {fid}, entry_fi, name)
-                        if cnames == "unknown" or cur["control"] == "unknown":
-                            cur["control"] = "unknown"
-                        else:
-                            cur["control"] |= cnames
-                        if crank:
-                            cur["chunk"] |= self._leaf_names(self._decode(allfull & ~allcut), {fid}, entry_fi, name)
-            if res:
-                out[name] = {k: (v if v == "unknown" else {p: (x if x == "unknown" else sorted(x)) for p, x in v.items()
-                                                           if p != "chunk" or crank})
-                             for k, v in sorted(res.items())}
+            frame = (self.entry_closure(fi), self._frame_fids(fi) - self._dead_sender_fids(fi)) if crank else None
+            views = [("main", None)]
+            if crank:
+                sv = self._crank_selection_view(fi, chunk, "main")
+                if sv is not None:
+                    views = [("main", sv), ("midday", self._crank_selection_view(fi, chunk, "midday"))]
+            for vname, sv in views:
+                res = self._write_leaf_view(fi, name, crank, frame, sv, chunk, input_names, entry_fi)
+                if not res:
+                    continue
+                res = {k: (v if v == "unknown" else {p: (x if x == "unknown" else sorted(x)) for p, x in v.items()
+                                                     if p != "chunk" or crank})
+                       for k, v in sorted(res.items())}
+                if vname == "main":
+                    out[name] = res
+                else:
+                    self._midday_out[name] = res
         return out
 
-    def _leaf_names(self, leaves, fids, entry_fi, only_entry=None):
+    @staticmethod
+    def _enum_const(fi, v):
+        """The enum member name a value is (`MinerAction.Idle`, read through its Member reference),
+        else None."""
+        if isinstance(v, Constant):
+            return None
+        name = getattr(v, "name", None)
+        if not name or not name.startswith("REF_"):
+            return None
+        for d in fi.defs.get(name, []):
+            if isinstance(d, Member) and "Enum" in type(getattr(d.variable_left, "type", None) or d.variable_left).__name__ + \
+                    type(d.variable_left).__name__:
+                return f"{d.variable_left}.{d.variable_right}"
+        return None
+
+    def _const_returns(self, g):
+        """{node: enum members a return reachable from node returns} when every return of g
+        returns one enum member, else None."""
+        rets = {}
+        for n in g.nodes:
+            for op in n.irs:
+                if isinstance(op, Return):
+                    vals = list(op.values)
+                    k = self._enum_const(g, vals[0]) if len(vals) == 1 else None
+                    if k is None:
+                        return None
+                    rets[n] = k
+        if not rets:
+            return None
+        memo = {}
+
+        def reach(n, stack=()):
+            if n in memo:
+                return memo[n]
+            if n in stack:
+                return set()
+            out = {rets[n]} if n in rets else set()
+            for y in n.sons:
+                out |= reach(y, stack + (n,))
+            memo[n] = out
+            return out
+        import sys as _sys
+        lim = _sys.getrecursionlimit()
+        _sys.setrecursionlimit(max(lim, 20000))
+        try:
+            return {n: frozenset(reach(n)) for n in g.nodes}
+        finally:
+            _sys.setrecursionlimit(lim)
+
+    def _midday_selection(self):
+        """Path facts of the miner's selection of its next action (GameMiner._mineFlip calls a
+        selector whose every return is a MinerAction member), or None when the shape is not met.
+        - R: the members still returnable wherever the selector reads the parameter the caller's
+          address is passed to (or anything computed from it): the mid-day credit guard decides
+          only between RequestMidday and Idle.
+        - S: the members the selection can hold at each node of the miner (a forward pass that
+          narrows them on each arm of a test of the action; a revert ends a path).
+        - `influenced(n, acts)`: the caller can change what runs at node n only if n can run in a
+          pass of the loop whose selection may be in R (under `acts`, the actions a call there
+          dispatches), or after the loop. A pass outside R never ran the guard, and a pass in R
+          ends the loop (`carried` is False when no back edge carries a selection in R and no
+          read after the loop takes the selector's memory arguments).
+        - `cut`: in the crank's slices the selector's results, its memory arguments and its own
+          copy of the caller stop depending on the caller's address (`influenced` adds it).
+        - `midday_roots`: the dispatch targets the miner encodes only where the action is
+          RequestMidday; `acts_of`: the actions each dispatch target runs under."""
+        if hasattr(self, "_midday_memo"):
+            return self._midday_memo
+        self._midday_memo = None
+        M = next((fi for fi in self.flist if fi.decl.split("(")[0] == "GameMiner._mineFlip"), None)
+        if M is None:
+            return None
+        sender = self.sender_vid(M)
+        sites, confined = [], {}
+        for cs in M.calls:
+            if cs.kind != "internal" or len(cs.callees) != 1:
+                continue
+            g = cs.callees[0]
+            cr = self._const_returns(g)
+            if cr is None:
+                continue
+            idx = [i for i, a in enumerate(cs.args) if sender in a]
+            if len(idx) != 1:
+                return None
+            if g.fid not in confined:
+                pname = g.params[idx[0]]
+                der, rd_nodes = {pname}, set()
+                changed = True
+                while changed:
+                    changed = False
+                    for n in g.nodes:
+                        for op in n.irs:
+                            args = list(getattr(op, "arguments", None) or []) if isinstance(
+                                op, (InternalCall, LibraryCall, HighLevelCall)) else []
+                            rd = {getattr(r, "name", None) for r in list(getattr(op, "read", None) or []) + args}
+                            if not (rd & der):
+                                continue
+                            rd_nodes.add(n)
+                            # what it computes, and a memory argument the callee may write
+                            outs_ = [getattr(op, "lvalue", None)] + [x for x in args if getattr(x, "location", None) == "memory"]
+                            for x in outs_:
+                                nm = getattr(x, "name", None)
+                                if nm and nm not in der:
+                                    der.add(nm)
+                                    changed = True
+                if not rd_nodes:
+                    continue
+                R = frozenset().union(*(cr[n] for n in rd_nodes))
+                if any(n.type == NodeType.IFLOOP for n in rd_nodes) or len(R) >= len(frozenset().union(*cr.values())):
+                    return None
+                confined[g.fid] = (idx[0], R, frozenset().union(*cr.values()))
+            sites.append(cs)
+        if not sites or len(confined) != 1:
+            return None
+        gfid, (pidx, R, ALL) = next(iter(confined.items()))
+        site_tmp = {cs.lvals[0]: cs for cs in sites if cs.lvals}
+        site_names = {getattr(cs.op.lvalue, "name", None) for cs in sites}
+        # tracked locals: every definition copies a selector result or another tracked local
+        tracked = set()
+        changed = True
+        while changed:
+            changed = False
+            for nm, ds in M.defs.items():
+                if nm in tracked or nm.startswith(("REF_",)):
+                    continue
+                if ds and all(isinstance(d, Assignment) and getattr(d.rvalue, "name", None) in (site_names | tracked)
+                              or isinstance(d, InternalCall) and d in [c.op for c in sites] for d in ds):
+                    tracked.add(nm)
+                    changed = True
+        tracked |= site_names
+
+        def pred(v, depth=0):
+            """{tracked local: (members when v is true, members when v is false)}."""
+            name = getattr(v, "name", None)
+            if depth > 12 or name is None or isinstance(v, Constant):
+                return {}
+            ds = M.defs.get(name, [])
+            if len(ds) != 1:
+                return {}
+            d = ds[0]
+            if isinstance(d, Binary) and d.type in (BinaryType.EQUAL, BinaryType.NOT_EQUAL):
+                for a_, b_ in ((d.variable_left, d.variable_right), (d.variable_right, d.variable_left)):
+                    k = self._enum_const(M, b_)
+                    if getattr(a_, "name", None) in tracked and k is not None:
+                        t, f = frozenset({k}) & ALL, ALL - {k}
+                        return {a_.name: (t, f) if d.type == BinaryType.EQUAL else (f, t)}
+                return {}
+            if isinstance(d, Binary) and d.type in (BinaryType.ANDAND, BinaryType.OROR):
+                l_, r_ = pred(d.variable_left, depth + 1), pred(d.variable_right, depth + 1)
+                out = {}
+                for x in set(l_) | set(r_):
+                    lt, lf = l_.get(x, (ALL, ALL))
+                    rt, rf = r_.get(x, (ALL, ALL))
+                    out[x] = (lt & rt, lf | rf) if d.type == BinaryType.ANDAND else (lt | rt, lf & rf)
+                return out
+            if isinstance(d, Unary) and str(d.type).endswith("BANG"):
+                return {x: (f, t) for x, (t, f) in pred(d.rvalue, depth + 1).items()}
+            if isinstance(d, Assignment):
+                return pred(d.rvalue, depth + 1)
+            return {}
+        # forward pass over the miner's nodes
+        top = {x: ALL for x in tracked}
+        IN = {M.f.entry_point: top} if M.f.entry_point is not None else {}
+        work = [M.f.entry_point] if M.f.entry_point is not None else []
+        OUT_T, OUT_F, OUT = {}, {}, {}
+
+        def join(a, b):
+            return {x: a.get(x, frozenset()) | b.get(x, frozenset()) for x in set(a) | set(b)}
+        guard = 0
+        while work and guard < 200000:
+            guard += 1
+            n = work.pop()
+            st = dict(IN[n])
+            for op in n.irs:
+                lv = getattr(op, "lvalue", None)
+                nm = getattr(lv, "name", None)
+                if nm in tracked:
+                    if op in [c.op for c in sites]:
+                        st[nm] = ALL
+                    elif isinstance(op, Assignment) and getattr(op.rvalue, "name", None) in tracked:
+                        st[nm] = st.get(op.rvalue.name, ALL)
+            outs = []
+            if self._aborts(n, True):
+                continue                    # a revert ends the path
+            cop = next((o for o in n.irs if isinstance(o, Condition)), None)
+            if cop is not None and len(n.sons) == 2:
+                pr = pred(cop.value)
+                stt = {x: (v & pr[x][0] if x in pr else v) for x, v in st.items()}
+                stf = {x: (v & pr[x][1] if x in pr else v) for x, v in st.items()}
+                outs = [(getattr(n, "son_true", None) or n.sons[0], stt), (getattr(n, "son_false", None) or n.sons[1], stf)]
+            else:
+                outs = [(y, st) for y in n.sons]
+            for y, s_ in outs:
+                if y is None:
+                    continue
+                old = IN.get(y)
+                nw = s_ if old is None else join(old, s_)
+                if old is None or nw != old:
+                    IN[y] = nw
+                    work.append(y)
+        S = IN
+        def deps_tracked(v, depth=0):
+            """Tracked locals v's value is computed from (inside the miner's own operations)."""
+            name = getattr(v, "name", None)
+            if name in tracked:
+                return {name}
+            if depth > 12 or name is None or isinstance(v, Constant):
+                return set()
+            out = set()
+            for d in M.defs.get(name, []):
+                if isinstance(d, (InternalCall, LibraryCall, HighLevelCall, LowLevelCall)):
+                    continue
+                for r in getattr(d, "read", None) or []:
+                    out |= deps_tracked(r, depth + 1)
+            return out
+
+        def outcomes(v, st):
+            """How many outcomes v can take over the members of R still possible (per st)."""
+            dt = deps_tracked(v)
+            if not dt:
+                return 1
+            pr = pred(v)
+            res = set()
+            for x in dt:
+                poss = R & st.get(x, ALL)
+                t, f = pr.get(x, (ALL, ALL))
+                for k in poss:
+                    res |= ({True} if k in t else set()) | ({False} if k in f else set())
+                if len(poss) > 1 and any(k in t and k in f for k in poss):
+                    res |= {True, False}
+            return len(res)
+
+        def st_at(n):
+            return S.get(n, top)
+        # the operations whose outcome a choice within R can change, where they are computed
+        relevant = set()
+        for n in M.nodes:
+            st = st_at(n)
+            for op in n.irs:
+                if isinstance(op, Condition):
+                    continue
+                lv = getattr(op, "lvalue", None)
+                if isinstance(op, Assignment) and getattr(lv, "name", None) in tracked:
+                    continue
+                if isinstance(op, (Binary, Unary)) and getattr(lv, "name", "").startswith("TMP_") and \
+                        (isinstance(op, Unary) or op.type in (BinaryType.EQUAL, BinaryType.NOT_EQUAL,
+                                                               BinaryType.ANDAND, BinaryType.OROR)):
+                    continue                # a part of a test: judged where the test is used
+                rd = list(getattr(op, "read", None) or []) + list(getattr(op, "arguments", None) or [])
+                if not any(deps_tracked(r) for r in rd):
+                    continue
+                if isinstance(op, (InternalCall, LibraryCall, HighLevelCall, LowLevelCall)) and \
+                        any(outcomes(r, st) > 1 for r in rd):
+                    self._midday_memo = None
+                    return None             # the selection passed on: not followed here
+                if lv is not None and any(outcomes(r, st) > 1 for r in rd):
+                    x = self.val(M, lv)
+                    if x is not None:
+                        relevant.add(x)
+        # the loop's back edges and what follows the loop
+        loop_nodes = set()
+        for h in (n for n in M.nodes if n.type == NodeType.IFLOOP):
+            body_, st_ = set(), list(h.sons)
+            while st_:
+                y = st_.pop()
+                if y in body_ or y is h:
+                    continue
+                body_.add(y)
+                st_.extend(y.sons)
+            loop_nodes |= {y for y in body_ if self._reaches(y, h)} | {h}
+        cur = {nm for nm in tracked if not nm.startswith("TMP_")
+               and any(getattr(d, "node", None) in loop_nodes for d in M.defs.get(nm, []))}
+        latches = [x for h in M.nodes if h.type == NodeType.IFLOOP for x in h.fathers if x in loop_nodes and x is not h]
+        carried = any(R & S.get(x, top).get(v, ALL) for x in latches for v in cur) or not latches or not cur
+        out_names = {getattr(cs.op.arguments[i_], "name", None) for cs in sites for i_, _o in cs.outs
+                     if i_ < len(cs.op.arguments or [])}
+        post, st_ = set(), [y for x in loop_nodes for y in x.sons if y not in loop_nodes]
+        while st_:
+            y = st_.pop()
+            if y in post or y in loop_nodes:
+                continue
+            post.add(y)
+            st_.extend(y.sons)
+        for n in post:
+            if n not in S:
+                continue
+            if any(R & S[n].get(v, ALL) for v in cur) and any(
+                    getattr(r, "name", None) in out_names for op in n.irs for r in (getattr(op, "read", None) or [])
+                    + list(getattr(op, "arguments", None) or [])):
+                carried = True              # the selection's memory argument is read after the loop
+        cut, extra = set(), defaultdict(set)
+        for cs in sites:
+            # the selector's own copy of the caller (reached through its parameter, as the chunk
+            # facts' selector guard edges do) is the same guard
+            cut.add((self._param_vids(self.flist[gfid])[pidx], sender))
+            for lv in cs.lvals:
+                cut.add((lv, sender))
+            for _i, o in cs.outs:
+                if not carried:
+                    cut.add((o, sender))
+
+        def influenced(n, acts=None):
+            """The selection's caller can change what runs at node n of the miner: n can run in a
+            pass of the loop whose selection may be in R (under `acts`, the actions a call there
+            dispatches), or after the loop. A pass whose selection is outside R never ran the
+            guard, and a pass in R ends the loop (`carried` is False), so nothing else sees it."""
+            if n in post:
+                return True
+            if n not in loop_nodes:
+                return False
+            st = S.get(n, top)
+            for v in cur:
+                poss = R & st.get(v, ALL)
+                if acts is not None:
+                    poss &= acts
+                if poss:
+                    return True
+            return False
+        # dispatch targets encoded only where this iteration's action is RequestMidday
+        mid = next((k for k in ALL if k.endswith(".RequestMidday")), None)
+        enc = defaultdict(list)
+        for n in M.nodes:
+            for op in n.irs:
+                if isinstance(op, Assignment) and isinstance(op.rvalue, Constant) and str(getattr(op.rvalue, "type", "")) == "bytes4":
+                    enc[int(op.rvalue.value)].append(any(S.get(n, top).get(v, ALL) <= {mid} for v in cur))
+        roots = set()
+        if mid is not None:
+            for cs in M.calls:
+                cands = list(cs.callees)
+                for inner in self.helper_sites.get(id(cs), ()):
+                    cands += list(self.ctx_callees.get((id(inner), id(cs)), ()))
+                for g in cands:
+                    sig = getattr(g.f, "solidity_signature", None)
+                    flags = enc.get(self.selector(sig)) if sig else None
+                    if flags and all(flags):
+                        roots.add(g.fid)
+        # the actions each dispatch target runs under (the members possible where its selector
+        # is encoded)
+        acts_of = {}
+        encs = defaultdict(set)
+        for n in M.nodes:
+            for op in n.irs:
+                if isinstance(op, Assignment) and isinstance(op.rvalue, Constant) and str(getattr(op.rvalue, "type", "")) == "bytes4":
+                    for v in cur:
+                        encs[int(op.rvalue.value)] |= set(S.get(n, top).get(v, ALL))
+        for cs in M.calls:
+            cands = list(cs.callees)
+            for inner in self.helper_sites.get(id(cs), ()):
+                cands += list(self.ctx_callees.get((id(inner), id(cs)), ()))
+            for g in cands:
+                sig = getattr(g.f, "solidity_signature", None)
+                a_ = encs.get(self.selector(sig)) if sig and cs.kind not in ("internal", "library") else None
+                acts_of[(id(cs), g.fid)] = frozenset(a_) if a_ else None
+        self._midday_memo = {"miner": M, "sender": sender, "sites": sites, "R": R, "S": S, "tracked": tracked,
+                             "relevant": relevant, "cut": cut, "extra": dict(extra), "carried": carried,
+                             "midday_roots": roots, "selector": gfid, "acts_of": acts_of,
+                             "cur": cur, "influenced": influenced}
+        return self._midday_memo
+
+    def _frame_fids(self, fi):
+        """The functions of fi's call closure that run in fi's own call frame (internal, library
+        and delegatecall edges): there msg.sender is fi's caller. In the rest of the closure it is
+        the protocol contract that called into that frame."""
+        memo = self.__dict__.setdefault("_frame_memo", {})
+        if fi.fid in memo:
+            return memo[fi.fid]
+
+        def same_frame(cs):
+            if cs.kind in ("internal", "library", "yul-delegatecall"):
+                return True
+            return cs.kind == "low" and str(getattr(cs.op, "function_name", "")) == "delegatecall"
+        seen, stack = {fi.fid}, [fi.fid]
+        while stack:
+            g = self.flist[stack.pop()]
+            for cs in g.calls:
+                nxt = set()
+                if not cs.ctx_dep and same_frame(cs):
+                    nxt |= {h.fid for h in cs.callees}
+                for inner in self.helper_sites.get(id(cs), ()):
+                    if same_frame(inner) and same_frame(cs):
+                        nxt |= {h.fid for h in self.ctx_callees.get((id(inner), id(cs)), ())}
+                for y in nxt - seen:
+                    seen.add(y)
+                    stack.append(y)
+        memo[fi.fid] = frozenset(seen)
+        return memo[fi.fid]
+
+    def _crank_selection_view(self, fi, chunk, mode):
+        """The crank's slices with the selection's caller followed per use (_midday_selection):
+        mode "main" leaves out the functions only the RequestMidday dispatch targets reach (with
+        the arguments their calls bind and the caller reads their results carry back into the
+        miner, which a RequestMidday pass hands only to the loop's exit); mode "midday" covers
+        those targets' closure. None when the selection's shape is not met."""
+        sel = self._midday_selection()
+        if sel is None:
+            return None
+        E = self.entry_closure(fi)
+        M = sel["miner"]
+        if M.fid not in E:
+            return None
+        roots = set(sel["midday_roots"]) & E
+        succ = self._succ_ctx()
+
+        def bfs(starts, stop=frozenset()):
+            seen, st = set(starts), list(starts)
+            while st:
+                x = st.pop()
+                for y in succ.get(x, ()):
+                    if y in E and y not in seen and y not in stop:
+                        seen.add(y)
+                        st.append(y)
+            return seen
+        rcl = bfs(roots)
+        X = rcl - bfs([fi.fid], stop=frozenset(roots)) if roots else set()
+        cut = set(sel["cut"])
+        if mode == "main":
+            Lrm = {self.V[k] for k in (("SV", "msg.sender", f) for f in X) if k in self.V}
+            for x in range(len(self.Vk)):
+                k = self.Vk[x]
+                if len(k) > 1 and k[1] == M.fid:
+                    for y in self.bwd.get(x, ()) & Lrm if isinstance(self.bwd.get(x), set) else ():
+                        cut.add((x, y))
+            for f in X:
+                g = self.flist[f]
+                for cs in g.calls:
+                    for (gi, i, var) in cs.bindings:
+                        if gi.fid in X:
+                            continue
+                        pv = self._param_vids(gi)[i]
+                        if var is None:
+                            for a_ in cs.args:
+                                cut |= {(pv, y) for y in a_ if y is not None}
+                            continue
+                        x = self.val(cs.fi, var)
+                        if x is not None:
+                            cut.add((pv, cs.fi.whole.get(x, x)))
+            for g in self.flist:
+                for cs in g.calls:
+                    for (gi, i, efi, var) in cs.xbindings:
+                        if efi.fid in X and gi.fid not in X:
+                            x = self.val(efi, var)
+                            if x is not None:
+                                cut.add((self._param_vids(gi)[i], efi.whole.get(x, x)))
+        # a call into another frame (not a delegatecall), and any call made outside the crank's
+        # own frame, runs with a protocol contract as msg.sender: the callee's reads of it,
+        # carried back in the call's result or success flag, are never the crank's caller
+        own = self._frame_fids(fi)
+        for f in E:
+            for cs in self.flist[f].calls:
+                if f in own and (cs.kind in ("internal", "library", "yul-delegatecall") or (
+                        cs.kind == "low" and str(getattr(cs.op, "function_name", "")) == "delegatecall")):
+                    continue
+                for lv in list(cs.lvals) + ([cs.ok_vid] if cs.ok_vid is not None else []):
+                    for y in self.bwd.get(lv, ()):
+                        k = self.Vk[y]
+                        if k[0] == "SV" and len(k) > 2:
+                            cut.add((lv, y))
+        extra = defaultdict(set)
+        for k_, v_ in (chunk[5] or {}).items():
+            extra[k_] |= set(v_)
+        for k_, v_ in sel["extra"].items():
+            extra[k_] |= set(v_)
+        # (the sources of the cut and added edges: a cut edge's target is a leaf here)
+        reach_add = {x for (x, _w) in cut} | set(sel["extra"])
+        return {"miner": M, "influenced": sel["influenced"], "acts_of": sel["acts_of"], "sender": sel["sender"],
+                "exclude": frozenset(X) if mode == "main" else frozenset(),
+                "full": (set(), cut, {}, {}, reach_add, {k_: set(v_) for k_, v_ in sel["extra"].items()}),
+                "chunk": (chunk[0], chunk[1] | cut, {}, {}, set(chunk[4]) | reach_add, dict(extra)),
+                "visit": (E - X) if mode == "main" else rcl}
+
+    def _write_leaf_view(self, fi, name, crank, frame, sv, chunk, input_names, entry_fi):
+        """One entry's write leaves (see _write_leaves) over sv["visit"] (else its closure)."""
+        res = {}
+        ctl_state = None
+        ch = sv["chunk"] if sv else chunk
+        visit = sv["visit"] if sv else self.entry_closure(fi)
+        for fid in sorted(visit):
+            g = self.flist[fid]
+            for w in g.writes:
+                info = self._winfo.get(id(w))
+                if info is None:
+                    continue
+                tnames = {self.var_name(t) for t in info["targets"]}
+                if not crank:
+                    tnames &= input_names
+                if not tnames:
+                    continue
+                roles = self._write_roles(w, leaves=True)
+                if ctl_state is None:
+                    ctl_state = self._write_controls(fi, ch if crank else None, sv)
+                abort_of, path_bits, pointer, bits_of = ctl_state
+                abort_bits = abort_of(fid)
+                pb, pu = path_bits(fid)
+                cv, cu = self._ctrl_cond_vids(g, w[4])
+                if sv and fid == sv["miner"].fid and sv["influenced"](w[4]):
+                    cv = set(cv) | {sv["sender"]}
+                wb = bits_of(cv)
+                cfull = abort_bits[0] | pb[0] | wb[0]
+                ccut = abort_bits[1] | pb[1] | wb[1]
+                cnames = "unknown" if (pointer or pu or cu) else self._leaf_names(self._decode(ccut), {fid}, entry_fi, name, frame)
+                allfull, allcut = cfull, ccut
+                for tn in tnames:
+                    cur = res.setdefault(tn, {"key": set(), "value": set(), "control": set(), "chunk": set()})
+                    if cur == "unknown":
+                        continue
+                    if roles is None:
+                        res[tn] = "unknown"
+                        continue
+                    for part, ops in (("key", roles[0]), ("value", roles[1])):
+                        bits = full = 0
+                        for x in ops:
+                            full |= self._slice_bits_cut(x, *sv["full"]) if sv else self._slice_bits(x)
+                            bits |= self._slice_bits_cut(x, *ch) if crank else self._slice_bits(x)
+                        allfull |= full
+                        allcut |= bits
+                        cur[part] |= self._leaf_names(self._decode(bits), {fid}, entry_fi, name, frame)
+                    if cnames == "unknown" or cur["control"] == "unknown":
+                        cur["control"] = "unknown"
+                    else:
+                        cur["control"] |= cnames
+                    if crank:
+                        cur["chunk"] |= self._leaf_names(self._decode(allfull & ~allcut), {fid}, entry_fi, name, frame)
+        return res
+
+    def _early_return_param(self, g):
+        """(parameter index, nodes run only past the early return) when g starts with
+        `if (p != 0) return p;` (an ID given is used as is), else None."""
+        e = g.f.entry_point
+        n = e
+        while n is not None and n.type in (NodeType.ENTRYPOINT,) and len(n.sons) == 1:
+            n = n.sons[0]
+        if n is None or n.type != NodeType.IF:
+            return None
+        cop = next((o for o in n.irs if isinstance(o, Condition)), None)
+        bop = next((o for o in n.irs if isinstance(o, Binary) and cop is not None and o.lvalue is cop.value), None)
+        if bop is None or bop.type not in (BinaryType.NOT_EQUAL, BinaryType.EQUAL):
+            return None
+        a_, b_ = bop.variable_left, bop.variable_right
+        if isinstance(a_, Constant):
+            a_, b_ = b_, a_
+        if not (isinstance(b_, Constant) and str(b_.value) == "0") or getattr(a_, "name", None) not in g.params:
+            return None
+        ret_arm = n.son_true if bop.type == BinaryType.NOT_EQUAL else n.son_false
+        rest = n.son_false if bop.type == BinaryType.NOT_EQUAL else n.son_true
+        rop = next((o for o in (ret_arm.irs if ret_arm is not None else []) if isinstance(o, Return)), None)
+        if rop is None or [getattr(v, "name", None) for v in rop.values][:1] != [a_.name]:
+            return None
+        dead, st = set(), [rest]
+        while st:
+            y = st.pop()
+            if y is None or y in dead or y is ret_arm:
+                continue
+            dead.add(y)
+            st.extend(y.sons)
+        return g.params.index(a_.name), dead
+
+    def _nonzero_in(self, fi, var, frame, depth=0):
+        """var is never zero where fi runs in the frame: a nonzero constant, a parameter every
+        call from the frame passes such a value, a copy of one, or what a function with an early
+        return of a nonzero ID (_early_return_param) hands back for one."""
+        if depth > 6 or var is None:
+            return False
+        if isinstance(var, Constant):
+            return str(var.value) not in ("0", "False")
+        if isinstance(var, StateVariable) and var.is_constant:
+            v_ = getattr(var.expression, "value", None)
+            return v_ is not None and str(v_) not in ("0",)
+        name = getattr(var, "name", None)
+        if name in fi.params:
+            j = fi.params.index(name)
+            sites = [cs for cs in self._callers_of().get(fi.fid, ()) if cs.fi.fid in frame
+                     and cs.kind in ("internal", "library")]
+            return bool(sites) and all(j < len(cs.op.arguments) and self._nonzero_in(cs.fi, cs.op.arguments[j], frame, depth + 1)
+                                       for cs in sites)
+        ds = fi.defs.get(name, []) if name else []
+        if not ds:
+            return False
+        for d in ds:
+            if isinstance(d, (Assignment, TypeConversion)):
+                src = d.rvalue if isinstance(d, Assignment) else d.variable
+                if not self._nonzero_in(fi, src, frame, depth + 1):
+                    return False
+            elif isinstance(d, InternalCall):
+                g = self.finfo.get(id(d.function))
+                er = self._early_return_param(g) if g is not None else None
+                if er is None or not self._nonzero_in(fi, d.arguments[er[0]], frame, depth + 1):
+                    return False
+            elif isinstance(d, Unpack):
+                return False
+            else:
+                return False
+        return True
+
+    def _dead_sender_fids(self, fi):
+        """Functions of fi's own frame whose msg.sender reads lie past an early return of a
+        nonzero ID that every call from the frame takes (`_registerCallerAccount(GNRUS_WALLET_ID,
+        ..)`: the caller is never registered there)."""
+        frame = self._frame_fids(fi)
+        out = set()
+        for f in frame:
+            g = self.flist[f]
+            er = self._early_return_param(g)
+            if er is None:
+                continue
+            j, dead = er
+            reads = {n for n in g.nodes for op in n.irs
+                     if any(isinstance(r, SolidityVariable) and r.name == "msg.sender"
+                            for r in (getattr(op, "read", None) or []))}
+            if not reads or not reads <= dead:
+                continue
+            sites = [cs for cs in self._callers_of().get(f, ()) if cs.fi.fid in frame]
+            if sites and all(cs.kind in ("internal", "library") and j < len(cs.op.arguments)
+                             and self._nonzero_in(cs.fi, cs.op.arguments[j], frame) for cs in sites):
+                out.add(f)
+        return out
+
+    def _leaf_names(self, leaves, fids, entry_fi, only_entry=None, frame=None):
         """Input names of slice leaves; calldata only of entries whose transaction can run fids
-        (with `only_entry`, only that entry's: a write runs in its writer's transaction)."""
+        (with `only_entry`, only that entry's: a write runs in its writer's transaction). With
+        `frame` ((closure, own-frame fids) of the writer), msg.sender read by a function that runs
+        only in another frame of the writer's closure is the protocol contract calling that frame:
+        a fixed address, no input; one read by a function outside the closure never runs in the
+        writer's transaction (it reaches the slice only through another caller's argument)."""
         out = set()
         for v in leaves:
             k = self.Vk[v]
             if k[0] in ("S", "RS"):
                 out.add(self.var_name(v if k[0] == "S" else k[1]))
             elif k[0] == "SV":
+                if frame is not None and len(k) > 2 and k[2] not in frame[1]:
+                    # another frame of the closure (a protocol contract's call), or a function
+                    # outside the closure (reached only through another caller's argument: it
+                    # never runs in this transaction)
+                    continue
                 out.add("SV:" + k[1])
             elif k[0] == "CD":
                 if only_entry is not None and k[1] != only_entry:
@@ -11083,6 +12175,7 @@ class Flow:
             "inputs": {k: {"all": v["all"], "player": v["player"]} for k, v in sorted(input_writers.items())},
             "writer_facts": wfacts,
             "write_leaves": self._write_leaves(input_names, entry_fi),
+            "midday_writes": dict(getattr(self, "_midday_out", {})),
             "swallow_sites": dict(sorted(self.swallow.items())),
             "swallow_arm": arms,
             "chunk_stop_arms": self._stop_arms,
