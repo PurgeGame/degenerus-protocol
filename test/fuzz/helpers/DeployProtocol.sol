@@ -374,6 +374,9 @@ abstract contract DeployProtocol is Test {
             _seedCrapsFixtureCursor(fixtureDay);
         }
         if (initializeDeities) game.initProtocolDeity();
+        // The fixture's own seeding (the cheats above) ends here: a state cheat after this marker
+        // is the test's own edit.
+        emit log_named_uint("rng-fixture-end", 0);
     }
 
     /// @dev The synthetic post-bootstrap history has no outstanding scheduled battles.
