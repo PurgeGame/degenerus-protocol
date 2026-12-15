@@ -789,6 +789,10 @@ class Flow:
                 return None if v.name == "this" else self.vid(("SV", "block.timestamp"))
             if v.name == "msg.sender":
                 return self.sender_vid(fi)
+            if v.name == "msg.value":
+                # the frame's value: summaries carry it like a leaf; the global graph binds it to
+                # the caller's call value (_value_edges)
+                return self.vid(("VAL", fi.fid))
             return self.vid(("SV", v.name))
         if isinstance(v, (Function, Contract)):
             return None
@@ -2522,7 +2526,7 @@ class Flow:
                         if x in pidx:
                             P.add(pidx[x])
                         k = self.Vk[x]
-                        if k[0] in ("S", "SV", "RS"):
+                        if k[0] in ("S", "SV", "RS", "VAL"):
                             D.add(x)
                             continue
                         nxt = set(fi.deps.get(x, ())) | fi.sdeps.get(x, set())
@@ -2632,16 +2636,16 @@ class Flow:
                 if self.Vk[dst][0] == "RS":
                     continue        # a read node's own base variable
                 # a storage write's operands too (`total += x` can overflow)
-                D |= {x for x in srcs if x is not None and x != dst and self.Vk[x][0] in ("S", "SV", "RS")}
+                D |= {x for x in srcs if x is not None and x != dst and self.Vk[x][0] in ("S", "SV", "RS", "VAL")}
             for (node, v, op, kind) in fi.conds:
-                if v is not None and self.Vk[v][0] in ("S", "SV", "RS"):
+                if v is not None and self.Vk[v][0] in ("S", "SV", "RS", "VAL"):
                     D.add(v)
             for cs in fi.calls:
                 D |= set(cs.getters)
                 # storage and block values passed straight into a call, the value sent and the gas
                 for a in cs.args:
-                    D |= {x for x in a if x is not None and self.Vk[x][0] in ("S", "SV", "RS")}
-                D |= {x for x in cs.value_vid | cs.target_vids if self.Vk[x][0] in ("S", "SV", "RS")}
+                    D |= {x for x in a if x is not None and self.Vk[x][0] in ("S", "SV", "RS", "VAL")}
+                D |= {x for x in cs.value_vid | cs.target_vids if self.Vk[x][0] in ("S", "SV", "RS", "VAL")}
                 if cs.value_vid or getattr(cs.op, "call_gas", None) is not None:
                     D.add(self.vid(("SV", "gasleft")))
                 if cs.external or (not cs.callees and not cs.getters and cs.kind not in ("internal", "library")):
@@ -2736,7 +2740,7 @@ class Flow:
             seen, stack = set(roots), list(roots)
             while stack:
                 x = stack.pop()
-                if self.Vk[x][0] in ("S", "SV", "RS"):
+                if self.Vk[x][0] in ("S", "SV", "RS", "VAL"):
                     D.add(x)
                     continue
                 nxt = set(fi.deps.get(x, ())) | fi.cdeps.get(x, set())
@@ -5624,7 +5628,19 @@ class Flow:
                     if isinstance(op_, Binary):
                         bound_ |= {opname(r) for r in (op_.variable_left, op_.variable_right)}
         bound_ -= names | {None}
-        bound_ |= {x for b_ in list(bound_) for x in self._min_bound_cap(fi, b_)}
+        for b_ in list(bound_):
+            cap_ = self._min_bound_cap(fi, b_)
+            if cap_:
+                bound_ = (bound_ - {b_}) | cap_      # the cap is where the call stops, X the end
+        # a per-call cap computed from where the call started (`end = start + K`) is a chunk
+        # boundary, not the loop's natural end
+        startish_ = names | copies
+        for b_ in list(bound_):
+            for d_ in fi.defs.get(b_, []):
+                dn_ = getattr(d_, "node", None)
+                if dn_ is not None and dn_ not in (L or ()) and (self._derived(fi, dn_, startish_) - startish_) & {b_}:
+                    bound_.discard(b_)
+                    break
         # locals decoded from the candidate before the loop and advanced by it (`cursor =
         # uint32(active >> s)`): a test of one is a test of the candidate's progress
         co_ = set()
@@ -8665,9 +8681,40 @@ class Flow:
             for i, pv in enumerate(self._param_vids(fi)):
                 bwd[pv].add(self.vid(("CD", ename, fi.params[i])))
         self._rawcd_edges(bwd, names)
+        self._value_edges(bwd)
         self._alias_edges(bwd)
         self._field_params(bwd)
         return bwd
+
+    def _value_edges(self, bwd):
+        """msg.value per call frame: an internal, library or delegatecall callee's is its caller's;
+        an outside or low-level callee's is the value the call sends (none: zero); an entry's own
+        is the leaf SV:msg.value of that entry (one per entry function)."""
+        entries = {fi.fid for _k, fi, _c in self.entry_list}
+        callers = defaultdict(list)
+        for f_, lst in self._callers_of().items():
+            callers[f_] += [(cs, cs) for cs in lst]
+        for fi in self.flist:
+            for cs in fi.calls:
+                for inner in self.helper_sites.get(id(cs), ()):
+                    for g in self.ctx_callees.get((id(inner), id(cs)), ()):
+                        # a dispatch helper's call: the frame calling the helper is the caller
+                        callers[g.fid].append((inner, cs))
+        for k in [k for k in list(self.V) if k[0] == "VAL"]:
+            fid = k[1]
+            v = self.V[k]
+            # every frame also keeps the value of any transaction (the whole-program leaf the
+            # decisions read, where a module entered through forwarded calldata has no resolved
+            # caller); only the crank's write facts drop it for the frame-bound values
+            bwd[v].add(self.vid(("SV", "msg.value")))
+            if fid in entries:
+                bwd[v].add(self.vid(("SV", "msg.value", fid)))
+            for cs, outer in callers.get(fid, ()):
+                if cs.kind in ("internal", "library", "yul-delegatecall") or (
+                        cs.kind == "low" and str(getattr(cs.op, "function_name", "")) == "delegatecall"):
+                    bwd[v].add(self.vid(("VAL", outer.fi.fid)))
+                else:
+                    bwd[v] |= {x for x in cs.value_vid if x is not None}
 
     def _rawcd_edges(self, bwd, player_entries):
         """Raw calldata reads (calldataload, calldatacopy, msg.data's length or a slice of it) see
@@ -10735,18 +10782,71 @@ class Flow:
                 if y not in users and self.Vk[y][0] in ("L", "T") and len(users) < 50:
                     users.add(y)
                     stack.append(y)
+        k_ = self.Vk[flag]
+        names_ = {k_[2]} if len(k_) > 2 and isinstance(k_[2], str) else set()
+        # values that are the flag alone (an assembly `ok := call(..)`, a copy)
+        alone, grew = {flag}, True
+        while grew:
+            grew = False
+            for dst, srcs in fi.deps.items():
+                if dst not in alone and srcs and set(srcs) - {None} <= alone:
+                    alone.add(dst)
+                    grew = True
+        names_ |= {self.Vk[x][2] for x in alone if len(self.Vk[x]) > 2 and isinstance(self.Vk[x][2], str)}
+        grew = True
+        while grew:
+            grew = False
+            for n_ in fi.nodes:
+                for o in n_.irs:
+                    lv_ = getattr(getattr(o, "lvalue", None), "name", None)
+                    if lv_ is None or lv_ in names_:
+                        continue
+                    if isinstance(o, Unpack) and getattr(o.tuple, "name", None) in names_ and o.index == 0 \
+                            or isinstance(o, Assignment) and getattr(o.rvalue, "name", None) in names_:
+                        names_.add(lv_)
+                        grew = True
         found = False
         for (node, v, op, kind) in fi.conds:
             if v not in users:
                 continue
+            cvar = getattr(op, "value", None)
             if kind == "require":
-                found = True
-            elif kind == "branch" and node.type == NodeType.IF and any(
-                    self._aborts(sn, True) or self._branch_aborts(sn) for sn in node.sons):
-                found = True
-            else:
+                # `require(ok)` or `require(ok && x)`: a false flag reverts
+                if v == flag or self._conj_has(fi, cvar, names_):
+                    found = True
+                    continue
                 return False
+            if kind == "branch" and node.type == NodeType.IF:
+                # `if (!ok) revert` or `if (ok) .. else revert`: the flag alone decides, and its
+                # false arm aborts
+                neg = self._neg_of(fi, cvar, names_)
+                arm = node.son_true if neg else (node.son_false if getattr(cvar, "name", None) in names_ else None)
+                if arm is not None and (self._aborts(arm, True) or self._branch_aborts(arm)):
+                    found = True
+                    continue
+            return False
         return found
+
+    def _neg_of(self, fi, v, names):
+        """v is `!flag` (or assembly `iszero(flag)`)."""
+        ds = fi.defs.get(getattr(v, "name", None), [])
+        if len(ds) != 1:
+            return False
+        d = ds[0]
+        if isinstance(d, Unary) and str(d.type).endswith("BANG"):
+            return getattr(d.rvalue, "name", None) in names
+        if isinstance(d, SolidityCall) and d.function.name.split("(")[0] == "iszero":
+            return len(d.arguments) == 1 and getattr(d.arguments[0], "name", None) in names
+        return False
+
+    def _conj_has(self, fi, v, name, depth=0):
+        if not name or depth > 6:
+            return False
+        if getattr(v, "name", None) in name:
+            return True
+        ds = fi.defs.get(getattr(v, "name", None), [])
+        return len(ds) == 1 and isinstance(ds[0], Binary) and ds[0].type == BinaryType.ANDAND and (
+            self._conj_has(fi, ds[0].variable_left, name, depth + 1) or self._conj_has(fi, ds[0].variable_right, name, depth + 1))
 
     def _controls(self, D):
         """{index in D: (decision indices, storage written, outside sites, unknown)} for branch,
@@ -11016,13 +11116,17 @@ class Flow:
         """Conditions of g's requires and of branches with an arm that aborts."""
         memo = self.__dict__.setdefault("_acv_memo", {})
         if g.fid not in memo:
-            out = set()
+            out, other = set(), set()
             for (node, v, op, kind) in g.conds:
                 if v is None:
                     continue
                 if kind == "require" or any(self._aborts(sn, True) or self._branch_aborts(sn) for sn in node.sons):
                     out.add(v)
-            memo[g.fid] = out
+                else:
+                    other.add(v)
+            # (one value deciding an aborting branch and another that does not stays a condition
+            # of the other: the abort cut is per branch)
+            memo[g.fid] = out - other
         return memo[g.fid]
 
     def _write_controls(self, fi, chunk=None, sel=None):
@@ -11115,7 +11219,7 @@ class Flow:
                         for cs in self.flist[h].calls:
                             for lv in list(cs.lvals) + ([cs.ok_vid] if cs.ok_vid is not None else []):
                                 for y in self.bwd.get(lv, ()):
-                                    if self.Vk[y][0] == "SV" and len(self.Vk[y]) > 2:
+                                    if self.Vk[y][0] == "SV" and len(self.Vk[y]) > 2 and self.Vk[y][1] == "msg.sender":
                                         extra_cut.add((lv, y))
                 for h in sub - {r}:
                     for cs in self._callers_of().get(h, ()):
@@ -11186,6 +11290,7 @@ class Flow:
                                 acts |= a_
                             if sel["influenced"](cs.node, acts):
                                 vs.add(sel["sender"])
+                            vs |= {y for y, a in sel["spec"].items() if sel["influenced"](cs.node, acts, a)}
             memo[gfid] = (bits_of(vs), unknown)
             return memo[gfid]
         abort_of.whole = whole_bits
@@ -11588,18 +11693,28 @@ class Flow:
                 if not carried:
                     cut.add((o, sender))
 
-        def influenced(n, acts=None):
-            """The selection's caller can change what runs at node n of the miner: n can run in a
-            pass of the loop whose selection may be in R (under `acts`, the actions a call there
-            dispatches), or after the loop. A pass whose selection is outside R never ran the
-            guard, and a pass in R ends the loop (`carried` is False), so nothing else sees it."""
+        latch_acts = set()
+        for x in latches:
+            for v in cur:
+                latch_acts |= S.get(x, top).get(v, ALL)
+
+        def influenced(n, acts=None, src=None):
+            """The selection's caller (or what a pass of the actions `src` brings back) can change
+            what runs at node n of the miner: n can run in a pass of the loop whose selection may
+            be in R (src; under `acts`, the actions a call there dispatches), in any later pass
+            when such a pass can reach the loop's back edge, or after the loop. A pass whose
+            selection is outside R never ran the guard, and a pass in R ends the loop (`carried` is
+            False), so nothing else sees it."""
+            src_ = R if src is None else src
             if n in post:
                 return True
             if n not in loop_nodes:
                 return False
+            if src is not None and src_ & latch_acts:
+                return True
             st = S.get(n, top)
             for v in cur:
-                poss = R & st.get(v, ALL)
+                poss = src_ & st.get(v, ALL)
                 if acts is not None:
                     poss &= acts
                 if poss:
@@ -11757,11 +11872,45 @@ class Flow:
                 if f in own and (cs.kind in ("internal", "library", "yul-delegatecall") or (
                         cs.kind == "low" and str(getattr(cs.op, "function_name", "")) == "delegatecall")):
                     continue
+                passed = {x for a in cs.args for x in a}
                 for lv in list(cs.lvals) + ([cs.ok_vid] if cs.ok_vid is not None else []):
                     for y in self.bwd.get(lv, ()):
                         k = self.Vk[y]
-                        if k[0] == "SV" and len(k) > 2:
+                        # (a caller the crank's frame passes into the call as an argument stays:
+                        # the callee hands it back)
+                        if k[0] == "SV" and len(k) > 2 and k[1] == "msg.sender" and not (k[2] in own and y in passed):
                             cut.add((lv, y))
+        # per-target dispatch results: a leaf only some dispatch targets' summaries bring back
+        # (their reads, revert conditions and results) reaches the miner only through the passes
+        # that dispatch them; it is cut from the shared result and success flag and added where
+        # such a pass can run (`influenced` with those actions)
+        spec = defaultdict(set)
+        for cs in M.calls:
+            cands = list(cs.callees)
+            for inner in self.helper_sites.get(id(cs), ()):
+                cands += list(self.ctx_callees.get((id(inner), id(cs)), ()))
+            if len(cands) < 2 or not any(sel["acts_of"].get((id(cs), g.fid)) for g in cands):
+                continue
+            own = {}
+            for g in cands:
+                c_ = set(self.RevDeps.get(g.fid, set()))
+                for pos in range(self.nret(g)):
+                    c_ |= self.RetDeps.get((g.fid, pos), set())
+                c_ = self._subst_reads(c_, cs, g) if c_ else set()
+                own[g.fid] = c_ | {self._tracked_leaf(x) for x in c_}
+            common = {x for a in cs.args for x in a} | set(cs.target_vids) | set(cs.value_vid)
+            for lv in list(cs.lvals) + ([cs.ok_vid] if cs.ok_vid is not None else []):
+                for y in self.bwd.get(lv, ()):
+                    if not self._is_leaf(y) or y in common:
+                        continue
+                    yb = getattr(self, "rs_base", {}).get(y, y)
+                    owners = [g for g in cands if y in own[g.fid] or yb in own[g.fid]]
+                    if not owners or len(owners) == len(cands) or not all(
+                            sel["acts_of"].get((id(cs), g.fid)) for g in owners):
+                        continue
+                    cut.add((lv, y))
+                    for g in owners:
+                        spec[y] |= set(sel["acts_of"][(id(cs), g.fid)])
         extra = defaultdict(set)
         for k_, v_ in (chunk[5] or {}).items():
             extra[k_] |= set(v_)
@@ -11770,6 +11919,7 @@ class Flow:
         # (the sources of the cut and added edges: a cut edge's target is a leaf here)
         reach_add = {x for (x, _w) in cut} | set(sel["extra"])
         return {"miner": M, "influenced": sel["influenced"], "acts_of": sel["acts_of"], "sender": sel["sender"],
+                "spec": {y: frozenset(a) for y, a in spec.items()},
                 "exclude": frozenset(X) if mode == "main" else frozenset(),
                 "full": (set(), cut, {}, {}, reach_add, {k_: set(v_) for k_, v_ in sel["extra"].items()}),
                 "chunk": (chunk[0], chunk[1] | cut, {}, {}, set(chunk[4]) | reach_add, dict(extra)),
@@ -11799,8 +11949,10 @@ class Flow:
                 abort_bits = abort_of(fid)
                 pb, pu = path_bits(fid)
                 cv, cu = self._ctrl_cond_vids(g, w[4])
-                if sv and fid == sv["miner"].fid and sv["influenced"](w[4]):
-                    cv = set(cv) | {sv["sender"]}
+                if sv and fid == sv["miner"].fid:
+                    if sv["influenced"](w[4]):
+                        cv = set(cv) | {sv["sender"]}
+                    cv = set(cv) | {y for y, a in sv["spec"].items() if sv["influenced"](w[4], None, a)}
                 wb = bits_of(cv)
                 cfull = abort_bits[0] | pb[0] | wb[0]
                 ccut = abort_bits[1] | pb[1] | wb[1]
@@ -11940,6 +12092,14 @@ class Flow:
             if k[0] in ("S", "RS"):
                 out.add(self.var_name(v if k[0] == "S" else k[1]))
             elif k[0] == "SV":
+                if k[1] == "msg.value" and len(k) == 2 and frame is not None:
+                    continue                # the frame-bound value stands for it (_value_edges)
+                if k[1] == "msg.value" and len(k) > 2 and frame is not None:
+                    efi_ = entry_fi.get(only_entry) if only_entry else None
+                    if efi_ is None or k[2] != efi_.fid:
+                        continue            # another entry's value: never this transaction's
+                    out.add("SV:msg.value")
+                    continue
                 if frame is not None and len(k) > 2 and k[2] not in frame[1]:
                     # another frame of the closure (a protocol contract's call), or a function
                     # outside the closure (reached only through another caller's argument: it

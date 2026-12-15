@@ -659,6 +659,44 @@ MUTANTS = [
        "            if (!MineFlipGas.canRun(meter, 10_000, 0)) break;\n            ++pos;\n        }\n"
        "        mutantPos = pos;\n    }\n\n    /// @notice Admin transport-only retry")],
      ["_mutantDrain"]),
+    ("RL", "the ticket worker reverts on a stored gate only it reads; the gate must still decide its own pass's writes",
+     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
+       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantTicketGate;\n"),
+      (TM, "    function runTicketWork_g1150(uint24 anchor, uint256 allowance) external returns (MineFlipGas.Result memory) {\n",
+       "    function runTicketWork_g1150(uint24 anchor, uint256 allowance) external returns (MineFlipGas.Result memory) {\n"
+       "        if (mutantTicketGate != 0) revert E();\n")],
+     ["mutantTicketGate"]),
+    ("RM", "a Degenesis pass keys a word value by the caller's wallet ID read through an outside call to the Game",
+     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
+       "    uint256[][2] internal degeneretteQueue;\n    mapping(uint256 => uint256) internal mutantMap13;\n"),
+      ("contracts/modules/DegenerusGameDegenesisModule.sol", "import {MintPaymentKind} from \"../interfaces/IDegenerusGame.sol\";\n",
+       "import {MintPaymentKind, IDegenerusGame} from \"../interfaces/IDegenerusGame.sol\";\n"),
+      ("contracts/modules/DegenerusGameDegenesisModule.sol", "        if (queued != 0) {\n",
+       "        mutantMap13[IDegenerusGame(address(this)).walletIdOf_g3120(msg.sender)] = uint256(g.word);\n"
+       "        if (queued != 0) {\n")],
+     ["mutantMap13"]),
+    ("RO", "the miner returns early on a stored floor test that also guards a later revert; the early arm writes",
+     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
+       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantFloor2;\n    uint256 internal mutantSkip;\n"),
+      (GM, "        bool lockedAtStart = rngLockedFlag;\n",
+       "        bool lockedAtStart = rngLockedFlag;\n        bool mutantLow = mutantFloor2 > block.number;\n"
+       "        if (mutantLow) {\n            mutantSkip = 1;\n            return;\n        }\n"
+       "        if (mutantLow) revert E();\n")],
+     ["mutantSkip"]),
+    ("RP", "the redemption worker caps each call at four claims and, on reaching the cap, rewinds the cursor through a callee",
+     [("contracts/sDGNRS.sol", "        while (cursor < total) {\n",
+       "        uint256 mutantEnd = initialCursor + 4;\n        while (cursor < total && cursor < mutantEnd) {\n"),
+      ("contracts/sDGNRS.sol", "        if (result.done) {\n",
+       "        if (cursor == mutantEnd) _mutantPark2(initialCursor);\n        if (result.done) {\n"),
+      ("contracts/sDGNRS.sol", "    /// @dev Release the batch's rounding dust",
+       "    function _mutantPark2(uint256 start) private {\n        _redemptionCursor = uint32(start);\n"
+       "        _settlingReserveLeft = 0;\n    }\n\n    /// @dev Release the batch's rounding dust")],
+     ["_mutantPark2"]),
+    ("RQ", "sDGNRS keys a stored value by the ETH the Game sends it (msg.value of the receiving frame)",
+     [("contracts/sDGNRS.sol", "    receive() external payable {\n",
+       "    mapping(uint256 => uint256) internal mutantValueMap;\n\n    receive() external payable {\n"
+       "        mutantValueMap[msg.value & 7] = 1;\n")],
+     ["mutantValueMap"]),
     ("W8", "the miner's failure arm folds word data into the unpaid gas the bounty is sized from",
      [(GM, "            if (!ok) {\n                unpaidAttemptGas = MineFlipGas.consumed(beforeCall, gasleft());\n",
        "            if (!ok) {\n                unpaidAttemptGas = MineFlipGas.consumed(beforeCall, gasleft()) "
