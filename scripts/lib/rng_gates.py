@@ -539,6 +539,33 @@ def _wrote_marker(data: str):
     return acct.lower(), hex(slot), hex(root), list(zip(keys, offs))
 
 
+def chain_ok(root_dir, keys, root_hex, chain) -> bool:
+    """A write marker's mapping chain is credible: with no chain, nothing to check (the raw slot is
+    attributed later); otherwise the root is a mapping's declared slot in the golden layout of the
+    account's contract (keys: its deployment keys), the chain has that mapping's nesting depth,
+    every offset but the last is 0 and the last stays within the value's word span (a struct:
+    below MAX_STRUCT_WORDS; an elementary value: 0)."""
+    if not chain:
+        return True
+    try:
+        r_ = int(root_hex, 16)
+    except (TypeError, ValueError):
+        return False
+    for k in keys or []:
+        rows = golden_rows(root_dir, k) if root_dir is not None else None
+        for r in rows or []:
+            if r.get("encoding") != "mapping" or int(r.get("slot", -1)) != r_:
+                continue
+            tl = str(r.get("typeLabel", ""))
+            if tl.count("mapping(") != len(chain):
+                continue
+            offs = [int(o) for _k, o in chain]
+            if any(o != 0 for o in offs[:-1]) or not 0 <= offs[-1] <= _value_words(tl):
+                continue
+            return True
+    return False
+
+
 def chain_slot(root: int, chain) -> int:
     """The slot a mapping chain reaches from root (see _wrote_marker)."""
     s_ = root
@@ -909,6 +936,41 @@ ARRAY_SPAN = 1 << 32
 _RNG_LAYOUT: dict = {}
 
 
+_GOLDEN: dict = {}
+OTHER_MAP_KEYS = 1 << 12          # keys tried for mappings outside the machinery (ids, days)
+MAX_STRUCT_WORDS = 8
+
+
+def golden_rows(root, key):
+    """The golden storage layout rows of the contract a deployment profile deploys at key
+    (scripts/lib/deploymentProfiles.js; else a layout named like the key), or None."""
+    k_ = (str(Path(root).resolve()), key)
+    if k_ not in _GOLDEN:
+        text = ""
+        pf = Path(root) / "scripts/lib/deploymentProfiles.js"
+        if pf.is_file():
+            text = pf.read_text()
+        names = sorted({m_.group(2) for m_ in re.finditer(r'"key":\s*"(\w+)",\s*"contract":\s*"(\w+)",\s*"aliases":\s*\[([^\]]*)\]', text)
+                        if key == m_.group(1) or f'"{key}"' in m_.group(3)}) or [key]
+        rows = None
+        for c in names:
+            p = Path(root) / "scripts" / "layout" / "golden" / f"{c}.json"
+            try:
+                rows = json.loads(p.read_text())
+                break
+            except (OSError, ValueError):
+                continue
+        _GOLDEN[k_] = rows if isinstance(rows, list) else None
+    return _GOLDEN[k_]
+
+
+def _value_words(type_label: str) -> int:
+    """The largest offset (in words) a mapping chain may add after the last key of a mapping of
+    this type: within a struct value up to MAX_STRUCT_WORDS - 1, else 0."""
+    last = type_label.rsplit("=>", 1)[-1].strip().rstrip(")").strip()
+    return MAX_STRUCT_WORDS - 1 if last.startswith("struct") else 0
+
+
 def rng_layout(root: Path) -> dict:
     """{key: {"plain": {slot: [(var, byte offset, bytes)]}, "arrays": [(data base, var)],
     "all": [var]}} of RNG_MACHINERY from the tree's golden layouts; a key whose layout or a named
@@ -942,7 +1004,25 @@ def rng_layout(root: Path) -> dict:
                 plain[s_].append((n, off if span == 1 else 0, size if span == 1 else 32))
                 if "[]" in str(r.get("typeLabel", "")) or r.get("encoding") == "dynamic_array":
                     arrays.append((int.from_bytes(keccak(s_.to_bytes(32, "big")), "big"), n))
-        out[key] = {"plain": dict(plain), "arrays": arrays, "maps": maps, "all": list(names)}
+        # every other variable of the account, so a write outside the machinery is attributed exactly
+        # (a write no variable explains refuses): plain slots, array data, small-key mapping entries
+        known, karrays, kmaps = set(), [], {}
+        for r in rows.values():
+            try:
+                base, size, enc = int(r["slot"]), int(r.get("bytes", 32)), r.get("encoding", "inplace")
+            except (KeyError, TypeError, ValueError):
+                continue
+            span = max(1, -(-size // 32)) if enc == "inplace" else 1
+            known.update(range(base, base + span))
+            if enc == "dynamic_array" or "[]" in str(r.get("typeLabel", "")):
+                karrays += [int.from_bytes(keccak(b_.to_bytes(32, "big")), "big") for b_ in range(base, base + span)]
+            if enc == "mapping" and r["label"] not in names and str(r.get("typeLabel", "")).count("mapping(") == 1:
+                b_ = base.to_bytes(32, "big")
+                w_ = _value_words(str(r.get("typeLabel", "")))
+                for k_i in range(OTHER_MAP_KEYS):
+                    kmaps[int.from_bytes(keccak(k_i.to_bytes(32, "big") + b_), "big")] = w_
+        out[key] = {"plain": dict(plain), "arrays": arrays, "maps": maps, "all": list(names), "known": known,
+                    "karrays": karrays, "kmaps": kmaps}
     _RNG_LAYOUT[k_] = out
     return out
 
@@ -975,7 +1055,12 @@ def rng_hits(row: dict, layout: dict) -> list:
         hits += [v[0] for v in vars_]
         hits += [n for base, n in lay["arrays"] if 0 <= s_ - base < ARRAY_SPAN]
         # a mapping entry, or a member slot of a struct entry (up to 8 words)
-        hits += [lay["maps"][s_ - j] for j in range(8) if s_ - j in lay.get("maps", {})]
+        hits += [lay["maps"][s_ - j] for j in range(MAX_STRUCT_WORDS) if s_ - j in lay.get("maps", {})]
+        # fail closed: a slot no variable of the account explains exactly (a large or nested key)
+        if not vars_ and not hits and s_ not in lay.get("known", ()) \
+                and not any(0 <= s_ - b_ < ARRAY_SPAN for b_ in lay.get("karrays", ())) \
+                and not any(s_ - j in lay.get("kmaps", {}) and j <= lay["kmaps"][s_ - j] for j in range(MAX_STRUCT_WORDS)):
+            return ["?"]
     return sorted(set(hits))
 
 
@@ -1183,6 +1268,7 @@ def chunk_variants(ev: dict, crank, root=None) -> list:
         wrote = sorted({(tuple(sorted(by_ad.get(x["account"], []))), x.get("root") or x["slot"]) for x in mk
                         if x.get("kind") == "wrote" and lo < x["seq"] < hi and mined_c and x["seq"] > last_end
                         and x.get("root") is not None
+                        and chain_ok(root, by_ad.get(x["account"], []), x["root"], x.get("chain") or [])
                         and chain_slot(int(x["root"], 16), x.get("chain") or []) == int(x["slot"], 16)
                         and (x["account"], int(x["slot"], 16)) in done_})
         out.append({"variant": m["variant"], "matched": matched and not touched, "refused": refused,

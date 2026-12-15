@@ -6497,7 +6497,7 @@ def _open_crank_exec_self_test(root, facts, base):
         {"label": "hop", "slot": 6, "offset": 0, "bytes": "32", "encoding": "inplace", "typeLabel": "uint256"},
         {"label": "queue", "slot": 8, "offset": 0, "bytes": "32", "encoding": "dynamic_array", "typeLabel": "uint256[]"},
         {"label": "stake", "slot": 9, "offset": 0, "bytes": "32", "encoding": "mapping",
-         "typeLabel": "mapping(uint256 => uint256)"}]))
+         "typeLabel": "mapping(uint256 => struct G.Stake)"}]))
     ref = "test/fuzz/MineFlipDeterminism.t.sol::test_det"
     fx = copy.deepcopy(facts)
     fx["write_leaves"]["GAME.mineRun(uint32)"]["G.hop"] = {"key": [], "value": ["G.cursor", "G.queue"], "control": []}
@@ -6575,6 +6575,17 @@ def _open_crank_exec_self_test(root, facts, base):
          wrote_of([rg.marker_frame(1), mine_w(5), W5, rg.matched_frame(1)]), [[[["G"], hex(5)]]]),
         ("write markers: a mapping entry's marker carries its chain; the gate recomputes the slot and keeps the root",
          wrote_of([rg.marker_frame(1), mine_w(mslot), W9, rg.matched_frame(1)]), [[[["G"], hex(9)]]]),
+        ("write markers: a chain from a root that is no mapping's declared slot is refused (the cursor at 5)",
+         wrote_of([rg.marker_frame(1), mine_w(rg.chain_slot(5, [(k7, 0)])),
+                   rg.wrote_frame(ad["G"], rg.chain_slot(5, [(k7, 0)]), [(k7, 0)], 5), rg.matched_frame(1)]), [[]]),
+        ("write markers: a wrong root made to reach a real written slot with a big offset is refused",
+         wrote_of([rg.marker_frame(1), mine_w(mslot),
+                   rg.wrote_frame(ad["G"], mslot, [(f"{8:064x}", (mslot - rg.chain_slot(9, [(f"{8:064x}", 0)])) % (1 << 256))], 9),
+                   rg.matched_frame(1)]), [[]]),
+        ("write markers: a chain longer than the mapping's nesting is refused",
+         wrote_of([rg.marker_frame(1), mine_w(rg.chain_slot(9, [(k7, 0), (k7, 0)])),
+                   rg.wrote_frame(ad["G"], rg.chain_slot(9, [(k7, 0), (k7, 0)]), [(k7, 0), (k7, 0)], 9),
+                   rg.matched_frame(1)]), [[]]),
         ("write markers: a chain that does not reach the written slot is refused",
          wrote_of([rg.marker_frame(1), mine_w(mslot), rg.wrote_frame(ad["G"], mslot, [(k7, 2)], 9), rg.matched_frame(1)]),
          [[]]),
