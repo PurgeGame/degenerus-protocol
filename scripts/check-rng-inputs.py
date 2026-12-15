@@ -1252,44 +1252,85 @@ def _witness(facts, r, row, g):
 CRANK_AMBIENT = ("SV:msg.sender", "SV:tx.origin", "SV:gasleft", "SV:msg.value")
 
 
+# writes the crank makes on paths where its caller is a by-design leaf, split out of
+# write_leaves by the analysis (same shape: {crank entry: {variable: {key, value, control,
+# chunk}}}); the caller is accepted as a leaf only inside these entries
+CALLER_SPLITS = {
+    # RULED-MIDDAY-CREDIT (user ruling 12-14, "the whole credit for donation system"): a miner
+    # holding donated midday credit opens the midday request when it chooses; the writes reachable
+    # only from the RequestMidday target requestMinerRng_g4954 may take the caller. Required.
+    "midday_writes": ("RULED-MIDDAY-CREDIT", True),
+    # the miner's own bounty: writes whose caller leaf enters only through
+    # `_walletIdOf(msg.sender)` -> the creditFlip_g317(minerId, reward) call in GameMiner._mineFlip
+    # and what that credit writes. Optional (absent: the analysis has not split them, and they stay
+    # in write_leaves where the caller fails); present but not credited fails closed.
+    "bounty_writes": ("the miner's bounty account", False),
+}
+
+
 def crank_write_problem(facts, w, v, dd=None, root=ROOT):
     """None when the reviewed write facts (write_leaves[w][x] = {"key": [..], "value": [..],
-    "control": [..]}) show the crank's writes of v take neither the crank's caller, its gas, its
-    value nor any crank entry's calldata into their key, value or controlling conditions, followed
-    to a fixpoint through every storage leaf the crank itself writes; a leaf a player writes outside
-    the crank must be one of the decision's own inputs (its rows are then judged on their own). The
-    ruling covers who calls first, not what the caller chooses. Fails closed when the field is
-    absent, unknown, not reviewed, or lacks the control leaves."""
+    "control": [..], "chunk": [..]}) show the crank's writes of v take neither the crank's caller,
+    its gas, its value nor any crank entry's calldata into their key, value or controlling
+    conditions, followed to a fixpoint through every storage leaf the crank itself writes; a leaf a
+    player writes outside the crank must be one of the decision's own inputs (its rows are then
+    judged on their own). The ruling covers who calls first, not what the caller chooses, with two
+    split-out exceptions (CALLER_SPLITS): the writes in the reviewed midday_writes
+    (RULED-MIDDAY-CREDIT: the midday request a miner opens with donated credit) and in the
+    reviewed bounty_writes (the miner's own bounty account) may take the caller, and only the
+    caller, as a leaf; the caller anywhere else still fails. A crank-written variable is followed
+    through whichever of write_leaves and the splits holds it. Fails closed when a field is absent
+    (midday_writes is required), unknown, not reviewed, or lacks the control leaves."""
     wl = facts.get("write_leaves") if "write_leaves" in CREDIT_FIELDS else None
     mine = wl.get(w) if isinstance(wl, dict) and isinstance(wl.get(w), dict) else None
     if mine is None:
         return f"no reviewed write facts (write_leaves) for {v} by the crank {w}"
+    splits = {}
+    for f_, (why_, required) in CALLER_SPLITS.items():
+        if f_ not in facts and not required:
+            continue
+        sp = trusted(facts, f_)
+        if not isinstance(sp, dict) or not isinstance(sp.get(w, {}), dict):
+            return (f"no reviewed {f_} facts ({why_}): the crank's writes split out of write_leaves cannot be "
+                    "followed (fails closed)")
+        splits[f_] = sp.get(w, {})
     # leaves that reach a write only through a chunk condition (the miner's break-only failure
     # branches, the meter's admission checks) move only where a chunk stops: the crank's gas may
     # do that (owner ruling), so they are exempt from the ambient check while the miner's sites
     # are reviewed break-only with bounty-only effects; otherwise they count as control leaves
     chunk_ok = miner_sites_problem(facts, root) is None
-    seen, todo, leaves, chunk = set(), [v], set(), set()
+    seen, todo, leaves, chunk, caller_ok = set(), [v], set(), set(), {}
     while todo:
         x = todo.pop()
         if x in seen:
             continue
         seen.add(x)
-        e = mine.get(x)
-        if x != v and e is None:
+        entries = [(e, None) for e in [mine.get(x)] if x in mine] + \
+            [(sp[x], f_) for f_, sp in splits.items() if x in sp]
+        if not entries:
+            if x == v:
+                return f"no reviewed write facts with key, value and control leaves for {x} by the crank {w}"
             continue                  # storage the crank does not write: a leaf, not a hop
-        if not isinstance(e, dict) or not all(isinstance(e.get(k_), list) for k_ in ("key", "value", "control")):
-            return f"no reviewed write facts with key, value and control leaves for {x} by the crank {w}"
-        ch = e.get("chunk", [])
-        if not isinstance(ch, list):
-            return f"no reviewed chunk leaves for {x} by the crank {w}"
-        for y in e["key"] + e["value"] + e["control"] + ch:
-            (chunk if (chunk_ok and y in ch and y not in e["key"] + e["value"] + e["control"]) else leaves).add(y)
-            if not y.startswith(("SV:", "CALLDATA:")):
-                todo.append(y)
+        for e, f_ in entries:
+            if not isinstance(e, dict) or not all(isinstance(e.get(k_), list) for k_ in ("key", "value", "control")):
+                return f"no reviewed write facts with key, value and control leaves for {x} by the crank {w}"
+            ch = e.get("chunk", [])
+            if not isinstance(ch, list):
+                return f"no reviewed chunk leaves for {x} by the crank {w}"
+            for y in e["key"] + e["value"] + e["control"] + ch:
+                in_chunk = chunk_ok and y in ch and y not in e["key"] + e["value"] + e["control"]
+                if y == "SV:msg.sender" and f_ is not None and not in_chunk:
+                    caller_ok.setdefault(y, set()).add(f_)       # the caller inside a split entry
+                else:
+                    (chunk if in_chunk else leaves).add(y)
+                if not y.startswith(("SV:", "CALLDATA:")):
+                    todo.append(y)
     bad = sorted({y for y in leaves if y in CRANK_AMBIENT or any(y.startswith(f"CALLDATA:{c}") for c in CRANK)})
     if bad:
-        return f"the crank's write of {v} takes {bad[:3]} into its key, value or condition (through the crank's own writes)"
+        why_ = (" (the caller is accepted only on writes in " + " and ".join(
+            f"{f_} ({CALLER_SPLITS[f_][0]})" for f_ in CALLER_SPLITS) + ")") if "SV:msg.sender" in bad else ""
+        return (f"the crank's write of {v} takes {bad[:3]} into its key, value or condition (through the crank's own "
+                f"writes){why_}")
     leaves |= chunk
     ins = set((dd or {}).get("inputs", []))
     stray = sorted(y for y in leaves - {v} if not y.startswith(("SV:", "CALLDATA:"))
@@ -1349,7 +1390,10 @@ def mix_problem(dd, v):
 
 # the crank's chunk-split worker dispatch and its differential determinism witness
 MINEFLIP_FN = ("contracts/modules/GameMiner.sol", "GameMiner._mineFlip")
-CHUNK_WITNESS = ("test/fuzz/MineFlipDeterminism.t.sol", "MineFlipDeterminism")
+# the differential determinism witnesses: (file, contract) pairs, the same evidence rules for each
+# (the Degenesis one runs the same variants on the Degenesis deploy)
+CHUNK_WITNESSES = frozenset({("test/fuzz/MineFlipDeterminism.t.sol", "MineFlipDeterminism"),
+                             ("test/fuzz/MineFlipDeterminismDegenesis.t.sol", "MineFlipDeterminismDegenesis")})
 # the Coinflip credit the miner pays its bounty through: a "bounty" role holds only in the miner
 # or in this entry's closure
 BOUNTY_CREDIT = "COINFLIP.creditFlip_g317(uint32,uint256)"
@@ -1457,12 +1501,14 @@ def chunk_progress_problem(facts, g, r, dd, v, gas=False):
                 or pos in ms["decisions"] or str(pos) in ms["decisions"]:
             return f"the gas meter reaches {dd['id']} other than through a chunk condition (meter_sinks)"
     ref = _parts(r["witness"]).get("test")
-    if not ref or ref.split("::", 1)[0] != CHUNK_WITNESS[0] or not test_exists(g.root, ref) \
+    files = {f_ for f_, _c in CHUNK_WITNESSES}
+    if not ref or ref.split("::", 1)[0] not in files or not test_exists(g.root, ref) \
             or not _TEST_NAME.fullmatch(ref.split("::", 1)[1]):
-        return f"the line does not name the determinism witness ({CHUNK_WITNESS[0]}::test*)"
+        return f"the line does not name a determinism witness ({' or '.join(sorted(files))}::test*)"
     home = [c for c, x in _test_model(g.root).items() if x[2] == ref.split("::", 1)[0] and ref.split("::", 1)[1] in x[1]]
-    if CHUNK_WITNESS[1] not in home:
-        return f"{ref} is not a test of {CHUNK_WITNESS[1]}"
+    want_c = {c_ for f_, c_ in CHUNK_WITNESSES if f_ == ref.split("::", 1)[0]}
+    if not want_c & set(home):
+        return f"{ref} is not a test of {sorted(want_c)}"
     if not any(_calls_writer(g.root, ref, x, False) for x in sorted(CRANK)):
         return f"the determinism witness {ref} calls no crank entry"
     ev = chunk_evidence_for(g, ref)
@@ -4364,7 +4410,7 @@ def self_test():
     saved0, saved_ev = CREDIT_FIELDS, WITNESS_EVIDENCE
     # the fixture's crank writes carry reviewed write facts; cases that test unreviewed facts
     # set CREDIT_FIELDS themselves
-    CREDIT_FIELDS = frozenset({"write_leaves", "value_inputs"})
+    CREDIT_FIELDS = frozenset({"write_leaves", "value_inputs", "midday_writes"})
     ok = True
     facts = {
         "decisions": [
@@ -4408,6 +4454,7 @@ def self_test():
         "entries": [{"entry": "GAME.buy(uint32)", "signature": "buy(uint32)", "contract": "GAME"}],
         "write_leaves": {"GAME.mineRun(uint32)": {"G.queue": {"key": ["G.cursor"], "value": [], "control": []},
                                                   "G.cursor": {"key": [], "value": ["G.cursor"], "control": []}}},
+        "midday_writes": {"GAME.mineRun(uint32)": {}},
     }
     with tempfile.TemporaryDirectory() as d:
         root = Path(d)
@@ -4615,6 +4662,12 @@ def self_test():
         (root / "test/fuzz/MineFlipDeterminism.t.sol").write_text(
             "contract MineFlipDeterminism {\n    function test_det() public { game.mineRun(1); }\n"
             "    function test_nocrank() public { game.setCap(1); }\n}\n")
+        # the Degenesis determinism witness (its own file and contract), and two that do not pair
+        (root / "test/fuzz/MineFlipDeterminismDegenesis.t.sol").write_text(
+            "contract MineFlipDeterminismDegenesis {\n    function test_degen() public { game.mineRun(1); }\n}\n"
+            "contract NotTheWitness {\n    function test_other() public { game.mineRun(1); }\n}\n")
+        (root / "test/fuzz/MineFlipOther.t.sol").write_text(
+            "contract MineFlipDeterminismDegenesis {\n    function test_elsewhere() public { game.mineRun(1); }\n}\n")
         (root / "test/t.t.sol").write_text(
             "contract Base {\n    function _dep() internal { coinflip.deposit(1); }\n}\n"
             "contract T is Base {\n    function test_sep() public { _dep(); }\n"
@@ -5724,7 +5777,7 @@ def self_test():
                 extra(f)
             return f
         allf = frozenset({"controls", "controls_writes", "operands_cmp", "key_inputs", "key_mixed", "write_leaves",
-                          "outcome_dependent", "amount_sink"})
+                          "outcome_dependent", "amount_sink", "midday_writes", "bounty_writes"})
         amt_cases = [
             ("amount on a word branch fails while the comparison facts are not reviewed", frozenset(), amt_facts(), rid),
             ("amount in a word-free comparison of a word branch controlling only an outcome-independent amount sink passes",
@@ -5797,11 +5850,13 @@ def self_test():
         chunk2 = lambda test: (lambda t: t + "R\tRULED-CHUNK-SPLIT\ta.sol::F.flag()::branch::f & 1\tG.flags\tGAME.setFlag(uint8)\t"
                                f"test:test/fuzz/MineFlipDeterminism.t.sol::{test}\tprogress\n")
         site = lambda n: f"contracts/modules/GameMiner.sol:{n}:GameMiner._mineFlip(uint32):(ok,result) = target.call(callData)"
+        chunkw = lambda ref: (lambda t: t + "R\tRULED-CHUNK-SPLIT\ta.sol::F.flag()::branch::f & 1\tG.flags\tGAME.setFlag(uint8)\t"  # noqa: E731
+                              f"test:{ref}\tprogress\n")
 
         full_calls = [{"stop": "0xaaaaaaaa", "unfinished": True, "ran": ["0xaaaaaaaa"]}, {"stop": "-", "ran": ["0xbbbbbbbb"]}]
 
         def cfx(cbi=None, arm214="break-only", eff213=None, evidence=True, stops=("0x1", "0x2"), crank=True,
-                local=(), calls=None, head_workers=None, roles=None):
+                local=(), calls=None, head_workers=None, roles=None, ref="test/fuzz/MineFlipDeterminism.t.sol::test_det"):
             local = list(local)
             calls = full_calls if calls is None else calls
             def fx_(f):
@@ -5818,7 +5873,7 @@ def self_test():
                 f["write_kinds"]["GAME.setFlag(uint8)"]["G.flags"].update(mask="1ff")
                 CHUNK_EVIDENCE.clear()
                 if evidence:
-                    CHUNK_EVIDENCE["test/fuzz/MineFlipDeterminism.t.sol::test_det"] = {
+                    CHUNK_EVIDENCE[ref] = {
                         "sources_sha256": rng_gates.sources_digest(root),
                         "variants": [{"stopped_at": x, "calls": [dict({"seg": 0}, **c_) for c_ in calls], "matched": True}
                                      for x in stops]}
@@ -5954,6 +6009,19 @@ def self_test():
              lambda t: t, "I-10",
              lambda f: (arms()(f), f["write_leaves"]["GAME.mineRun(uint32)"]["G.cursor"].update(
                  value=["SV:msg.sender"], chunk=["SV:msg.sender"]))),
+        ]
+        dg = "test/fuzz/MineFlipDeterminismDegenesis.t.sol::test_degen"
+        trusted_cases += [
+            ("chunk-split progress form on the Degenesis determinism witness (its own file and contract) passes",
+             chunkw(dg), None, cfx(ref=dg)),
+            ("chunk-split progress form on another contract in the Degenesis witness's file fails",
+             chunkw("test/fuzz/MineFlipDeterminismDegenesis.t.sol::test_other"), "I-05",
+             cfx(ref="test/fuzz/MineFlipDeterminismDegenesis.t.sol::test_other")),
+            ("chunk-split progress form on the Degenesis witness contract in a file not paired with it fails",
+             chunkw("test/fuzz/MineFlipOther.t.sol::test_elsewhere"), "I-05",
+             cfx(ref="test/fuzz/MineFlipOther.t.sol::test_elsewhere")),
+            ("chunk-split progress form on the Degenesis witness with the other witness's evidence only fails",
+             chunkw(dg), "I-05", cfx()),
         ]
         # 6b #1: the crank's gas form is the chunk-split ruling on gas: the decision in the crank's
         # closure, gas only through break-only chunk conditions (never the meter's data), and the
@@ -6159,6 +6227,7 @@ def self_test():
             ok = ok and hit
         ok = _chunk_evidence_self_test() and ok
         ok = _tree_binding_self_test() and ok
+        ok = _caller_split_self_test() and ok
         # the coordinator swap's stall guard, enforced in the source (variants of the Admin)
         for label, old_, new_, want in [
             ("swap stall guard enforced on both proposal paths and before the swap passes", "", "", True),
@@ -6226,6 +6295,61 @@ def self_test():
     ok = _account_key_self_test() and ok
     ok = _source_checks_self_test(admin_src) and ok
     CREDIT_FIELDS, WITNESS_EVIDENCE = saved0, saved_ev
+    return ok
+
+
+def _caller_split_self_test():
+    """RULED-OPEN-CRANK with the caller split out (CALLER_SPLITS): the caller is a leaf only in the
+    reviewed midday_writes (RULED-MIDDAY-CREDIT) and bounty_writes entries."""
+    global CREDIT_FIELDS
+    saved = CREDIT_FIELDS
+    W = "GAME.mineRun(uint32)"
+    e = lambda key=(), value=(), control=(): {"key": list(key), "value": list(value), "control": list(control),  # noqa: E731
+                                               "chunk": []}
+
+    def fx(main, midday=None, bounty=None, drop_midday=False):
+        f = {"write_leaves": {W: main}, "inputs": {}, "nocrank_writes": {}}
+        if not drop_midday:
+            f["midday_writes"] = {W: midday or {}}
+        if bounty is not None:
+            f["bounty_writes"] = {W: bounty}
+        return f
+    allc = frozenset({"write_leaves", "midday_writes", "bounty_writes"})
+    m_caller = {"G.middayCredit": e(key=["SV:msg.sender"])}
+    cases = [
+        ("open crank: the caller keying a write in midday_writes passes (RULED-MIDDAY-CREDIT)",
+         allc, fx({"G.x": e()}, m_caller), "G.middayCredit", True),
+        ("open crank: a write reading a midday write passes when the caller is only in the midday entry",
+         allc, fx({"G.x": e(value=["G.middayCredit"])}, m_caller), "G.x", True),
+        ("open crank: the caller in a write_leaves entry fails, naming RULED-MIDDAY-CREDIT",
+         allc, fx({"G.x": e(control=["SV:msg.sender"])}, m_caller), "G.x", "RULED-MIDDAY-CREDIT"),
+        ("open crank: gas in a midday entry still fails (only the caller is ruled)",
+         allc, fx({"G.x": e()}, {"G.middayCredit": e(key=["SV:msg.sender"], control=["SV:gasleft"])}),
+         "G.middayCredit", False),
+        ("open crank: a midday entry hopping to a write_leaves entry with the caller fails",
+         allc, fx({"G.x": e(control=["SV:msg.sender"])}, {"G.middayCredit": e(value=["G.x"])}), "G.middayCredit", False),
+        ("open crank: no midday_writes facts fail closed", allc, fx({"G.x": e()}, drop_midday=True), "G.x", False),
+        ("open crank: midday_writes not credited fails closed", allc - {"midday_writes"}, fx({"G.x": e()}, m_caller),
+         "G.x", False),
+        ("open crank: the caller in a bounty_writes entry passes (the miner's own bounty account)",
+         allc, fx({"G.x": e()}, {}, {"COINFLIP.stake": e(key=["SV:msg.sender"])}), "COINFLIP.stake", True),
+        ("open crank: bounty_writes present but not credited fails closed",
+         allc - {"bounty_writes"}, fx({"G.x": e()}, {}, {"COINFLIP.stake": e(key=["SV:msg.sender"])}), "G.x", False),
+        ("open crank: without bounty_writes, a bounty write with the caller in write_leaves still fails",
+         allc, fx({"COINFLIP.stake": e(key=["SV:msg.sender"])}, {}), "COINFLIP.stake", False),
+        ("open crank: the caller value in a bounty entry plus gas there still fails",
+         allc, fx({}, {}, {"COINFLIP.stake": e(key=["SV:msg.sender"], value=["SV:gasleft"])}), "COINFLIP.stake", False),
+    ]
+    ok = True
+    for label, cf, facts_, v, want in cases:
+        CREDIT_FIELDS = cf
+        why = crank_write_problem(facts_, W, v, None, ROOT)
+        hit = (why is None) if want is True else (why is not None and (want is False or want in why))
+        print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: {label}")
+        if not hit:
+            print("   ", why)
+        ok = ok and hit
+    CREDIT_FIELDS = saved
     return ok
 
 
