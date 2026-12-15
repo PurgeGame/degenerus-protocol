@@ -559,6 +559,81 @@ MUTANTS = [
        "                if (!MineFlipGas.canRun(meter, PAYMENT_GAS_MAX, WORK_TAIL_GAS)) {\n"
        "                    mutantPickArr[word % 8] = mutantPickArr[0] + 1;\n                    break;\n                }\n")],
      ["mutantPickArr"]),
+    ("R9", "the redemption worker's unfinished-batch exit parks through a callee that also rewinds the stored cursor to the call's start",
+     [("contracts/sDGNRS.sol", "            _settlingReserveLeft = uint96(reserveLeft);\n",
+       "            _mutantPark(reserveLeft, initialCursor);\n"),
+      ("contracts/sDGNRS.sol", "    /// @dev Release the batch's rounding dust",
+       "    function _mutantPark(uint256 left, uint256 start) private {\n"
+       "        _settlingReserveLeft = uint96(left);\n        _redemptionCursor = uint32(start);\n    }\n\n"
+       "    /// @dev Release the batch's rounding dust")],
+     ["_mutantPark"]),
+    ("RA", "the ETH award resume zeroes its stored winner position through a storage-pointer alias after writing it back",
+     [("contracts/modules/DegenerusGameJackpotModule.sol", "        if (d.pos != work.winner) work.winner = uint16(d.pos);\n",
+       "        if (d.pos != work.winner) work.winner = uint16(d.pos);\n"
+       "        JackpotWork storage mutantW = work;\n        mutantW.winner = 0;\n")],
+     ["mutantW"]),
+    ("RB", "the growth settlement writes back a copy of its position taken before the position advances in the pass",
+     [("contracts/DegenerusParimutuel.sol", "        uint256 n;\n        while (true) {\n            uint8 outcome = _readOutcome(round);\n",
+       "        uint256 n;\n        uint256 mutantLag;\n        while (true) {\n            mutantLag = pos;\n"
+       "            uint8 outcome = _readOutcome(round);\n"),
+      ("contracts/DegenerusParimutuel.sol", "        growthSettlement = uint256(round) | (pos << 24);\n",
+       "        growthSettlement = uint256(round) | (mutantLag << 24);\n")],
+     ["mutantLag"]),
+    ("RC", "the growth settlement writes back its position less one (`pos - 1`)",
+     [("contracts/DegenerusParimutuel.sol", "        growthSettlement = uint256(round) | (pos << 24);\n",
+       "        growthSettlement = uint256(round) | ((pos - 1) << 24);\n")],
+     ["pos - 1"]),
+    ("R2", "a word bit sets a memory struct field only on one arm; the field then keys a stored value (`Result memory r; if (w & 1) r.rewardBasis = 1; m[r.rewardBasis]`)",
+     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
+       "    uint256[][2] internal degeneretteQueue;\n    mapping(uint256 => uint256) internal mutantMap11;\n"),
+      ("contracts/modules/DegenerusGameDegenesisModule.sol", "        if (queued != 0) {\n",
+       "        MineFlipGas.Result memory mutantR;\n        if (uint256(g.word) & 1 == 1) mutantR.rewardBasis = 1;\n"
+       "        mutantMap11[mutantR.rewardBasis] = 1;\n        if (queued != 0) {\n")],
+     ["mutantMap11"]),
+    ("R3", "a word bit sets a memory array element only on one arm; the element then keys a stored value",
+     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
+       "    uint256[][2] internal degeneretteQueue;\n    mapping(uint256 => uint256) internal mutantMap12;\n"),
+      ("contracts/modules/DegenerusGameDegenesisModule.sol", "        if (queued != 0) {\n",
+       "        uint256[] memory mutantA = new uint256[](1);\n        if (uint256(g.word) & 1 == 1) mutantA[0] = 1;\n"
+       "        mutantMap12[mutantA[0]] = 1;\n        if (queued != 0) {\n")],
+     ["mutantMap12"]),
+    ("R4", "a dead-VRF tally stop arm calls its save setter with the foil index and the uncreated weight swapped",
+     [("contracts/modules/DegenerusGameGameOverModule.sol", "                            _saveDeadTally(1, dd, idx, uncreated);\n",
+       "                            _saveDeadTally(1, dd, uncreated, idx);\n")],
+     ["_saveDeadTally(1, dd, uncreated, idx)"]),
+    ("RD", "a dead-VRF tally stop arm also calls a no-argument setter that bumps the stored foil index",
+     [("contracts/modules/DegenerusGameGameOverModule.sol", "                            _saveDeadTally(1, dd, idx, uncreated);\n",
+       "                            _saveDeadTally(1, dd, idx, uncreated);\n                            _mutantBumpIdx();\n"),
+      ("contracts/modules/DegenerusGameGameOverModule.sol", "    /// @dev Persist a paused (or finished) tally.\n",
+       "    function _mutantBumpIdx() private {\n        deadTallyFoilIdx = deadTallyFoilIdx + 1;\n    }\n\n"
+       "    /// @dev Persist a paused (or finished) tally.\n")],
+     ["_mutantBumpIdx"]),
+    ("RE", "the dead-VRF tally moves its stage local on after the `stage == 1` test, and the stage-1 stop arms still save stage 1",
+     [("contracts/modules/DegenerusGameGameOverModule.sol", "        if (stage == 1) {\n            while (dd != 0 && dd <= 2) {\n",
+       "        if (stage == 1) {\n            if (uncreated == 0) stage = 2;\n            while (dd != 0 && dd <= 2) {\n")],
+     ["_saveDeadTally(1"]),
+    ("RF", "a function named `_mineFlip` outside the miner swallows a failed call; its failure arm's value reaches a MinerBounty event after the loop",
+     [("contracts/DegenerusParimutuel.sol", "    function runGrowthWork(uint256 budget) external returns (MineFlipGas.Result memory result) {\n",
+       "    event MinerBounty(uint8 kind, address miner, uint256 amount);\n\n"
+       "    function _mineFlip(uint256 rounds) external {\n"
+       "        uint256 unpaid;\n"
+       "        for (uint256 i; i < rounds; ++i) {\n"
+       "            (bool ok, ) = ContractAddresses.GAME.call(\"\");\n"
+       "            if (!ok) {\n                unpaid = gasleft();\n                break;\n            }\n"
+       "        }\n        emit MinerBounty(0, msg.sender, unpaid);\n    }\n\n"
+       "    function runGrowthWork(uint256 budget) external returns (MineFlipGas.Result memory result) {\n")],
+     ["DegenerusParimutuel"]),
+    ("RG", "the miner keys a stored value by its caller's wallet ID outside the bounty path",
+     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
+       "    uint256[][2] internal degeneretteQueue;\n    mapping(uint32 => uint256) internal mutantCallerMark;\n"),
+      (GM, "        bool rewardEligible = first != MinerAction.Terminal;\n",
+       "        bool rewardEligible = first != MinerAction.Terminal;\n        mutantCallerMark[_walletIdOf(msg.sender)] = 1;\n")],
+     ["mutantCallerMark"]),
+    ("RH", "the miner's selector lets the caller's address pick a ticket pass (`caller == 0xdead` returns Tickets)",
+     [(ST, "        return _minerMiddayEligible(caller, meter) ? MinerAction.RequestMidday : MinerAction.Idle;\n",
+       "        if (caller == address(0xdead)) return MinerAction.Tickets;\n"
+       "        return _minerMiddayEligible(caller, meter) ? MinerAction.RequestMidday : MinerAction.Idle;\n")],
+     ["ticketsFullyProcessed"]),
     ("W8", "the miner's failure arm folds word data into the unpaid gas the bounty is sized from",
      [(GM, "            if (!ok) {\n                unpaidAttemptGas = MineFlipGas.consumed(beforeCall, gasleft());\n",
        "            if (!ok) {\n                unpaidAttemptGas = MineFlipGas.consumed(beforeCall, gasleft()) "
