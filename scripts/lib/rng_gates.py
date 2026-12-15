@@ -234,6 +234,8 @@ DELETE_CHEATS = ("deleteSnapshot(uint256)", "deleteStateSnapshot(uint256)", "del
                  "deleteStateSnapshots()")
 
 
+# the Coinflip credit the miner pays its bounty through (check-rng-inputs BOUNTY_CREDIT)
+BOUNTY_CREDIT_SIG = "creditFlip_g317(uint32,uint256)"
 # workers the miner runs by an outside call (not a delegatecall): their frames are worker rows too
 EXTERNAL_WORKER_SIGS = ("runGrowthWork(uint256)", "runRedemptionWork(uint256,uint256)",
                         "runCrapsReadWork(uint48,uint256)", "runCrapsMaintenance_g10712(uint256)")
@@ -1118,24 +1120,29 @@ def _call_stop(c, inner_w, inner_c, game_sels):
     outermost GAME crank frame); its dispatches are the worker frames it calls directly (a frame a
     worker calls itself, or swallows, is not one). The stop is the last dispatch; it broke when
     that frame failed, and it left its worker unfinished when it broke or returned done false.
-    `mined`: the miner frame ran the mining loop (mineRun, not the minerAction() view)."""
+    `mined`: the miner frame ran the mining loop (mineRun, not the minerAction() view).
+    `bounty_paid`: the miner frame itself made a kept call to the Coinflip credit (its bounty arm
+    ran to the payment)."""
     miners = [w for w in inner_w if "GAME_MINER_MODULE" in w["keys"]]
     m = min(miners, key=lambda w: w["seq"]) if miners else \
         min((x for x in inner_c if "GAME" in x["keys"] and x["sel"] in game_sels), key=lambda x: x["seq"], default=None)
     direct = sorted((w for w in inner_w if m is not None and w.get("parent") == m["seq"]), key=lambda w: w["seq"])
     stop = direct[-1] if direct else None
     broke = stop is not None and not stop["ok"]
+    # the miner frame paid its bounty: a kept call it made itself to the Coinflip credit
+    paid = m is not None and any(x["kept"] and x.get("parent") == m["seq"] and x["sel"] == selector(BOUNTY_CREDIT_SIG)
+                                 and "COINFLIP" in x["keys"] for x in inner_c)
     return {"direct": direct, "stop_w": stop, "stop": "-" if stop is None else stop["sel"], "broke": broke,
             "unfinished": broke or (stop is not None and stop.get("done") is False),
             "ran": [w["sel"] for w in direct if w["kept"] and w.get("progressed") is not False],
-            "mined": m is not None and m["sel"] != selector("minerAction()")}
+            "mined": m is not None and m["sel"] != selector("minerAction()"), "bounty_paid": paid}
 
 
 def chunk_variants(ev: dict, crank, root=None) -> list:
     """The crank's stop points per marked variant of a test's evidence: [{"variant": k, "matched":
     bool, "stopped_at": "<stop>|<stop>|..", "stops": [...], "failed_calls": n, "calls": [{"stop":
-    <worker selector or ->, "broke", "unfinished", "left_work", "mined", "seg", "ran": [..], "resumed":
-    [..]}]}].
+    <worker selector or ->, "broke", "unfinished", "left_work", "mined", "bounty_paid", "seg", "ran": [..],
+    "resumed": [..]}]}].
 
     A variant runs from its marker (`log_named_uint(MARKER_KEY, k)` by the test contract) to the
     next marker or to the first rollback to a snapshot taken before its marker (or unknown),
@@ -1251,7 +1258,8 @@ def chunk_variants(ev: dict, crank, root=None) -> list:
             stops.append("-" if w is None else f"{w['keys'][0]}.{w['sel']}" + ("!" if st["broke"] else "")
                          + ("~" if st["unfinished"] else ""))
             rows.append({"stop": st["stop"], "broke": st["broke"], "unfinished": st["unfinished"], "left_work": left,
-                         "ran": st["ran"], "resumed": resumed, "mined": st["mined"], "seg": seg})
+                         "ran": st["ran"], "resumed": resumed, "mined": st["mined"], "bounty_paid": st["bounty_paid"],
+                         "seg": seg})
         by_ad = defaultdict(list)
         for k, a in (ev.get("addresses") or {}).items():
             by_ad[str(a).lower()].append(k)

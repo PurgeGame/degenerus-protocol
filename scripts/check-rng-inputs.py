@@ -1576,6 +1576,65 @@ assert {f_ for f_, _c in CHUNK_WITNESSES} == set(rng_gates.CHUNK_WITNESS_FILES)
 # the Coinflip credit the miner pays its bounty through: a "bounty" role holds only in the miner
 # or in this entry's closure
 BOUNTY_CREDIT = "COINFLIP.creditFlip_g317(uint32,uint256)"
+assert BOUNTY_CREDIT.split(".", 1)[1] == rng_gates.BOUNTY_CREDIT_SIG
+_BOUNTY_ARMS: dict = {}
+
+
+def bounty_arm_lines(root=None):
+    """[(first line, last line)] of the blocks of the miner's dispatch function (MINEFLIP_FN) that
+    enclose its bounty payment (the `.creditFlip_g317(` call, comments and strings blanked), the
+    function body itself left out: the arms that run only when the bounty is paid on the way. A
+    decision on a line strictly inside one (after its `{` line, up to its `}` line) runs in a mining
+    call only when that call reached the payment. None when the function or the payment is not
+    found (callers fail closed)."""
+    root = Path(root or ROOT)
+    key = str(root.resolve())
+    if key in _BOUNTY_ARMS:
+        return _BOUNTY_ARMS[key]
+    out = None
+    p = root / MINEFLIP_FN[0]
+    if p.is_file():
+        text = rng_gates.strip_comments_strings(p.read_text())
+        m = re.search(r"\bfunction\s+" + re.escape(MINEFLIP_FN[1].split(".")[-1]) + r"\s*\(", text)
+        start = text.find("{", m.end()) if m else -1
+        if start >= 0:
+            depth, stack, pairs, end = 0, [], [], None
+            for i in range(start, len(text)):
+                if text[i] == "{":
+                    stack.append(i)
+                elif text[i] == "}":
+                    o = stack.pop()
+                    pairs.append((o, i))
+                    if not stack:
+                        end = i
+                        break
+            pay = [x.start() for x in re.finditer(r"\.\s*" + re.escape(BOUNTY_CREDIT.split(".", 1)[1].split("(")[0])
+                                                    + r"\s*\(", text[start:end or len(text)])]
+            if end is not None and len(pay) == 1:
+                at = start + pay[0]
+                line = lambda i: text.count("\n", 0, i) + 1  # noqa: E731
+                out = sorted((line(o), line(c)) for o, c in pairs if o < at < c and o != start)
+    _BOUNTY_ARMS[key] = out
+    return out
+
+
+def _star_route(dd, root=None):
+    """How a `*` entry of a decision's chunk_run_workers (the miner's own frame runs it) may be met:
+    "any" (a decision of the miner's dispatch function outside its bounty arms: any later mining
+    call runs it), "bounty" (inside a bounty arm: only a later mining call whose miner frame paid
+    the bounty, `bounty_paid`) or None (a decision of any other function, or the arms cannot be read:
+    the `*` entry proves nothing and a stop needs a listed worker)."""
+    fn = str(dd.get("function", "")).split("(")[0]
+    if fn != MINEFLIP_FN[1] or str(dd.get("file", "")) != MINEFLIP_FN[0]:
+        return None
+    arms = bounty_arm_lines(root)
+    try:
+        ln = int(dd.get("line"))
+    except (TypeError, ValueError):
+        return None
+    if arms is None:
+        return None
+    return "bounty" if any(a < ln <= b for a, b in arms) else "any"
 # trace evidence per witness test (`path::test` -> {"variants": [..], "sources_sha256": ..}): the
 # crank's stop points per marked variant (rng_gates.chunk_variants). Self-tests set it directly;
 # otherwise it is read from WITNESS_EVIDENCE for the tree the gate checks (rng_gates.chunk_evidence,
@@ -1792,13 +1851,14 @@ def chunk_resume_problem(facts, ev, dd, ref, cl):
     a matched variant in which one crank call stopped inside that worker with its list unfinished
     and a later call of that variant resumed it (`resumed`: it progressed from where an earlier
     call left it unfinished) and ran the decision's function (the reviewed chunk_run_workers;
-    `*`: any later mining call, _runs_decision), in the stop's quiet segment (_runs_after_stop). Every listed worker needs its own evidence, so a
+    `*`: a later mining call meeting it, _star_met), in the stop's quiet segment (_runs_after_stop). Every listed worker needs its own evidence, so a
     head list that over-approximates (the analysis is context-insensitive: a worker listed for a
     head may never hold it on this decision's path, 6a F9) can only fail closed, never pass on
     another worker's resumption. A value no worker holds (the miner's own) never passes. Fails
     closed."""
     hw = trusted(facts, "chunk_head_workers")
     rw = trusted(dd, "chunk_run_workers")
+    star = _star_route(dd)
     if not isinstance(hw, dict):
         return "no reviewed chunk_head_workers facts (fails closed)"
     if not isinstance(rw, list) or not rw:
@@ -1809,7 +1869,7 @@ def chunk_resume_problem(facts, ev, dd, ref, cl):
             return f"no worker holds {lab} (no resumption can show it)"
         for wk in sorted({_sel(x) for x in ws}):
             found = any(_sel(c.get("stop")) == wk and c.get("unfinished") is True and any(
-                wk in {_sel(x) for x in (later.get("resumed") or [])} and _runs_after_stop(c, later, rw, wk)
+                wk in {_sel(x) for x in (later.get("resumed") or [])} and _runs_after_stop(c, later, rw, wk, star)
                 for later in calls[i + 1:]) for calls in _matched_calls(ev) for i, c in enumerate(calls))
             if not found:
                 return (f"no matched variant of {ref} stops inside {lab}'s worker 0x{wk} with work left and resumes it "
@@ -1828,32 +1888,44 @@ def _quiet_pair(c, later):
     return isinstance(c.get("seg"), int) and c.get("seg") == later.get("seg")
 
 
-def _runs_after_stop(c, later, rw, stop=None):
+def _runs_after_stop(c, later, rw, stop=None, star=None):
     """A later call runs the decision after the stop call c, in c's quiet segment. For a stop at a
     worker s, the later call must have run s itself, and s must run the decision: listed in the
-    reviewed chunk_run_workers, or `*` listed (the miner's own frame) and the call mined. Another
-    listed worker running proves nothing about the stopped one's path, and the run lists come from
-    context-insensitive closures (6a F9): fails closed. A `*` stop (the miner's own) needs a later
-    call that runs the decision (_runs_decision)."""
+    reviewed chunk_run_workers, or `*` listed (the miner's own frame) and the later call meets the
+    `*` entry (_star_met; star: _star_route of the decision). Another listed worker running proves
+    nothing about the stopped one's path, and the run lists come from context-insensitive closures
+    (6a F9): fails closed. A `*` stop (the miner's own) needs a later call that runs the decision
+    (_runs_decision)."""
     if not _quiet_pair(c, later):
         return False
     if stop is not None and stop != "*":
         s_ = _sel(stop)
         if s_ not in {_sel(x) for x in (later.get("ran") or [])}:
             return False
-        return s_ in {_sel(x) for x in rw if x != "*"} or ("*" in rw and later.get("mined") is True)
-    return _runs_decision(later, rw)
+        return s_ in {_sel(x) for x in rw if x != "*"} or ("*" in rw and _star_met(later, star))
+    return _runs_decision(later, rw, star)
 
 
-def _runs_decision(later, rw):
+def _star_met(later, star):
+    """A later crank call meets a `*` run entry: it ran the miner's loop (`mined`: a mineRun, never
+    the minerAction() view) and, for a decision on the miner's bounty arm (star "bounty"), its miner
+    frame paid the bounty (`bounty_paid`: the arm ran; a mining call that skipped it runs nothing
+    there, 6b R6). star None (a decision outside the miner's dispatch function, or unreadable arms)
+    is never met."""
+    if star not in ("any", "bounty") or later.get("mined") is not True:
+        return False
+    return star == "any" or later.get("bounty_paid") is True
+
+
+def _runs_decision(later, rw, star=None):
     """A later crank call of the variant runs the decision's function: it ran (a kept dispatch that
     did not return progressed false) a worker the reviewed chunk_run_workers list, or, when they
-    list `*` (the miner's own frame runs the decision), it ran the miner's loop (`mined`: a
-    mineRun, never the minerAction() view). The calls listed are the variant's kept crank calls."""
+    list `*` (the miner's own frame runs the decision), it meets that entry (_star_met). The calls
+    listed are the variant's kept crank calls."""
     want = {_sel(x) for x in rw if x != "*"}
     if want & {_sel(x) for x in (later.get("ran") or [])}:
         return True
-    return "*" in rw and later.get("mined") is True
+    return "*" in rw and _star_met(later, star)
 
 
 def chunk_row_evidence_problem(ev, dd, ref):
@@ -1861,8 +1933,9 @@ def chunk_row_evidence_problem(ev, dd, ref):
     crosses (the reviewed chunk_stop_workers: a worker holding the condition, or `*` for one of the
     miner's own), a matched variant in which one crank call stopped there with work left and a
     later call of the same variant ran a worker whose closure runs the decision's function (the
-    reviewed chunk_run_workers; `*` there: the miner's own frame runs it, so any later mining call
-    does, _runs_decision), with no outside call or clock move between the two (same `seg`), and,
+    reviewed chunk_run_workers; `*` there: the miner's own frame runs it, so a later mining call
+    does, on the bounty arm only one that paid, _star_met), with no outside call or clock move
+    between the two (same `seg`), and,
     for a stop at a worker the run list also names, a later call that ran that worker itself
     (_runs_after_stop). A stop at a worker is a call whose last dispatch is that worker
     and left it unfinished (broke or returned done false); a stop at `*` is a call whose last
@@ -1872,6 +1945,7 @@ def chunk_row_evidence_problem(ev, dd, ref):
     list), no run entries, or unreviewed facts fails closed: there is no crossing to show."""
     sw = trusted(dd, "chunk_stop_workers")
     rw = trusted(dd, "chunk_run_workers")
+    star = _star_route(dd)
     if not isinstance(sw, list) or not isinstance(rw, list) or not sw or not rw:
         return f"no reviewed chunk crossing facts (chunk_stop_workers, chunk_run_workers) for {dd['id']} (fails closed)"
     def stops_at(c, s_):
@@ -1879,7 +1953,7 @@ def chunk_row_evidence_problem(ev, dd, ref):
             return c.get("left_work") is True and c.get("unfinished") is False and c.get("stop") not in (None, "-")
         return _sel(c.get("stop")) == _sel(s_) and c.get("unfinished") is True
     for s_ in sorted(set(sw)):
-        if not any(stops_at(c, s_) and any(_runs_after_stop(c, later, rw, s_) for later in calls[i + 1:])
+        if not any(stops_at(c, s_) and any(_runs_after_stop(c, later, rw, s_, star) for later in calls[i + 1:])
                    for calls in _matched_calls(ev) for i, c in enumerate(calls)):
             return (f"no matched variant of {ref} stops at {s_} (with work left) on {dd['id']}'s path and then runs its "
                     f"function (in {sorted(rw)[:3]}) in a later call")
@@ -6788,10 +6862,17 @@ def _chunk_evidence_self_test():
     M, OK = g.marker_frame, g.matched_frame
     snap = {"to": g.CHEATCODE, "data": g.calldata("snapshotState()"), "out": f"0x{7:064x}"}
     roll = {"to": g.CHEATCODE, "data": g.calldata("revertToState(uint256)", 7), "out": f"0x{1:064x}"}
-    row = lambda sw, rw: {"id": "d", "chunk_stop_workers": sw, "chunk_run_workers": rw}  # noqa: E731
+    # decisions of the miner's dispatch function: line 59 runs in every mining call; the bounty arm's
+    # lines (bounty_arm_lines) only in a call that pays the bounty
+    MF = {"function": MINEFLIP_FN[1] + "(uint32)", "file": MINEFLIP_FN[0], "line": 59}
+    arm = bounty_arm_lines(ROOT)
+    ARM = dict(MF, line=arm[-1][0] + 1) if arm else dict(MF, line=-1)
+    row = lambda sw, rw, at=MF: {"id": "d", "chunk_stop_workers": sw, "chunk_run_workers": rw, **at}  # noqa: E731
     hw1 = {"chunk_head_workers": {"F.w:i": [TICK]}}
-    rres = lambda rw=(TICK,): {"id": "d", "chunk_stop_workers": [TICK], "chunk_run_workers": list(rw),  # noqa: E731
-                               "chunk_local_reach": ["F.w:i"]}
+    rres = lambda rw=(TICK,), at=MF: {"id": "d", "chunk_stop_workers": [TICK], "chunk_run_workers": list(rw),  # noqa: E731
+                                      "chunk_local_reach": ["F.w:i"], **at}
+    CREDIT = S(rng_gates.BOUNTY_CREDIT_SIG)
+    pay = {"to": "COINFLIP", "data": g.calldata(CREDIT, 1, 5)}
     rowp = lambda ev, dd: chunk_row_evidence_problem(ev, dd, "t") is None  # noqa: E731
     resp = lambda ev, dd, f=hw1: chunk_resume_problem(f, ev, dd, "t", dd["chunk_local_reach"]) is None  # noqa: E731
     two = [M(1), mine([wk("GAME_TICKET_MODULE", TICK, True, False)]), mine([wk("GAME_TICKET_MODULE", TICK), wk("GAME_DEGENERETTE_MODULE", DEG)]), OK(1)]
@@ -7004,6 +7085,48 @@ def _chunk_evidence_self_test():
         ("evidence without the quiet segment (`seg`) fails closed",
          rowp({"variants": [dict(v, calls=[{k: x for k, x in c.items() if k != "seg"} for c in v["calls"]])
                             for v in chunks(two)[0]["variants"]]}, row([TICK], [TICK, DEG])), False),
+        # 6b R6 (third check item 6): a `*` run on the miner's bounty arm is met only by a call that paid
+        ("the miner's bounty arm is read from the source (blocks around the Coinflip credit, the function body left out)",
+         bool(arm) and all(a < b for a, b in arm) and _star_route(ARM) == "bounty" and _star_route(MF) == "any", True),
+        ("6b R6: a `*` run on a bounty-arm decision, a stop in a worker, then a later mining call that paid no bounty "
+         "fails", rowp(chunks(two)[0], row([TICK], ["*"], ARM)), False),
+        ("6b R6 control: the same with the later mining call's miner frame paying the bounty passes",
+         rowp(chunks([M(1), mine([wk("GAME_TICKET_MODULE", TICK, True, False)]),
+                      mine([wk("GAME_TICKET_MODULE", TICK), pay]), OK(1)])[0], row([TICK], ["*"], ARM)), True),
+        ("6b R6: a payment made by a worker frame (not the miner frame itself) is no bounty paid",
+         rowp(chunks([M(1), mine([wk("GAME_TICKET_MODULE", TICK, True, False)]),
+                      mine([wk("GAME_TICKET_MODULE", TICK, sub=[pay])]), OK(1)])[0], row([TICK], ["*"], ARM)), False),
+        ("6b R6: a failed payment call is no bounty paid",
+         rowp(chunks([M(1), mine([wk("GAME_TICKET_MODULE", TICK, True, False)]),
+                      mine([wk("GAME_TICKET_MODULE", TICK), dict(pay, ok=False)]), OK(1)])[0], row([TICK], ["*"], ARM)),
+         False),
+        ("6b R6: a miner's own (`*`) stop on a bounty-arm decision followed by a mining call that paid nothing fails",
+         rowp(chunks([M(1), mine([wk("GAME_TICKET_MODULE", TICK)]), mine([wk("GAME_TICKET_MODULE", TICK),
+                      wk("GAME_DEGENERETTE_MODULE", DEG)]), OK(1)])[0], row(["*"], ["*"], ARM)), False),
+        ("6b R6 control: the miner's own stop followed by a mining call that paid passes",
+         rowp(chunks([M(1), mine([wk("GAME_TICKET_MODULE", TICK)]), mine([wk("GAME_TICKET_MODULE", TICK),
+                      wk("GAME_DEGENERETTE_MODULE", DEG), pay]), OK(1)])[0], row(["*"], ["*"], ARM)), True),
+        ("6b R6: a resumption on a bounty-arm decision with run `*` and no payment fails",
+         resp(chunks([M(1), mine([wk("GAME_TICKET_MODULE", TICK, True, False)]),
+                      mine([wk("GAME_TICKET_MODULE", TICK, True, True)]), OK(1)])[0], rres(("*",), ARM)), False),
+        ("6b R6 control: the resumption with the resuming call paying passes",
+         resp(chunks([M(1), mine([wk("GAME_TICKET_MODULE", TICK, True, False)]),
+                      mine([wk("GAME_TICKET_MODULE", TICK, True, True), pay]), OK(1)])[0], rres(("*",), ARM)), True),
+        ("evidence without the `bounty_paid` flag (an older reader) fails closed on a bounty-arm decision",
+         rowp({"variants": [dict(v, calls=[{k: x for k, x in c.items() if k != "bounty_paid"} for c in v["calls"]])
+                            for v in chunks([M(1), mine([wk("GAME_TICKET_MODULE", TICK, True, False)]),
+                                             mine([wk("GAME_TICKET_MODULE", TICK), pay]), OK(1)])[0]["variants"]]},
+              row([TICK], ["*"], ARM)), False),
+        # 6a third check: a stop at a worker the run list does not name passes only through a `*` entry the
+        # miner's own frame meets
+        ("6a: a stop at an unlisted worker with run `*` on a decision outside the miner's dispatch function fails "
+         "(the `*` entry proves nothing there)",
+         rowp(chunks(two)[0], row([TICK], ["*", DEG], {"function": "GameMiner._minerRewardTerms(uint256)",
+                                                       "file": MINEFLIP_FN[0], "line": 59})), False),
+        ("6a: a `*` run list on a decision with no function or line fails closed",
+         rowp(chunks(two)[0], {"id": "d", "chunk_stop_workers": [TICK], "chunk_run_workers": ["*"]}), False),
+        ("6a: a `*` run on a decision of the miner's file but another function's line fails",
+         rowp(chunks(two)[0], row([TICK], ["*"], dict(MF, function="GameMiner._minerActivity(address)"))), False),
     ]
 
     # 6b #5: the bounty role holds only in the miner or the Coinflip credit's closure, as an amount
