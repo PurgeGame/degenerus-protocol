@@ -634,6 +634,31 @@ MUTANTS = [
        "        if (caller == address(0xdead)) return MinerAction.Tickets;\n"
        "        return _minerMiddayEligible(caller, meter) ? MinerAction.RequestMidday : MinerAction.Idle;\n")],
      ["ticketsFullyProcessed"]),
+    ("RI", "the miner reverts the whole call when its gas is below a stored floor",
+     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
+       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantFloor;\n"),
+      (GM, "        bool lockedAtStart = rngLockedFlag;\n",
+       "        bool lockedAtStart = rngLockedFlag;\n        if (gasleft() < mutantFloor) revert E();\n")],
+     ["mutantFloor"]),
+    ("RJ", "the miner swallows a gas-limited call and marks storage when it fails",
+     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
+       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantFailMark;\n"),
+      (GM, "        bool lockedAtStart = rngLockedFlag;\n",
+       "        bool lockedAtStart = rngLockedFlag;\n"
+       "        (bool mutantOk, ) = address(this).call{gas: gasleft() / 64}(\"\");\n"
+       "        if (!mutantOk) mutantFailMark = 1;\n")],
+     ["mutantFailMark"]),
+    ("RK", "the daily request drains a stored queue under its own meter, stopping where the meter runs out",
+     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
+       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantQueueLen;\n    uint256 internal mutantPos;\n"),
+      (RM, "        _rngPrepareRequestBoundary(day);\n",
+       "        _mutantDrain(meter);\n        _rngPrepareRequestBoundary(day);\n"),
+      (RM, "    /// @notice Admin transport-only retry",
+       "    function _mutantDrain(MineFlipGas.Meter memory meter) private {\n"
+       "        uint256 pos = mutantPos;\n        while (pos < mutantQueueLen) {\n"
+       "            if (!MineFlipGas.canRun(meter, 10_000, 0)) break;\n            ++pos;\n        }\n"
+       "        mutantPos = pos;\n    }\n\n    /// @notice Admin transport-only retry")],
+     ["_mutantDrain"]),
     ("W8", "the miner's failure arm folds word data into the unpaid gas the bounty is sized from",
      [(GM, "            if (!ok) {\n                unpaidAttemptGas = MineFlipGas.consumed(beforeCall, gasleft());\n",
        "            if (!ok) {\n                unpaidAttemptGas = MineFlipGas.consumed(beforeCall, gasleft()) "
