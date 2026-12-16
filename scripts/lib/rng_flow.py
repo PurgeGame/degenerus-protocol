@@ -2729,9 +2729,14 @@ class Flow:
                 if not exact:
                     D.add(gas)
                 ctx = chains.get(id(cs)) if cs.ctx_dep else None
-                if ctx and all(p_ for (_s, _t, p_, _c) in ctx):
+                if ctx:
                     # per call context: each context's targets' summaries enter at the results of
-                    # the site that fixes them; the helper's shared flag keeps only its own
+                    # the site that fixes them; the helper's shared flag keeps only its own when
+                    # every function on the way only hands the outcome back (pure), else it also
+                    # takes the union of every context's targets
+                    if not all(p_ for (_s, _t, p_, _c) in ctx):
+                        for g in cs.callees:
+                            D |= self._subst_reads((explicit if exact else rev)[g.fid], cs, g)
                     for (site, tg, _p, _c) in ctx:
                         Dc = set()
                         for gfid in tg:
