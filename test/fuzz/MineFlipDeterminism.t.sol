@@ -373,12 +373,29 @@ contract MineFlipCorroborationMore is MineFlipHarness {
 
     function test_corroborateLevelTransition() public {
         smallDoors = 2;
+        capacity = 16_384;
+        maxRecords = 16_384;
         uint256 g0 = gasleft();
         (Outcome memory v, Outcome memory r, uint256 diffs) = _differentialAt(K_RANDOM, 0x5eed, 2);
         emit log_named_uint("corroborate: gas", g0 - gasleft());
         emit log_named_uint("corroborate: level after", game.currentLvl());
         assertEq(diffs, 0, "random-gas calls diverged from the reference");
         _emitMatched(K_RANDOM, v, r);
+    }
+
+    function test_corroborateTerminalWithPlayers() public {
+        // A staged day with the player doors lands, then the 14-day stall ends the game.
+        smallDoors = 1;
+        _stageSmallDay(0);
+        vm.warp(vm.getBlockTimestamp() + 15 days);
+        assertTrue(game.livenessTriggered(), "the stall ended the game");
+        uint256 snap = vm.snapshotState();
+        uint256 g0 = gasleft();
+        uint256 diffs = this.terminalVariant(K_RANDOM, 0x5eed, snap);
+        emit log_named_uint("corroborate: gas", g0 - gasleft());
+        assertEq(diffs, 0, "the terminal variant diverged");
+        emit log_named_uint("rng-chunk-matched", K_REFERENCE);
+        emit log_named_uint("rng-chunk-matched", 100 + uint256(K_RANDOM));
     }
 
     function test_corroborateTerminalEnding() public {

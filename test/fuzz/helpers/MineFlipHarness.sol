@@ -303,7 +303,7 @@ abstract contract MineFlipHarness is DeployProtocol {
     /// @dev With `stageSmall`, a staged day is the small corroboration state (`_stageSmallDay`).
     bool internal stageSmall;
     /// @dev Extra small-state doors: bit 0 the player doors (burn, WWXRP, FLIP bet, lazy pass), bit 1 a
-    ///      67 ETH ticket buy that sends the next pool past the level-1 target (and a loan due at level 1),
+    ///      90 ETH box that sends the next pool toward the level-1 target (and a loan due at level 1),
     ///      bit 2 two AFKing subscriptions.
     uint256 internal smallDoors;
     uint256 internal futureSeats;
@@ -517,7 +517,7 @@ abstract contract MineFlipHarness is DeployProtocol {
                 "purchaseLazyPass(uint32,bytes32)", uint32(0), bytes32(0)));
         }
         if (smallDoors & 2 != 0) {
-            _purchase(3, actors[0], 6_700 * 400, 0, price * 6_700);
+            _purchase(3, actors[0], 0, BoxOrderLib.boCustomFloor(90 ether), 90 ether);
             _door(12, actors[1], address(game), 0, abi.encodeWithSignature(
                 "borrow(uint32,uint24,uint256,uint256)", uint32(0), uint24(game.currentLvl() + 1), type(uint256).max,
                 uint256(0)));
