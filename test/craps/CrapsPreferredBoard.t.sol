@@ -510,9 +510,11 @@ contract CrapsBoardLockWitness is LogicalDaysFixture {
         assertEq(_chips(bet), 2, "the slip is amended");
         assertEq(crapsBattle.preferredBoardOf(bobId), BOARD, "an amendment does not move the preference");
 
-        // The owner majority plays the vault's passes through the governance's direct door.
+        // The owner majority tries the vault's passes through the governance's direct door.
         address[] memory owners = new address[](1);
         owners[0] = ContractAddresses.CREATOR;
+        // The vault's bank is fixed from the request: the door is refused with BetLocked.
+        vm.expectRevert(CrapsBattleStorage.BetLocked.selector);
         vm.prank(ContractAddresses.CREATOR);
         ownerGovernance.directAction(
             abi.encodeCall(
