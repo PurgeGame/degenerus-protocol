@@ -1357,10 +1357,11 @@ def crank_payable(root, w):
 MIDDAY_CREDIT = "GAME.middayRngCredit"
 
 
-# phase facts (rng_flow): decision_phases {decision id: [phases of the miner actions that reach it]},
+# phase facts (rng_flow): a decision's action_phases (on the decision; or the top-level decision_phases
+# {decision id: [...]}: the phases of the miner actions whose passes reach it),
 # var_writer_phases {var: [phases of the crank actions that write it]} (or keyed per crank entry
 # first); phases IN_WINDOW (between a request and _rngComplete), PRE_REQUEST, AT_REQUEST, TERMINAL
-PHASE_FIELDS = ("decision_phases", "var_writer_phases")
+PHASE_FIELDS = ("action_phases", "decision_phases", "var_writer_phases")
 FROZEN_PHASES = frozenset({"PRE_REQUEST", "AT_REQUEST"})
 
 
@@ -1371,12 +1372,15 @@ def _frozen_at_request(facts, w, dd):
     (the closure stays strict) for a decision reachable from any other phase (a PRE_REQUEST settle
     whose window spans out-of-window actions, TERMINAL) and when a phase fact is missing, not
     reviewed or unknown."""
-    if not isinstance(dd, dict) or "id" not in dd:
+    if not isinstance(dd, dict):
         return frozenset()
-    dp, vp = trusted(facts, "decision_phases"), trusted(facts, "var_writer_phases")
-    if not isinstance(dp, dict) or not isinstance(vp, dict):
+    vp = trusted(facts, "var_writer_phases")
+    if not isinstance(vp, dict):
         return frozenset()
-    ph = dp.get(dd["id"])
+    ph = trusted(dd, "action_phases")
+    if ph is None:
+        dp = trusted(facts, "decision_phases")
+        ph = dp.get(dd.get("id")) if isinstance(dp, dict) else None
     if not isinstance(ph, list) or not ph or set(ph) != {"IN_WINDOW"}:
         return frozenset()
     per = vp.get(w) if isinstance(vp.get(w), dict) else vp
@@ -7118,6 +7122,8 @@ def _caller_split_self_test():
              phase_fx({"G.h": ["PRE_REQUEST", "SOMETIME"]}, {"d": ["IN_WINDOW"]}), False),
             ("phases: phase facts not credited refuse (fail closed)", allc,
              phase_fx({"G.h": ["PRE_REQUEST"]}, {"d": ["IN_WINDOW"]}), False),
+            ("phases: a decision's own action_phases field is read (IN_WINDOW: passes)", pc,
+             phase_fx({"G.h": ["PRE_REQUEST"]}, {}), "own"),
             ("phases: writer phases keyed per crank entry are read", pc,
              phase_fx({W: {"G.h": ["PRE_REQUEST"]}}, {"d": ["IN_WINDOW"]}), True),
             ("phases: a PRE_REQUEST-only writer carrying an unrouted gas leaf still refuses (USER 11-04)", pc,
@@ -7130,8 +7136,8 @@ def _caller_split_self_test():
              dict(phase_fx({"G.h": ["PRE_REQUEST"]}, {"d": ["IN_WINDOW"]}),
                   write_leaves={W: {"G.v": e(control=["G.h", "P.x"]), "G.h": e(value=["P.x"])}}), False)]:
         CREDIT_FIELDS = cf
-        why = crank_write_problem(f_ph, W, "G.v", dd_, ROOT)
-        cases.append((label, None, None, None, (why is None) == want))
+        why = crank_write_problem(f_ph, W, "G.v", dict(dd_, action_phases=["IN_WINDOW"]) if want == "own" else dd_, ROOT)
+        cases.append((label, None, None, None, (why is None) == (want is True or want == "own")))
     # 7b-4: with the miner's sites reviewed (chunk leaves exempt), a leaf listed as both chunk and
     # abort is no chunk-only leaf unless it is the crank's gas
     global miner_sites_problem
