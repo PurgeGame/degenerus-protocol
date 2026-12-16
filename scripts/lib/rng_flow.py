@@ -13940,24 +13940,81 @@ class Flow:
 
     def entry_closure(self, fi):
         """Functions an entry reaches, with call contexts respected (forwarded calldata reaches
-        only the callee of the entry's own selector; a dispatch helper only its site's targets)."""
+        only the callee of the entry's own selector; a dispatch helper only its site's targets; a
+        boolean literal passed to a callee prunes the arm of its `if (p)` that it never takes:
+        _const_dead_nodes)."""
         memo = self._closure_memo.get(fi.fid)
         if memo is not None:
             return memo
-        start = (fi.fid, fi.f.solidity_signature, None)
+        start = (fi.fid, fi.f.solidity_signature, None, frozenset())
         seen = {start}
         stack = [start]
         while stack:
-            fid, sig, hs = stack.pop()
+            fid, sig, hs, cmap = stack.pop()
+            dead = self._const_dead_nodes(fid, cmap) if cmap else frozenset()
             for cs in self.flist[fid].calls:
+                if cs.node in dead:
+                    continue
                 for g, s2, h2 in self.callees_in_ctx(cs, sig, hs):
-                    st = (g.fid, s2, h2)
+                    st = (g.fid, s2, h2, self._const_args(cs, g))
                     if st not in seen:
                         seen.add(st)
                         stack.append(st)
         out = {x[0] for x in seen}
         self._closure_memo[fi.fid] = out
         return out
+
+    def _const_args(self, cs, g):
+        """{(parameter name, value)} for the boolean literals a call passes its callee."""
+        args = list(getattr(cs.op, "arguments", None) or [])
+        out = set()
+        for i, a in enumerate(args):
+            if i < len(g.params) and isinstance(a, Constant) and isinstance(a.value, bool):
+                out.add((g.params[i], a.value))
+        return frozenset(out)
+
+    def _const_dead_nodes(self, fid, cmap):
+        """Nodes of fid that a call binding the boolean parameters in cmap never runs: the region of
+        the arm of `if (p)` / `if (!p)` the bound value does not take (control dependent on the test
+        and not reachable from the taken arm). A call passing a non-literal keeps both arms."""
+        memo = self.__dict__.setdefault("_cdead_memo", {})
+        key = (fid, cmap)
+        if key in memo:
+            return memo[key]
+        g = self.flist[fid]
+        # a parameter the body reassigns no longer holds the literal
+        vals = {k: v for k, v in cmap if not g.defs.get(k)}
+        dead = set()
+        for n in g.nodes:
+            if n.type != NodeType.IF or len(n.sons) != 2:
+                continue
+            cop = next((o for o in n.irs if isinstance(o, Condition)), None)
+            v = getattr(cop, "value", None) if cop is not None else None
+            name, neg = getattr(v, "name", None), False
+            if name not in vals:
+                ds = g.defs.get(name, []) if name else []
+                if len(ds) == 1 and isinstance(ds[0], Unary) and str(ds[0].type).endswith("BANG") \
+                        and getattr(ds[0].rvalue, "name", None) in vals:
+                    name, neg = ds[0].rvalue.name, True
+                else:
+                    continue
+            truth = vals[name] != neg
+            t, f_ = self._if_sons(n)
+            taken, other = (t, f_) if truth else (f_, t)
+
+            def reach_from(s0):
+                r_, st = set(), [s0]
+                while st:
+                    y = st.pop()
+                    if y is None or y in r_ or y is n:
+                        continue
+                    r_.add(y)
+                    st.extend(y.sons)
+                return r_
+            # what only the arm not taken reaches (its nested branches included)
+            dead |= reach_from(other) - reach_from(taken)
+        memo[key] = frozenset(dead)
+        return memo[key]
 
     def direct_writes(self, fi):
         out = set()
