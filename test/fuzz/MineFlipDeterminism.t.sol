@@ -362,6 +362,8 @@ contract MineFlipCorroborationMore is MineFlipHarness {
         assertTrue(game.gameOver(), "the reference reached game over");
         assertGt(r.calls, 0, "the terminal path ran");
         assertGt(v.calls, 0, "the terminal variant ran");
+        emit log_named_uint("corroborate: terminal variant calls", v.calls);
+        emit log_named_uint("corroborate: terminal reference calls", r.calls);
         diffs = _compareRecords(v, r, kind) + _compareStorage(v, r, kind);
     }
 
@@ -403,11 +405,11 @@ contract MineFlipCorroborationMore is MineFlipHarness {
         assertTrue(game.livenessTriggered(), "the stall ended the game");
         uint256 snap = vm.snapshotState();
         uint256 g0 = gasleft();
-        uint256 diffs = _terminalInline(K_RANDOM, 0x5eed, snap);
+        uint256 diffs = _terminalInline(K_MIN_GAS, 0x5eed, snap);
         emit log_named_uint("corroborate: gas", g0 - gasleft());
         assertEq(diffs, 0, "the terminal variant diverged");
         emit log_named_uint("rng-chunk-matched", K_REFERENCE);
-        emit log_named_uint("rng-chunk-matched", 100 + uint256(K_RANDOM));
+        emit log_named_uint("rng-chunk-matched", 100 + uint256(K_MIN_GAS));
     }
 
     function test_corroborateTerminalEnding() public {
@@ -416,10 +418,10 @@ contract MineFlipCorroborationMore is MineFlipHarness {
         assertTrue(game.livenessTriggered(), "the stall ended the game");
         uint256 snap = vm.snapshotState();
         uint256 g0 = gasleft();
-        uint256 diffs = _terminalInline(K_RANDOM, 0x5eed, snap);
+        uint256 diffs = _terminalInline(K_MIN_GAS, 0x5eed, snap);
         emit log_named_uint("corroborate: gas", g0 - gasleft());
         assertEq(diffs, 0, "the terminal variant diverged");
         emit log_named_uint("rng-chunk-matched", K_REFERENCE);
-        emit log_named_uint("rng-chunk-matched", 100 + uint256(K_RANDOM));
+        emit log_named_uint("rng-chunk-matched", 100 + uint256(K_MIN_GAS));
     }
 }
