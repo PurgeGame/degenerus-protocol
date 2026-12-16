@@ -1288,7 +1288,13 @@ GAS_ROUTES_FIELD = "gas_routes"
 # yield-steth-read, or Contract.function:line(helper) for a route the sweep agent proves per line;
 # a name not listed here is off)
 GAS_ROUTE_PROOFS = {"midday": False, "bounded:vrf-topup": False, "bounded:afking-pull": False,
-                    "bounded:yield-steth-read": False}
+                    "bounded:yield-steth-read": False, "deferral:yield-steth-read": False}
+# kinds the policy takes as they are: a bounded call whose every failing path re-raises passes the
+# gas through (the write keeps its module's own routes); chunk (a failed pass rolled back, the prefix
+# kept) is less of the same work, like meter and subwork (execution form only); bounty (the miner's
+# consumed gas behind unpaidAttemptGas) is judged by the bounty ruling, not here
+GAS_ROUTE_PASS = ("bounded:reraise",)
+GAS_ROUTE_EXEC = ("meter", "subwork", "chunk")
 # ruled routes: accepted by a user ruling, each with its citation (the ruling's memory record and the
 # tripwire test that would catch the assumption breaking); an empty or partial citation refuses
 GAS_ROUTE_RULED = {
@@ -1310,14 +1316,18 @@ def gas_route_problem(facts, w, f_, x, exec_form):
     if not isinstance(kinds, list) or not kinds:
         return f"no gas route for {x} (fails closed)"
     for k in kinds:
-        if k in ("meter", "subwork"):
+        if k in GAS_ROUTE_PASS:
+            continue
+        if k == "bounty":
+            return f"gas reaches {x} by the bounty route: judged by the bounty ruling (caller-keyed bounty entry only)"
+        if k in GAS_ROUTE_EXEC:
             if not exec_form:
                 return f"gas reaches {x} by the {k} route: creditable only by execution-form evidence"
         elif k in GAS_ROUTE_RULED:
             cite = GAS_ROUTE_RULED[k]
             if not (isinstance(cite, tuple) and len(cite) == 2 and all(isinstance(c_, str) and c_.strip() for c_ in cite)):
                 return f"gas reaches {x} by the ruled {k} route, whose ruling citation is missing"
-        elif k == "midday" or k.startswith("bounded:"):
+        elif k == "midday" or k.startswith(("bounded:", "deferral:")):
             if GAS_ROUTE_PROOFS.get(k) is not True:
                 return f"gas reaches {x} by the {k} route, whose gas-sweep proof has not landed (GAS_ROUTE_PROOFS)"
         else:
@@ -6772,6 +6782,16 @@ def _open_crank_exec_self_test(root, facts, base):
             ("gas route bounded (no route name): refused even with every switch on", ["meter", "bounded"],
              {k_: True for k_ in GAS_ROUTE_PROOFS}, True, False),
             ("gas route midday with its switch off: refused", ["midday"], {}, True, False),
+            ("gas route bounded:reraise passes through (no switch)", ["meter", "bounded:reraise"], {}, True, True),
+            ("gas route chunk: execution form only (passes there)", ["chunk"], {}, True, True),
+            ("gas route chunk: refused by the static form", ["chunk"], {}, False, False),
+            ("gas route bounty outside a caller-keyed bounty entry: refused (the bounty ruling decides)",
+             ["meter", "bounty"], {}, True, False),
+            ("gas route deferral:yield-steth-read with its switch off: refused", ["deferral:yield-steth-read"], {},
+             True, False),
+            ("gas route deferral:yield-steth-read with its switch on: passes", ["deferral:yield-steth-read"],
+             {"deferral:yield-steth-read": True}, True, True),
+            ("gas route of an unknown kind: refused", ["meter", "admission"], {}, True, False),
             ("gas route midday with its switch on: passes (static form too)", ["midday"], {"midday": True}, False,
              True),
             ("gas route missing for the write: refused (fails closed)", None, {}, True, False)]:
@@ -7113,7 +7133,9 @@ def _namespace_self_test():
                 {"label": "N_ROOT.nest", "slot": str(base + 2), "offset": 0, "bytes": "32", "encoding": "mapping",
                  "typeLabel": "mapping(uint32 => mapping(uint32 => uint256))"},
                 {"label": "N_ROOT.seated", "slot": str(base + 10), "offset": 0, "bytes": "512", "encoding": "inplace",
-                 "typeLabel": "mapping(uint32 => uint256)[16]"}]
+                 "typeLabel": "mapping(uint32 => uint256)[16]"},
+                {"label": "N_ROOT.queue", "slot": str(base + 30), "offset": 0, "bytes": "32", "encoding": "mapping",
+                 "typeLabel": "mapping(uint24 => uint256[])"}]
         doc = {"key": "NS", "source": "contracts/N.sol", "constant": "N_ROOT", "root": hex(base),
                "structs_sha256": sha, "rows": rows}
         (r_ / "scripts/layout/namespaced/NS.json").write_text(json.dumps(doc))
@@ -7134,6 +7156,20 @@ def _namespace_self_test():
          rg.chain_ok(r_, ["NS"], hex(base + 10 + 5), [(k7, 0)]), True),
         ("a fixed array of mappings: a root past its last element (index 16) is refused",
          rg.chain_ok(r_, ["NS"], hex(base + 10 + 16), [(k7, 0)]), False),
+        ("a mapping to a dynamic array: mapping step then array data step (element 3) round-trips",
+         rg.chain_ok(r_, ["NS"], hex(base + 30), [(k7, 0), ("0" * 64, rg.ARRAY_STEP | 3)])
+         and rg.chain_slot(base + 30, [(k7, 0), ("0" * 64, rg.ARRAY_STEP | 3)])
+         == int.from_bytes(rg.keccak(rg.chain_slot(base + 30, [(k7, 0)]).to_bytes(32, "big")), "big") + 3, True),
+        ("a mapping to a dynamic array: the data step without its flag is refused",
+         rg.chain_ok(r_, ["NS"], hex(base + 30), [(k7, 0), ("0" * 64, 3)]), False),
+        ("a mapping to a dynamic array: a data step with a nonzero key is refused",
+         rg.chain_ok(r_, ["NS"], hex(base + 30), [(k7, 0), (k7, rg.ARRAY_STEP | 3)]), False),
+        ("a mapping to a dynamic array: an element index at 2^32 is refused (the length is not in the evidence)",
+         rg.chain_ok(r_, ["NS"], hex(base + 30), [(k7, 0), ("0" * 64, rg.ARRAY_STEP | (1 << 32))]), False),
+        ("a mapping to a dynamic array: the mapping step alone (the length slot) is refused (wrong depth)",
+         rg.chain_ok(r_, ["NS"], hex(base + 30), [(k7, 0)]), False),
+        ("a mapping to an elementary value: a flagged step is refused",
+         rg.chain_ok(r_, ["NS"], hex(base + 1), [("0" * 64, rg.ARRAY_STEP | 1)]), False),
         ("namespace: a chain offset past an elementary value is refused",
              rg.chain_ok(r_, ["NS"], hex(base + 1), [(k7, 1)]), False)]
         # a wrong namespace constant in the source: the recorded layout no longer binds

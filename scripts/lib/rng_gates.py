@@ -584,7 +584,9 @@ def chain_ok(root_dir, keys, root_hex, chain) -> bool:
     attributed later); otherwise the root is a mapping's declared slot in the golden layout of the
     account's contract (keys: its deployment keys), the chain has that mapping's nesting depth,
     every offset but the last is 0 and the last stays within the value's word span (a struct:
-    below MAX_STRUCT_WORDS; a fixed array: its own last word; an elementary value: 0; _value_words)."""
+    below MAX_STRUCT_WORDS; a fixed array: its own last word; an elementary value: 0; _value_words);
+    for a mapping to a dynamic array (mapping(K => T[])) the chain adds one array data step
+    (ARRAY_STEP) after the mapping steps."""
     if not chain:
         return True
     try:
@@ -601,21 +603,57 @@ def chain_ok(root_dir, keys, root_hex, chain) -> bool:
                 tl = arr.group(1)
             elif r.get("encoding") != "mapping" or int(r.get("slot", -1)) != r_:
                 continue
-            if tl.count("mapping(") != len(chain):
+            levels = _chain_levels(tl)
+            if levels is None or len(levels) != len(chain):
                 continue
             offs = [int(o) for _k, o in chain]
-            if any(o != 0 for o in offs[:-1]) or not 0 <= offs[-1] <= _value_words(tl):
+            if any(o != 0 for o in offs[:-1]):
+                continue
+            if levels[-1] == "arr":
+                # a mapping to a dynamic array: the last step is the array's data step (flagged,
+                # zero key, an element slot below ARRAY_SPAN; the length is not in the evidence)
+                if not offs[-1] & ARRAY_STEP or (offs[-1] & (ARRAY_STEP - 1)) >= ARRAY_SPAN \
+                        or str(chain[-1][0]).strip("0") != "":
+                    continue
+            elif offs[-1] & ARRAY_STEP or not 0 <= offs[-1] <= _value_words(tl):
                 continue
             return True
     return False
 
 
+# a chain step whose offset has this bit set is a dynamic array's data step: s = keccak(s) + i, with
+# i the offset's low bits (the element's slot index) and the step's key zero (rng-chunk-wrote; real
+# member offsets are tiny)
+ARRAY_STEP = 1 << 255
+
+
 def chain_slot(root: int, chain) -> int:
-    """The slot a mapping chain reaches from root (see _wrote_marker)."""
+    """The slot a mapping chain reaches from root (see _wrote_marker): a mapping step
+    s = keccak(key . s) + offset; an array data step (offset with ARRAY_STEP) s = keccak(s) + i."""
     s_ = root
     for k_hex, off in chain:
-        s_ = (int.from_bytes(keccak(bytes.fromhex(k_hex) + s_.to_bytes(32, "big")), "big") + off) % (1 << 256)
+        if off & ARRAY_STEP:
+            s_ = (int.from_bytes(keccak(s_.to_bytes(32, "big")), "big") + (off & (ARRAY_STEP - 1))) % (1 << 256)
+        else:
+            s_ = (int.from_bytes(keccak(bytes.fromhex(k_hex) + s_.to_bytes(32, "big")), "big") + off) % (1 << 256)
     return s_
+
+
+def _chain_levels(type_label: str):
+    """The step kinds a mapping type's chain takes: one "map" per mapping level, then one "arr" when
+    the innermost value is a dynamic array (uint256[]); None for nested dynamic arrays."""
+    t, levels = type_label.strip(), []
+    while t.startswith("mapping(") and t.endswith(")"):
+        levels.append("map")
+        inner = t[len("mapping("):-1]
+        if "=>" not in inner:
+            return None
+        t = inner.split("=>", 1)[1].strip()
+    if t.endswith("[]"):
+        if t[:-2].endswith("]"):
+            return None
+        levels.append("arr")
+    return levels
 
 
 def wrote_frame(account: str, slot: int, chain=(), root=None) -> dict:
