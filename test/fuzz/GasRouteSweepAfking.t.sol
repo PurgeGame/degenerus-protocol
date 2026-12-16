@@ -83,16 +83,18 @@ contract GasRouteSweepAfkingTest is DeployProtocol, GasRouteSweep {
         return [uint32(2_500), 10_000, 15_000, 20_000, 40_000, 100_000, 1_000_000, type(uint32).max];
     }
 
+    bool internal quick;
+
     function _run(uint256 needPct, string memory label) internal returns (uint256 failures) {
-        for (uint256 s; s < 2; ++s) {
+        for (uint256 s; s < (quick ? 1 : 2); ++s) {
             uint256 base = vm.snapshotState();
             host.add(PLAYER, s == 1, 1, 0, 1); // s0: a box member (the first unit), s1: a ticket member
             mockStETH.mint(PLAYER, 1 ether);
             vm.prank(PLAYER);
             mockStETH.approve(address(game), 1 ether);
-            for (uint256 gi; gi < 2; ++gi) {
+            for (uint256 gi; gi < (quick ? 1 : 2); ++gi) {
                 gap = gi == 0 ? 0 : 500_000;
-                for (uint256 mi; mi < 8; ++mi) {
+                for (uint256 mi = quick ? 1 : 0; mi < (quick ? 2 : 8); ++mi) {
                     mult = _multipliers()[mi];
                     for (uint256 m; m < 2; ++m) {
                         must = m == 0;
@@ -117,6 +119,7 @@ contract GasRouteSweepAfkingTest is DeployProtocol, GasRouteSweep {
     ///         whole 1M admission, and the sweep then finds points that expire a fundable member (130% stays
     ///         inside the headroom the 1M outer minimum leaves over the inner minimums).
     function test_Control_afking_pull_cost_above_minimum() public {
+        quick = true; // one scenario, 1x, both modes: the 10x-cost probes burn millions of gas each
         assertGt(_run(1000, "AFK CONTROL need=10*min"), 0, "the sweep sees the expiry when the premise fails");
     }
 

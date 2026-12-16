@@ -175,12 +175,22 @@ contract GasRouteSweepVrfTest is GasRouteSweep {
     function test_Sweep_yield_steth_read_need_min_over_1p2() public { _clean(0, 83, "yield-steth-read need=min/1.2"); }
     function test_Sweep_yield_steth_read_need_min() public { _clean(0, 100, "yield-steth-read need=min"); }
 
-    /// @notice Positive control: a read costing ten times its minimum fails inside its admission, and the
-    ///         whole distribution is skipped with no ledger change (a no-op), never part of it.
+    /// @notice Positive control: a read costing ten times its minimum fails inside its admission, and the whole
+    ///         distribution is skipped with no ledger change (a no-op), never part of it. Probed directly at a
+    ///         geometric ladder of gas values (no ample reference is needed to classify a skip).
     function test_Control_yield_steth_read_cost_above_minimum() public {
-        (uint256 failures, uint256 noops) = _run(0, 1000, "yield-steth-read CONTROL need=10*min");
-        assertEq(failures, 0, "a failed read is a full skip, never a partial distribution");
-        assertGt(noops, 0, "the sweep sees the skip when the premise fails");
+        mult = 10_000; must = false; gap = 0;
+        _configure(0, 1000, 15 ether, 0);
+        uint256 pre = _preDigest();
+        uint256 skips; uint256 partials;
+        for (uint256 g = 100_000; g < 30_000_000; g = g * 12 / 10) {
+            ProbeResult memory p = _probe(g);
+            if (!p.ok) continue;
+            if (p.digest == pre) ++skips;
+            else if (!p.canonical) ++partials;
+        }
+        assertEq(partials, 0, "a failed read is a full skip, never a partial distribution");
+        assertGt(skips, 0, "the sweep sees the skip when the premise fails");
     }
 
     /// forge-config: default.fuzz.runs = 500

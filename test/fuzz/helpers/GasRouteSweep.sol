@@ -71,6 +71,10 @@ abstract contract GasRouteSweep is Test {
     /// @dev The digest of the untouched state.
     function _preDigest() internal virtual returns (uint256);
 
+    /// @dev Routes whose success is judged after a follow-up call reach their ample region well above the edge
+    ///      (the first call itself finishes everything only with plenty of gas): sweep geometrically up to this.
+    function _upperBound() internal view virtual returns (uint256) { return 0; }
+
     function _isProtocolRefusal(bytes4 sel) internal pure returns (bool) {
         return sel == MineFlipGas.InsufficientExecutionGas.selector || sel == MineFlipGas.WorkGasBound.selector
             || sel == MineFlipGas.EmptyRevert.selector;
@@ -128,6 +132,9 @@ abstract contract GasRouteSweep is Test {
         for (uint256 g = edge > 30_000 ? edge - 30_000 : 1; g <= edge + 60_000; g += 1_000) _tally(t, g, pre, ref, true);
         uint256 step = edge / 40 > 20_000 ? edge / 40 : 20_000;
         for (uint256 g = edge + 60_000 + step; g <= 3 * edge + 2_000_000; g += step) _tally(t, g, pre, ref, true);
+        uint256 top = _upperBound();
+        for (uint256 g = 3 * edge + 2_000_000; g < top; g = g * 115 / 100) _tally(t, g, pre, ref, true);
+        if (top != 0) _tally(t, top, pre, ref, true);
         uint256[8] memory pct = [uint256(2), 5, 10, 25, 50, 75, 90, 97];
         for (uint256 i; i < pct.length; ++i) _tally(t, edge * pct[i] / 100, pre, ref, true);
     }

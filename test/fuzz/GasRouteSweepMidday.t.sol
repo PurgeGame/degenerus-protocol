@@ -86,6 +86,13 @@ contract GasRouteSweepMiddayTest is DeployProtocol, GasRouteSweep {
 
     function _preDigest() internal override returns (uint256) { return finalMode ? _world() : _digest(); }
 
+    /// @dev In follow-up mode the first call opens the request itself only with plenty of gas.
+    function _upperBound() internal view override returns (uint256) {
+        if (!finalMode) return 0;
+        uint256 ub = 4_000_000 * uint256(mult) / 10_000 + 10_000_000;
+        return ub > 8_000_000_000 ? 8_000_000_000 : ub;
+    }
+
     function _probe(uint256 gasAmount) internal override returns (ProbeResult memory r) {
         uint256 snap = vm.snapshotState();
         vm.prank(donor);

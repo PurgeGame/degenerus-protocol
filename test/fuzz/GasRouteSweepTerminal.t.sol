@@ -105,6 +105,14 @@ contract GasRouteSweepTerminalTest is DeployProtocol, GasRouteSweep {
 
     function _preDigest() internal override returns (uint256) { return mode == 0 ? _world() : _burnDigest(); }
 
+    /// @dev A terminal stage judged after the completion drive: also reach the gas at which the call itself
+    ///      finishes its stage.
+    function _upperBound() internal view override returns (uint256) {
+        if (mode != 0) return 0;
+        uint256 ub = 8_000_000 * uint256(mult) / 10_000 + 30_000_000;
+        return ub > 8_000_000_000 ? 8_000_000_000 : ub;
+    }
+
     function _probe(uint256 gasAmount) internal override returns (ProbeResult memory r) {
         uint256 snap = vm.snapshotState();
         bool ok;
