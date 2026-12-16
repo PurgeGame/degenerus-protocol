@@ -110,20 +110,20 @@ contract MineFlipCorroborationDegenesis is MineFlipHarness, DegenesisWeekOpening
     function test_corroborateDegenesisSettlementWrites() public {
         capacity = 2_048;
         maxRecords = 2_048;
-        uint256 base = vm.snapshotState();
-        uint256 g0 = gasleft();
         (Outcome memory v, Outcome memory r, uint256 diffs) = _differentialAt(K_RANDOM, 0x5eed, 1);
-        emit log_named_uint("corroborate: gas of the random-gas differential", g0 - gasleft());
         assertEq(diffs, 0, "random-gas calls settling the Degenesis backlog diverged from the reference");
         emit log_named_uint("rng-chunk-matched", K_RANDOM);
         emit log_named_uint("corroborate: crank calls (random gas)", v.calls);
         emit log_named_uint("corroborate: reference calls", r.calls);
-        assertTrue(vm.revertToStateAndDelete(base));
-        base = vm.snapshotState();
-        (v, r, diffs) = _differentialAt(K_MINERS, 0x5eed, 1);
+    }
+
+    function test_corroborateDegenesisSettlementMiners() public {
+        capacity = 2_048;
+        maxRecords = 2_048;
+        (Outcome memory v, Outcome memory r, uint256 diffs) = _differentialAt(K_MINERS, 0x5eed, 1);
         assertEq(diffs, 0, "miners settling the Degenesis backlog changed an outcome");
         emit log_named_uint("rng-chunk-matched", K_MINERS);
         emit log_named_uint("corroborate: crank calls (miners)", v.calls);
-        assertTrue(vm.revertToStateAndDelete(base));
+        emit log_named_uint("corroborate: reference calls", r.calls);
     }
 }
