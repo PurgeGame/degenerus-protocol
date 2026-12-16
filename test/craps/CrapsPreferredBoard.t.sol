@@ -8,6 +8,8 @@ import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {CrapsViews} from "./CrapsViews.sol";
 import {CrapsPins} from "./CrapsPins.sol";
 import {LogicalDaysFixture} from "../fuzz/helpers/LogicalDaysFixture.sol";
+import {CrapsBattleCore} from "../../contracts/modules/CrapsBattleCore.sol";
+import {DegenerusVaultShare} from "../../contracts/DegenerusVault.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {CrapsPreferenceLib} from "../../contracts/libraries/CrapsPreferenceLib.sol";
 
@@ -484,6 +486,15 @@ contract CrapsBoardLockWitness is LogicalDaysFixture {
         vm.prank(bob);
         crapsBattle.setPreferredBoard(0, BOARD);
         crapsBattle.setPassCredits(bob, 1, 0);
+        crapsBattle.setPassCredits(address(vault), 2, 0);
+        // The vault owner's majority is escrowed in the owner governance a block before it acts.
+        DegenerusVaultShare token = ownerGovernance.dgve();
+        uint256 stake = token.balanceOf(ContractAddresses.CREATOR);
+        vm.startPrank(ContractAddresses.CREATOR);
+        token.approve(address(ownerGovernance), stake);
+        ownerGovernance.deposit(stake, address(0));
+        vm.stopPrank();
+        vm.roll(vm.getBlockNumber() + 1);
 
         // The next day's request is out: the Game is locked.
         vm.warp(vm.getBlockTimestamp() + 1 days);
@@ -498,6 +509,18 @@ contract CrapsBoardLockWitness is LogicalDaysFixture {
         crapsBattle.amendSlip(bet, uint32(2));
         assertEq(_chips(bet), 2, "the slip is amended");
         assertEq(crapsBattle.preferredBoardOf(bobId), BOARD, "an amendment does not move the preference");
+
+        // The owner majority plays the vault's passes through the governance's direct door.
+        address[] memory owners = new address[](1);
+        owners[0] = ContractAddresses.CREATOR;
+        vm.prank(ContractAddresses.CREATOR);
+        ownerGovernance.directAction(
+            abi.encodeCall(
+                vault.playerAction,
+                (address(crapsBattle), abi.encodeCall(CrapsBattleCore.applyCrapsPasses, (0, day + 1, 1, false, 0)), 0)
+            ),
+            owners
+        );
 
         mockVRF.fulfillRandomWords(request, 781);
         _finishLogical();
