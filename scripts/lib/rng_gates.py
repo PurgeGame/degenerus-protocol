@@ -594,9 +594,13 @@ def chain_ok(root_dir, keys, root_hex, chain) -> bool:
     for k in keys or []:
         rows = golden_rows(root_dir, k) if root_dir is not None else None
         for r in rows or []:
-            if r.get("encoding") != "mapping" or int(r.get("slot", -1)) != r_:
-                continue
             tl = str(r.get("typeLabel", ""))
+            # a fixed array of mappings (mapping(..)[N], in place): element i's mapping sits at slot + i
+            arr = re.fullmatch(r"(mapping\(.*\))\[(\d+)\]", tl) if r.get("encoding") == "inplace" else None
+            if arr and 0 <= r_ - int(r.get("slot", -1)) < int(arr.group(2)):
+                tl = arr.group(1)
+            elif r.get("encoding") != "mapping" or int(r.get("slot", -1)) != r_:
+                continue
             if tl.count("mapping(") != len(chain):
                 continue
             offs = [int(o) for _k, o in chain]

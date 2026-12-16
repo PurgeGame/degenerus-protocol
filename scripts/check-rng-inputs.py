@@ -7075,7 +7075,9 @@ def _namespace_self_test():
                 {"label": "N_ROOT.m", "slot": str(base + 1), "offset": 0, "bytes": "32", "encoding": "mapping",
                  "typeLabel": "mapping(uint32 => uint256)"},
                 {"label": "N_ROOT.nest", "slot": str(base + 2), "offset": 0, "bytes": "32", "encoding": "mapping",
-                 "typeLabel": "mapping(uint32 => mapping(uint32 => uint256))"}]
+                 "typeLabel": "mapping(uint32 => mapping(uint32 => uint256))"},
+                {"label": "N_ROOT.seated", "slot": str(base + 10), "offset": 0, "bytes": "512", "encoding": "inplace",
+                 "typeLabel": "mapping(uint32 => uint256)[16]"}]
         doc = {"key": "NS", "source": "contracts/N.sol", "constant": "N_ROOT", "root": hex(base),
                "structs_sha256": sha, "rows": rows}
         (r_ / "scripts/layout/namespaced/NS.json").write_text(json.dumps(doc))
@@ -7092,7 +7094,11 @@ def _namespace_self_test():
              True),
             ("namespace: a one-key chain on the nested mapping is refused (wrong depth)",
              rg.chain_ok(r_, ["NS"], hex(base + 2), [(k7, 0)]), False),
-            ("namespace: a chain offset past an elementary value is refused",
+            ("a fixed array of mappings (mapping(uint32 => uint256)[16]): a chain from element 5's slot is read",
+         rg.chain_ok(r_, ["NS"], hex(base + 10 + 5), [(k7, 0)]), True),
+        ("a fixed array of mappings: a root past its last element (index 16) is refused",
+         rg.chain_ok(r_, ["NS"], hex(base + 10 + 16), [(k7, 0)]), False),
+        ("namespace: a chain offset past an elementary value is refused",
              rg.chain_ok(r_, ["NS"], hex(base + 1), [(k7, 1)]), False)]
         # a wrong namespace constant in the source: the recorded layout no longer binds
         (r_ / "contracts/N.sol").write_text(src % (base + 0x100))
