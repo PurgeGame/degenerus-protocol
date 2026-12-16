@@ -129,8 +129,9 @@ abstract contract MineFlipHarness is DeployProtocol {
     uint256 internal constant N_EOA = 4;
     uint256 internal constant REF_GAS = 1_000_000_000;
     uint256 internal constant MAX_GAS = 60_000_000;
-    uint256 internal constant CAPACITY = 32_768;
-    uint256 internal constant MAX_RECORDS = 65_536;
+    /// @dev The bookkeeping arrays' sizes: large for the staged days; the corroboration tests shrink them.
+    uint256 internal capacity = 32_768;
+    uint256 internal maxRecords = 65_536;
     uint256 internal constant WORD_SEED = 0x6d696e65666c6970;
 
     bytes32 internal constant MINER_WORK_SIG = keccak256("MinerWork(address,uint8,uint256,uint256)");
@@ -473,6 +474,8 @@ abstract contract MineFlipHarness is DeployProtocol {
         }
         _settle();
         stageSmall = true;
+        capacity = 4_096;
+        maxRecords = 4_096;
     }
 
     /// @dev One small day: a few entries and a small box, a Degenerette bet, a Craps entry, a
@@ -1037,30 +1040,30 @@ abstract contract MineFlipHarness is DeployProtocol {
     // Folding steps into a run's outcome
     // =====================================================================================
 
-    function _newOutcome() internal pure returns (Outcome memory o) {
-        o.kAccount = new address[](CAPACITY);
-        o.kSlot = new bytes32[](CAPACITY);
-        o.initial = new bytes32[](CAPACITY);
-        o.finals = new bytes32[](CAPACITY);
-        o.keyTable = new bytes32[](CAPACITY * 2);
-        o.accounts = new address[](CAPACITY / 8);
-        o.initialBalances = new uint256[](CAPACITY / 8);
-        o.balances = new uint256[](CAPACITY / 8);
-        o.accountTable = new bytes32[](CAPACITY / 4);
-        o.recs = new bytes32[](MAX_RECORDS);
-        o.tops = new bytes32[](MAX_RECORDS);
-        o.t1s = new bytes32[](MAX_RECORDS);
-        o.idks = new bytes32[](MAX_RECORDS);
-        o.akeys = new bytes32[](MAX_RECORDS);
-        o.atops = new bytes32[](MAX_RECORDS);
-        o.at1s = new bytes32[](MAX_RECORDS);
-        o.a1 = new uint256[](MAX_RECORDS);
-        o.a2 = new uint256[](MAX_RECORDS);
-        o.apos = new uint256[](MAX_RECORDS);
-        o.advs = new uint256[](MAX_RECORDS / 8);
-        o.stops = new uint256[](MAX_RECORDS / 8);
-        o.wroteMarker = new bytes[](CAPACITY);
-        o.wroteTable = new bytes32[](CAPACITY * 2);
+    function _newOutcome() internal view returns (Outcome memory o) {
+        o.kAccount = new address[](capacity);
+        o.kSlot = new bytes32[](capacity);
+        o.initial = new bytes32[](capacity);
+        o.finals = new bytes32[](capacity);
+        o.keyTable = new bytes32[](capacity * 2);
+        o.accounts = new address[](capacity / 8);
+        o.initialBalances = new uint256[](capacity / 8);
+        o.balances = new uint256[](capacity / 8);
+        o.accountTable = new bytes32[](capacity / 4);
+        o.recs = new bytes32[](maxRecords);
+        o.tops = new bytes32[](maxRecords);
+        o.t1s = new bytes32[](maxRecords);
+        o.idks = new bytes32[](maxRecords);
+        o.akeys = new bytes32[](maxRecords);
+        o.atops = new bytes32[](maxRecords);
+        o.at1s = new bytes32[](maxRecords);
+        o.a1 = new uint256[](maxRecords);
+        o.a2 = new uint256[](maxRecords);
+        o.apos = new uint256[](maxRecords);
+        o.advs = new uint256[](maxRecords / 8);
+        o.stops = new uint256[](maxRecords / 8);
+        o.wroteMarker = new bytes[](capacity);
+        o.wroteTable = new bytes32[](capacity * 2);
     }
 
     function _hash(address account, bytes32 slot) internal pure returns (bytes32 h) {
@@ -1091,7 +1094,7 @@ abstract contract MineFlipHarness is DeployProtocol {
         for (uint256 i; i < st.wAccount.length; ++i) {
             if (harness[st.wAccount[i]]) continue;
             if (!_insert(o.keyTable, _hash(st.wAccount[i], st.wSlot[i]))) continue;
-            require(o.keyCount < CAPACITY, "harness: raise CAPACITY");
+            require(o.keyCount < capacity, "harness: raise CAPACITY");
             o.kAccount[o.keyCount] = st.wAccount[i];
             o.kSlot[o.keyCount] = st.wSlot[i];
             o.initial[o.keyCount] = st.wPrev[i];
@@ -1100,7 +1103,7 @@ abstract contract MineFlipHarness is DeployProtocol {
         for (uint256 i; i < st.accounts.length; ++i) {
             if (harness[st.accounts[i]]) continue;
             if (!_insert(o.accountTable, _hash(st.accounts[i], bytes32(0)))) continue;
-            require(o.accountCount < CAPACITY / 8, "harness: raise CAPACITY");
+            require(o.accountCount < capacity / 8, "harness: raise CAPACITY");
             o.accounts[o.accountCount] = st.accounts[i];
             o.initialBalances[o.accountCount] = st.oldBalances[i];
             ++o.accountCount;
@@ -1109,7 +1112,7 @@ abstract contract MineFlipHarness is DeployProtocol {
         for (uint256 i; i < st.advs.length; ++i) {
             bool seen;
             for (uint256 k; k < o.advCount && !seen; ++k) seen = o.advs[k] == st.advs[i];
-            if (!seen && o.advCount < MAX_RECORDS / 8) o.advs[o.advCount++] = st.advs[i];
+            if (!seen && o.advCount < maxRecords / 8) o.advs[o.advCount++] = st.advs[i];
         }
         records;
         if (st.first != 255) o.firsts |= uint256(1) << st.first;
@@ -1119,10 +1122,10 @@ abstract contract MineFlipHarness is DeployProtocol {
         o.hooks += st.hooks;
     }
 
-    function _foldLogs(Outcome memory o, StepOut memory st, uint256 count) internal pure {
+    function _foldLogs(Outcome memory o, StepOut memory st, uint256 count) internal view {
         for (uint256 i; i < count; ++i) {
             if (st.agg[i]) {
-                require(o.aggCount < MAX_RECORDS, "harness: raise MAX_RECORDS");
+                require(o.aggCount < maxRecords, "harness: raise MAX_RECORDS");
                 o.akeys[o.aggCount] = st.recs[i];
                 o.atops[o.aggCount] = st.tops[i];
                 o.at1s[o.aggCount] = st.t1s[i];
@@ -1131,7 +1134,7 @@ abstract contract MineFlipHarness is DeployProtocol {
                 o.apos[o.aggCount] = o.recCount;
                 ++o.aggCount;
             } else {
-                require(o.recCount < MAX_RECORDS, "harness: raise MAX_RECORDS");
+                require(o.recCount < maxRecords, "harness: raise MAX_RECORDS");
                 o.recs[o.recCount] = st.recs[i];
                 o.tops[o.recCount] = st.tops[i];
                 o.t1s[o.recCount] = st.t1s[i];
@@ -1156,7 +1159,7 @@ abstract contract MineFlipHarness is DeployProtocol {
         return 0;
     }
 
-    function _settlePending(Outcome memory o, StepOut memory nx) internal pure {
+    function _settlePending(Outcome memory o, StepOut memory nx) internal view {
         if (!o.hasPend) return;
         uint256 lp = o.pend.recs.length;
         uint256 k = nx.recs.length == 0 && !nx.ok ? 0 : _overlap(o.pend, nx);

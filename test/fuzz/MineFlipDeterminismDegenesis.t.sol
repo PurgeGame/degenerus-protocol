@@ -108,6 +108,8 @@ contract MineFlipCorroborationDegenesis is MineFlipHarness, DegenesisWeekOpening
     }
 
     function test_corroborateDegenesisSettlementWrites() public {
+        capacity = 4_096;
+        maxRecords = 4_096;
         uint256 base = vm.snapshotState();
         (Outcome memory v, Outcome memory r, uint256 diffs) = _differentialAt(K_RANDOM, 0x5eed, 2);
         assertEq(diffs, 0, "random-gas calls settling the Degenesis backlog diverged from the reference");
