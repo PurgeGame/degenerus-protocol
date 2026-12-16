@@ -865,8 +865,14 @@ abstract contract MineFlipHarness is DeployProtocol {
             flags = f << 22;
             for (uint256 l; l < 16; ++l) {
                 uint256 key = l | flags;
-                bytes32 head = keccak256(abi.encode(key, uint256(9)));
-                uint256 data = uint256(keccak256(abi.encode(head)));
+                uint256 data;
+                assembly ("memory-safe") {
+                    // scratch space only: this runs for every unresolved GAME write of a step
+                    mstore(0x00, key)
+                    mstore(0x20, 9)
+                    mstore(0x00, keccak256(0x00, 0x40))
+                    data := keccak256(0x00, 0x20)
+                }
                 if (uint256(slot) >= data && uint256(slot) - data < (uint256(1) << 32)) {
                     bytes32[] memory ks = new bytes32[](2);
                     uint256[] memory os = new uint256[](2);
