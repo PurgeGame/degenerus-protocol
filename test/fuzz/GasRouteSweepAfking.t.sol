@@ -8,6 +8,15 @@ import {AfkingStethHost} from "./helpers/AfkingStethFixture.sol";
 import {IStETH} from "../../contracts/interfaces/IStETH.sol";
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 
+/// @dev The AFKing host plus whether the subscriber pass's cursor has moved beyond the single member (so a
+///      member skipped without being funded or expired shows in the digest even if its ledger is untouched).
+contract GasRouteAfkHost is AfkingStethHost {
+    function processed(bool ticketMember) external view returns (bool) {
+        uint256 c = _subCursor;
+        return ticketMember ? c > SUBSCRIBER_TICKET_PHASE : c > 0;
+    }
+}
+
 /// @notice Sweeps the caller's gas and calibration across the whole window between admission refusal and
 ///         ample gas for the AFKing stETH pull, whose inner failure expires an ordinary member.
 contract GasRouteSweepAfkingTest is DeployProtocol, GasRouteSweep {
@@ -16,7 +25,8 @@ contract GasRouteSweepAfkingTest is DeployProtocol, GasRouteSweep {
     uint256 internal constant READ_MIN = 50_000;
     uint256 internal constant XFER_MIN = 300_000;
 
-    AfkingStethHost internal host;
+    GasRouteAfkHost internal host;
+    bool internal ticketScenario;
     uint32 internal mult;
     bool internal must;
     uint256 internal gap;
@@ -24,8 +34,8 @@ contract GasRouteSweepAfkingTest is DeployProtocol, GasRouteSweep {
     function setUp() public {
         _deployProtocol();
         vm.warp(block.timestamp + 2 days);
-        vm.etch(address(game), type(AfkingStethHost).runtimeCode);
-        host = AfkingStethHost(payable(address(game)));
+        vm.etch(address(game), type(GasRouteAfkHost).runtimeCode);
+        host = GasRouteAfkHost(payable(address(game)));
         vm.deal(address(game), 100 ether);
         host.prepare();
         vm.etch(IMPL, address(mockStETH).code);
@@ -56,7 +66,7 @@ contract GasRouteSweepAfkingTest is DeployProtocol, GasRouteSweep {
     }
 
     function _digest() internal view returns (uint256) {
-        return uint256(keccak256(abi.encode(_memberDigest(), _tokenDigest(), _ledgerDigest())));
+        return uint256(keccak256(abi.encode(_memberDigest(), _tokenDigest(), _ledgerDigest(), host.processed(ticketScenario))));
     }
 
     function _preDigest() internal override returns (uint256) { return _digest(); }
@@ -67,6 +77,7 @@ contract GasRouteSweepAfkingTest is DeployProtocol, GasRouteSweep {
         (bool ok, bytes memory out) = address(host).call{gas: gasAmount}(
             abi.encodeCall(AfkingStethHost.subWork, (MineFlipGas.budget(allowance_, mult, must))));
         r.ok = ok;
+        r.empty = !ok && out.length == 0;
         if (!ok && out.length >= 4) {
             bytes32 w;
             assembly ("memory-safe") { w := mload(add(out, 32)) }
@@ -85,9 +96,10 @@ contract GasRouteSweepAfkingTest is DeployProtocol, GasRouteSweep {
 
     bool internal quick;
 
-    function _run(uint256 needPct, string memory label) internal returns (uint256 failures) {
+    function _run(uint256 needPct, string memory label) internal returns (uint256 failures, uint256 bad) {
         for (uint256 s; s < (quick ? 1 : 2); ++s) {
             uint256 base = vm.snapshotState();
+            ticketScenario = s == 1;
             host.add(PLAYER, s == 1, 1, 0, 1); // s0: a box member (the first unit), s1: a ticket member
             mockStETH.mint(PLAYER, 1 ether);
             vm.prank(PLAYER);
@@ -101,7 +113,7 @@ contract GasRouteSweepAfkingTest is DeployProtocol, GasRouteSweep {
                         _configure(needPct);
                         Tally memory t = _sweep();
                         console2.log(_tag(label, s == 0 ? "box" : "ticket", gap, mult, must), _fmt(t));
-                        failures += t.failure;
+                        failures += t.failure; bad += _violations(t, mult);
                     }
                 }
             }
@@ -109,18 +121,24 @@ contract GasRouteSweepAfkingTest is DeployProtocol, GasRouteSweep {
         }
     }
 
-    function test_Sweep_afking_pull_free() public { assertEq(_run(0, "AFK free"), 0, "no point expires a fundable member"); }
+    function test_Sweep_afking_pull_free() public { _clean(0, "AFK free"); }
 
-    function test_Sweep_afking_pull_need_min_over_1p2() public { assertEq(_run(83, "AFK need=min/1.2"), 0, "no point expires a fundable member"); }
+    function test_Sweep_afking_pull_need_min_over_1p2() public { _clean(83, "AFK need=min/1.2"); }
 
-    function test_Sweep_afking_pull_need_min() public { assertEq(_run(100, "AFK need=min"), 0, "no point expires a fundable member"); }
+    function test_Sweep_afking_pull_need_min() public { _clean(100, "AFK need=min"); }
+
+    function _clean(uint256 needPct, string memory label) internal {
+        (, uint256 bad) = _run(needPct, label);
+        assertEq(bad, 0, "no point expires a fundable member, and every configuration is non-vacuous");
+    }
 
     /// @notice Positive control: dependencies that cost ten times their declared minimums overrun the pull's
     ///         whole 1M admission, and the sweep then finds points that expire a fundable member (130% stays
     ///         inside the headroom the 1M outer minimum leaves over the inner minimums).
     function test_Control_afking_pull_cost_above_minimum() public {
         quick = true; // one scenario, 1x, both modes: the 10x-cost probes burn millions of gas each
-        assertGt(_run(1000, "AFK CONTROL need=10*min"), 0, "the sweep sees the expiry when the premise fails");
+        (uint256 failures,) = _run(1000, "AFK CONTROL need=10*min");
+        assertGt(failures, 0, "the sweep sees the expiry when the premise fails");
     }
 
     /// forge-config: default.fuzz.runs = 300
@@ -133,6 +151,7 @@ contract GasRouteSweepAfkingTest is DeployProtocol, GasRouteSweep {
         mult = uint32(bound(m, 2_500, 1_000_000));
         must = first;
         gap = bound(gapSeed, 0, 2_000_000);
+        ticketScenario = ticket;
         host.add(PLAYER, ticket, 1, 0, 1);
         mockStETH.mint(PLAYER, 1 ether);
         vm.prank(PLAYER);

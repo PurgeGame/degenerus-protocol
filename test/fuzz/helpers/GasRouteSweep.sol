@@ -40,9 +40,11 @@ contract GasBurnProxy {
 abstract contract GasRouteSweep is Test {
     uint256 internal constant GRID_START = 20_000;
     uint256 internal constant GRID_CAP = 6_000_000_000;
+    uint256 internal constant TOP_CAP = 8_000_000_000;
 
     struct ProbeResult {
         bool ok;
+        bool empty; // reverted with no data (out of gas inside the call)
         bytes4 selector;
         uint256 digest;
         bool canonical;
@@ -51,8 +53,10 @@ abstract contract GasRouteSweep is Test {
 
     struct Tally {
         uint256 points;
-        uint256 revertProtocol;
-        uint256 revertOther;
+        uint256 revertProtocol; // the protocol's own gas refusals
+        uint256 revertEmpty; // no data: out of gas
+        uint256 revertOther; // any other revert the route accepts as a revert
+        uint256 revertUnexpected; // any other revert the route does not accept
         uint256 success;
         uint256 noop;
         uint256 failure;
@@ -62,6 +66,8 @@ abstract contract GasRouteSweep is Test {
         uint256 noopBelowEdge;
         uint256 noopAboveEdge;
         uint256 auxSuccess;
+        uint256 maxEmptyGas; // highest gas at which a call reverted with no data
+        uint256 transitions; // class changes between adjacent probes, each refined
     }
 
     /// @dev Run the route with `gasAmount` under a snapshot, restore, and report. Configuration set
@@ -75,18 +81,62 @@ abstract contract GasRouteSweep is Test {
     ///      (the first call itself finishes everything only with plenty of gas): sweep geometrically up to this.
     function _upperBound() internal view virtual returns (uint256) { return 0; }
 
+    /// @dev Ratio (basis points) of consecutive gas values of the schedule, and the half width and step of the
+    ///      dense scan around every class transition and the edge.
+    function _ratioBps() internal view virtual returns (uint256) { return 10_200; }
+    function _denseHalfWidth() internal view virtual returns (uint256) { return 20_000; }
+    function _denseStep() internal view virtual returns (uint256) { return 1_000; }
+
+    /// @dev A revert other than the protocol's gas refusals or empty data that the route accepts as a revert
+    ///      (a route whose dependency failure is propagated, not swallowed, accepts any).
+    function _acceptRevert(bytes4) internal view virtual returns (bool) { return false; }
+
+    /// @dev Highest gas at which an empty-data revert (out of gas inside the call) is acceptable. An empty revert
+    ///      is still a revert (nothing commits); the default accepts any and the figure is reported
+    ///      (`maxEmptyGas`) so a window where the call runs out of gas instead of being refused shows.
+    function _emptyRevertCeiling() internal view virtual returns (uint256) { return type(uint256).max; }
+
     function _isProtocolRefusal(bytes4 sel) internal pure returns (bool) {
         return sel == MineFlipGas.InsufficientExecutionGas.selector || sel == MineFlipGas.WorkGasBound.selector
             || sel == MineFlipGas.EmptyRevert.selector;
     }
 
-    function _tally(Tally memory t, uint256 gasAmount, uint256 pre, uint256 ref, bool hasRef) private {
-        ProbeResult memory p = _probe(gasAmount);
+    /// @dev Vacuity and sanity guards for one configuration of a clean (non-control) sweep: no failure, no
+    ///      unexpected revert, an edge reached (the all-revert u32-max multiplier excepted), and no
+    ///      out-of-gas revert above the ceiling. Returns the number of violated guards.
+    function _violations(Tally memory t, uint32 m) internal view returns (uint256 bad) {
+        bad = t.failure + t.revertUnexpected;
+        if (t.edge == 0 && m != type(uint32).max) ++bad;
+        if (t.maxEmptyGas > _emptyRevertCeiling()) ++bad;
+    }
+
+    function _classify(ProbeResult memory p, uint256 pre, uint256 ref, bool hasRef) private view returns (uint256) {
+        if (!p.ok) {
+            if (p.empty) return 1;
+            return 16 + uint256(uint32(p.selector));
+        }
+        if (hasRef && p.digest == ref) return p.canonical ? 2 : 3;
+        if (p.digest == pre) return 4;
+        return 5;
+    }
+
+    /// @dev Count one probe's outcome; returns its class (revert classes carry the selector).
+    function _tallyProbe(Tally memory t, uint256 gasAmount, ProbeResult memory p, uint256 pre, uint256 ref, bool hasRef)
+        private returns (uint256)
+    {
         ++t.points;
         if (!p.ok) {
-            if (_isProtocolRefusal(p.selector)) ++t.revertProtocol;
-            else ++t.revertOther;
-            return;
+            if (p.empty) {
+                ++t.revertEmpty;
+                if (gasAmount > t.maxEmptyGas) t.maxEmptyGas = gasAmount;
+            } else if (_isProtocolRefusal(p.selector)) {
+                ++t.revertProtocol;
+            } else if (_acceptRevert(p.selector)) {
+                ++t.revertOther;
+            } else {
+                ++t.revertUnexpected;
+            }
+            return _classify(p, pre, ref, hasRef);
         }
         if (t.minNonRevert == 0 || gasAmount < t.minNonRevert) t.minNonRevert = gasAmount;
         if (hasRef && p.digest == ref) {
@@ -99,6 +149,11 @@ abstract contract GasRouteSweep is Test {
         } else {
             if (t.failure++ == 0) t.firstFailureGas = gasAmount;
         }
+        return _classify(p, pre, ref, hasRef);
+    }
+
+    function _tally(Tally memory t, uint256 gasAmount, uint256 pre, uint256 ref, bool hasRef) private returns (uint256) {
+        return _tallyProbe(t, gasAmount, _probe(gasAmount), pre, ref, hasRef);
     }
 
     /// @dev Geometric grid from the start: tallies the points that changed nothing and stops at the first
@@ -107,60 +162,93 @@ abstract contract GasRouteSweep is Test {
         for (uint256 g = GRID_START; g <= GRID_CAP; g = g * 3 / 2) {
             ProbeResult memory p = _probe(g);
             if (p.ok && p.digest != pre) return (lo, g);
-            ++t.points;
-            if (!p.ok) {
-                if (_isProtocolRefusal(p.selector)) ++t.revertProtocol;
-                else ++t.revertOther;
-            } else {
-                ++t.noop; ++t.noopBelowEdge;
-                if (t.minNonRevert == 0) t.minNonRevert = g;
-            }
+            _tallyProbe(t, g, p, pre, 0, false);
             lo = g;
         }
     }
 
-    function _edgeBetween(uint256 lo, uint256 hi, uint256 ref) private returns (uint256) {
+    /// @dev Smallest reference-equal gas in (lo, hi]; every probe is classified and counted.
+    function _edgeBetween(Tally memory t, uint256 lo, uint256 hi, uint256 pre, uint256 ref) private returns (uint256) {
         while (hi - lo > 1) {
             uint256 mid = (lo + hi) / 2;
             ProbeResult memory p = _probe(mid);
-            if (p.ok && p.digest == ref) hi = mid; else lo = mid;
+            _tallyProbe(t, mid, p, pre, ref, true);
+            if (p.ok && p.digest == ref && p.canonical) hi = mid; else lo = mid;
         }
         return hi;
     }
 
-    function _around(Tally memory t, uint256 pre, uint256 ref, uint256 edge) private {
-        for (uint256 g = edge > 30_000 ? edge - 30_000 : 1; g <= edge + 60_000; g += 1_000) _tally(t, g, pre, ref, true);
-        uint256 step = edge / 40 > 20_000 ? edge / 40 : 20_000;
-        for (uint256 g = edge + 60_000 + step; g <= 3 * edge + 2_000_000; g += step) _tally(t, g, pre, ref, true);
-        uint256 top = _upperBound();
-        for (uint256 g = 3 * edge + 2_000_000; g < top; g = g * 115 / 100) _tally(t, g, pre, ref, true);
+    /// @dev Locate the class change inside (lo, hi) by bisection (counting every probe) and scan densely around it.
+    function _refine(Tally memory t, uint256 lo, uint256 hi, uint256 loClass, uint256 pre, uint256 ref) private {
+        ++t.transitions;
+        while (hi - lo > _denseStep()) {
+            uint256 mid = (lo + hi) / 2;
+            uint256 c = _tally(t, mid, pre, ref, true);
+            if (c == loClass) lo = mid; else hi = mid;
+        }
+        uint256 half = _denseHalfWidth();
+        uint256 from = hi > half ? hi - half : 1;
+        for (uint256 g = from; g <= hi + half; g += _denseStep()) _tally(t, g, pre, ref, true);
+    }
+
+    function _schedule(Tally memory t, uint256 pre, uint256 ref, uint256 top) private {
+        uint256 ratio = _ratioBps();
+        uint256 cap = 1;
+        for (uint256 g = GRID_START; g <= top; g = g * ratio / 10_000 + 1) ++cap;
+        uint256[] memory gs = new uint256[](cap);
+        uint256[] memory cls = new uint256[](cap);
+        uint256 n;
+        for (uint256 g = GRID_START; g <= top; g = g * ratio / 10_000 + 1) {
+            gs[n] = g;
+            cls[n] = _tally(t, g, pre, ref, true);
+            ++n;
+        }
+        for (uint256 i = 1; i < n; ++i) {
+            if (cls[i] != cls[i - 1]) _refine(t, gs[i - 1], gs[i], cls[i - 1], pre, ref);
+        }
+        // The edge and the ample outcome get their own dense windows, as do the points of the first scan.
+        uint256 edge = t.edge;
+        uint256 half = _denseHalfWidth();
+        for (uint256 g = edge > half ? edge - half : 1; g <= edge + 3 * half; g += _denseStep()) _tally(t, g, pre, ref, true);
         if (top != 0) _tally(t, top, pre, ref, true);
-        uint256[8] memory pct = [uint256(2), 5, 10, 25, 50, 75, 90, 97];
-        for (uint256 i; i < pct.length; ++i) _tally(t, edge * pct[i] / 100, pre, ref, true);
     }
 
     function _sweep() internal returns (Tally memory t) {
         uint256 pre = _preDigest();
         (uint256 lo, uint256 firstChange) = _findFirstChange(t, pre);
         if (firstChange == 0) return t; // nothing ever committed up to the cap: every point reverts or is a no-op
-        ProbeResult memory r = _probe(firstChange * 8);
+        // The first state change can be partial progress (a cursor moving): raise the ample gas until the
+        // intended outcome appears.
+        uint256 refGas = firstChange * 8;
+        ProbeResult memory r = _probe(refGas);
+        for (uint256 i; i < 6 && !(r.ok && r.canonical && r.digest != pre) && refGas < GRID_CAP; ++i) {
+            refGas *= 8;
+            r = _probe(refGas);
+        }
         require(r.ok && r.canonical && r.digest != pre, "ample gas must produce the intended outcome");
         uint256 ref = r.digest;
         // The grid point that first changed state, then the smallest reference-equal gas below ample.
         _tally(t, firstChange, pre, ref, true);
-        t.edge = _edgeBetween(lo, firstChange * 8, ref);
-        _around(t, pre, ref, t.edge);
-        _tally(t, firstChange * 8, pre, ref, true);
+        t.edge = _edgeBetween(t, lo, refGas, pre, ref);
+        uint256 top = 3 * t.edge + 2_000_000;
+        uint256 ub = _upperBound();
+        if (ub > top) top = ub;
+        if (top < refGas) top = refGas;
+        if (top > TOP_CAP) top = TOP_CAP;
+        _schedule(t, pre, ref, top);
+        _tally(t, refGas, pre, ref, true);
     }
 
     function _u(uint256 v) private pure returns (string memory) { return vm.toString(v); }
 
     function _fmt(Tally memory t) internal pure returns (string memory) {
         string memory a = string.concat("edge=", _u(t.edge), " minNonRevert=", _u(t.minNonRevert), " points=", _u(t.points));
-        string memory b = string.concat(" revertProtocol=", _u(t.revertProtocol), " revertOther=", _u(t.revertOther));
+        string memory b = string.concat(" revertProtocol=", _u(t.revertProtocol), " revertEmpty=", _u(t.revertEmpty));
+        string memory b2 = string.concat(" revertOther=", _u(t.revertOther), " revertUnexpected=", _u(t.revertUnexpected));
         string memory c = string.concat(" success=", _u(t.success), " noop=", _u(t.noop));
         string memory d = string.concat(" (below/above edge ", _u(t.noopBelowEdge), "/", _u(t.noopAboveEdge), ")");
-        return string.concat(a, b, c, d, " FAILURE=", _u(t.failure), " auxSuccess=", _u(t.auxSuccess));
+        string memory e = string.concat(" transitions=", _u(t.transitions), " maxEmptyGas=", _u(t.maxEmptyGas));
+        return string.concat(a, b, b2, c, d, e, " FAILURE=", _u(t.failure), " auxSuccess=", _u(t.auxSuccess));
     }
 
     function _tag(string memory label, string memory scenario, uint256 gapWei, uint32 m, bool firstUnit)
