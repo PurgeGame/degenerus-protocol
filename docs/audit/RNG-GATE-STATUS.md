@@ -1,0 +1,223 @@
+# Randomness identity-input gate: status
+
+This page states what `scripts/check-rng-inputs.py` establishes for the current contracts, what rests on
+test evidence or an owner ruling, and what is not proven. How the gate works is in `docs/TESTING.md`
+("Randomness completeness gates"); the property is in `docs/PROPERTIES.md`.
+
+## What the gate checks
+
+The analysis (`scripts/lib/rng_flow.py`, SlithIR of the contracts-only build) lists every decision a
+VRF word reaches (a branch, index, raw slot, call target, outside-call argument or store), the windows
+it runs in, and its identity inputs: the storage, block, caller, gas and calldata leaves of its
+backward slice. A row is one (decision, input, player writer). The gate requires every decision in
+`scripts/rng-input-manifest.tsv` with its live inputs and level, and every row settled by one of:
+
+- a proof from the facts (machine-checked);
+- a reviewed line whose check names a test witness or a source check (evidence);
+- an owner ruling, cited by the line or by a policy switch (ruled).
+
+A row left UNSURE, a stale or drifted line, or a failed proof or witness check is a failure.
+
+## Counts (facts digest 3b87edab…e541951, contracts as tagged)
+
+| | |
+|---|---|
+| decisions | 5,358 (word 3,880, stored selection 1,456, amount 22) |
+| identity inputs | 538 |
+| rows | 3,984,273 |
+| rows UNSURE (no reviewed line, or a line that leaves them UNSURE) | 3,773,885 over 1,709 (input, writer) pairs |
+| gate failures | 82,118 (I-02 159, I-05 72,872, I-06 260, I-07 6,745, I-08 365, I-10 1,709, I-11 3, I-13 2, I-15 3) |
+
+Machine-checked from the facts (pass without evidence):
+
+| class | rows | what is proved |
+|---|---|---|
+| FROZEN-LOCK | 41,460 | every window of the decision has the daily lock set, and the writer exits whenever the lock is set |
+| POST-LATCH | 5,554 | the decision runs only before the game-over latch, the write only after |
+| BUFFER-SEPARATED | 28 | reads on the read side, writes on the write side, seals dominate the request |
+| FIELD-SEPARATED | 76,154 | the writer changes only bits no read in the slice delivers |
+| VIEW-ONLY | 13,406 | no state-changing transaction runs the decision |
+
+Evidence and rulings: AMOUNT-RULED 36,680, KEY-SEPARATED 23,722, SEALED-BEFORE 248 and the ruled classes
+(RULED-POSTWORD-BOON 10,080, RULED-QUEST-AT-REQUEST 2,211, RULED-LOAN-WORD-TIMING 468,
+RULED-CLAIMANT-TIMING 152, RULED-VRF-STALL-14D 91, RULED-VRF-COORDINATOR-SWAP 90,
+RULED-FOIL-CLAIM-TIMING 44). Most of these rows fail I-05 and are held in the baseline. They are stale
+reviewed lines, not rows waiting for evidence: the full witness run (all 29 named witness tests pass,
+evidence accepted for this tree) leaves the gate output unchanged at 82,118 failures with or without
+`--witness-evidence`. Only 438 I-05 rows fail on an evidence or window reason; the rest fail earlier,
+on the line's static seal or binding check, which no longer holds against the current analysis (for
+example, a seal that is a view function, or one that does not dominate the request).
+`make check-rng-witness-tests` runs the named witness tests in the CI job.
+
+Open crank (the writer is `mineRun` or `gameAdvance`): 577,666 candidate rows per crank. Measured with
+write_leaves credited (not the landed configuration), under the default ruled policy, 1,413 rows per
+crank (all in-window) pass the write-facts and copied-leaf rules; none is credited, because crediting
+needs execution evidence that marks every gas-carrying hop of the write's closure, and no
+corroboration test covers one (see "Not proven"). In the landed configuration write_leaves is not
+credited, so every open-crank row fails with no reviewed write facts and is held in the baseline.
+
+Execution evidence outside the per-row credit:
+
+- `test/fuzz/MineFlipDeterminism.t.sol` and `test/fuzz/MineFlipDeterminismDegenesis.t.sol` run the
+  crank at random gas, multipliers and miners against a matched reference run and require identical
+  outcomes. Their write markers are attested by the test harness, not by forge's own trace, so the
+  gate does not credit them per row.
+- `test/fuzz/GasRouteSweep*.t.sol` sweep the crank's gas and multiplier across each bounded-call,
+  mid-day-read, payout, foil and terminal route and require that no admitted point commits a failure
+  policy.
+- `test/fork/ForkDependencyEntryGas.t.sol` and `test/fork/ForkDependencyGasBoundary.t.sol` measure the
+  live dependencies' entry gas against the admitted minimums on a mainnet fork.
+
+## Credited analysis fields
+
+The gate credits a facts field only when its analysis passed review (`CREDIT_FIELDS`): key_inputs,
+key_mixed, value_inputs, value_mixed, window_requests, outcome_dependent, swallow_sites, swallow_arm,
+meter_sinks, chunk_break_inputs, chunk_miner_roles, chunk_local_reach, chunk_stop_workers,
+chunk_head_workers, midday_writes, bounty_writes, abort_leaves, gas_routes, action_phases,
+decision_phases, var_writer_phases. Every check that needs another field fails closed. Not credited:
+
+- write_leaves: reviewed, but every crank row then runs the uncached closure check (about 20 hours per
+  gate run) and no row is credited without witness evidence.
+- operands_cmp: its analysis changes are not re-reviewed.
+- controls, controls_writes: a review found stores losing the conditions that chose their value; fixed,
+  not re-reviewed.
+- amount_sink, amount_arg: a review found cursors and counters marked as amounts; fixed, not re-reviewed.
+- in_window_guard_leaves, selection_storage: the fields themselves are not reviewed.
+- chunk_run_workers: no verdict on its current use by the gate.
+- crank_reach: no verdict of its own.
+
+## Owner rulings the gate cites
+
+Ruled classes (each needs a line that names its input and pins its writers, or a machine check):
+
+- The open crank is permissionless and in-order; who calls first is no lever. Results that differ only
+  by where mining calls split work are not issues.
+- The crank's gas or multiplier may only move chunk boundaries or make the call revert, never make a
+  failure policy commit.
+- A claimant chooses when to claim; foil match claims may be timed within their window (live level, EV
+  cap, boon lanes); foil currency and spin seeds carry no wallet id.
+- Spending a held boon after a word is public, or a live input remapping a known word's boon, is not an
+  issue. Deity menus are address-grindable; issuing from the public daily menu after the word is fine.
+- Quests roll at the request from the prior applied word.
+- Taking, repaying or seizing a loan after seeing the word is within the rules.
+- Extra accounts of one owner are one person.
+- Findings that need a 14-day VRF stall are out of scope; the governance coordinator swap may redraw an
+  undelivered request after a stall.
+- The coin win bit is the raw word plus nudges; rewards are never capped to a budget.
+- VRF, stETH and LINK are non-hostile dependencies; other outside state is bounded.
+- The affiliate payout roll hashes public inputs and takes no VRF word.
+- Choosing which published Craps window to enter, upgrade or comp after its terms are public is fine.
+- The AFKing seat token is required to start a subscription; everything else about it is cosmetic.
+- A Degenerette bet or coinflip stake placed for another account after the word is public moves only
+  that account's own entry.
+
+Policy switches (on, each with its citation checked by the gate):
+
+- A miner holding donated mid-day credit opens the mid-day request when it chooses.
+- The mining bounty and the mid-day caller may see different outcomes by gas or caller (the bounty's
+  own stake and claim writes, and the downstream reads of the mid-day request's state).
+- The purchase-timeout ending firing inside a window (voiding that word's unpaid boxes and Degenerette
+  bets), and a buyer averting it, are by design.
+
+Ruled gas route: the game-over drain's stETH read falling back to zero on gas starvation is accepted;
+`ForkDependencyEntryGas` fails if the dependency's gas grows toward the bound.
+
+## Crank gas routes
+
+A crank write the crank's gas or multiplier reaches is creditable only through a named route
+(`gas_routes`): meter, subwork and chunk only by execution evidence; a bounded call or deferral only
+when its proof switch (`GAS_ROUTE_PROOFS`) is on; anything else is refused. The switches are read only
+inside the open-crank write check, which needs `write_leaves` credited, so today they change no gate
+row; they take effect when that field is credited.
+
+On, each proved by `test/fuzz/GasRouteSweep*.t.sol` at sampled points (no admitted gas point commits a
+failure policy; a positive control with a costlier dependency does fail):
+
+- `bounded:vrf-topup`, `deferral:yield-steth-read` (the yield distribution's VRF top-up and stETH read);
+- `bounded:afking-pull` (the AFKing stETH pull: deferrals only below the admission edge, no expiry);
+- `bounded:GNRUS._redeemTo:390` and `:400` (GNRUS redemption);
+- `bounded:DegenerusGameGameOverModule._handleGameOverAdvance:413(_terminalDrainBatch)` and
+  `bounded:DegenerusGameGameOverModule._terminalDrainBatch:507` (the post-word terminal drain).
+
+Off:
+
+- `midday`: the sweep's digest covers only the mid-day request's own writes, not the other writes the
+  route reaches.
+- `_requestTerminalRng:441`: the sweep cannot tell a refused terminal request from an accepted one.
+- `_handleGameOverAdvance:377`: the pre-swap drain is never reached by the sweep fixture.
+- `_handleFinalSweep:761`: the drain-read ruling does not cover the final sweep's read.
+- Not swept: `_seatBody:1571`, `_refillVrfNative:1198` and `:1203`, `_topUpVrfNative:1236`,
+  `BoundedCall.callValueRemaining:44`, `requestDailyRng:60`, `retryRng:71`, `_payGameOverValue:1141`.
+
+Sampling limit: the sweeps use a 2% geometric grid with every class change bisected and scanned
+densely around it. Above about 2M gas (about 0.2M for the terminal stages) the grid step exceeds the
+dense window, so a failure window isolated inside one grid step there can be missed.
+
+## Not proven (residual classes)
+
+| residual | cause |
+|---|---|
+| selection conflicts | the miner's action selection reads phase and ledger state every action rewrites (level, balances, daily completion, prize pools, RNG flags, wallets); 0 of 149 action pairs commute, so selection guards stay control leaves of every crank write |
+| copied selection leaves | those guard leaves are copied onto the control of every crank write; 11,541 in-window and 564,712 other open-crank rows per crank fail on a copied player-written leaf the decision does not list |
+| ADMIN five-write merge | five crank writes outside the terminal phase (coinflip player state, BAF tables) carry the governance caller through a context-insensitive merge of one helper's id parameter |
+| unmarked gas hops | the corroboration tests mark 86 of the 225 variables the crank writes; a write is credited only when every gas-carrying hop of its closure is marked, so no open-crank row is credited |
+| gas routes without a proof | the routes listed as off under "Crank gas routes" stay refused; a write reached by one is not credited |
+| UNSURE rows | 3,773,885 rows over 1,709 (input, writer) pairs: the analysis over-approximates (merged crank steps, whole-struct memory, variable-level storage) and no reviewed line settles them |
+
+These rows are recorded in the baseline below; they are unsettled, not cleared.
+
+## Detection (planted bugs)
+
+`python3 scripts/check-rng-inputs.py --mutants <dir>` plants one selection or protection bug at a time in
+a scratch copy of the tree. The campaign on this tree judged each mutant by the CI verdict (entry gate,
+identity-input gate, baseline check) with the committed baseline.
+
+- The unmutated tree passes the CI verdict.
+- All 17 planted bugs fail it; 6 (the mutants that add a new entry) also fail the entry gate.
+- 16 of 17 are caught at their own site: 15 by a record naming the planted decision or token, and the
+  bounty-sizing mutant (the miner's failure arm folding word data into the unpaid gas) by its planted
+  variable, through the rule that a changed D line on a decision with unsettled rows fails.
+- One is caught only incidentally: a winner index computed from a live queue length, where the queue is
+  already an input of the draw. A new flow from a variable that is already an input changes no decision
+  row, a limit of input-set checks; only two rows elsewhere (a store in the battle-round append) change.
+
+| planted bug | caught by |
+|---|---|
+| winner index from a live queue length | incidental (2 rows on another decision) |
+| trait roll keyed by a live balance | changed inputs at the trait-roll decisions |
+| box outcome mixing the player's live activity record | new decision at the box roll |
+| coinflip result reading a live stake | changed inputs at the coin result branch |
+| selection through a raw assembly slot read | changed inputs at the jackpot chunk draw |
+| word passed through a cross-contract call under a neutral name | new decisions and entry; entry gate |
+| word stored under a neutral name and consumed later | new decisions and entry; entry gate |
+| lock guard removed from a lock-guarded writer | stale D line of the guard; new UNSURE writer |
+| player-moved win threshold the word is measured against | new decision; entry gate |
+| crank loop break choosing a word store's index | new decision; entry gate |
+| failure-arm local mixing the block time into a word | new decision in the miner |
+| catch that decides whether the coin result is stored | new control decision; entry gate |
+| caller copied through two crank variables into a draw | new decision in the miner |
+| stored cursor compared with the word as an amount | new decision at the coin payout |
+| word-chosen constant stored through a local | new decisions; entry gate |
+| word data folded into the bounty's unpaid gas | changed D lines (word newly mixed) at the bounty decisions |
+| word-derived time compared with the block time | new decision at the coin payout |
+
+## CI and the baseline
+
+The CI Slither job runs the gate with `--json-out` and then `scripts/check-rng-baseline.py` against
+`docs/audit/rng-gate-baseline.json.gz` (hashes only). The job fails when the gate reports a failure key
+the baseline lacks, a decision the baseline lacks, a decision whose UNSURE (input, writer) set changed,
+or a decision whose D line (level, inputs, sides, mixing marks) changed while it still has an UNSURE row
+or a failure. Removed failures and decisions are reported and pass. This is a regression check: it does
+not settle the recorded rows.
+
+Re-baseline after reviewing the new or changed rows:
+
+```sh
+forge build contracts --skip test --build-info --force --out forge-out-slither --cache-path .foundry-cache-slither
+python3 scripts/check-rng-entries.py forge-out-slither
+python3 scripts/check-rng-inputs.py forge-out-slither --json-out forge-out-slither/rng-inputs.json
+python3 scripts/check-rng-baseline.py --gate-json forge-out-slither/rng-inputs.json --facts forge-out-slither --write
+```
+
+Commit the new `docs/audit/rng-gate-baseline.json.gz`. Do not use the gate's `--write` (it regenerates
+D lines) or `--pin` (it adopts review pins) for this; those are review acts on the manifest.

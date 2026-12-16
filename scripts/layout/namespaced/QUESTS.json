@@ -1,0 +1,36 @@
+{
+ "key": "QUESTS",
+ "source": "contracts/DegenerusQuests.sol",
+ "struct": "DegenerusQuests.DegenerusQuestsStorage",
+ "constant": "QUESTS_STORAGE_ROOT",
+ "root": "0x4343aaa474371a66bb47cad27e6432f6ed56b02c7b23c6e11e4d1818f7af200",
+ "structs_sha256": "9cc49b1e8c5cd8d4ab836999a1087160710878da9bcdcf5ab3e04beed5ee5132",
+ "solc": "0.8.38",
+ "rows": [
+  {
+   "label": "QUESTS_STORAGE_ROOT.activeQuestsPacked",
+   "slot": "1901532333685506345381563804653063251365749963858977004851173307698040730112",
+   "offset": 0,
+   "bytes": "32",
+   "encoding": "inplace",
+   "typeLabel": "uint256"
+  },
+  {
+   "label": "QUESTS_STORAGE_ROOT.questPlayerState",
+   "slot": "1901532333685506345381563804653063251365749963858977004851173307698040730113",
+   "offset": 0,
+   "bytes": "32",
+   "encoding": "mapping",
+   "typeLabel": "mapping(uint32 => struct DegenerusQuests.PlayerQuestState)"
+  },
+  {
+   "label": "QUESTS_STORAGE_ROOT.levelQuestPlayerState",
+   "slot": "1901532333685506345381563804653063251365749963858977004851173307698040730114",
+   "offset": 0,
+   "bytes": "32",
+   "encoding": "mapping",
+   "typeLabel": "mapping(uint32 => uint256)"
+  }
+ ],
+ "rows_sha256": "c898aea02cbaaebcf8347e9a0638ed7b5fb719e9a94f1570e11247361ffcb9d8"
+}

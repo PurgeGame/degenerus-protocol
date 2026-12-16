@@ -414,6 +414,27 @@ jobs:
         run: |
           mkdir -p .audit-test-logs/slither
           python3 scripts/check-slither.py forge-out-slither > .audit-test-logs/slither/integrity.json
+      - name: Randomness completeness gates (entries, identity inputs)
+        run: |
+          python3 -m pip install safe-pysha3==1.0.5
+          python3 scripts/check-rng-entries.py --self-test
+          python3 scripts/check-rng-inputs.py --self-test
+          python3 scripts/run-rng-witness-tests.py --self-test
+          python3 scripts/check-rng-baseline.py --self-test
+          python3 scripts/layout/gen-namespaced-layouts.py --check
+          python3 scripts/layout/gen-extra-layouts.py --check
+          python3 scripts/check-rng-entries.py forge-out-slither
+          gzip -9 -c forge-out-slither/rng-flow-facts.json > .audit-test-logs/slither/rng-flow-facts.json.gz
+          # the identity-input gate fails on every unsettled row; CI fails only on rows the recorded
+          # baseline (docs/audit/rng-gate-baseline.json.gz) does not hold
+          python3 scripts/check-rng-inputs.py forge-out-slither --json-out forge-out-slither/rng-inputs.json \
+            --unsure-out .audit-test-logs/slither/rng-unsure-pairs.tsv > .audit-test-logs/slither/rng-inputs.log || true
+          tail -n 4 .audit-test-logs/slither/rng-inputs.log
+          gzip -9 .audit-test-logs/slither/rng-unsure-pairs.tsv
+          python3 scripts/check-rng-baseline.py --gate-json forge-out-slither/rng-inputs.json --facts forge-out-slither
+      - name: Randomness witness tests (exactly the tests the identity-input manifest names)
+        if: always()
+        run: make check-rng-witness-tests
       - name: Detector report (findings require review)
         continue-on-error: true
         timeout-minutes: 200

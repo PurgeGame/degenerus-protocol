@@ -440,20 +440,20 @@ contract GoldenTicketCommitmentFreezeTest is DeployProtocol {
 ///         payout currency and the spin from the seed sealed with that board. The claimant picks
 ///         the moment of the claim; nothing else done after the request may change its result.
 contract GoldenTicketFoilClaimFreezeTest is DeployProtocol {
-    uint256 private constant COHORT = 6;
-    uint256 private constant LATE = 8;
-    bytes32 private constant FOIL_GOLD = keccak256("GoldenTicketFoil(uint32,uint24,uint8,uint8,uint256)");
-    bytes32 private constant PACK_BOUGHT = keccak256("FoilPackBought(uint32,uint24,uint16,uint256)");
-    bytes32 private constant TRAITS = keccak256("TraitsGenerated(uint32,uint256,uint32)");
-    bytes32 private constant FOIL_MATCH = keccak256("FoilMatchClaimed(uint32,uint24,uint256,uint8,uint256)");
-    bytes32 private constant BOX_SPIN = keccak256("BoxSpin(uint32,uint64,uint256,uint256,uint256)");
+    uint256 internal constant COHORT = 6;
+    uint256 internal constant LATE = 8;
+    bytes32 internal constant FOIL_GOLD = keccak256("GoldenTicketFoil(uint32,uint24,uint8,uint8,uint256)");
+    bytes32 internal constant PACK_BOUGHT = keccak256("FoilPackBought(uint32,uint24,uint16,uint256)");
+    bytes32 internal constant TRAITS = keccak256("TraitsGenerated(uint32,uint256,uint32)");
+    bytes32 internal constant FOIL_MATCH = keccak256("FoilMatchClaimed(uint32,uint24,uint256,uint8,uint256)");
+    bytes32 internal constant BOX_SPIN = keccak256("BoxSpin(uint32,uint64,uint256,uint256,uint256)");
 
-    address[COHORT] private cohort;
-    address[LATE] private late;
-    uint32[COHORT] private packId;
-    uint24 private packLevel;
-    uint256[4] private landedByKind;
-    uint256[3] private flipMovesLanded;
+    address[COHORT] internal cohort;
+    address[LATE] internal late;
+    uint32[COHORT] internal packId;
+    uint24 internal packLevel;
+    uint256[4] internal landedByKind;
+    uint256[3] internal flipMovesLanded;
 
     struct Claims {
         bytes32 digest;
@@ -602,7 +602,7 @@ contract GoldenTicketFoilClaimFreezeTest is DeployProtocol {
     // Helpers
     // ──────────────────────────────────────────────────────────────────────
 
-    function _mineToRequest() private {
+    function _mineToRequest() internal {
         uint24 beforeDay = game.currentDayView_g542950();
         for (uint256 i; i < 200 && game.currentDayView_g542950() == beforeDay; ++i) {
             uint256 old = mockVRF.lastRequestId();
@@ -613,19 +613,19 @@ contract GoldenTicketFoilClaimFreezeTest is DeployProtocol {
         assertFalse(_fulfilled(mockVRF.lastRequestId()), "request outstanding");
     }
 
-    function _deliver(uint256 word) private {
+    function _deliver(uint256 word) internal {
         mockVRF.fulfillRandomWords(mockVRF.lastRequestId(), word);
     }
 
-    function _fulfilled(uint256 id) private view returns (bool result) {
+    function _fulfilled(uint256 id) internal view returns (bool result) {
         (,, result) = mockVRF.pendingRequests(id);
     }
 
-    function _warpNextDay() private {
+    function _warpNextDay() internal {
         vm.warp(vm.getBlockTimestamp() + 1 days);
     }
 
-    function _step() private {
+    function _step() internal {
         uint256[5] memory ladder = [uint256(2_000_000), 3_500_000, 6_000_000, 10_000_000, 16_700_000];
         for (uint256 r; r < ladder.length; ++r) {
             try game.mineRun{gas: ladder[r]}(0) {
@@ -637,7 +637,7 @@ contract GoldenTicketFoilClaimFreezeTest is DeployProtocol {
 
     /// @dev Mine the delivered day to its end; the busy run acts before each of the first eight
     ///      mining calls. Returns the actions landed and the foil packs generated on the way.
-    function _finishDay(bool busy, uint256 seed) private returns (uint256 acted, uint256 generated) {
+    function _finishDay(bool busy, uint256 seed) internal returns (uint256 acted, uint256 generated) {
         vm.recordLogs();
         for (uint256 i; i < 600; ++i) {
             (bool complete,,) = game.dailySessionState();
@@ -654,13 +654,13 @@ contract GoldenTicketFoilClaimFreezeTest is DeployProtocol {
     }
 
     /// @dev A foil pack's generation record: TraitsGenerated under the foil stream domain.
-    function _foilGenerated(Vm.Log memory l) private view returns (bool) {
+    function _foilGenerated(Vm.Log memory l) internal view returns (bool) {
         if (l.emitter != address(game) || l.topics.length == 0 || l.topics[0] != TRAITS) return false;
         (uint256 baseKey,) = abi.decode(l.data, (uint256, uint32));
         return uint8(baseKey >> 248) == 0x23;
     }
 
-    function _buyPack(address who) private returns (uint32 id, uint24 lvl) {
+    function _buyPack(address who) internal returns (uint32 id, uint24 lvl) {
         (,,,, uint256 priceWei) = game.purchaseInfo_g1027();
         vm.recordLogs();
         vm.prank(who);
@@ -677,7 +677,7 @@ contract GoldenTicketFoilClaimFreezeTest is DeployProtocol {
     /// @dev Gold quadrants and all-gold lines of a pack under `word`, from the line seeds of
     ///      FoilCore._deriveFoilLines at the smallest foil multiplier. The gold band only widens
     ///      with the multiplier, so a quadrant gold here is gold for every pack.
-    function _packGold(uint256 word, uint32 id, uint256[7] memory cut) private view returns (uint256 golds, uint256 lines) {
+    function _packGold(uint256 word, uint32 id, uint256[7] memory cut) internal view returns (uint256 golds, uint256 lines) {
         for (uint256 i; i < 4; ++i) {
             uint256 seed = EntropyLib.hash4(RngTags.FOIL_LINES, word, (uint256(id) << 24) | packLevel, i);
             uint256 inLine;
@@ -690,7 +690,7 @@ contract GoldenTicketFoilClaimFreezeTest is DeployProtocol {
     }
 
     /// @dev A word that gives some cohort pack three or more golds and no pack the drain-paid grand.
-    function _goldWord(uint256 salt) private view returns (uint256 w) {
+    function _goldWord(uint256 salt) internal view returns (uint256 w) {
         uint256[7] memory cut = DegenerusTraitUtils.foilCuts(20_000);
         for (w = uint256(keccak256(abi.encode("foil-gold", salt)));; ++w) {
             bool found;
@@ -706,7 +706,7 @@ contract GoldenTicketFoilClaimFreezeTest is DeployProtocol {
 
     /// @dev Read back the traits each cohort pack filed at its level, then try every pack's gold
     ///      claim. The digest covers each pack's traits, who claimed and each claim's whole record.
-    function _claimAll() private returns (Claims memory c) {
+    function _claimAll() internal returns (Claims memory c) {
         for (uint256 i; i < COHORT; ++i) {
             for (uint256 trait; trait < 256; ++trait) {
                 (uint24 count,,) = game.getEntries(uint8(trait), packLevel, 0, type(uint32).max, cohort[i]);
@@ -734,7 +734,7 @@ contract GoldenTicketFoilClaimFreezeTest is DeployProtocol {
 
     /// @dev FLIP for the balance moves, minted the way the Game mints it: every cohort wallet and
     ///      one outside holder. The same funding precedes every compared run.
-    function _fundFlip() private {
+    function _fundFlip() internal {
         for (uint256 i; i < COHORT; ++i) {
             vm.prank(address(game));
             coin.mintForGame_g152734(cohort[i], 50_000);
@@ -745,7 +745,7 @@ contract GoldenTicketFoilClaimFreezeTest is DeployProtocol {
 
     /// @dev Move every cohort wallet's FLIP balance by an amount of its own: a transfer from the
     ///      holder, a transfer back out from two of them and a coinflip deposit by one.
-    function _moveFlip(uint256 v) private returns (uint256 landed) {
+    function _moveFlip(uint256 v) internal returns (uint256 landed) {
         for (uint256 i; i < COHORT; ++i) {
             vm.prank(late[0]);
             try coin.transfer(cohort[i], v * 1_000 + v * 37 + i * 11 + 1) {
@@ -770,7 +770,7 @@ contract GoldenTicketFoilClaimFreezeTest is DeployProtocol {
 
     /// @dev A word under which some cohort ticket matches the board it seals, found by running
     ///      the day on the request's snapshot.
-    function _matchWord(uint256 snap, uint256 clock) private returns (uint256 w) {
+    function _matchWord(uint256 snap, uint256 clock) internal returns (uint256 w) {
         for (uint256 k; k < 120; ++k) {
             vm.revertToState(snap);
             vm.warp(clock);
@@ -783,7 +783,7 @@ contract GoldenTicketFoilClaimFreezeTest is DeployProtocol {
     }
 
     /// @dev Try every cohort ticket against the latest sealed board, in pack order or reversed.
-    function _claimMatches(bool reversed) private returns (Matches memory c) {
+    function _claimMatches(bool reversed) internal returns (Matches memory c) {
         uint24 day = game.currentDayView_g542950();
         for (uint256 n; n < COHORT * 4; ++n) {
             uint256 at = reversed ? COHORT * 4 - 1 - n : n;
@@ -817,7 +817,7 @@ contract GoldenTicketFoilClaimFreezeTest is DeployProtocol {
     }
 
     /// @dev One seeded action of each kind through real doors. Returns how many landed.
-    function _perturb(uint256 seed) private returns (uint256 landed) {
+    function _perturb(uint256 seed) internal returns (uint256 landed) {
         (,,,, uint256 priceWei) = game.purchaseInfo_g1027();
         for (uint256 k; k < 4; ++k) {
             uint256 s = uint256(keccak256(abi.encode(seed, k)));

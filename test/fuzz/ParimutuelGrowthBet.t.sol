@@ -1001,4 +1001,140 @@ contract ParimutuelGrowthBetTest is DeployProtocol {
         );
         assertEq(coinflip.coinflipAmount(loser), loserBefore, "the losing side is paid nothing");
     }
+
+    /// @dev Single engine calls until the level passes `round`: the call that moves it is the
+    ///      transition request, and the word is not delivered.
+    function _driveToTransitionRequest(uint24 round) internal {
+        uint256 days_;
+        uint256 quiet;
+        for (uint256 i; i < 6000 && game.currentLvl() <= round; ++i) {
+            _fulfillVrfIfPending();
+            (bool ok, ) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
+            if (!ok) {
+                require(++days_ < 60, "harness: no transition request within 60 days");
+                simTime += 1 days + 1;
+                vm.warp(simTime);
+                // A pool over target within a day of the phase start would turbo the level, and a
+                // turbo level never opens a market: seed only from the fourth purchase day.
+                if (game.jackpotPhase()) quiet = 0;
+                else if (++quiet >= 4) _seedNextPool(game.prizePoolTargetView() + 1 ether);
+            }
+        }
+        require(game.currentLvl() > round && game.rngLocked(), "harness: the transition request must be in flight");
+    }
+
+    /// @dev Engine calls with the word delivered until the next jackpot phase is live.
+    function _driveToNextJackpotPhase() internal {
+        uint256 days_;
+        for (uint256 i; i < 6000 && !(game.jackpotPhase() && !game.rngLocked()); ++i) {
+            _fulfillVrfIfPending();
+            (bool ok, ) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
+            if (!ok) {
+                require(++days_ < 60, "harness: no jackpot phase within 60 days");
+                simTime += 1 days + 1;
+                vm.warp(simTime);
+            }
+        }
+        require(game.jackpotPhase() && !game.rngLocked(), "harness: the next jackpot phase must open");
+    }
+
+    /// @dev `_driveToNextJackpotPhase`, attempting `who`'s bet after every engine call. An attempt
+    ///      is refused with `MarketClosed` until the next round opens; the first one that lands ends
+    ///      the attempts. Returns the attempts made with `req` answered, and whether one landed.
+    function _driveAttempting(address who, uint256 req, uint24 round1) internal returns (uint256 afterWord, bool landed) {
+        uint256 days_;
+        for (uint256 i; i < 6000 && !(game.jackpotPhase() && !game.rngLocked()); ++i) {
+            _fulfillVrfIfPending();
+            (bool ok, ) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
+            if (!ok) {
+                require(++days_ < 60, "harness: no jackpot phase within 60 days");
+                simTime += 1 days + 1;
+                vm.warp(simTime);
+            }
+            if (landed) continue;
+            vm.prank(who);
+            (bool placed, bytes memory err) = address(parimutuel).call(abi.encodeCall(parimutuel.placeBet, (uint32(0), true)));
+            (,, bool answered) = mockVRF.pendingRequests(req);
+            if (answered) ++afterWord;
+            if (placed) {
+                landed = true;
+                assertEq(game.currentLvl(), round1, "a landed bet is on the next round's level");
+                continue;
+            }
+            assertEq(bytes4(err), bytes4(keccak256("MarketClosed()")), "a refused bet is MarketClosed");
+        }
+        require(game.jackpotPhase() && !game.rngLocked(), "harness: the next jackpot phase must open");
+    }
+
+    function _driveUntilPaid(address who, uint24 round) internal {
+        for (uint256 i; i < 20; ++i) {
+            (, , , , , bool paid, , ) = parimutuel.marketState(who, round);
+            if (paid) return;
+            _driveDay();
+        }
+        revert("harness: the winner was never paid");
+    }
+
+    /// A bet after the sealing request is refused until the next round opens (attempted before the
+    /// word, after it, and after every mining call), then books on that round; the sealed round's
+    /// counts, outcome and winner credits are those of a run without it.
+    function testBetAfterTheSealingRequestBooksTheNextRound() public {
+        vm.pauseGasMetering();
+        uint24 round = _driveToLiveJackpotPhase();
+        _fund(alice, STAKE);
+        _fund(bob, STAKE);
+        _fund(carol, STAKE);
+        _bet(alice, true);
+        _bet(bob, false);
+        (, uint128 overCount, uint128 underCount, , , , , ) = parimutuel.marketState(alice, round);
+        assertEq(overCount, 1, "fixture: one OVER bet");
+        assertEq(underCount, 1, "fixture: one UNDER bet");
+        uint256 aliceBefore = coinflip.coinflipAmount(alice);
+        uint256 bobBefore = coinflip.coinflipAmount(bob);
+
+        _driveToTransitionRequest(round);
+        uint256 simAtRequest = simTime;
+        uint256 snap = vm.snapshotState();
+
+        // Twin A: the day completes with no late bet.
+        _driveToNextJackpotPhase();
+        (, , , , , , uint8 outcomeA, ) = parimutuel.marketState(alice, round);
+        assertTrue(outcomeA == 1 || outcomeA == 2, "twin A: the round settles at the transition");
+        (, , , , uint8 aliceSide, , , ) = parimutuel.marketState(alice, round);
+        address winner = aliceSide == outcomeA ? alice : bob;
+        _driveUntilPaid(winner, round);
+        uint256 aliceA = coinflip.coinflipAmount(alice);
+        uint256 bobA = coinflip.coinflipAmount(bob);
+        (, uint128 overA, uint128 underA, , , , , ) = parimutuel.marketState(alice, round);
+
+        // Twin B: Carol tries between the request and the settlement stage, then bets once the next
+        // round is open.
+        assertTrue(vm.revertToState(snap));
+        simTime = simAtRequest;
+        assertTrue(game.rngLocked(), "twin B starts at the in-flight request");
+        (uint24 openRound, , , , , , , ) = parimutuel.marketState(carol, round);
+        assertTrue(openRound != round + 1, "the next round is not open yet");
+        vm.prank(carol);
+        vm.expectRevert(abi.encodeWithSignature("MarketClosed()"));
+        parimutuel.placeBet(0, true);
+
+        (uint256 afterWord, bool landed) = _driveAttempting(carol, mockVRF.lastRequestId(), round + 1);
+        emit log_named_uint("attempts after the word", afterWord);
+        assertGt(afterWord, 0, "the bet was attempted after the word");
+        uint24 nextRound = game.currentLvl();
+        assertEq(nextRound, round + 1, "the next jackpot phase belongs to the next round");
+        if (!landed) _bet(carol, true);
+        (, uint128 overNext, , , uint8 carolSide, , , ) = parimutuel.marketState(carol, nextRound);
+        assertEq(overNext, 1, "carol's bet books on the next round");
+        assertEq(carolSide, 1, "carol's side is recorded on the next round");
+
+        _driveUntilPaid(winner, round);
+        (, uint128 overB, uint128 underB, , , , uint8 outcomeB, ) = parimutuel.marketState(alice, round);
+        assertEq(overB, overA, "round counts are unchanged: over");
+        assertEq(underB, underA, "round counts are unchanged: under");
+        assertEq(outcomeB, outcomeA, "the sealed round settles the same");
+        assertEq(coinflip.coinflipAmount(alice), aliceA, "alice credit equals the twin without carol");
+        assertEq(coinflip.coinflipAmount(bob), bobA, "bob credit equals the twin without carol");
+        assertTrue(aliceA > aliceBefore || bobA > bobBefore, "the settlement stage paid a winner");
+    }
 }

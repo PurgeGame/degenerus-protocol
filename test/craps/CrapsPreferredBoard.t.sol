@@ -7,6 +7,9 @@ import {CrapsBattle} from "../../contracts/CrapsBattle.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {CrapsViews} from "./CrapsViews.sol";
 import {CrapsPins} from "./CrapsPins.sol";
+import {LogicalDaysFixture} from "../fuzz/helpers/LogicalDaysFixture.sol";
+import {CrapsBattleCore} from "../../contracts/modules/CrapsBattleCore.sol";
+import {DegenerusVaultShare} from "../../contracts/DegenerusVault.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {CrapsPreferenceLib} from "../../contracts/libraries/CrapsPreferenceLib.sol";
 
@@ -177,6 +180,61 @@ contract CrapsPreferredBoardTest is CrapsPins {
         assertEq(_word(bob), 0);
     }
 
+    /// With the daily lock set, an entry whose chips differ from the saved board seats the entry's
+    /// own chips and leaves the saved board alone; unlocked, the same entry saves its chips. A
+    /// whole-day play after the day's first window is refused with BonusPeriodSpent, locked or not,
+    /// and leaves the saved board alone.
+    function test_lockedEntriesLeaveThePreferredBoard() public {
+        _save(alice, BOARD);
+        uint64 slot = _openFar(c, 300, 5, 1);
+        uint32 other = 3 << 27;
+        assertTrue(other != BOARD, "fixture: different chips");
+        uint256 unlocked = vm.snapshotState();
+        vm.prank(alice);
+        c.enterBattle(slot, other, 1);
+        assertEq(c.preferredBoardOf(aliceId), other, "control: unlocked, the entry saves its chips");
+        vm.prank(alice);
+        vm.expectRevert(CrapsBattleStorage.BonusPeriodSpent.selector);
+        c.playCraps(other, 1);
+        assertTrue(vm.revertToStateAndDelete(unlocked));
+
+        game.setRngLocked(true);
+        vm.prank(alice);
+        uint256 betId = c.enterBattle(slot, other, 1);
+        assertEq(c.preferredBoardOf(aliceId), BOARD, "the saved board is unchanged by a locked entry");
+        assertEq(c.betOf(betId).slot, slot, "the seat is in the battle");
+        assertEq(uint256(c.betOf(betId).chips), uint256(other), "the seat's own chips are the entry's");
+        // The whole-day ticket is refused by its own window gate (the day's first window has
+        // closed), as in the unlocked control; the lock is not what stops it.
+        vm.prank(alice);
+        vm.expectRevert(CrapsBattleStorage.BonusPeriodSpent.selector);
+        c.playCraps(other, 1);
+        assertEq(c.preferredBoardOf(aliceId), BOARD, "the refused play left the saved board alone");
+    }
+
+    /// In the day's first window a whole-day play lands: unlocked it seats its chips and saves
+    /// them; with the daily lock set it seats its own chips and leaves the saved board alone.
+    function test_lockedWholeDayPlayLeavesThePreferredBoard() public {
+        vm.warp(block.timestamp + 1 days - ((block.timestamp - 82_620) % 1 days));
+        uint24 day = c.currentDayIndex();
+        _setDailyWord(day, 40 << 8);
+        _save(alice, BOARD);
+        _openToday();
+        uint32 other = 3 << 27;
+        uint256 unlocked = vm.snapshotState();
+        vm.prank(alice);
+        c.playCraps(other, 1);
+        assertEq(_dayChips(day, alice), other, "control: unlocked, the play seats its chips");
+        assertEq(c.preferredBoardOf(aliceId), other, "control: unlocked, the play saves its chips");
+        assertTrue(vm.revertToStateAndDelete(unlocked));
+
+        game.setRngLocked(true);
+        vm.prank(alice);
+        c.playCraps(other, 1);
+        assertEq(_dayChips(day, alice), other, "the locked play seats its own chips");
+        assertEq(c.preferredBoardOf(aliceId), BOARD, "the locked play leaves the saved board alone");
+    }
+
     function test_CreditsConversionSpendingAndCapsPreservePreference() public {
         _save(alice, BOARD);
         uint256 saved = _word(alice) | CrapsPreferenceLib.RETAINED;
@@ -286,7 +344,7 @@ contract CrapsPreferredBoardTest is CrapsPins {
         }
     }
 
-    function test_FirstAutomaticZeroInitializesAndLockedPassesUseExplicitBoard() public {
+    function test_FirstAutomaticZeroInitializesAndLockedPassesUseExplicitBoardOnTheMockedTable() public {
         uint24 day = c.currentDayIndex() + 1;
         vm.prank(alice); c.buyFutureCrapsDays(day, 1, false, 0);
         assertEq(_word(alice), INIT);
@@ -398,5 +456,75 @@ contract CrapsPreferredBoardTest is CrapsPins {
         assertGt(id, 0, "paid door allocates");
 
         assertEq(c.preferredBoardOf(id), BOARD);
+    }
+}
+
+/// @dev The preferred-board seal on the real protocol: inside a real request window a pass applied
+///      with an explicit board does not touch the saved preference, and the slip can still be
+///      amended afterwards. No mock, etch or store.
+contract CrapsBoardLockWitness is LogicalDaysFixture {
+    uint32 private constant BOARD = 5 << 27;
+    address private alice = makeAddr("preferred-alice");
+    address private bob = makeAddr("preferred-bob");
+
+    function _chips(uint256 bet) private view returns (uint256) {
+        return crapsBattle.betOf(bet).chips;
+    }
+
+    function test_FirstAutomaticZeroInitializesAndLockedPassesUseExplicitBoard() public {
+        _nextLogical(777);
+        _nextLogical(779);
+        uint32 aliceId = _giveWalletId(alice);
+        uint32 bobId = _giveWalletId(bob);
+        vm.prank(ContractAddresses.GAME);
+        coin.mintForGame_g152734(alice, 1_000_000 ether);
+        uint24 day = crapsBattle.currentDayIndex() + 3;
+        vm.prank(alice);
+        crapsBattle.buyFutureCrapsDays(0, day, 1, false, 0);
+        assertEq(crapsBattle.preferredBoardOf(aliceId), 0, "an automatic zero names no board");
+
+        vm.prank(bob);
+        crapsBattle.setPreferredBoard(0, BOARD);
+        crapsBattle.setPassCredits(bob, 1, 0);
+        crapsBattle.setPassCredits(address(vault), 2, 0);
+        // The vault owner's majority is escrowed in the owner governance a block before it acts.
+        DegenerusVaultShare token = ownerGovernance.dgve();
+        uint256 stake = token.balanceOf(ContractAddresses.CREATOR);
+        vm.startPrank(ContractAddresses.CREATOR);
+        token.approve(address(ownerGovernance), stake);
+        ownerGovernance.deposit(stake, address(0));
+        vm.stopPrank();
+        vm.roll(vm.getBlockNumber() + 1);
+
+        // The next day's request is out: the Game is locked.
+        vm.warp(vm.getBlockTimestamp() + 1 days);
+        uint256 request = _requestLogical();
+        assertTrue(game.rngLocked(), "the daily lock is held");
+        vm.prank(bob);
+        crapsBattle.applyCrapsPasses(0, day, 1, false, 0);
+        uint256 bet = (uint256(day) * 8 << 64) | crapsBattle.daySeatNumberOf(day, bob);
+        assertEq(_chips(bet), 0, "a pass applied under the lock keeps its explicit board");
+        assertEq(crapsBattle.preferredBoardOf(bobId), BOARD, "the saved preference is untouched");
+        vm.prank(bob);
+        crapsBattle.amendSlip(bet, uint32(2));
+        assertEq(_chips(bet), 2, "the slip is amended");
+        assertEq(crapsBattle.preferredBoardOf(bobId), BOARD, "an amendment does not move the preference");
+
+        // The owner majority tries the vault's passes through the governance's direct door.
+        address[] memory owners = new address[](1);
+        owners[0] = ContractAddresses.CREATOR;
+        // The vault's bank is fixed from the request: the door is refused with BetLocked.
+        vm.expectRevert(CrapsBattleStorage.BetLocked.selector);
+        vm.prank(ContractAddresses.CREATOR);
+        ownerGovernance.directAction(
+            abi.encodeCall(
+                vault.playerAction,
+                (address(crapsBattle), abi.encodeCall(CrapsBattleCore.applyCrapsPasses, (0, day + 1, 1, false, 0)), 0)
+            ),
+            owners
+        );
+
+        mockVRF.fulfillRandomWords(request, 781);
+        _finishLogical();
     }
 }

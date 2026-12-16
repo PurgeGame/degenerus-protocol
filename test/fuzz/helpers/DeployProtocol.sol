@@ -374,6 +374,9 @@ abstract contract DeployProtocol is Test {
             _seedCrapsFixtureCursor(fixtureDay);
         }
         if (initializeDeities) game.initProtocolDeity();
+        // The fixture's own seeding (the cheats above) ends here: a state cheat after this marker
+        // is the test's own edit.
+        emit log_named_uint("rng-fixture-end", 0);
     }
 
     /// @dev The synthetic post-bootstrap history has no outstanding scheduled battles.
@@ -386,9 +389,11 @@ abstract contract DeployProtocol is Test {
     /// @dev Header-only post-Degenesis fixture, with no synthetic results or seed emissions.
     ///      End-to-end bootstrap tests use DegenesisDeployProtocol and the actual request chain.
     function _seedLogicalFixtureDay(uint24 day) internal {
-        uint256 session = uint256(vm.load(address(game), bytes32(GameSlots.RNG_REQUEST_DAY)));
+        // The wall-day read comes before the load: each allowlisted seed is a load immediately
+        // followed by its store, with no call between them.
         uint256 wall = game.currentWallDayView();
-        session = (session & ~((uint256(0xff) << 24) | (uint256(0xffffff) << 216))) | (uint256(1) << 24) | (wall << 216);
+        uint256 session = uint256(vm.load(address(game), bytes32(GameSlots.RNG_REQUEST_DAY)));
+        session =(session & ~((uint256(0xff) << 24) | (uint256(0xffffff) << 216))) | (uint256(1) << 24) | (wall << 216);
         vm.store(address(game), bytes32(GameSlots.RNG_REQUEST_DAY), bytes32(session));
         uint256 clocks = uint256(vm.load(address(game), bytes32(GameSlots.LAST_DAILY_COMPLETED_AT)));
         vm.store(address(game), bytes32(GameSlots.LAST_DAILY_COMPLETED_AT), bytes32((clocks & ~(uint256(type(uint48).max) << 128)) | (vm.getBlockTimestamp() << 128)));

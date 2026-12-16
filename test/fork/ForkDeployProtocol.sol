@@ -229,6 +229,8 @@ abstract contract ForkDeployProtocol is DeployProtocol {
         require(address(dgnrs) == ContractAddresses.DGNRS, "fork: DGNRS address drift");
         require(address(gnrus) == ContractAddresses.GNRUS, "fork: GNRUS address drift");
         require(address(degenesisModule) == ContractAddresses.GAME_DEGENESIS_MODULE, "fork: last module drift");
+        // The fixture ends here: a state cheat after this marker is the test's own edit.
+        emit log_named_uint("rng-fixture-end", 0);
     }
 
     // ------------------------------------------------------------------ VRF

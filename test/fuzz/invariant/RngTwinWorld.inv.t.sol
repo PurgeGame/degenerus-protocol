@@ -4,6 +4,9 @@ pragma solidity 0.8.38;
 import {AnyInputSafety} from "./AnyInputSafety.inv.t.sol";
 import {AnyInputHandler} from "../handlers/AnyInputHandler.sol";
 import {RngTwinHandler, RngTwinReport} from "../handlers/RngTwinHandler.sol";
+import {sDGNRS} from "../../../contracts/sDGNRS.sol";
+import {GameSlots} from "../../helpers/GameSlots.sol";
+import {MintPaymentKind} from "../../../contracts/interfaces/IDegenerusGame.sol";
 
 /// @title RngTwinWorld -- the any-input campaign with clock-matched twin worlds for VRF requests
 /// @notice Property (t), checked by RngTwinHandler for the requests of the campaign: the first
@@ -148,11 +151,186 @@ contract RngTwinWorld is AnyInputSafety {
         handler.prog_mineFlip(0);
         t.settle();
         assertGe(t.compared(), 1, "the daily window was twinned and compared");
-        assertGe(t.landedD1(77), 1, "an order landed between request and fulfilment");
-        assertGe(t.landedD2(77), 1, "an order landed between fulfilment and first mining call");
+        assertGe(t.scriptedD1(77), 1, "an order landed between request and fulfilment");
+        assertGe(t.scriptedD1(86), 1, "the wager landed between request and fulfilment");
+        assertGe(t.scriptedD2(77), 1, "an order landed between fulfilment and first mining call");
         assertGt(t.wdEventsCompared(), 0, "word-dependent events were compared");
         assertGt(t.idWdEvents(), 0, "identity records that depend on the word were compared");
         RngTwinReport.checkStrict(t);
+    }
+
+    /// @notice One daily window whose doors move sDGNRS balances, pools and supply: a whale pass, a
+    ///         wrapped and a plain sDGNRS burn, a coinflip deposit and a Degenerette wager before the
+    ///         fulfilment; a whale pass, a coinflip deposit and a plain burn after it. Each door is
+    ///         pinned to take effect (its record) in its own phase. The window is twinned and the
+    ///         identity tier holds: winners, ids, entries, BAF board keys and stake keys match the
+    ///         door-free world, pool and supply amounts aside.
+    /// @dev The two scripted-window self-tests below start from the genesis fixture (level 0). The other
+    ///      suites that inherit this contract start from other states, so they skip these.
+    function _genesisFixture() internal view returns (bool) {
+        return game.currentLvl() == 0 && !game.livenessTriggered() && !game.gameOver();
+    }
+
+    function test_TwinWindowSdgnrsAmountDoorsKeepIdentity() public virtual {
+        if (!_genesisFixture()) vm.skip(true);
+        RngTwinHandler t = RngTwinHandler(address(handler));
+        // Orders that the window's word settles, and ETH backing so a burn clears the redemption floor.
+        handler.prog_buy(1, 400, 0.5 ether);
+        handler.prog_buy(2, 400, 0.5 ether);
+        vm.deal(address(sdgnrs), address(sdgnrs).balance + 200 ether);
+        uint256 sdBal = sdgnrs.balanceOf(actors[5]);
+        uint256 dgBal = dgnrs.balanceOf(actors[4]);
+        uint256[5] memory poolsBefore;
+        for (uint256 p; p < 5; ++p) poolsBefore[p] = sdgnrs.poolBalance(sDGNRS.Pool(p));
+        // Doors expected to land at the genesis fixture. The affiliate claim (NotStarted at level 0) and the
+        // bingo claim (no row at level 0) cannot land here; the matured window covers them separately.
+        bytes[] memory d1 = new bytes[](5);
+        d1[0] = abi.encodeCall(handler.g_purchaseWhalePass, (3, 0, 1, bytes32(0), 5 ether));
+        d1[1] = abi.encodeCall(handler.s_burnWrapped, (4, dgBal / 2));
+        d1[2] = abi.encodeCall(handler.s_burn, (5, sdBal / 2));
+        d1[3] = abi.encodeCall(handler.cf_deposit, (6, 0, 100));
+        d1[4] = abi.encodeCall(handler.gd_placeDegenerette, (2, 0, 0, 9, 4, 5));
+        bytes[] memory d2 = new bytes[](3);
+        d2[0] = abi.encodeCall(handler.g_purchaseWhalePass, (3, 0, 1, bytes32(0), 5 ether));
+        d2[1] = abi.encodeCall(handler.cf_deposit, (6, 0, 100));
+        d2[2] = abi.encodeCall(handler.s_burn, (5, sdBal / 4));
+        uint256[5] memory ids1 = [uint256(29), 43, 42, 0, 86];
+        string[5] memory names1 = ["whale pass", "wrapped burn", "plain burn", "coinflip deposit", "Degenerette wager"];
+        uint256[3] memory ids2 = [uint256(29), 0, 42];
+        string[3] memory names2 = ["whale pass", "coinflip deposit", "plain burn"];
+        uint256[5] memory before1;
+        uint256[3] memory before2;
+        for (uint256 i; i < ids1.length; ++i) before1[i] = t.scriptedD1(ids1[i]);
+        for (uint256 i; i < ids2.length; ++i) before2[i] = t.scriptedD2(ids2[i]);
+        t.scriptWindow(d1, d2);
+        handler.prog_warp(2 days);
+        handler.prog_mineFlip(0);
+        t.settle();
+        assertGe(t.compared(), 1, "the daily window was twinned and compared");
+        for (uint256 i; i < ids1.length; ++i) _assertPhaseLanded(t, 1, ids1[i], before1[i], names1[i]);
+        for (uint256 i; i < ids2.length; ++i) _assertPhaseLanded(t, 2, ids2[i], before2[i], names2[i]);
+        uint256 moved;
+        for (uint256 p; p < 5; ++p) if (sdgnrs.poolBalance(sDGNRS.Pool(p)) != poolsBefore[p]) ++moved;
+        emit log_named_uint("sDGNRS pools that moved in the window", moved);
+        assertGt(moved, 0, "an sDGNRS pool the rows rely on moved in the window");
+        assertGt(t.wdEventsCompared(), 0, "word-dependent events were compared");
+        RngTwinReport.checkStrict(t);
+    }
+
+    /// @notice The same doors on a matured game. Real play takes the game to level 3 with daily FLIP
+    ///         stakes, an affiliate code earns score from two buyers at the current level, sDGNRS
+    ///         holds ETH backing, and boxes and a wager are pending. One window then runs an affiliate
+    ///         claim, a plain and a wrapped sDGNRS burn, a Degenerette wager, a coinflip claim, a whale
+    ///         pass, a coinflip deposit and two orders before the word, and a wager, a coinflip claim,
+    ///         a plain burn and an order after it. Each door is pinned to take effect (its record) in
+    ///         its own phase, except the second coinflip claim, pinned to land as a no-op (the first
+    ///         took everything), and the affiliate claim, refused at this level and only reported. A box roll's DGNRS award is read from the
+    ///         Lootbox pool it draws.
+    function test_TwinWindowMatureDoorsLand() public virtual {
+        if (!_genesisFixture()) vm.skip(true);
+        RngTwinHandler t = RngTwinHandler(address(handler));
+        // Real play takes the game to a mature level first: daily FLIP stakes and box orders, pools seeded
+        // to the level target, one driven day per call.
+        for (uint256 d; d < 60 && game.currentLvl() < 3; ++d) {
+            uint256 packed = uint256(vm.load(address(game), bytes32(GameSlots.PRIZE_POOLS_PACKED)));
+            uint256 target = game.prizePoolTargetView() + 0.01 ether;
+            if (uint128(packed) < target) {
+                vm.store(address(game), bytes32(GameSlots.PRIZE_POOLS_PACKED),
+                    bytes32((packed & ~uint256(type(uint128).max)) | target));
+            }
+            handler.cf_deposit(1, 0, 3_000);
+            handler.prog_buy(2, 400, 0.5 ether);
+            handler.prog_driveDay(1, d + 1);
+        }
+        assertGe(game.currentLvl(), 3, "real play reached a mature level");
+        // Idle: nothing pending, so the next window is the scripted one.
+        for (uint256 i; i < 300; ++i) {
+            if (game.rngComplete() && !game.advanceDue() && !game.rngLocked()) break;
+            handler.prog_driveDay(1, 9_000 + i);
+        }
+        // An affiliate code with two buyers under it books score for the next level; the claim door reads the
+        // current one, so it is refused here (ScoreTooLow or ZeroValue) and is reported, not asserted.
+        bytes32 code = bytes32("MATURE01");
+        vm.prank(actors[0]);
+        affiliate.createAffiliateCode(code, 0);
+        for (uint256 k; k < 2; ++k) {
+            (,,,, uint256 priceWei) = game.purchaseInfo_g1027();
+            address referred = address(uint160(0xFEED00 + k));
+            vm.deal(referred, 100 ether);
+            vm.prank(referred);
+            game.purchaseOrderFor{value: priceWei * 4}(0, 1600, 0, code, MintPaymentKind.DirectEth, false);
+        }
+        vm.deal(address(sdgnrs), address(sdgnrs).balance + 200 ether);
+        // Many boxes pending at the request, so the word's rolls reach the DGNRS outcome (roll in [7,11),
+        // 15% each) against a nonzero Lootbox pool.
+        assertGt(sdgnrs.poolBalance(sDGNRS.Pool.Lootbox), 0, "the Lootbox pool holds DGNRS");
+        for (uint256 b; b < 32; ++b) handler.prog_buy(b % 8, 400, 0.3 ether);
+
+        uint256 sdBal = sdgnrs.balanceOf(actors[5]);
+        uint256 dgBal = dgnrs.balanceOf(actors[4]);
+        bytes[] memory d1 = new bytes[](9);
+        d1[7] = abi.encodeCall(handler.prog_buy, (6, 400, 0.3 ether));
+        d1[8] = abi.encodeCall(handler.prog_buy, (7, 400, 0.3 ether));
+        d1[0] = abi.encodeCall(handler.g_claimAffiliateDgnrs, (0, 0));
+        d1[1] = abi.encodeCall(handler.s_burn, (5, sdBal / 2));
+        d1[2] = abi.encodeCall(handler.s_burnWrapped, (4, dgBal / 2));
+        d1[3] = abi.encodeCall(handler.gd_placeDegenerette, (2, 0, 0, 9, 4, 5));
+        d1[4] = abi.encodeCall(handler.cf_claim, (1, 0, type(uint256).max));
+        d1[5] = abi.encodeCall(handler.g_purchaseWhalePass, (3, 0, 1, bytes32(0), 5 ether));
+        d1[6] = abi.encodeCall(handler.cf_deposit, (1, 0, 3_000));
+        bytes[] memory d2 = new bytes[](4);
+        d2[3] = abi.encodeCall(handler.prog_buy, (5, 400, 0.3 ether));
+        d2[0] = abi.encodeCall(handler.gd_placeDegenerette, (3, 0, 0, 7, 3, 2));
+        d2[1] = abi.encodeCall(handler.cf_claim, (1, 0, type(uint256).max));
+        d2[2] = abi.encodeCall(handler.s_burn, (5, sdBal / 4));
+        uint256[8] memory ids1 = [uint256(14), 42, 43, 86, 1, 29, 0, 77];
+        string[8] memory names1 = ["affiliate claim", "plain sDGNRS burn", "wrapped sDGNRS burn", "Degenerette wager",
+            "coinflip claim", "whale pass", "coinflip deposit", "order"];
+        // The coinflip claim after the word lands as a no-op: the claim before it took everything.
+        uint256[3] memory ids2 = [uint256(86), 42, 77];
+        string[3] memory names2 = ["Degenerette wager", "plain sDGNRS burn", "order"];
+        uint256 claimNoopBefore = t.scriptedNoopD2(1);
+        uint256 claimEffectBefore = t.scriptedD2(1);
+        uint256 lootboxBefore = sdgnrs.poolBalance(sDGNRS.Pool.Lootbox);
+        uint256 rewardBefore = sdgnrs.poolBalance(sDGNRS.Pool.Reward);
+        uint256[8] memory before1;
+        uint256[3] memory before2;
+        for (uint256 i; i < ids1.length; ++i) before1[i] = t.scriptedD1(ids1[i]);
+        for (uint256 i; i < ids2.length; ++i) before2[i] = t.scriptedD2(ids2[i]);
+        t.scriptWindow(d1, d2);
+        handler.prog_warp(2 days);
+        handler.prog_mineFlip(0);
+        t.settle();
+        assertGe(t.compared(), 1, "the daily window was twinned and compared");
+        emit log_named_uint("affiliate claim landed before the word (reported)", t.scriptedD1(14) - before1[0]);
+        for (uint256 i = 1; i < ids1.length; ++i) _assertPhaseLanded(t, 1, ids1[i], before1[i], names1[i]);
+        for (uint256 i; i < ids2.length; ++i) _assertPhaseLanded(t, 2, ids2[i], before2[i], names2[i]);
+        assertEq(t.scriptedD2(1), claimEffectBefore, "the second coinflip claim takes no effect");
+        assertGt(t.scriptedNoopD2(1), claimNoopBefore, "the second coinflip claim lands as a no-op");
+        // The handler consumes the window's own recording, so the award is read from the pools it draws:
+        // a box roll in [7,11) pays DGNRS out of the Lootbox pool, a 7-9 match out of the Reward pool.
+        uint256 lootboxAfter = sdgnrs.poolBalance(sDGNRS.Pool.Lootbox);
+        uint256 rewardAfter = sdgnrs.poolBalance(sDGNRS.Pool.Reward);
+        emit log_named_uint("Lootbox pool before the window", lootboxBefore);
+        emit log_named_uint("Lootbox pool after the window", lootboxAfter);
+        emit log_named_uint("Reward pool before the window", rewardBefore);
+        emit log_named_uint("Reward pool after the window", rewardAfter);
+        assertLt(lootboxAfter, lootboxBefore, "a box roll paid DGNRS from the Lootbox pool inside the window");
+        assertGt(t.wdEventsCompared(), 0, "word-dependent events were compared");
+        RngTwinReport.checkStrict(t);
+    }
+
+    /// @dev The door `id` landed with its effect record in phase `phase` (1: after the request,
+    ///      before the fulfilment; 2: after the fulfilment, before the first mining call) of the
+    ///      scripted window's kept world; later windows the settle runs do not count.
+    function _assertPhaseLanded(RngTwinHandler t, uint256 phase, uint256 id, uint256 before, string memory name)
+        internal
+    {
+        uint256 landed = (phase == 1 ? t.scriptedD1(id) : t.scriptedD2(id)) - before;
+        uint256 noop = phase == 1 ? t.scriptedNoopD1(id) : t.scriptedNoopD2(id);
+        emit log_named_uint(string.concat(name, " took effect in phase ", vm.toString(phase)), landed);
+        emit log_named_uint(string.concat(name, " no-op landings in phase ", vm.toString(phase), " (all time)"), noop);
+        assertGt(landed, 0, string.concat(name, " took effect in phase ", vm.toString(phase)));
     }
 
     // =====================================================================================

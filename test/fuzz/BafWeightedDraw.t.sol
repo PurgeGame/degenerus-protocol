@@ -191,7 +191,7 @@ contract BafWeightedDrawTest is DeployProtocol {
 
     /// @notice An armed day's book closes at the day boundary: a deposit made the
     ///         next day targets a later flip day and appends nothing.
-    function testEntriesCloseAtTheDayBoundary() public {
+    function testEntriesCloseAtTheDayBoundaryOnTheSeededDay() public {
         _arm(3);
         _selfDeposit(alice, 100); // day-2 deposit stakes day 3: enters
 
@@ -439,5 +439,69 @@ contract BafWeightedDrawTest is DeployProtocol {
         for (uint256 i; i < logs.length; ++i) {
             assertTrue(logs[i].topics[0] != sig, "no draw entry may be recorded");
         }
+    }
+}
+
+/// @dev The day-boundary witness on the real protocol: no header store, no fixed day numbers. The
+///      real daily request opens the next logical day; a deposit made after it stakes the day after,
+///      so it cannot enter the armed day's book. The word then lands and the crank consumes it.
+contract BafBoundaryWitness is DeployProtocol {
+    address private constant GAME_ADDR = ContractAddresses.GAME;
+    address private alice;
+    address private bob;
+
+    function setUp() public {
+        _deployProtocol();
+        alice = makeAddr("draw_alice");
+        bob = makeAddr("draw_bob");
+        mockVRF.fundSubscription(1, 1_000 ether);
+    }
+
+    function _selfDeposit(address who, uint256 amount) private {
+        vm.prank(GAME_ADDR);
+        coin.mintForGame_g152734(who, amount);
+        vm.prank(who);
+        coinflip.playCoinflip(0, amount);
+    }
+
+    function _requestInFlight() private {
+        for (uint256 i; i < 200 && !game.rngLocked(); ++i) {
+            (bool ok,) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
+            if (!ok) vm.warp(block.timestamp + 1 days + 1);
+        }
+        require(game.rngLocked(), "witness: a daily request must be in flight");
+    }
+
+    function testEntriesCloseAtTheDayBoundary() public {
+        uint24 armed = game.currentDayView_g542950() + 1;
+        vm.prank(GAME_ADDR);
+        coinflip.armBafDraw(armed);
+        _selfDeposit(alice, 100); // stakes the armed day: enters
+
+        vm.warp(block.timestamp + 1 days);
+        _requestInFlight();
+        assertEq(game.currentDayView_g542950(), armed, "the request opened the armed day");
+        vm.recordLogs();
+        _selfDeposit(bob, 100_000); // stakes the day after: locked out of the armed day's book
+
+        (, uint96 total, uint32 count) = coinflip.bafDrawInfo();
+        assertEq(count, 1, "the boundary closed the book");
+        assertEq(total, 100, "no late weight joined");
+        bytes32 sig = keccak256("BafDrawEntered(uint24,uint32,uint32,uint96,uint96)");
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        for (uint256 i; i < logs.length; ++i) {
+            assertTrue(logs[i].topics[0] != sig, "no draw entry may be recorded");
+        }
+        assertEq(
+            coinflip.bafDrawWinner(uint256(keccak256("boundary_word"))), game.walletIdOf_g3120(alice),
+            "the sole in-window entry still wins"
+        );
+
+        mockVRF.fulfillRandomWords(mockVRF.lastRequestId(), uint256(keccak256("boundary_fulfil")));
+        for (uint256 i; i < 300 && game.rngLocked(); ++i) {
+            (bool ok,) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
+            if (!ok) break;
+        }
+        assertFalse(game.rngLocked(), "the crank consumed the word");
     }
 }
