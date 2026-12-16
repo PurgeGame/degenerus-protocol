@@ -1374,7 +1374,27 @@ MIDDAY_CREDIT = "GAME.middayRngCredit"
 # first); phases IN_WINDOW (between a request and _rngComplete), PRE_REQUEST, AT_REQUEST, TERMINAL
 PHASE_FIELDS = ("action_phases", "decision_phases", "var_writer_phases")
 FROZEN_PHASES = frozenset({"PRE_REQUEST", "AT_REQUEST"})
-IN_SESSION_FACTS = frozenset({"LOCK_ON", "SESSION_ON", "CALLBACK"})     # and any STAGE_n
+# in-session window facts: the lock, the session, the callback, and the consumer stages that run while a
+# session's word is being consumed (STAGE_0 = blocked and STAGE_7 = complete are not in-session)
+IN_SESSION_FACTS = frozenset({"LOCK_ON", "SESSION_ON", "CALLBACK"} | {f"STAGE_{i}" for i in range(1, 7)})
+
+
+def _in_session_decision(dd):
+    """The decision judges THIS session's word (8b G1): reached only from IN_WINDOW miner actions, a
+    word-level decision whose KEY or VALUE inputs (the reviewed key_inputs / value_inputs) hold the
+    session word GAME.rngWordCurrent (a decision picked by a stored word, with the session word only as
+    a guard, does not qualify), and every one of whose windows carries an in-session fact. Missing or
+    uncredited fields: False."""
+    if not isinstance(dd, dict):
+        return False
+    ph = trusted(dd, "action_phases")
+    if not isinstance(ph, list) or set(ph) != {"IN_WINDOW"} or dd.get("level") != "W":
+        return False
+    ki, vi = trusted(dd, "key_inputs"), trusted(dd, "value_inputs")
+    if not isinstance(ki, list) or not isinstance(vi, list) or not SESSION_WORD & (set(ki) | set(vi)):
+        return False
+    wins = dd.get("windows")
+    return isinstance(wins, list) and bool(wins) and all(set(str(x).split(",")) & IN_SESSION_FACTS for x in wins)
 
 
 def _frozen_at_request(facts, w, dd):
@@ -1389,24 +1409,9 @@ def _frozen_at_request(facts, w, dd):
     vp = trusted(facts, "var_writer_phases")
     if not isinstance(vp, dict):
         return frozenset()
-    ph = trusted(dd, "action_phases")
-    if ph is None:
-        dp = trusted(facts, "decision_phases")
-        ph = dp.get(dd.get("id")) if isinstance(dp, dict) else None
-    if not isinstance(ph, list) or not ph or set(ph) != {"IN_WINDOW"}:
-        return frozenset()
-    # the decision must judge THIS session's word (8b G1): a word-level decision reading the session
-    # word, every one of whose windows carries an in-session fact; a stored selection judged in a later
-    # window, or a function a player entry also runs outside any session, stays strict
-    try:
-        if not Gate.reads_session_word(dd):
-            return frozenset()
-    except (KeyError, TypeError):
-        return frozenset()
-    wins = dd.get("windows")
-    if not isinstance(wins, list) or not wins or not all(
-            set(str(x).split(",")) & IN_SESSION_FACTS or any(t.startswith("STAGE_") for t in str(x).split(","))
-            for x in wins):
+    # the decision must judge THIS session's word (8b G1, _in_session_decision): a stored selection judged
+    # in a later window, or a function a player entry also runs outside any session, stays strict
+    if not _in_session_decision(dd):
         return frozenset()
     per = vp.get(w) if isinstance(vp.get(w), dict) else vp
     noc, inp = facts.get("nocrank_writes", {}), facts.get("inputs", {})
@@ -1544,9 +1549,12 @@ def crank_write_problem(facts, w, v, dd=None, root=ROOT, gas_ok=False):
         # reviewed in_window_guard_leaves list the leaf, the decision is reached only in-window, and the
         # leaf reaches the write only as a control leaf (never key, value or chunk)
         gl = trusted(facts, "in_window_guard_leaves")
-        ph = trusted(dd, "action_phases") if isinstance(dd, dict) else None
-        if isinstance(gl, dict) and isinstance(ph, list) and set(ph) == {"IN_WINDOW"}:
-            excused = {y for y in PURCHASE_TIMEOUT_LEAVES if y in gl and copied_kinds.get(y, set()) <= {"control"}}
+        sel_ = trusted(facts, "selection_storage")
+        if isinstance(gl, dict) and isinstance(sel_, (list, dict)) and _in_session_decision(dd):
+            # the liveness guard's own control use on the selector path: a listed guard leaf the miner's
+            # selection reads (selection_storage), reaching the write only as control (8b G7)
+            excused = {y for y in PURCHASE_TIMEOUT_LEAVES if y in gl and y in sel_
+                       and copied_kinds.get(y, set()) <= {"control"}}
     stray = sorted(y for y in copied - {v} - excused if not y.startswith(("SV:", "CALLDATA:"))
                    and any(x2 not in CRANK and y in facts.get("nocrank_writes", {}).get(x2, [y])
                            for x2 in facts.get("inputs", {}).get(y, {}).get("player", []))
@@ -1703,7 +1711,6 @@ def open_crank_exec_problem(facts, g, ref, d, v, w):
     return None
 
 
-GAS_MARGIN = 0.9      # a gas-varying run's smallest crank-call gas limit at most 90% of the reference's
 
 
 def _mined_stops(var):
@@ -1715,7 +1722,9 @@ def _mined_stops(var):
 def _varies_from_reference(var, refs):
     """A matched gas-varying variant really varies against a matched reference run of the same test
     (p03d, 8b G5): its crank calls' choices (caller, gas limit, calldata, entry) are recorded and differ,
-the reference's smallest mining (non-view) gas limit, or (the miners or (the miners kinds 4 and 104) runs with another set of callers.
+    AND either a mined call inside the common prefix of mined calls stops differently from the
+    reference's, or it has an unfinished stop the reference never had, or (the miners kinds 4 and 104)
+    it runs with another set of callers. A gas limit alone proves nothing (it may bind nothing).
     A gas limit off by one, or an extra view call, is no variation."""
     ch_ = var.get("choices")
     if not isinstance(ch_, list) or not ch_ or not refs \
@@ -1725,13 +1734,12 @@ the reference's smallest mining (non-view) gas limit, or (the miners or (the min
         rc = ref["choices"]
         if json.dumps(ch_) == json.dumps(rc) or any(not isinstance(c_, list) or c_[1] is None for c_ in rc):
             continue
-        if _mined_stops(var) != _mined_stops(ref):
-            return True
-        view = rng_gates.selector("minerAction()")
-        g_v = [c_[1] for c_ in ch_ if len(c_) >= 5 and c_[4] != view]
-        g_r = [c_[1] for c_ in rc if len(c_) >= 5 and c_[4] != view]
-        if g_v and g_r and min(g_v) <= GAS_MARGIN * min(g_r):
-            return True
+        sv, sr = _mined_stops(var), _mined_stops(ref)
+        n_ = min(len(sv), len(sr))
+        if sv[:n_] != sr[:n_]:
+            return True              # a different stop inside the common prefix of mined calls
+        if any(u_ for _s, _b, u_ in sv) and not any(u_ for _s, _b, u_ in sr):
+            return True              # an unfinished stop the reference never had
         if var.get("variant") in (4, 104) and {c_[0] for c_ in ch_} != {c_[0] for c_ in rc}:
             return True
     return False
@@ -6841,17 +6849,21 @@ def _open_crank_exec_self_test(root, facts, base):
 
     MSEL = rng_gates.selector("mineRun(uint32)")
     REFC = [["0xaa", 100_000_000, "c0", "0xgame", MSEL]]
+    # the reference's one mined call finishes its worker; a gas-varying run's stops inside it
+    REF_CALLS = [{"stop": "aaaaaaaa", "broke": False, "unfinished": False, "mined": True}]
+    GAS_CALLS = [{"stop": "aaaaaaaa", "broke": False, "unfinished": True, "mined": True}]
 
     def ev(*variants, ref_=True):
         # each variant (kind, matched, written slots[, its crank calls' choices]); a matched
         # reference run (kind 0) with other choices is added unless ref_ is False
         vs = [{"variant": v_[0], "matched": v_[1], "wrote": [[["G"], hex(sl[0]), sl[1]] if isinstance(sl, tuple)
-                                                             else [["G"], hex(sl)] for sl in v_[2]], "calls": [],
+                                                             else [["G"], hex(sl)] for sl in v_[2]],
+               "calls": v_[4] if len(v_) > 4 else REF_CALLS if v_[0] == 0 else GAS_CALLS,
                "choices": v_[3] if len(v_) > 3 else REFC if v_[0] == 0 else [["0xaa", 1_000_000 + v_[0], "c0", "0xgame",
                                                                                MSEL]]}
               for v_ in variants]
         if ref_ and not any(v_["variant"] == 0 for v_ in vs):
-            vs.append({"variant": 0, "matched": True, "wrote": [], "calls": [], "choices": REFC})
+            vs.append({"variant": 0, "matched": True, "wrote": [], "calls": REF_CALLS, "choices": REFC})
         return {"sources_sha256": rng_gates.sources_digest(root), "variants": vs}
     cases = [
         ("open crank, execution form: a matched min-gas variant wrote the variable (gas in its leaves excused): passes",
@@ -6885,19 +6897,26 @@ def _open_crank_exec_self_test(root, facts, base):
         ("8b G6 control: both persistent writes the transient feeds marked passes", ev((1, True, [11, 13])), "G.t3", True),
         # p03 d: the kind is the test's label; a gas-varying variant must differ from the reference run
         ("p03d a variant labelled min-gas whose crank calls' choices equal the reference's fails",
-         ev((1, True, [5], REFC)), "G.cursor", False),
+         ev((1, True, [5], REFC, REF_CALLS)), "G.cursor", False),
         ("p03d a gas-varying variant without a matched reference run to compare fails", ev((1, True, [5]), ref_=False),
          "G.cursor", False),
         ("p03d a variant whose crank calls carry no recorded gas limit fails closed",
          ev((1, True, [5], [["0xaa", None, "c1", "0xgame", MSEL]])), "G.cursor", False),
         ("p03d control: another miner (caller) with the same gas passes (the miners kind)",
-         ev((4, True, [5], [["0xbb", 100_000_000, "c0", "0xgame", MSEL]])), "G.cursor", True),
+         ev((4, True, [5], [["0xbb", 100_000_000, "c0", "0xgame", MSEL]], REF_CALLS)), "G.cursor", True),
         ("8b G5 a min-gas variant whose gas limit is off by one from the reference (same stops) fails",
-         ev((1, True, [5], [["0xaa", 100_000_001, "c0", "0xgame", MSEL]])), "G.cursor", False),
+         ev((1, True, [5], [["0xaa", 100_000_001, "c0", "0xgame", MSEL]], REF_CALLS)), "G.cursor", False),
         ("8b G5 a variant that only adds a minerAction() view call with little gas (same mining gas, same stops) fails",
-         ev((1, True, [5], REFC + [["0xaa", 30_000, "c9", "0xgame", rng_gates.selector("minerAction()")]])), "G.cursor", False),
+         ev((1, True, [5], REFC + [["0xaa", 30_000, "c9", "0xgame", rng_gates.selector("minerAction()")]], REF_CALLS)), "G.cursor", False),
+        ("8b G5 recheck: a much lower gas limit (90% rule alone) with the reference's stops fails",
+         ev((1, True, [5], [["0xaa", 2_700_000, "c0", "0xgame", MSEL]], REF_CALLS)), "G.cursor", False),
+        ("8b G5 recheck: one more mined call with the reference's stops on the common prefix fails",
+         ev((1, True, [5], [["0xaa", 100_000_000, "c0", "0xgame", MSEL]] * 2, REF_CALLS * 2)), "G.cursor", False),
+        ("8b G5 control: a different stop inside the common prefix passes",
+         ev((1, True, [5], [["0xaa", 50_000_000, "c0", "0xgame", MSEL]],
+             [{"stop": "bbbbbbbb", "broke": False, "unfinished": False, "mined": True}])), "G.cursor", True),
         ("8b G5 a random-kind variant with another caller but the same gas and stops fails (only the miners kind may)",
-         ev((3, True, [5], [["0xbb", 100_000_000, "c0", "0xgame", MSEL]])), "G.cursor", False),
+         ev((3, True, [5], [["0xbb", 100_000_000, "c0", "0xgame", MSEL]], REF_CALLS)), "G.cursor", False),
     ]
     # the gas-route policy (coordinator 12-15): meter/subwork only on execution-form evidence; a bounded
     # call or the midday read only once its route's sweep proof has landed; none refused
@@ -7210,8 +7229,9 @@ def _caller_split_self_test():
         if dph is not None:
             f["decision_phases"] = dph
         return f
-    pc = allc | set(PHASE_FIELDS)
-    dd_ = {"id": "d", "inputs": [], "level": "W", "reads_word": True, "windows": ["LOCK_ON"]}
+    pc = allc | set(PHASE_FIELDS) | {"key_inputs", "value_inputs"}
+    dd_ = {"id": "d", "inputs": [], "level": "W", "reads_word": True, "windows": ["LOCK_ON"],
+           "key_inputs": ["GAME.rngWordCurrent"], "value_inputs": []}
     for label, cf, f_ph, want in [
             ("phases: without phase facts the copied player leaf through the hop refuses (strict)", pc, phase_fx(), False),
             ("phases: a hop written only PRE_REQUEST stops the closure for an IN_WINDOW decision (passes)", pc,
@@ -7242,6 +7262,14 @@ def _caller_split_self_test():
              phase_fx({"G.h": ["PRE_REQUEST"]}, {"d": ["IN_WINDOW"]}), "noword"),
             ("8b G1 control: a STAGE_1 window is in-session (relaxed: passes)", pc,
              phase_fx({"G.h": ["PRE_REQUEST"]}, {"d": ["IN_WINDOW"]}), "STAGE"),
+            ("8b G1 recheck: a STAGE_0 window (blocked) is not in-session (strict)", pc,
+             phase_fx({"G.h": ["PRE_REQUEST"]}, {"d": ["IN_WINDOW"]}), "STAGE0"),
+            ("8b G1 recheck: a STAGE_7 window (complete) is not in-session (strict)", pc,
+             phase_fx({"G.h": ["PRE_REQUEST"]}, {"d": ["IN_WINDOW"]}), "STAGE7"),
+            ("8b G1 recheck: a decision keyed by a stored word, the session word only among its inputs, stays strict",
+             pc, phase_fx({"G.h": ["PRE_REQUEST"]}, {"d": ["IN_WINDOW"]}), "guardonly"),
+            ("8b G1 recheck: without credited key_inputs/value_inputs the decision stays strict",
+             allc | set(PHASE_FIELDS), phase_fx({"G.h": ["PRE_REQUEST"]}, {"d": ["IN_WINDOW"]}), "STAGE"),
             ("phases: writer phases keyed per crank entry are read", pc,
              phase_fx({W: {"G.h": ["PRE_REQUEST"]}}, {"d": ["IN_WINDOW"]}), True),
             ("phases: a PRE_REQUEST-only writer carrying an unrouted gas leaf still refuses (USER 11-04)", pc,
@@ -7254,11 +7282,16 @@ def _caller_split_self_test():
              dict(phase_fx({"G.h": ["PRE_REQUEST"]}, {"d": ["IN_WINDOW"]}),
                   write_leaves={W: {"G.v": e(control=["G.h", "P.x"]), "G.h": e(value=["P.x"])}}), False)]:
         CREDIT_FIELDS = cf
-        dd2 = {"own": dict(dd_, action_phases=["IN_WINDOW"]), "S": dict(dd_, level="S"),
-               "GO_ON": dict(dd_, windows=["LOCK_ON", "GO_ON"]), "noword": dict(dd_, reads_word=False),
-               "STAGE": dict(dd_, windows=["GO_OFF,LOCK_OFF,SESSION_OFF,STAGE_1"])}.get(want, dd_)
+        ph_ = (f_ph.get("decision_phases") or {}).get("d")
+        base_ = dict(dd_, action_phases=ph_) if ph_ is not None else dd_
+        dd2 = {"own": dict(dd_, action_phases=["IN_WINDOW"]), "S": dict(base_, level="S"),
+               "GO_ON": dict(base_, windows=["LOCK_ON", "GO_ON"]), "noword": dict(base_, key_inputs=[]),
+               "STAGE": dict(base_, windows=["GO_OFF,LOCK_OFF,SESSION_OFF,STAGE_1"]),
+               "STAGE0": dict(base_, windows=["STAGE_0"]), "STAGE7": dict(base_, windows=["GO_OFF,STAGE_7"]),
+               "guardonly": dict(base_, key_inputs=["GAME.rngWordByDay"], inputs=["GAME.rngWordCurrent"])}.get(want, base_)
         why = crank_write_problem(f_ph, W, "G.v", dd2, ROOT)
-        cases.append((label, None, None, None, (why is None) == (want in (True, "own", "STAGE"))))
+        relax_ok = want in (True, "own") or (want == "STAGE" and "key_inputs" in cf)
+        cases.append((label, None, None, None, (why is None) == relax_ok))
     # USER-pending policy switches: each refuses while off and credits only its own case when on
     def sw_case(label, switch, f_sw, v_sw, dd_sw, cf):
         global CREDIT_FIELDS
@@ -7280,9 +7313,10 @@ def _caller_split_self_test():
             "midday-caller-hops", f_m, "G.x", None, allc)
     f_t = {"write_leaves": {W: {"G.x": e(control=["GAME.prizePoolsPacked"])}}, "midday_writes": {W: {}},
            "inputs": {"GAME.prizePoolsPacked": {"player": ["GAME.purchase()"]}}, "nocrank_writes": {},
-           "in_window_guard_leaves": {"GAME.prizePoolsPacked": True}}
-    dd_in = {"id": "d", "inputs": [], "action_phases": ["IN_WINDOW"]}
-    cf_t = allc | {"in_window_guard_leaves", "action_phases"}
+           "in_window_guard_leaves": {"GAME.prizePoolsPacked": True}, "selection_storage": ["GAME.prizePoolsPacked"]}
+    dd_in = {"id": "d", "inputs": [], "action_phases": ["IN_WINDOW"], "level": "W", "windows": ["LOCK_ON"],
+             "key_inputs": ["GAME.rngWordCurrent"], "value_inputs": []}
+    cf_t = allc | {"in_window_guard_leaves", "action_phases", "selection_storage", "key_inputs", "value_inputs"}
     sw_case("switch purchase-timeout-guard: the guard leaf copied into a write refuses while off, passes when on",
             "purchase-timeout-guard", f_t, "G.x", dd_in, cf_t)
     POLICY_SWITCHES["purchase-timeout-guard"] = True
@@ -7296,6 +7330,12 @@ def _caller_split_self_test():
                                           ROOT) is not None))
         cases.append(("8b G7 switch on: a leaf the guard facts do not list still refuses", None, None, None,
                       crank_write_problem(dict(f_t, in_window_guard_leaves={}), W, "G.x", dd_in, ROOT) is not None))
+        cases.append(("8b G7 recheck: a guard leaf the miner's selection does not read (not the liveness guard's "
+                      "selector path) still refuses", None, None, None,
+                      crank_write_problem(dict(f_t, selection_storage=[]), W, "G.x", dd_in, ROOT) is not None))
+        cases.append(("8b G7 recheck: a stored-selection decision (not this session's word) still refuses", None, None,
+                      None, crank_write_problem(f_t, W, "G.x", dict(dd_in, key_inputs=["GAME.rngWordByDay"]), ROOT)
+                      is not None))
     finally:
         POLICY_SWITCHES["purchase-timeout-guard"] = False
     f_t2 = {"write_leaves": {W: {"G.x": e(control=["GAME.otherPlayerVar"])}}, "midday_writes": {W: {}},

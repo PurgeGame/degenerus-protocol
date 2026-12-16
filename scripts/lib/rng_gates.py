@@ -1052,11 +1052,46 @@ def _pranked_calls(ev: dict) -> list:
     with a caller the protocol never had there, e.g. vm.prank(GAME) then COINFLIP.creditFlip_g317;
     the VRF coordinator's own fulfilment callback is the one such call the protocol expects. Fixture
     phases are seeding, judged by rng_seeding_problem."""
-    ful = selector(FULFIL_SIG)
-    return [{"seq": c["seq"], "cheat": "prank-call", "sig": "prank-call", "target": c.get("to")}
-            for c in ev.get("calls") or []
-            if c.get("outer") and c.get("kept") and c.get("from_keys") and c.get("phase") not in FIXTURE_PHASES
-            and not (c.get("sel") == ful and "VRF_COORDINATOR" in c["from_keys"])]
+    ful, req = selector(FULFIL_SIG), selector(REQUEST_SIG)
+    calls = ev.get("calls") or []
+    asked = {c.get("request_id") for c in calls if c.get("sel") == req and c.get("kept") and "request_id" in c}
+    seen_ids, out = set(), []
+    for c in sorted(calls, key=lambda x: x["seq"]):
+        if not (c.get("outer") and c.get("kept") and c.get("from_keys") and c.get("phase") not in FIXTURE_PHASES):
+            continue
+        # the coordinator's callback into the Game, answering a request the Game made, once per id
+        rid = c.get("request_id")
+        if c.get("sel") == ful and "VRF_COORDINATOR" in c["from_keys"] and "GAME" in (c.get("keys") or []) \
+                and rid in asked and rid not in seen_ids:
+            seen_ids.add(rid)
+            continue
+        out.append({"seq": c["seq"], "cheat": "prank-call", "sig": "prank-call", "target": c.get("to")})
+    return out
+
+
+# the shared fixture's own pranked calls into RNG machinery accounts during setUp (DeployProtocol):
+# (caller key, target key, selector). _quietCrapsTable runs the Craps maintenance the crank runs, as the
+# Game; _giveWalletId registers a wallet through the Affiliate's hook. Any other setUp call made as a
+# protocol address into a machinery account refuses (rng_seeding_problem; 8b G3)
+FIXTURE_PRANK_CALLS = frozenset({
+    ("GAME", "CRAPS", "runCrapsMaintenance_g10712(uint256)"),
+    ("AFFILIATE", "GAME", "registerWallet_g9539(address,bool)"),
+})
+
+
+def _fixture_prank_problem(ev: dict):
+    """The first fixture-phase outer kept call made as a protocol address into an RNG machinery
+    account other than FIXTURE_PRANK_CALLS (e.g. prank(GAME) then COINFLIP.creditFlip_g317, or
+    prank(VRF_COORDINATOR) then GAME.rawFulfillRandomWords with a chosen word), or None."""
+    ok_ = {(f_, t_, selector(sig_)) for f_, t_, sig_ in FIXTURE_PRANK_CALLS}
+    for c in ev.get("calls") or []:
+        if not (c.get("outer") and c.get("kept") and c.get("from_keys") and c.get("phase") in FIXTURE_PHASES):
+            continue
+        hits = [k for k in c.get("keys") or [] if k in RNG_MACHINERY]
+        if hits and not any((f_, t_, c.get("sel")) in ok_ for f_ in c["from_keys"] for t_ in hits):
+            return (f"setUp calls {hits[0]} ({c.get('sel')}) as the protocol address {c['from_keys'][0]}: "
+                    "protocol code ran on the RNG machinery with a caller it never has there")
+    return None
 
 
 def _mocks(cheats, prot: set, hi):
@@ -1366,6 +1401,9 @@ def rng_seeding_problem(ev: dict, root) -> str | None:
         return "the test emits rng-fixture-end more than once (only the shared fixture emits it, once)"
     if marks and not (marks[0].get("phase") == "Setup" and marks[0].get("root") is True):
         return "rng-fixture-end is emitted outside the setUp frame of the test contract (DeployProtocol's position)"
+    why = _fixture_prank_problem(ev)
+    if why:
+        return why
     fx = fixture_end(ev)
     rows = ev.get("seeded")
     if not isinstance(rows, list):
