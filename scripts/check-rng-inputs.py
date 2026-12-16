@@ -1276,6 +1276,37 @@ CALLER_SPLITS = {
 # its gasMultiplierBps; credited only when ABORT_FIELD is in CREDIT_FIELDS
 ABORT_FIELD = "abort_leaves"
 ABORT_RULING = "USER 11-04 (gas may only move chunk boundaries or make the crank revert)"
+# the reviewed per-write gas routes (rng_flow gas_routes: {"<view>:<crank entry>": {variable: [kinds]}},
+# view main / midday / bounty): how the crank's gas or multiplier reaches each write. Policy
+# (coordinator 12-15): meter and subwork (less of the same work) only on execution-form evidence;
+# a bounded call or the midday read (admitted refusal / deferral) only once that route's gas-sweep
+# proof has landed (GAS_ROUTE_PROOFS, default off, set by the coordinator); none, an unnamed bounded
+# route or any other kind: refused. A write whose gas route is missing fails closed.
+GAS_ROUTES_FIELD = "gas_routes"
+GAS_ROUTE_PROOFS = {"vrf-topup": False, "afking-pull": False, "midday-read": False}
+GAS_ROUTE_SWITCH = {"midday": "midday-read", "bounded:vrf-topup": "vrf-topup", "bounded:afking-pull": "afking-pull"}
+_ROUTE_VIEW = {None: "main", "midday_writes": "midday", "bounty_writes": "bounty"}
+
+
+def gas_route_problem(facts, w, f_, x, exec_form):
+    """None when the crank's gas may reach x's write (in entry field f_ of crank w) by the reviewed
+    gas_routes under the route policy above; else why not. Fails closed."""
+    routes = trusted(facts, GAS_ROUTES_FIELD)
+    if not isinstance(routes, dict):
+        return "no reviewed gas_routes facts (fails closed)"
+    kinds = (routes.get(f"{_ROUTE_VIEW.get(f_, '?')}:{w}") or {}).get(x)
+    if not isinstance(kinds, list) or not kinds:
+        return f"no gas route for {x} (fails closed)"
+    for k in kinds:
+        if k in ("meter", "subwork"):
+            if not exec_form:
+                return f"gas reaches {x} by the {k} route: creditable only by execution-form evidence"
+        elif k in GAS_ROUTE_SWITCH:
+            if not GAS_ROUTE_PROOFS.get(GAS_ROUTE_SWITCH[k]):
+                return f"gas reaches {x} by the {k} route, whose gas-sweep proof ({GAS_ROUTE_SWITCH[k]}) has not landed"
+        else:
+            return f"gas reaches {x} by the {k} route (none, an unnamed bounded call or unknown): refused"
+    return None
 _PAYABLE: dict = {}
 
 
@@ -1383,8 +1414,8 @@ def crank_write_problem(facts, w, v, dd=None, root=ROOT, gas_ok=False):
                     pass                                         # a non-payable entry's value is 0
                 elif in_abort and not in_chunk:
                     caller_ok.setdefault(y, set()).add("abort")  # gas that only reverts the call
-                elif y in gas_leaves and gas_ok:
-                    caller_ok.setdefault(y, set()).add("exec")   # the execution form shows it
+                elif y in gas_leaves and gas_route_problem(facts, w, f_, x, gas_ok) is None:
+                    caller_ok.setdefault(y, set()).add("route")  # a reviewed gas route the policy credits
                 elif y in gas_leaves and f_ == "bounty_writes" and x == v and "SV:msg.sender" in e["key"] \
                         and y in e["key"] + e["value"] and y not in e["control"]:
                     caller_ok.setdefault(y, set()).add("bounty")  # the bounty ruling: the miner's own reward
@@ -6626,7 +6657,7 @@ def _open_crank_exec_self_test(root, facts, base):
     global CREDIT_FIELDS
     import copy
     saved = CREDIT_FIELDS
-    CREDIT_FIELDS = frozenset({"write_leaves", "midday_writes"})
+    CREDIT_FIELDS = frozenset({"write_leaves", "midday_writes", GAS_ROUTES_FIELD})
     (root / "scripts/layout/golden").mkdir(parents=True, exist_ok=True)
     (root / "scripts/layout/golden/G.json").write_text(json.dumps([
         {"label": "cursor", "slot": 5, "offset": 0, "bytes": "32", "encoding": "inplace", "typeLabel": "uint256"},
@@ -6650,6 +6681,8 @@ def _open_crank_exec_self_test(root, facts, base):
     fx["write_leaves"]["GAME.mineRun(uint32)"]["G.t2"] = {"key": [], "value": ["GAME.#transient:CUR"], "control": []}
     fx["write_leaves"]["GAME.mineRun(uint32)"]["GAME.#transient:CUR"] = {"key": [], "value": ["SV:gasleft"],
                                                                         "control": []}
+    fx[GAS_ROUTES_FIELD] = {"main:GAME.mineRun(uint32)": {x_: ["meter", "subwork"]
+                                                          for x_ in fx["write_leaves"]["GAME.mineRun(uint32)"]}}
     mf = root / "m.tsv"
     mf.write_text(base)
     g_ = Gate(fx, parse(mf), root)
@@ -6705,7 +6738,49 @@ def _open_crank_exec_self_test(root, facts, base):
         ("p03d control: another miner (caller) with the same gas passes (the miners kind)",
          ev((4, True, [5], [["0xbb", 100_000_000, "c0", "0xgame"]])), "G.cursor", True),
     ]
+    # the gas-route policy (coordinator 12-15): meter/subwork only on execution-form evidence; a bounded
+    # call or the midday read only once its route's sweep proof has landed; none refused
+    W_ = "GAME.mineRun(uint32)"
+    route_cases = []
+    for label, kinds, proofs, exec_form, want in [
+            ("gas route meter+subwork: passes the execution form", ["meter", "subwork"], {}, True, True),
+            ("gas route meter: refused by the static form (execution evidence only)", ["meter"], {}, False, False),
+            ("gas route none: refused", ["meter", "none"], {}, True, False),
+            ("gas route bounded:vrf-topup with its proof switch off: refused", ["meter", "bounded:vrf-topup"], {}, True,
+             False),
+            ("gas route bounded:vrf-topup with its proof switch on: passes", ["meter", "bounded:vrf-topup"],
+             {"vrf-topup": True}, True, True),
+            ("gas route bounded (no route name): refused even with every switch on", ["meter", "bounded"],
+             {k_: True for k_ in GAS_ROUTE_PROOFS}, True, False),
+            ("gas route midday with midday-read off: refused", ["midday"], {}, True, False),
+            ("gas route midday with midday-read on: passes (static form too)", ["midday"], {"midday-read": True}, False,
+             True),
+            ("gas route missing for the write: refused (fails closed)", None, {}, True, False)]:
+        fr = copy.deepcopy(fx)
+        if kinds is None:
+            fr[GAS_ROUTES_FIELD][f"main:{W_}"].pop("G.queue")
+        else:
+            fr[GAS_ROUTES_FIELD][f"main:{W_}"]["G.queue"] = kinds
+        saved_p = dict(GAS_ROUTE_PROOFS)
+        GAS_ROUTE_PROOFS.update(proofs)
+        try:
+            why = crank_write_problem(fr, W_, "G.queue", None, root, gas_ok=exec_form)
+        finally:
+            GAS_ROUTE_PROOFS.clear()
+            GAS_ROUTE_PROOFS.update(saved_p)
+        route_cases.append((label, why, want))
+    saved_cf = CREDIT_FIELDS
+    CREDIT_FIELDS = saved_cf - {GAS_ROUTES_FIELD}
+    route_cases.append(("gas routes not credited: refused (fails closed)",
+                        crank_write_problem(fx, W_, "G.queue", None, root, gas_ok=True), False))
+    CREDIT_FIELDS = saved_cf
     ok = True
+    for label, why, want in route_cases:
+        hit = (why is None) == want
+        print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: {label}")
+        if not hit:
+            print("   ", why)
+        ok = ok and hit
     for label, e_, v, want in cases:
         CHUNK_EVIDENCE.clear()
         if e_ is not None:
