@@ -46,6 +46,7 @@ abstract contract GasRouteSweep is Test {
         bytes4 selector;
         uint256 digest;
         bool canonical;
+        bool aux; // route-specific marker, counted when the point is a SUCCESS
     }
 
     struct Tally {
@@ -60,6 +61,7 @@ abstract contract GasRouteSweep is Test {
         uint256 firstFailureGas;
         uint256 noopBelowEdge;
         uint256 noopAboveEdge;
+        uint256 auxSuccess;
     }
 
     /// @dev Run the route with `gasAmount` under a snapshot, restore, and report. Configuration set
@@ -84,7 +86,7 @@ abstract contract GasRouteSweep is Test {
         }
         if (t.minNonRevert == 0 || gasAmount < t.minNonRevert) t.minNonRevert = gasAmount;
         if (hasRef && p.digest == ref) {
-            if (p.canonical) ++t.success;
+            if (p.canonical) { ++t.success; if (p.aux) ++t.auxSuccess; }
             else if (t.failure++ == 0) t.firstFailureGas = gasAmount;
         } else if (p.digest == pre) {
             ++t.noop;
@@ -151,7 +153,7 @@ abstract contract GasRouteSweep is Test {
         string memory b = string.concat(" revertProtocol=", _u(t.revertProtocol), " revertOther=", _u(t.revertOther));
         string memory c = string.concat(" success=", _u(t.success), " noop=", _u(t.noop));
         string memory d = string.concat(" (below/above edge ", _u(t.noopBelowEdge), "/", _u(t.noopAboveEdge), ")");
-        return string.concat(a, b, c, d, " FAILURE=", _u(t.failure));
+        return string.concat(a, b, c, d, " FAILURE=", _u(t.failure), " auxSuccess=", _u(t.auxSuccess));
     }
 
     function _tag(string memory label, string memory scenario, uint256 gapWei, uint32 m, bool firstUnit)
@@ -159,5 +161,43 @@ abstract contract GasRouteSweep is Test {
     {
         string memory a = string.concat(label, " scenario=", scenario, " gap=", _u(gapWei));
         return string.concat(a, " mult=", _u(m), firstUnit ? " first-unit " : " continuation ");
+    }
+}
+
+/// @dev As GasBurnProxy with up to three selectors costing `xferNeed` (the others cost `readNeed`).
+contract GasBurnProxyMulti {
+    address immutable impl;
+    uint256 immutable readNeed;
+    uint256 immutable xferNeed;
+    bytes4 immutable selA;
+    bytes4 immutable selB;
+    bytes4 immutable selC;
+
+    constructor(address impl_, uint256 readNeed_, uint256 xferNeed_, bytes4 a, bytes4 b, bytes4 c) {
+        impl = impl_; readNeed = readNeed_; xferNeed = xferNeed_; selA = a; selB = b; selC = c;
+    }
+
+    fallback() external payable {
+        bytes4 sig = msg.sig;
+        uint256 n = (sig == selA || sig == selB || sig == selC) ? xferNeed : readNeed;
+        uint256 s = gasleft();
+        if (n != 0) require(s + 3_000 >= n, "starved");
+        (bool ok, bytes memory result) = impl.delegatecall(msg.data);
+        if (!ok) assembly ("memory-safe") { revert(add(result, 32), mload(result)) }
+        if (n > 3_000) while (s - gasleft() < n - 3_000) {}
+        assembly ("memory-safe") { return(add(result, 32), mload(result)) }
+    }
+}
+
+/// @dev An ETH recipient that spends `need` gas in total before accepting, and fails when entered with less.
+contract GasBurnReceiver {
+    uint256 immutable need;
+    constructor(uint256 need_) { need = need_; }
+    receive() external payable {
+        uint256 n = need;
+        if (n == 0) return;
+        uint256 s = gasleft();
+        require(s + 3_000 >= n, "starved");
+        while (s - gasleft() < n - 3_000) {}
     }
 }

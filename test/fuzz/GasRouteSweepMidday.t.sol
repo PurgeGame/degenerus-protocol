@@ -27,6 +27,8 @@ contract GasRouteSweepMiddayTest is DeployProtocol, GasRouteSweep {
     uint256 internal priorRequest;
     uint256 internal creditBefore;
     uint256 internal expectedCharge;
+    bool internal finalMode;
+    uint256 internal _preRequestDigest;
 
     function setUp() public {
         _deployProtocol();
@@ -75,7 +77,14 @@ contract GasRouteSweepMiddayTest is DeployProtocol, GasRouteSweep {
         )));
     }
 
-    function _preDigest() internal override returns (uint256) { return _digest(); }
+    /// @dev The game's low storage slots (flags, request session, pending pools, lootbox packing), the donor's
+    ///      credit and the coordinator's request count: everything a mineRun pass or a later one can change.
+    function _world() internal view returns (uint256 h) {
+        h = uint256(keccak256(abi.encode(game.middayRngCredits(donor), mockVRF.lastRequestId())));
+        for (uint256 i; i < 24; ++i) h = uint256(keccak256(abi.encode(h, game.extsload_g2807007(bytes32(i)))));
+    }
+
+    function _preDigest() internal override returns (uint256) { return finalMode ? _world() : _digest(); }
 
     function _probe(uint256 gasAmount) internal override returns (ProbeResult memory r) {
         uint256 snap = vm.snapshotState();
@@ -88,6 +97,13 @@ contract GasRouteSweepMiddayTest is DeployProtocol, GasRouteSweep {
             r.selector = bytes4(w);
         }
         r.digest = _digest();
+        if (finalMode) {
+            // A later ample-gas call must reach the same end state as one ample-gas run.
+            r.aux = ok && r.digest == _preRequestDigest;
+            vm.prank(donor);
+            address(game).call{gas: 30_000_000}(abi.encodeWithSignature("mineRun(uint32)", uint32(10_000)));
+            r.digest = _world();
+        }
         bool requested = mockVRF.lastRequestId() > priorRequest;
         uint256 credit = game.middayRngCredits(donor);
         // The intended outcome: the request opened, charged exactly the credit charge (or nothing).
@@ -123,6 +139,7 @@ contract GasRouteSweepMiddayTest is DeployProtocol, GasRouteSweep {
         }
         priorRequest = mockVRF.lastRequestId();
         creditBefore = game.middayRngCredits(donor);
+        _preRequestDigest = _digest();
         vm.prank(donor);
         assertEq(game.minerAction(), mode == 0 ? 17 : 18, "the request (17) or the settlement stage (18) is next");
     }
@@ -178,7 +195,7 @@ contract GasRouteSweepMiddayTest is DeployProtocol, GasRouteSweep {
         _seed(0, 0);
         _configure(100);
         vm.expectCall(address(mockVRF), abi.encodeWithSignature("getSubscription(uint256)", uint256(1)));
-        vm.expectCall(address(mockVRF), IVRFCoordinator.requestRandomWords.selector);
+        vm.expectCall(address(mockVRF), abi.encodePacked(IVRFCoordinator.requestRandomWords.selector));
         vm.prank(donor);
         game.mineRun{gas: 20_000_000}(10_000);
         assertGt(mockVRF.lastRequestId(), priorRequest, "the request opened");
@@ -186,5 +203,41 @@ contract GasRouteSweepMiddayTest is DeployProtocol, GasRouteSweep {
         uint256 g0 = gasleft();
         mockVRF.getSubscription(1);
         assertGe(g0 - gasleft(), READ_MIN - 5_000, "the coordinator mock spends its need");
+    }
+
+    // bounded:GameMiner._mineFlip:213 (the external worker call) and :214 (the module delegatecall): a mineRun
+    // whose first pass (the growth settlement worker) commits and whose later pass (the mid-day request worker)
+    // is dispatched. At every point: a revert, or the earlier pass kept and a failed later pass rolled back,
+    // after which one more ample-gas call reaches the end state of a single ample-gas run, or the same
+    // end state at once. auxSuccess counts the points where the request was deferred and the follow-up completed it.
+    function _runDispatch(uint256 needPct, string memory label) internal returns (uint256 failures, uint256 aux) {
+        vm.fee(1 gwei);
+        finalMode = true;
+        for (uint256 s; s < 2; ++s) {
+            uint256 base = vm.snapshotState();
+            _seed(s, 1);
+            for (uint256 mi; mi < 8; ++mi) {
+                mult = _multipliers()[mi];
+                _configure(needPct);
+                Tally memory t = _sweep();
+                console2.log(_tag(label, s == 0 ? "below+credit" : "above", 0, mult, false), _fmt(t));
+                failures += t.failure + t.noop; aux += t.auxSuccess;
+            }
+            vm.revertToStateAndDelete(base);
+        }
+    }
+
+    function test_Sweep_miner_dispatch_worker_free() public {
+        (uint256 f, uint256 a) = _runDispatch(0, "miner-dispatch free");
+        assertEq(f, 0, "no failed later pass leaves a different end state");
+        assertGt(a, 0, "later passes were deferred and completed by a follow-up call");
+    }
+    function test_Sweep_miner_dispatch_worker_need_min_over_1p2() public {
+        (uint256 f,) = _runDispatch(83, "miner-dispatch need=min/1.2");
+        assertEq(f, 0, "no failed later pass leaves a different end state");
+    }
+    function test_Sweep_miner_dispatch_worker_need_min() public {
+        (uint256 f,) = _runDispatch(100, "miner-dispatch need=min");
+        assertEq(f, 0, "no failed later pass leaves a different end state");
     }
 }
