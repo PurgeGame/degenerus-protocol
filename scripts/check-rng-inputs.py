@@ -1280,11 +1280,23 @@ ABORT_RULING = "USER 11-04 (gas may only move chunk boundaries or make the crank
 # view main / midday / bounty): how the crank's gas or multiplier reaches each write. Policy
 # (coordinator 12-15): meter and subwork (less of the same work) only on execution-form evidence;
 # a bounded call or the midday read (admitted refusal / deferral) only once that route's gas-sweep
-# proof has landed (GAS_ROUTE_PROOFS, default off, set by the coordinator); none, an unnamed bounded
-# route or any other kind: refused. A write whose gas route is missing fails closed.
+# proof has landed (GAS_ROUTE_PROOFS, default off, set by the coordinator), or when a user ruling
+# covers it (GAS_ROUTE_RULED, with its citation); none, an unnamed bounded route or any other kind:
+# refused. A write whose gas route is missing fails closed.
 GAS_ROUTES_FIELD = "gas_routes"
-GAS_ROUTE_PROOFS = {"vrf-topup": False, "afking-pull": False, "midday-read": False}
-GAS_ROUTE_SWITCH = {"midday": "midday-read", "bounded:vrf-topup": "vrf-topup", "bounded:afking-pull": "afking-pull"}
+# keyed by the facts' own route names: `midday`, `bounded:<name>` (vrf-topup, afking-pull,
+# yield-steth-read, or Contract.function:line(helper) for a route the sweep agent proves per line;
+# a name not listed here is off)
+GAS_ROUTE_PROOFS = {"midday": False, "bounded:vrf-topup": False, "bounded:afking-pull": False,
+                    "bounded:yield-steth-read": False}
+# ruled routes: accepted by a user ruling, each with its citation (the ruling's memory record and the
+# tripwire test that would catch the assumption breaking); an empty or partial citation refuses
+GAS_ROUTE_RULED = {
+    "bounded:DegenerusGameGameOverModule._handleGameOverDrain:560(_boundedStethBalance)":
+        ("steth-read-zero-fallback-ok-2026-12-15", "ForkDependencyEntryGas"),
+    "bounded:DegenerusGameGameOverModule._handleFinalSweep:761(_boundedStethBalance)":
+        ("steth-read-zero-fallback-ok-2026-12-15", "ForkDependencyEntryGas"),
+}
 _ROUTE_VIEW = {None: "main", "midday_writes": "midday", "bounty_writes": "bounty"}
 
 
@@ -1301,9 +1313,13 @@ def gas_route_problem(facts, w, f_, x, exec_form):
         if k in ("meter", "subwork"):
             if not exec_form:
                 return f"gas reaches {x} by the {k} route: creditable only by execution-form evidence"
-        elif k in GAS_ROUTE_SWITCH:
-            if not GAS_ROUTE_PROOFS.get(GAS_ROUTE_SWITCH[k]):
-                return f"gas reaches {x} by the {k} route, whose gas-sweep proof ({GAS_ROUTE_SWITCH[k]}) has not landed"
+        elif k in GAS_ROUTE_RULED:
+            cite = GAS_ROUTE_RULED[k]
+            if not (isinstance(cite, tuple) and len(cite) == 2 and all(isinstance(c_, str) and c_.strip() for c_ in cite)):
+                return f"gas reaches {x} by the ruled {k} route, whose ruling citation is missing"
+        elif k == "midday" or k.startswith("bounded:"):
+            if GAS_ROUTE_PROOFS.get(k) is not True:
+                return f"gas reaches {x} by the {k} route, whose gas-sweep proof has not landed (GAS_ROUTE_PROOFS)"
         else:
             return f"gas reaches {x} by the {k} route (none, an unnamed bounded call or unknown): refused"
     return None
@@ -6745,11 +6761,18 @@ def _open_crank_exec_self_test(root, facts, base):
             ("gas route bounded:vrf-topup with its proof switch off: refused", ["meter", "bounded:vrf-topup"], {}, True,
              False),
             ("gas route bounded:vrf-topup with its proof switch on: passes", ["meter", "bounded:vrf-topup"],
-             {"vrf-topup": True}, True, True),
+             {"bounded:vrf-topup": True}, True, True),
+            ("gas route bounded at a named line with no proof listed: refused",
+             ["meter", "bounded:GameMiner._mineFlip:213"], {}, True, False),
+            ("gas route bounded at a named line with its per-line proof on: passes",
+             ["meter", "bounded:GameMiner._mineFlip:213"], {"bounded:GameMiner._mineFlip:213": True}, True, True),
+            ("gas route: the ruled terminal stETH read (_handleGameOverDrain:560) passes with its citation",
+             ["meter", "bounded:DegenerusGameGameOverModule._handleGameOverDrain:560(_boundedStethBalance)"], {}, True,
+             True),
             ("gas route bounded (no route name): refused even with every switch on", ["meter", "bounded"],
              {k_: True for k_ in GAS_ROUTE_PROOFS}, True, False),
-            ("gas route midday with midday-read off: refused", ["midday"], {}, True, False),
-            ("gas route midday with midday-read on: passes (static form too)", ["midday"], {"midday-read": True}, False,
+            ("gas route midday with its switch off: refused", ["midday"], {}, True, False),
+            ("gas route midday with its switch on: passes (static form too)", ["midday"], {"midday": True}, False,
              True),
             ("gas route missing for the write: refused (fails closed)", None, {}, True, False)]:
         fr = copy.deepcopy(fx)
@@ -6765,6 +6788,19 @@ def _open_crank_exec_self_test(root, facts, base):
             GAS_ROUTE_PROOFS.clear()
             GAS_ROUTE_PROOFS.update(saved_p)
         route_cases.append((label, why, want))
+    # a ruled route without its citation refuses
+    k_r = "bounded:DegenerusGameGameOverModule._handleFinalSweep:761(_boundedStethBalance)"
+    fr = copy.deepcopy(fx)
+    fr[GAS_ROUTES_FIELD][f"main:{W_}"]["G.queue"] = ["meter", k_r]
+    saved_r = GAS_ROUTE_RULED[k_r]
+    GAS_ROUTE_RULED[k_r] = ("", "ForkDependencyEntryGas")
+    try:
+        route_cases.append(("gas route: the ruled final-sweep stETH read without its ruling citation refuses",
+                            crank_write_problem(fr, W_, "G.queue", None, root, gas_ok=True), False))
+    finally:
+        GAS_ROUTE_RULED[k_r] = saved_r
+    route_cases.append(("gas route: the ruled final-sweep stETH read with its citation passes",
+                        crank_write_problem(fr, W_, "G.queue", None, root, gas_ok=True), True))
     saved_cf = CREDIT_FIELDS
     CREDIT_FIELDS = saved_cf - {GAS_ROUTES_FIELD}
     route_cases.append(("gas routes not credited: refused (fails closed)",
