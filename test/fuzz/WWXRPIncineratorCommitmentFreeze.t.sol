@@ -168,15 +168,20 @@ contract WWXRPIncineratorCommitmentFreezeTest is CenturyRequestFixture {
         for (uint256 i; i < 600 && !d.found && game.rngLocked(); ++i) {
             if (busy && i < 8) acted += _perturb(uint256(keccak256(abi.encode(seed, "between", i))));
             _step();
-            Vm.Log[] memory logs = vm.getRecordedLogs();
-            for (uint256 j; j < logs.length; ++j) {
-                Vm.Log memory l = logs[j];
-                if (l.emitter != address(wwxrp) || l.topics.length != 3 || l.topics[0] != RESOLVED) continue;
-                d.found = true;
-                d.winnerId = uint32(uint256(l.topics[2]));
-                (, d.roll, d.total) = abi.decode(l.data, (uint256, uint256, uint256));
-                d.record = keccak256(abi.encode(l.topics, l.data));
-            }
+            _scan(vm.getRecordedLogs(), d);
+        }
+    }
+
+    /// @dev The incinerator record among `logs`, if one was emitted (kept out of `_resolve` to
+    ///      leave its stack shallow).
+    function _scan(Vm.Log[] memory logs, Draw memory d) private view {
+        for (uint256 j; j < logs.length; ++j) {
+            Vm.Log memory l = logs[j];
+            if (l.emitter != address(wwxrp) || l.topics.length != 3 || l.topics[0] != RESOLVED) continue;
+            d.found = true;
+            d.winnerId = uint32(uint256(l.topics[2]));
+            (, d.roll, d.total) = abi.decode(l.data, (uint256, uint256, uint256));
+            d.record = keccak256(abi.encode(l.topics, l.data));
         }
     }
 
