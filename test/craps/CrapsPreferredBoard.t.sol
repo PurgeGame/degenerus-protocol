@@ -7,6 +7,7 @@ import {CrapsBattle} from "../../contracts/CrapsBattle.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {CrapsViews} from "./CrapsViews.sol";
 import {CrapsPins} from "./CrapsPins.sol";
+import {LogicalDaysFixture} from "../fuzz/helpers/LogicalDaysFixture.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {CrapsPreferenceLib} from "../../contracts/libraries/CrapsPreferenceLib.sol";
 
@@ -341,7 +342,7 @@ contract CrapsPreferredBoardTest is CrapsPins {
         }
     }
 
-    function test_FirstAutomaticZeroInitializesAndLockedPassesUseExplicitBoard() public {
+    function test_FirstAutomaticZeroInitializesAndLockedPassesUseExplicitBoardOnTheMockedTable() public {
         uint24 day = c.currentDayIndex() + 1;
         vm.prank(alice); c.buyFutureCrapsDays(day, 1, false, 0);
         assertEq(_word(alice), INIT);
@@ -453,5 +454,52 @@ contract CrapsPreferredBoardTest is CrapsPins {
         assertGt(id, 0, "paid door allocates");
 
         assertEq(c.preferredBoardOf(id), BOARD);
+    }
+}
+
+/// @dev The preferred-board seal on the real protocol: inside a real request window a pass applied
+///      with an explicit board does not touch the saved preference, and the slip can still be
+///      amended afterwards. No mock, etch or store.
+contract CrapsBoardLockWitness is LogicalDaysFixture {
+    uint32 private constant BOARD = 5 << 27;
+    address private alice = makeAddr("preferred-alice");
+    address private bob = makeAddr("preferred-bob");
+
+    function _chips(uint256 bet) private view returns (uint256) {
+        return crapsBattle.betOf(bet).chips;
+    }
+
+    function test_FirstAutomaticZeroInitializesAndLockedPassesUseExplicitBoard() public {
+        _nextLogical(777);
+        _nextLogical(779);
+        uint32 aliceId = _giveWalletId(alice);
+        uint32 bobId = _giveWalletId(bob);
+        vm.prank(ContractAddresses.GAME);
+        coin.mintForGame_g152734(alice, 1_000_000 ether);
+        uint24 day = crapsBattle.currentDayIndex() + 3;
+        vm.prank(alice);
+        crapsBattle.buyFutureCrapsDays(0, day, 1, false, 0);
+        assertEq(crapsBattle.preferredBoardOf(aliceId), 0, "an automatic zero names no board");
+
+        vm.prank(bob);
+        crapsBattle.setPreferredBoard(0, BOARD);
+        crapsBattle.setPassCredits(bob, 1, 0);
+
+        // The next day's request is out: the Game is locked.
+        vm.warp(vm.getBlockTimestamp() + 1 days);
+        uint256 request = _requestLogical();
+        assertTrue(game.rngLocked(), "the daily lock is held");
+        vm.prank(bob);
+        crapsBattle.applyCrapsPasses(0, day, 1, false, 0);
+        uint256 bet = (uint256(day) * 8 << 64) | crapsBattle.daySeatNumberOf(day, bob);
+        assertEq(_chips(bet), 0, "a pass applied under the lock keeps its explicit board");
+        assertEq(crapsBattle.preferredBoardOf(bobId), BOARD, "the saved preference is untouched");
+        vm.prank(bob);
+        crapsBattle.amendSlip(bet, uint32(2));
+        assertEq(_chips(bet), 2, "the slip is amended");
+        assertEq(crapsBattle.preferredBoardOf(bobId), BOARD, "an amendment does not move the preference");
+
+        mockVRF.fulfillRandomWords(request, 781);
+        _finishLogical();
     }
 }
