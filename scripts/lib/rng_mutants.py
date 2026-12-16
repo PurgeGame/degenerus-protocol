@@ -901,8 +901,8 @@ MUTANTS = [
        "        bool ok;\n        (ok, data) = target.delegatecall(payload);\n"
        "        if (!ok) {\n            if (data.length == 0) revert();\n"
        "            assembly (\"memory-safe\") { revert(add(data, 32), mload(data)) }\n        }\n    }\n"),
-      ("contracts/modules/DegenerusGameBoonModule.sol", "    function checkAndClearExpiredBoon(",
-       "    function mutantBoonGate() external view {\n        require(mutantGateB == 0);\n    }\n\n    function checkAndClearExpiredBoon("),
+      ("contracts/modules/DegenerusGameBoonModule.sol", "    /// @notice Clear all expired boons for a player and report if any remain active.\n",
+       "    function mutantBoonGate() external view {\n        require(mutantGateB == 0);\n    }\n\n    /// @notice Clear all expired boons for a player and report if any remain active.\n"),
       (DS, "import {IsDGNRS} from \"../interfaces/IsDGNRS.sol\";\n",
        "import {IsDGNRS} from \"../interfaces/IsDGNRS.sol\";\n\ninterface IMutantBoonGate {\n    function mutantBoonGate() external view;\n}\n"),
       (DS, "        MineFlipGas.Meter memory meter = MineFlipGas.start(gasAllowance);\n",

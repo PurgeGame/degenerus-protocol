@@ -4114,6 +4114,8 @@ class Flow:
 
     PHASE_REQUEST_ACTIONS = ("RequestDaily", "RequestMidday")
 
+    ALL_PHASES = ("IN_WINDOW", "PRE_REQUEST", "TERMINAL")
+
     def _action_phases(self):
         """({action: phases}, {return node: phase}, selector fi) for the miner's selector, derived from
         the path conditions of its return sites (walking its graph from the entry): a return under
@@ -4171,7 +4173,9 @@ class Flow:
                 ph = lab
                 if lab == "LIVENESS":
                     ph = "IN_WINDOW" if a == "Wait" else "TERMINAL"
-                node_phase.setdefault(n, set()).add((a, ph or "UNKNOWN"))
+                # a return before any phase test can be taken in every phase
+                for ph_ in ((ph,) if ph else self.ALL_PHASES):
+                    node_phase.setdefault(n, set()).add((a, ph_))
             if n.type == NodeType.IF and len(n.sons) == 2:
                 t, f_ = self._if_sons(n)
                 tg = tags(n)
@@ -4215,7 +4219,7 @@ class Flow:
 
         def wphase(a):
             a = str(a).split(".")[-1]
-            return {"AT_REQUEST"} if a in self.PHASE_REQUEST_ACTIONS else set(aph.get(a, ["UNKNOWN"]))
+            return {"AT_REQUEST"} if a in self.PHASE_REQUEST_ACTIONS else set(aph.get(a, self.ALL_PHASES))
         vph = defaultdict(set)
         fph = defaultdict(set)              # function -> phases of the passes that run it
         direct = {}
