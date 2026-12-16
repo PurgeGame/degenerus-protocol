@@ -173,9 +173,13 @@ contract WWXRPIncineratorCommitmentFreezeTest is CenturyRequestFixture {
         for (uint256 i; i < 600 && !d.found && game.rngLocked(); ++i) {
             if (busy && i < 8) n += _between(seed, i);
             _step();
-            _scan(vm.getRecordedLogs(), d);
+            _drain(d);
         }
         lastActed = n;
+    }
+
+    function _drain(Draw memory d) private {
+        _scan(vm.getRecordedLogs(), d);
     }
 
     function _between(uint256 seed, uint256 i) private returns (uint256) {
