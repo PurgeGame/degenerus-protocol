@@ -331,21 +331,4 @@ contract MineFlipCorroboration is MineFlipHarness {
         emit log_named_uint("corroborate: crank calls (miners)", v.calls);
         emit log_named_uint("corroborate: reference calls", r.calls);
     }
-
-    function test_corroborateProbeQuietDay() public {
-        stageNone = true;
-        uint256 g0 = gasleft();
-        (Outcome memory v, Outcome memory r, uint256 diffs) = _differentialAt(K_RANDOM, 0x5eed, 1);
-        emit log_named_uint("probe: quiet day differential gas", g0 - gasleft());
-        emit log_named_uint("probe: calls", v.calls);
-        emit log_named_uint("probe: reference calls", r.calls);
-        diffs;
-    }
-
-    function test_corroborateProbeNoDoorsAfterTickets() public {
-        uint256 g0 = gasleft();
-        Outcome memory o = _newOutcome();
-        emit log_named_uint("probe: gas of one empty Outcome", g0 - gasleft());
-        o;
-    }
 }
