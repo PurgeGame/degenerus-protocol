@@ -303,7 +303,8 @@ abstract contract MineFlipHarness is DeployProtocol {
     /// @dev With `stageSmall`, a staged day is the small corroboration state (`_stageSmallDay`).
     bool internal stageSmall;
     /// @dev Extra small-state doors: bit 0 the player doors (burn, WWXRP, FLIP bet, lazy pass), bit 1 a
-    ///      67 ETH ticket buy that sends the next pool past the level-1 target.
+    ///      67 ETH ticket buy that sends the next pool past the level-1 target (and a loan due at level 1),
+    ///      bit 2 two AFKing subscriptions.
     uint256 internal smallDoors;
     uint256 internal futureSeats;
 
@@ -474,6 +475,7 @@ abstract contract MineFlipHarness is DeployProtocol {
         for (uint256 i; i < actors.length; ++i) {
             if (game.walletIdOf_g3120(actors[i]) == 0) _giveWalletId(actors[i]);
             ids.push(game.walletIdOf_g3120(actors[i]));
+            seats.push(_grantSeat(actors[i]));
         }
         uint256 allocation = sdgnrs.totalSupply() / 60;
         for (uint256 i; i < actors.length; i += 2) {
@@ -516,6 +518,16 @@ abstract contract MineFlipHarness is DeployProtocol {
         }
         if (smallDoors & 2 != 0) {
             _purchase(3, actors[0], 6_700 * 400, 0, price * 6_700);
+            _door(12, actors[1], address(game), 0, abi.encodeWithSignature(
+                "borrow(uint32,uint24,uint256,uint256)", uint32(0), uint24(game.currentLvl() + 1), type(uint256).max,
+                uint256(0)));
+        }
+        if (smallDoors & 4 != 0 && day == 0) {
+            _door(18, actors[0], address(game), 3 ether, abi.encodeWithSignature(
+                "subscribe(uint32,bool,uint8,uint256)", uint32(0), false, uint8(3), seats[0]));
+            _door(19, actors[1], address(game), 3 ether, abi.encodeWithSignature(
+                "subscribe(uint32,bool,uint8,uint256)", uint32(0), true, uint8(4), seats[1]));
+            _door(21, actors[0], address(game), 1 ether, abi.encodeWithSignature("depositAfkingFunding(uint32)", ids[1]));
         }
     }
 

@@ -362,6 +362,15 @@ contract MineFlipCorroborationMore is MineFlipHarness {
         _emitMatched(K_RANDOM, v, r);
     }
 
+    function test_corroborateAfkingSubscriptions() public {
+        smallDoors = 4;
+        uint256 g0 = gasleft();
+        (Outcome memory v, Outcome memory r, uint256 diffs) = _differentialAt(K_RANDOM, 0x5eed, 2);
+        emit log_named_uint("corroborate: gas", g0 - gasleft());
+        assertEq(diffs, 0, "random-gas calls diverged from the reference");
+        _emitMatched(K_RANDOM, v, r);
+    }
+
     function test_corroborateLevelTransition() public {
         smallDoors = 2;
         uint256 g0 = gasleft();
