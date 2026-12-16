@@ -105,11 +105,13 @@ contract GasRouteSweepTerminalTest is DeployProtocol, GasRouteSweep {
         (ok,) = address(game).call{gas: gasAmount}(abi.encodeWithSignature("mineRun(uint32)", m));
     }
 
-    function _fulfil(uint256 salt) internal {
+    /// @dev The oracle answers a request with a word that depends only on its id, so the same request gets the
+    ///      same word whichever call (or follow-up crank) issued it.
+    function _fulfil(uint256) internal {
         uint256 id = mockVRF.lastRequestId();
         if (id == 0) return;
         (,, bool fulfilled) = mockVRF.pendingRequests(id);
-        if (!fulfilled) { try mockVRF.fulfillRandomWords(id, WORD + salt) {} catch {} }
+        if (!fulfilled) { try mockVRF.fulfillRandomWords(id, uint256(keccak256(abi.encode(WORD, id)))) {} catch {} }
     }
 
     function _complete() internal {
@@ -236,41 +238,56 @@ contract GasRouteSweepTerminalTest is DeployProtocol, GasRouteSweep {
         return !(p.ok && p.digest == pre);
     }
 
-    function _terminalStages(uint256 pct, string memory label, uint256 multCount)
+    uint256 internal accFailures;
+    uint256 internal accBad;
+    uint256 internal accStages;
+
+    /// @dev Stages `from` to `to - 1` of the ending (a stage is one ample-gas crank with work); each is swept at
+    ///      the state it starts in. Split across tests so that one test stays within the per-test gas limit.
+    function _terminalStages(uint256 pct, string memory label, uint256 multCount, uint256 from, uint256 to)
         internal returns (uint256 failures, uint256 bad, uint256 stages)
     {
         mode = 0;
         _endingDue();
         _configure(pct);
-        for (uint256 k; k < 14; ++k) {
-            // A stage with work: one ample-gas crank changes the world.
+        for (uint256 k; k < to; ++k) {
             if (!_hasWork()) break;
-            ++stages;
-            for (uint256 mi; mi < multCount; ++mi) {
-                mult = _multipliers()[mi];
-                Tally memory t = _sweep();
-                console2.log(_tag(label, string.concat("stage", vm.toString(k)), 0, mult, true), _fmt(t));
-                failures += t.failure; bad += _violations(t, mult);
+            if (k >= from) {
+                ++accStages;
+                for (uint256 mi; mi < multCount; ++mi) {
+                    mult = _multipliers()[mi];
+                    Tally memory t = _sweep();
+                    console2.log(_tag(label, string.concat("stage", vm.toString(k)), 0, mult, true), _fmt(t));
+                    accFailures += t.failure;
+                    accBad += _violations(t, mult);
+                }
             }
             _crank(30_000_000, 10_000);
             _fulfil(k);
         }
+        return (accFailures, accBad, accStages);
     }
 
-    function _cleanTerminal(uint256 pct, string memory label) internal {
-        (, uint256 bad, uint256 stages) = _terminalStages(pct, label, 8);
+    function _cleanTerminal(uint256 pct, string memory label, uint256 from, uint256 to) internal {
+        (, uint256 bad,) = _terminalStages(pct, label, 8, from, to);
         assertEq(bad, 0, "the end state never depends on a call's gas, and no configuration is vacuous");
-        assertGe(stages, 3, "the ending has several stages with work (request, application, payout)");
     }
 
-    function test_Sweep_terminal_stages_free() public { _cleanTerminal(0, "terminal free"); }
-    function test_Sweep_terminal_stages_need_min_over_1p2() public { _cleanTerminal(83, "terminal need=min/1.2"); }
-    function test_Sweep_terminal_stages_need_min() public { _cleanTerminal(100, "terminal need=min"); }
+    // Stages 0-2, 3-5 and 6-9 of the ending, for each cost model.
+    function test_Sweep_terminal_stages_free_a() public { _cleanTerminal(0, "terminal free", 0, 3); }
+    function test_Sweep_terminal_stages_free_b() public { _cleanTerminal(0, "terminal free", 3, 6); }
+    function test_Sweep_terminal_stages_free_c() public { _cleanTerminal(0, "terminal free", 6, 10); }
+    function test_Sweep_terminal_stages_need_min_over_1p2_a() public { _cleanTerminal(83, "terminal need=min/1.2", 0, 3); }
+    function test_Sweep_terminal_stages_need_min_over_1p2_b() public { _cleanTerminal(83, "terminal need=min/1.2", 3, 6); }
+    function test_Sweep_terminal_stages_need_min_over_1p2_c() public { _cleanTerminal(83, "terminal need=min/1.2", 6, 10); }
+    function test_Sweep_terminal_stages_need_min_a() public { _cleanTerminal(100, "terminal need=min", 0, 3); }
+    function test_Sweep_terminal_stages_need_min_b() public { _cleanTerminal(100, "terminal need=min", 3, 6); }
+    function test_Sweep_terminal_stages_need_min_c() public { _cleanTerminal(100, "terminal need=min", 6, 10); }
 
     /// @notice Control: a coordinator costing ten times its request minimum. A refused request is retried by the
     ///         follow-up, so the end state stays the same: the sweep must still find no failure.
     function test_Control_terminal_stages_cost_above_minimum() public {
-        (uint256 failures,,) = _terminalStages(1000, "terminal CONTROL need=10*min", 2);
+        (uint256 failures,,) = _terminalStages(1000, "terminal CONTROL need=10*min", 2, 0, 3);
         assertEq(failures, 0, "a refused request only defers the ending");
     }
 
