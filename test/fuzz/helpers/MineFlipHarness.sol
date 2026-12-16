@@ -302,6 +302,10 @@ abstract contract MineFlipHarness is DeployProtocol {
     bool internal stageNone;
     /// @dev With `stageSmall`, a staged day is the small corroboration state (`_stageSmallDay`).
     bool internal stageSmall;
+    /// @dev Extra small-state doors: bit 0 the player doors (burn, WWXRP, FLIP bet, lazy pass), bit 1 a
+    ///      90 ETH box that sends the next pool toward the level-1 target (and a loan due at level 1),
+    ///      bit 2 two AFKing subscriptions.
+    uint256 internal smallDoors;
     uint256 internal futureSeats;
 
     // =====================================================================================
@@ -471,6 +475,12 @@ abstract contract MineFlipHarness is DeployProtocol {
         for (uint256 i; i < actors.length; ++i) {
             if (game.walletIdOf_g3120(actors[i]) == 0) _giveWalletId(actors[i]);
             ids.push(game.walletIdOf_g3120(actors[i]));
+            seats.push(_grantSeat(actors[i]));
+        }
+        uint256 allocation = sdgnrs.totalSupply() / 60;
+        for (uint256 i; i < actors.length; i += 2) {
+            vm.prank(address(game));
+            sdgnrs.transferFromPool_g106128(sDGNRS.Pool.Reward, actors[i], allocation / 4);
         }
         _settle();
         stageSmall = true;
@@ -495,6 +505,30 @@ abstract contract MineFlipHarness is DeployProtocol {
         }
         _door(16, actors[1], address(coinflip), 0, abi.encodeWithSignature(
             "playCoinflip(uint32,uint256)", uint32(0), uint256(10_000)));
+        if (smallDoors & 1 != 0) {
+            uint256 holding = sdgnrs.balanceOf(actors[0]);
+            if (holding > 16) _door(14, actors[0], address(sdgnrs), 0, abi.encodeWithSignature("burn(uint256)", holding / 16));
+            _door(15, actors[1], address(wwxrp), 0, abi.encodeWithSignature("enterDraw(uint32,uint256)", uint32(0), uint256(500)));
+            _door(6, actors[1], address(game), 0, abi.encodeWithSignature(
+                "betDegenerette(uint32,uint8,uint128,uint8,uint8)", uint32(0), uint8(1), uint128(2_000), uint8(10), uint8(7)));
+            _door(17, actors[0], address(coinflip), 0, abi.encodeWithSignature(
+                "playCoinflip(uint32,uint256)", uint32(0), uint256(25_000)));
+            _door(23, actors[1], address(game), 0.5 ether, abi.encodeWithSignature(
+                "purchaseLazyPass(uint32,bytes32)", uint32(0), bytes32(0)));
+        }
+        if (smallDoors & 2 != 0) {
+            _purchase(3, actors[0], 0, BoxOrderLib.boCustomFloor(90 ether), 90 ether);
+            _door(12, actors[1], address(game), 0, abi.encodeWithSignature(
+                "borrow(uint32,uint24,uint256,uint256)", uint32(0), uint24(game.currentLvl() + 1), type(uint256).max,
+                uint256(0)));
+        }
+        if (smallDoors & 4 != 0 && day == 0) {
+            _door(18, actors[0], address(game), 3 ether, abi.encodeWithSignature(
+                "subscribe(uint32,bool,uint8,uint256)", uint32(0), false, uint8(3), seats[0]));
+            _door(19, actors[1], address(game), 3 ether, abi.encodeWithSignature(
+                "subscribe(uint32,bool,uint8,uint256)", uint32(0), true, uint8(4), seats[1]));
+            _door(21, actors[0], address(game), 1 ether, abi.encodeWithSignature("depositAfkingFunding(uint32)", ids[1]));
+        }
     }
 
     /// @dev One day's player actions. Every run stages the same day from the same state.
