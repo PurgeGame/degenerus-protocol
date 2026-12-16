@@ -566,6 +566,12 @@ value, and a field the callee writes flows back to that field; any other struct 
 memory reference copied out of a struct field or an array element, or passed into a call, aliases
 it, so writes through the copy reach every read of the field.
 
+CI runs the identity-input gate against a recorded baseline: `make check-rng-baseline` (CI: the
+Slither job) runs the gate with `--json-out` and `scripts/check-rng-baseline.py`, which fails only on
+a failure, decision, UNSURE set or unsettled D-line change that `docs/audit/rng-gate-baseline.json.gz`
+does not hold. The baseline holds hashes, not texts; `--write` records it. What the recorded rows are
+and how to re-baseline is in `docs/audit/RNG-GATE-STATUS.md`.
+
 `make check-rng-witness-tests` compiles only the witness sources the manifest names and requires
 each named test to pass. Each gate has `--self-test`. `--mutants` builds the contracts with one
 seeded bug at a time in a scratch tree (never the working tree), runs the unmodified tree as the

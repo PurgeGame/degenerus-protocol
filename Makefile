@@ -19,10 +19,11 @@ test-assurance-tools:
 	@python3 scripts/check-rng-entries.py --self-test
 	@python3 scripts/check-rng-inputs.py --self-test
 	@python3 scripts/check-rng-baseline.py --self-test
+	@python3 scripts/run-rng-witness-tests.py --self-test
 	@python3 scripts/audit/mutate-storage-reuse.py --check-anchors
 
 # Randomness completeness gates: SlithIR analysis of a fresh --build-info build (cached in it).
-.PHONY: check-rng-entries check-rng-inputs check-rng-witness-tests
+.PHONY: check-rng-entries check-rng-inputs check-rng-baseline check-rng-witness-tests
 check-rng-entries:
 	@python3 scripts/check-rng-entries.py $(if $(CHECK_ARTIFACTS),$(CHECK_ARTIFACTS),forge-out-slither)
 
@@ -30,6 +31,13 @@ check-rng-inputs:
 	@python3 scripts/layout/gen-namespaced-layouts.py --check
 	@python3 scripts/layout/gen-extra-layouts.py --check
 	@python3 scripts/check-rng-inputs.py $(if $(CHECK_ARTIFACTS),$(CHECK_ARTIFACTS),forge-out-slither)
+
+# CI form: the gate's failures against the recorded baseline (fails only on rows the baseline lacks).
+check-rng-baseline:
+	@python3 scripts/check-rng-inputs.py $(if $(CHECK_ARTIFACTS),$(CHECK_ARTIFACTS),forge-out-slither) \
+	  --json-out $(if $(CHECK_ARTIFACTS),$(CHECK_ARTIFACTS),forge-out-slither)/rng-inputs.json > /dev/null || true
+	@python3 scripts/check-rng-baseline.py --gate-json $(if $(CHECK_ARTIFACTS),$(CHECK_ARTIFACTS),forge-out-slither)/rng-inputs.json \
+	  --facts $(if $(CHECK_ARTIFACTS),$(CHECK_ARTIFACTS),forge-out-slither)
 
 # Runs exactly the test witnesses scripts/rng-input-manifest.tsv names (compiles only their sources).
 check-rng-witness-tests:
