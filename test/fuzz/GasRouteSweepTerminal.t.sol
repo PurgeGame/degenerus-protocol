@@ -143,13 +143,29 @@ contract GasRouteSweepTerminalTest is DeployProtocol, GasRouteSweep {
         return [uint32(2_500), 10_000, 40_000, type(uint32).max];
     }
 
+    /// @dev Play whole days with a live coordinator (a crank to idle and a fulfilment per crank) until the level's
+    ///      purchase deadline fires the ending, then stop before it is processed. A long idle jump would instead
+    ///      latch the dead-coordinator ending, which makes no terminal request.
+    function _runUntilEndingDue() internal {
+        for (uint256 d; d < 80 && !game.livenessTriggered(); ++d) {
+            vm.warp(block.timestamp + 1 days);
+            if (game.livenessTriggered()) break;
+            uint256 idle;
+            for (uint256 i; i < 30 && idle < 2; ++i) {
+                if (_crank(30_000_000, 10_000)) idle = 0; else ++idle;
+                _fulfil(d * 100 + i);
+            }
+        }
+        require(game.livenessTriggered() && !game.gameOver(), "fixture: the ending is due and unprocessed");
+    }
+
     /// @dev (A) One stage per ample crank, from the first call after the liveness timeout to the end.
     function _terminalStages(uint256 pct, string memory label) internal returns (uint256 failures) {
         mode = 0;
         vm.prank(ALICE);
         game.purchaseOrderFor{value: 1.01 ether}(
             0, 400, BoxOrderLib.boCustomFloor(1 ether), bytes32(0), MintPaymentKind.DirectEth, false);
-        vm.warp(block.timestamp + 370 days);
+        _runUntilEndingDue();
         _configure(pct, pct);
         for (uint256 k; k < 14; ++k) {
             for (uint256 mi; mi < 4; ++mi) {
@@ -169,7 +185,7 @@ contract GasRouteSweepTerminalTest is DeployProtocol, GasRouteSweep {
         vm.prank(ALICE);
         game.purchaseOrderFor{value: 1.01 ether}(
             0, 400, BoxOrderLib.boCustomFloor(1 ether), bytes32(0), MintPaymentKind.DirectEth, false);
-        vm.warp(block.timestamp + 370 days);
+        _runUntilEndingDue();
         _configure(0, 0);
         for (uint256 k; k < 14; ++k) {
             vm.prank(KEEPER);

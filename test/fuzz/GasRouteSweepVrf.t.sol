@@ -107,7 +107,11 @@ contract GasRouteSweepVrfTest is GasRouteSweep {
         vm.deal(address(h), assetsWei);
     }
 
-    function _preDigest() internal override returns (uint256) { return h.digestState(); }
+    function _stateDigest() internal view returns (uint256) {
+        return uint256(keccak256(abi.encode(h.digestState(), c.nativeBalance(), c.sent(), c.fundCalls())));
+    }
+
+    function _preDigest() internal override returns (uint256) { return _stateDigest(); }
 
     function _probe(uint256 gasAmount) internal override returns (ProbeResult memory r) {
         uint256 snap = vm.snapshotState();
@@ -116,7 +120,7 @@ contract GasRouteSweepVrfTest is GasRouteSweep {
             h.distributeYieldSurplus.selector, uint256(0), MineFlipGas.budget(allowance_, mult, must)));
         r.ok = ok;
         if (!ok) r.selector = out.length >= 4 ? bytes4(_head(out)) : bytes4(0);
-        r.digest = uint256(keccak256(abi.encode(h.digestState(), c.nativeBalance(), c.sent(), c.fundCalls())));
+        r.digest = _stateDigest();
         // The intended outcome: the subscription was topped up to the target and the remaining surplus split.
         r.canonical = c.fundCalls() == 1 && c.nativeBalance() == h.target();
         vm.revertToStateAndDelete(snap);
@@ -189,7 +193,7 @@ contract GasRouteSweepVrfTest is GasRouteSweep {
             uint256 snap = vm.snapshotState();
             (bool ok, bytes memory out) = address(h).call{gas: g}(abi.encodeWithSelector(
                 h.distributeYieldSurplus.selector, uint256(0), MineFlipGas.budget(g, mult, must)));
-            uint256 d = uint256(keccak256(abi.encode(h.digestState(), c.nativeBalance(), c.sent(), c.fundCalls())));
+            uint256 d = _stateDigest();
             bool top = c.fundCalls() == 1 && c.nativeBalance() == h.target();
             if (ok && d == pre) ++skips;
             else if (ok && !top) {
