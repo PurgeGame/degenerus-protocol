@@ -1,0 +1,84 @@
+{
+ "key": "AFKING_SUB_TOKEN",
+ "contract": "AFKingSubscriptionToken",
+ "source": "contracts/AFKingSubscriptionToken.sol",
+ "solc": "0.8.38",
+ "sources_sha256": {
+  "contracts/AFKingSubscriptionToken.sol": "01601a2beef8a5e677062c6fdb1c382fbc83ac748823e1168f6f2c2974a3bc3d",
+  "contracts/ContractAddresses.sol": "e822675e2e224fc6b156ba118a921d4f6ad8dfb7e8acc946305f5a81e35c3b0f"
+ },
+ "rows": [
+  {
+   "label": "_owners",
+   "slot": "0",
+   "offset": 0,
+   "bytes": "32",
+   "encoding": "mapping",
+   "typeLabel": "mapping(uint256 => address)"
+  },
+  {
+   "label": "_balances",
+   "slot": "1",
+   "offset": 0,
+   "bytes": "32",
+   "encoding": "mapping",
+   "typeLabel": "mapping(address => uint256)"
+  },
+  {
+   "label": "_tokenApprovals",
+   "slot": "2",
+   "offset": 0,
+   "bytes": "32",
+   "encoding": "mapping",
+   "typeLabel": "mapping(uint256 => address)"
+  },
+  {
+   "label": "_operatorApprovals",
+   "slot": "3",
+   "offset": 0,
+   "bytes": "32",
+   "encoding": "mapping",
+   "typeLabel": "mapping(address => mapping(address => bool))"
+  },
+  {
+   "label": "_traitWords",
+   "slot": "4",
+   "offset": 0,
+   "bytes": "32",
+   "encoding": "mapping",
+   "typeLabel": "mapping(uint256 => uint256)"
+  },
+  {
+   "label": "renderer",
+   "slot": "5",
+   "offset": 0,
+   "bytes": "20",
+   "encoding": "inplace",
+   "typeLabel": "address"
+  },
+  {
+   "label": "nextSerial",
+   "slot": "5",
+   "offset": 20,
+   "bytes": "4",
+   "encoding": "inplace",
+   "typeLabel": "uint32"
+  },
+  {
+   "label": "freeClaims",
+   "slot": "5",
+   "offset": 24,
+   "bytes": "2",
+   "encoding": "inplace",
+   "typeLabel": "uint16"
+  },
+  {
+   "label": "liveSeats",
+   "slot": "5",
+   "offset": 26,
+   "bytes": "2",
+   "encoding": "inplace",
+   "typeLabel": "uint16"
+  }
+ ]
+}

@@ -1558,13 +1558,15 @@ def storage_vars(root, key, slot_hex, mask="-"):
 
 
 def _layout_rows(root, c):
+    """The golden layout rows of contract c, else its solc layout in scripts/layout/extra/ while the
+    sources it pins are unchanged (rng_gates.extra_layout_rows), else None."""
     p = Path(root) / "scripts" / "layout" / "golden" / f"{c}.json"
     k_ = str(p)
     if k_ not in _LAYOUTS:
         try:
             _LAYOUTS[k_] = json.loads(p.read_text())
         except (OSError, ValueError):
-            _LAYOUTS[k_] = None
+            _LAYOUTS[k_] = rng_gates.extra_layout_rows(root, c)
     return _LAYOUTS[k_]
 
 
@@ -7283,6 +7285,32 @@ def _namespace_self_test():
                    storage_var(r_, "NS", hex(base)), None)]
         rg._NS.clear()
         rg._GOLDEN.clear()
+    # a contract with no golden layout: solc's layout in scripts/layout/extra/, pinned by source sha
+    import hashlib as _hl
+    with tempfile.TemporaryDirectory() as d:
+        r_ = Path(d)
+        (r_ / "contracts").mkdir()
+        (r_ / "scripts/layout/extra").mkdir(parents=True)
+        (r_ / "contracts/X.sol").write_text("contract X { mapping(uint256 => address) _owners; uint32 nextSerial; }\n")
+        doc = {"key": "X", "contract": "X", "source": "contracts/X.sol",
+               "sources_sha256": {"contracts/X.sol": _hl.sha256((r_ / "contracts/X.sol").read_bytes()).hexdigest()},
+               "rows": [{"label": "_owners", "slot": "0", "offset": 0, "bytes": "32", "encoding": "mapping",
+                         "typeLabel": "mapping(uint256 => address)"},
+                        {"label": "nextSerial", "slot": "1", "offset": 0, "bytes": "4", "encoding": "inplace",
+                         "typeLabel": "uint32"}]}
+        (r_ / "scripts/layout/extra/X.json").write_text(json.dumps(doc))
+        got1 = (storage_var(r_, "X", "0x1"), rg.chain_ok(r_, ["X"], "0x0", [(f"{7:064x}", 0)]))
+        (r_ / "contracts/X.sol").write_text("contract X { uint256 pad; mapping(uint256 => address) _owners; uint32 nextSerial; }\n")
+        rg._EXTRA.clear()
+        rg._GOLDEN.clear()
+        _LAYOUTS.clear()
+        got2 = (storage_var(r_, "X", "0x1"), rg.chain_ok(r_, ["X"], "0x0", [(f"{7:064x}", 0)]))
+        rg._EXTRA.clear()
+        rg._GOLDEN.clear()
+        _LAYOUTS.clear()
+    cases += [("extra layout: a contract without a golden layout is attributed from solc's pinned layout",
+               got1, ("X.nextSerial", True)),
+              ("extra layout: a changed pinned source (stale sha) attributes nothing", got2, (None, False))]
     for label, got, want in cases:
         hit = got == want
         print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: {label}")

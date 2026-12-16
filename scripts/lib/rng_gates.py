@@ -1108,6 +1108,28 @@ def namespace_binding(root, src, const):
 
 
 _NS: dict = {}
+_EXTRA: dict = {}
+
+
+def extra_layout_rows(root, contract):
+    """Golden-form rows of a contract with no golden layout from scripts/layout/extra/<contract>.json
+    (solc's storageLayout, written by scripts/layout/gen-extra-layouts.py), only while every source
+    file it pins (sha256 of the contract's import closure) is unchanged; None otherwise (fails closed).
+    Kept out of scripts/layout/golden/ so the analysis facts' digest is not touched."""
+    k_ = (str(Path(root).resolve()), contract)
+    if k_ not in _EXTRA:
+        out = None
+        p = Path(root) / "scripts" / "layout" / "extra" / f"{contract}.json"
+        try:
+            doc = json.loads(p.read_text())
+            pins = doc["sources_sha256"]
+            if isinstance(pins, dict) and pins and all(
+                    hashlib.sha256((Path(root) / f).read_bytes()).hexdigest() == h for f, h in pins.items()):
+                out = [r for r in doc["rows"] if isinstance(r, dict)]
+        except (OSError, ValueError, KeyError, TypeError):
+            out = None
+        _EXTRA[k_] = out
+    return _EXTRA[k_]
 
 
 def namespaced_rows(root, key) -> list:
@@ -1147,7 +1169,9 @@ def golden_rows(root, key):
                 rows = json.loads(p.read_text())
                 break
             except (OSError, ValueError):
-                continue
+                rows = extra_layout_rows(root, c)
+                if rows is not None:
+                    break
         ns = namespaced_rows(root, key) if root is not None else []
         _GOLDEN[k_] = (rows if isinstance(rows, list) else []) + ns if isinstance(rows, list) or ns else None
     return _GOLDEN[k_]
