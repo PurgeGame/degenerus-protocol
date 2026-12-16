@@ -12,7 +12,6 @@ import {IVRFCoordinator} from "../../contracts/interfaces/IVRFCoordinator.sol";
 import {IDegenerusGameTicketModule} from "../../contracts/interfaces/IDegenerusGameModules.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
-import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
 
 contract GasRouteTerminalSeeder is DegenerusGame {
     function credit(uint32 id, uint256 amount) external {
@@ -219,14 +218,15 @@ contract GasRouteSweepTerminalTest is DeployProtocol, GasRouteSweep {
             _answer();
             if (!game.rngLocked() && !game.advanceDue()) break;
         }
+        // Ticket buys small enough to leave the level's pool target unmet (the ending needs it unmet).
         vm.prank(ALICE);
-        game.purchaseOrderFor{value: 1.01 ether}(
-            0, 400, BoxOrderLib.boCustomFloor(1 ether), bytes32(0), MintPaymentKind.DirectEth, false);
+        game.purchaseOrderFor{value: 0.03 ether}(0, 1200, 0, bytes32(0), MintPaymentKind.DirectEth, false);
         vm.prank(BOB);
-        game.purchaseOrderFor{value: 1.01 ether}(
-            0, 200, BoxOrderLib.boCustomFloor(1 ether), bytes32(0), MintPaymentKind.DirectEth, false);
+        game.purchaseOrderFor{value: 0.02 ether}(0, 800, 0, bytes32(0), MintPaymentKind.DirectEth, false);
+        require(!game.livenessTriggered(), "fixture: purchases keep the deadline day open");
         vm.warp(block.timestamp + 1 days);
-        require(game.livenessTriggered() && !game.gameOver(), "fixture: the ending is due and unprocessed");
+        require(game.livenessTriggered(), "fixture: the purchase deadline fires the ending");
+        require(!game.gameOver(), "fixture: the ending is unprocessed");
     }
 
     function _hasWork() private returns (bool) {
