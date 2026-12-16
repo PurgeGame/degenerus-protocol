@@ -5393,17 +5393,54 @@ class Flow:
             memo[(g.fid, i)] = out
         return out
 
+    def _mem_dest_from(self, g, a0, p):
+        """A memory write's destination may point into p's memory: following how the pointer is
+        defined inside g (copies, casts, pointer arithmetic), it reaches p, or a definition that
+        could hand back any pointer (a call result, a parameter, a load). A constant address (the
+        scratch words, the free-memory pointer) or a fresh allocation is not p's."""
+        root = getattr(p, "name", None)
+        seen, st = set(), [a0]
+        while st:
+            v = st.pop()
+            if v is None:
+                return True
+            if isinstance(v, Constant):
+                continue
+            name = getattr(v, "name", None)
+            if v is p or (name is not None and name == root):
+                return True
+            if name in seen:
+                continue
+            seen.add(name)
+            ds = g.defs.get(name, []) if name else []
+            if not ds:
+                return True             # a parameter, a state or return variable: unknown
+            for d in ds:
+                if type(d).__name__.startswith("New"):
+                    continue                # a fresh allocation (new bytes, arrays, structs)
+                if isinstance(d, Assignment):
+                    st.append(d.rvalue)
+                elif isinstance(d, TypeConversion):
+                    st.append(d.variable)
+                elif isinstance(d, Binary):
+                    st.extend([d.variable_left, d.variable_right])
+                else:
+                    return True
+        return False
+
     def _pfw_scan(self, g, p, depth, seen):
         out, wnodes = {}, defaultdict(set)
         for n in g.nodes:
-            if n.type == NodeType.ASSEMBLY and any(w in str(getattr(n, "inline_asm", "") or "") for w in
-                                                   ("mstore8", "calldatacopy", "codecopy", "returndatacopy",
-                                                    "extcodecopy", "mcopy", "datacopy")):
+            # (assembly without per-op IR is unknown; with it, each memory write is judged by
+            # where it writes: _mem_dest_from)
+            if n.type == NodeType.ASSEMBLY and not g.yul_nodes and any(
+                    w in str(getattr(n, "inline_asm", "") or "") for w in
+                    ("mstore", "calldatacopy", "codecopy", "returndatacopy", "extcodecopy", "mcopy", "datacopy")):
                 return None
             for op in n.irs:
                 if isinstance(op, SolidityCall) and op.function.name.split("(")[0] in self.MEM_WRITES:
                     a0 = (op.arguments or [None])[0]
-                    if not (isinstance(a0, Constant) and str(a0.value) in ("64", "0x40")):
+                    if not (isinstance(a0, Constant) and str(a0.value) in ("64", "0x40")) and self._mem_dest_from(g, a0, p):
                         return None
                 lv = getattr(op, "lvalue", None)
                 if lv is p:

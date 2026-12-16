@@ -849,6 +849,15 @@ MUTANTS = [
        "        bool lockedAtStart = rngLockedFlag;\n        bool mutantLow = gasleft() < mutantGasFloor2;\n"
        "        if (mutantLow) mutantMarkG = 1;\n        if (mutantLow) revert E();\n")],
      ["mutantMarkG"]),
+    ("SO", "a shared helper writes its memory meter argument through an assembly pointer derived from it (a local copy plus an offset), and the Degenesis worker branches on the written field: an assembly write through the parameter is a real write back to each caller",
+     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
+       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantStampSrc;\n    uint256 internal mutantStampMark;\n\n"
+       "    function _mutantAsmStamp(MineFlipGas.Meter memory m, uint256 v) internal pure {\n"
+       "        assembly (\"memory-safe\") {\n            let q := m\n            mstore(add(q, 0x20), v)\n        }\n    }\n"),
+      (DS, "        MineFlipGas.Meter memory meter = MineFlipGas.start(gasAllowance);\n",
+       "        MineFlipGas.Meter memory meter = MineFlipGas.start(gasAllowance);\n"
+       "        _mutantAsmStamp(meter, mutantStampSrc);\n        if (meter.multiplierBps == 7) mutantStampMark = 1;\n")],
+     ["mutantStampMark"]),
     ("W8", "the miner's failure arm folds word data into the unpaid gas the bounty is sized from",
      [(GM, "            if (!ok) {\n                unpaidAttemptGas = MineFlipGas.consumed(beforeCall, gasleft());\n",
        "            if (!ok) {\n                unpaidAttemptGas = MineFlipGas.consumed(beforeCall, gasleft()) "
