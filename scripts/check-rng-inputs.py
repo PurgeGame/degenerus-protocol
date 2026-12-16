@@ -1442,15 +1442,18 @@ def crank_write_problem(facts, w, v, dd=None, root=ROOT, gas_ok=False):
     abort_ok = ABORT_FIELD in CREDIT_FIELDS
     gas_leaves = {"SV:gasleft"} | {f"CALLDATA:{c}#gasMultiplierBps" for c in CRANK}
     payable = crank_payable(root, w)
-    seen, todo, leaves, chunk, caller_ok = set(), [v], set(), set(), {}
+    seen, todo, leaves, chunk, caller_ok = set(), [(v, False)], set(), set(), {}
+    # frozen at request (request phases): the closure still judges gas and the caller on every crank
+    # write (USER 11-04 holds whenever it runs), but a leaf reached only through a variable frozen
+    # at the decision's request is no copy into the decision (the copied-leaf question only)
     frozen = _frozen_at_request(facts, w, dd)
+    copied = set()
     while todo:
-        x = todo.pop()
-        if x in seen:
+        x, fz = todo.pop()
+        fz = fz or x in frozen
+        if (x, fz) in seen or (x, False) in seen:
             continue
-        seen.add(x)
-        if x in frozen:
-            continue                  # written only before or at the request: frozen in d's window
+        seen.add((x, fz))
         entries = [(e, None) for e in [mine.get(x)] if x in mine] + \
             [(sp[x], f_) for f_, sp in splits.items() if x in sp]
         if not entries:
@@ -1484,8 +1487,10 @@ def crank_write_problem(facts, w, v, dd=None, root=ROOT, gas_ok=False):
                     caller_ok.setdefault(y, set()).add("bounty")  # the bounty ruling: the miner's own reward
                 else:
                     (chunk if in_chunk else leaves).add(y)
+                if not fz:
+                    copied.add(y)
                 if not y.startswith(("SV:", "CALLDATA:")):
-                    todo.append(y)
+                    todo.append((y, fz))
     bad = sorted({y for y in leaves if y in CRANK_AMBIENT or any(y.startswith(f"CALLDATA:{c}") for c in CRANK)})
     if bad:
         why_ = (" (the caller is accepted only on writes in " + " and ".join(
@@ -1497,9 +1502,8 @@ def crank_write_problem(facts, w, v, dd=None, root=ROOT, gas_ok=False):
                      f"{'payable' if payable else 'not resolved'})")
         return (f"the crank's write of {v} takes {bad[:3]} into its key, value or condition (through the crank's own "
                 f"writes){why_}")
-    leaves |= chunk
     ins = set((dd or {}).get("inputs", []))
-    stray = sorted(y for y in leaves - {v} if not y.startswith(("SV:", "CALLDATA:"))
+    stray = sorted(y for y in copied - {v} if not y.startswith(("SV:", "CALLDATA:"))
                    and any(x2 not in CRANK and y in facts.get("nocrank_writes", {}).get(x2, [y])
                            for x2 in facts.get("inputs", {}).get(y, {}).get("player", []))
                    and y not in ins)
@@ -7115,7 +7119,16 @@ def _caller_split_self_test():
             ("phases: phase facts not credited refuse (fail closed)", allc,
              phase_fx({"G.h": ["PRE_REQUEST"]}, {"d": ["IN_WINDOW"]}), False),
             ("phases: writer phases keyed per crank entry are read", pc,
-             phase_fx({W: {"G.h": ["PRE_REQUEST"]}}, {"d": ["IN_WINDOW"]}), True)]:
+             phase_fx({W: {"G.h": ["PRE_REQUEST"]}}, {"d": ["IN_WINDOW"]}), True),
+            ("phases: a PRE_REQUEST-only writer carrying an unrouted gas leaf still refuses (USER 11-04)", pc,
+             dict(phase_fx({"G.h": ["PRE_REQUEST"]}, {"d": ["IN_WINDOW"]}),
+                  write_leaves={W: {"G.v": e(control=["G.h"]), "G.h": e(value=["P.x", "SV:gasleft"])}}), False),
+            ("phases: a PRE_REQUEST-only writer carrying the caller outside the midday branch still refuses", pc,
+             dict(phase_fx({"G.h": ["PRE_REQUEST"]}, {"d": ["IN_WINDOW"]}),
+                  write_leaves={W: {"G.v": e(control=["G.h"]), "G.h": e(control=["P.x", "SV:msg.sender"])}}), False),
+            ("phases: a player leaf reached both through a frozen hop and directly is still copied", pc,
+             dict(phase_fx({"G.h": ["PRE_REQUEST"]}, {"d": ["IN_WINDOW"]}),
+                  write_leaves={W: {"G.v": e(control=["G.h", "P.x"]), "G.h": e(value=["P.x"])}}), False)]:
         CREDIT_FIELDS = cf
         why = crank_write_problem(f_ph, W, "G.v", dd_, ROOT)
         cases.append((label, None, None, None, (why is None) == want))
