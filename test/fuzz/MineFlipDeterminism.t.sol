@@ -353,6 +353,18 @@ contract MineFlipCorroborationMore is MineFlipHarness {
         emit log_named_uint("corroborate: reference calls", r.calls);
     }
 
+    /// @dev terminalVariant without the self-call frame: the variant's marker, calls and markers stay in
+    ///      the test function's own frame, in order.
+    function _terminalInline(uint8 kind, uint256 entropy, uint256 snap) private returns (uint256 diffs) {
+        Outcome memory v = _runTerminal(kind, entropy);
+        assertTrue(vm.revertToState(snap));
+        Outcome memory r = _runTerminal(K_REFERENCE, 0);
+        assertTrue(game.gameOver(), "the reference reached game over");
+        assertGt(r.calls, 0, "the terminal path ran");
+        assertGt(v.calls, 0, "the terminal variant ran");
+        diffs = _compareRecords(v, r, kind) + _compareStorage(v, r, kind);
+    }
+
     function test_corroboratePlayerDoors() public {
         smallDoors = 1;
         uint256 g0 = gasleft();
@@ -391,7 +403,7 @@ contract MineFlipCorroborationMore is MineFlipHarness {
         assertTrue(game.livenessTriggered(), "the stall ended the game");
         uint256 snap = vm.snapshotState();
         uint256 g0 = gasleft();
-        uint256 diffs = this.terminalVariant(K_RANDOM, 0x5eed, snap);
+        uint256 diffs = _terminalInline(K_RANDOM, 0x5eed, snap);
         emit log_named_uint("corroborate: gas", g0 - gasleft());
         assertEq(diffs, 0, "the terminal variant diverged");
         emit log_named_uint("rng-chunk-matched", K_REFERENCE);
@@ -404,7 +416,7 @@ contract MineFlipCorroborationMore is MineFlipHarness {
         assertTrue(game.livenessTriggered(), "the stall ended the game");
         uint256 snap = vm.snapshotState();
         uint256 g0 = gasleft();
-        uint256 diffs = this.terminalVariant(K_RANDOM, 0x5eed, snap);
+        uint256 diffs = _terminalInline(K_RANDOM, 0x5eed, snap);
         emit log_named_uint("corroborate: gas", g0 - gasleft());
         assertEq(diffs, 0, "the terminal variant diverged");
         emit log_named_uint("rng-chunk-matched", K_REFERENCE);
