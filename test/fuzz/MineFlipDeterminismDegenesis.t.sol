@@ -112,6 +112,8 @@ contract MineFlipCorroborationDegenesis is MineFlipHarness, DegenesisWeekOpening
         maxRecords = 2_048;
         (Outcome memory v, Outcome memory r, uint256 diffs) = _differentialAt(K_RANDOM, 0x5eed, 1);
         assertEq(diffs, 0, "random-gas calls settling the Degenesis backlog diverged from the reference");
+        // The reference run (variant 0) is the baseline both runs are compared to.
+        emit log_named_uint("rng-chunk-matched", K_REFERENCE);
         emit log_named_uint("rng-chunk-matched", K_RANDOM);
         emit log_named_uint("corroborate: crank calls (random gas)", v.calls);
         emit log_named_uint("corroborate: reference calls", r.calls);
@@ -122,6 +124,8 @@ contract MineFlipCorroborationDegenesis is MineFlipHarness, DegenesisWeekOpening
         maxRecords = 2_048;
         (Outcome memory v, Outcome memory r, uint256 diffs) = _differentialAt(K_MINERS, 0x5eed, 1);
         assertEq(diffs, 0, "miners settling the Degenesis backlog changed an outcome");
+        // The reference run (variant 0) is the baseline both runs are compared to.
+        emit log_named_uint("rng-chunk-matched", K_REFERENCE);
         emit log_named_uint("rng-chunk-matched", K_MINERS);
         emit log_named_uint("corroborate: crank calls (miners)", v.calls);
         emit log_named_uint("corroborate: reference calls", r.calls);
