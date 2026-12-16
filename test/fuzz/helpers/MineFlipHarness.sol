@@ -783,6 +783,8 @@ abstract contract MineFlipHarness is DeployProtocol {
             for (uint256 j; j < acc[i].storageAccesses.length; ++j) {
                 Vm.StorageAccess memory st = acc[i].storageAccesses[j];
                 if (!st.isWrite || st.reverted || st.previousValue == st.newValue || harness[st.account]) continue;
+                // The mock coordinator is no protocol account: its slots have no layout to attribute.
+                if (st.account == address(mockVRF)) continue;
                 if (!_insert(seen, _hash(st.account, st.slot))) continue;
                 o.wrAcc[k] = st.account;
                 o.wrSlot[k] = st.slot;
