@@ -18,6 +18,7 @@ test-assurance-tools:
 	@python3 scripts/test-rng-window-extract.py
 	@python3 scripts/check-rng-entries.py --self-test
 	@python3 scripts/check-rng-inputs.py --self-test
+	@python3 scripts/check-rng-baseline.py --self-test
 	@python3 scripts/audit/mutate-storage-reuse.py --check-anchors
 
 # Randomness completeness gates: SlithIR analysis of a fresh --build-info build (cached in it).
