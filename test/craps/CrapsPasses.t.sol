@@ -11,6 +11,7 @@ import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {GameTimeLib} from "../../contracts/libraries/GameTimeLib.sol";
 import {CrapsViews} from "./CrapsViews.sol";
 import {CrapsPins} from "./CrapsPins.sol";
+import {LogicalDaysFixture} from "../fuzz/helpers/LogicalDaysFixture.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {stdError} from "forge-std/Test.sol";
 
@@ -456,7 +457,7 @@ contract CrapsPassesTest is CrapsPins {
 
     /// @dev TODAY IS NOT RESERVABLE, and neither is a day already worded. Both would let the
     ///      holder see the terms before committing.
-    function test_aRunMustBeStrictlyFutureAndUnworded() public {
+    function test_aRunMustBeStrictlyFutureAndUnwordedOnTheMockedTable() public {
         vm.prank(ContractAddresses.GAME);
         craps.deliverPasses(_idFor(alice), 8, 0);
         // HOISTED. An inline `_today()` would be the call the expectation lands on, and the
@@ -1162,5 +1163,51 @@ contract CrapsAwardSplitTest is CrapsPins {
             if (logs[i].topics[0] == _SPLIT_SIG) ++splits;
         }
         assertEq(splits, 2, "two awards did not announce two independent splits");
+    }
+}
+
+/// @dev The run-reservation seal on the real protocol (the deployed Craps table, the real daily request):
+///      inside a request window a pass run on a strictly future, unworded day is taken (both the pass
+///      credit door and the prepaid door), while today's day and an already worded day are refused;
+///      the word then lands and the crank consumes it. No mock, etch or store.
+contract CrapsRunReservationWitness is LogicalDaysFixture {
+    address internal player = address(0xA11CE);
+
+    function test_aRunMustBeStrictlyFutureAndUnworded() public {
+        // Two served days: the second opens the first window day.
+        _nextLogical(777);
+        _nextLogical(779);
+        _giveWalletId(player);
+        crapsBattle.setPassCredits(player, 8, 0);
+        vm.prank(ContractAddresses.GAME);
+        coin.mintForGame_g152734(player, 1_000_000 ether);
+        uint24 worded = crapsBattle.currentDayIndex();
+        assertTrue(crapsBattle.dailyWordAt(worded) != 0, "the served day is worded");
+
+        // The next day's request is out; its word is delivered, not applied.
+        vm.warp(vm.getBlockTimestamp() + 1 days);
+        uint256 request = _requestLogical();
+        uint24 today = crapsBattle.currentDayIndex();
+        assertEq(crapsBattle.dailyWordAt(today), 0, "the request's day has no word yet");
+
+        // A strictly future, unworded run is taken, by pass credits and by prepayment.
+        vm.prank(player);
+        crapsBattle.applyCrapsPasses(0, today + 3, 1, false, 0);
+        vm.prank(player);
+        crapsBattle.buyFutureCrapsDays(0, today + 5, 1, false, 0);
+        // Today's day and an already worded day are not reservable.
+        vm.prank(player);
+        vm.expectRevert(CrapsBattleStorage.DayNotReservable.selector);
+        crapsBattle.applyCrapsPasses(0, today, 1, false, 0);
+        vm.prank(player);
+        vm.expectRevert(CrapsBattleStorage.DayNotReservable.selector);
+        crapsBattle.applyCrapsPasses(0, worded, 1, false, 0);
+        vm.prank(player);
+        vm.expectRevert(CrapsBattleStorage.BadPassCount.selector);
+        crapsBattle.applyCrapsPasses(0, today + 3, 0, false, 0);
+
+        mockVRF.fulfillRandomWords(request, 781);
+        _finishLogical();
+        assertTrue(crapsBattle.dailyWordAt(today) != 0, "the crank applied the word");
     }
 }
