@@ -424,12 +424,13 @@ jobs:
           python3 scripts/layout/gen-namespaced-layouts.py --check
           python3 scripts/layout/gen-extra-layouts.py --check
           python3 scripts/check-rng-entries.py forge-out-slither
-          cp forge-out-slither/rng-flow-facts.json .audit-test-logs/slither/
+          gzip -9 -c forge-out-slither/rng-flow-facts.json > .audit-test-logs/slither/rng-flow-facts.json.gz
           # the identity-input gate fails on every unsettled row; CI fails only on rows the recorded
           # baseline (docs/audit/rng-gate-baseline.json.gz) does not hold
           python3 scripts/check-rng-inputs.py forge-out-slither --json-out forge-out-slither/rng-inputs.json \
             --unsure-out .audit-test-logs/slither/rng-unsure-pairs.tsv > .audit-test-logs/slither/rng-inputs.log || true
           tail -n 4 .audit-test-logs/slither/rng-inputs.log
+          gzip -9 .audit-test-logs/slither/rng-unsure-pairs.tsv
           python3 scripts/check-rng-baseline.py --gate-json forge-out-slither/rng-inputs.json --facts forge-out-slither
       - name: Randomness witness tests (exactly the tests the identity-input manifest names)
         if: always()
