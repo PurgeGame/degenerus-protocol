@@ -116,6 +116,37 @@ Policy switches (on, each with its citation checked by the gate):
 Ruled gas route: the game-over drain's stETH read falling back to zero on gas starvation is accepted;
 `ForkDependencyEntryGas` fails if the dependency's gas grows toward the bound.
 
+## Crank gas routes
+
+A crank write the crank's gas or multiplier reaches is creditable only through a named route
+(`gas_routes`): meter, subwork and chunk only by execution evidence; a bounded call or deferral only
+when its proof switch (`GAS_ROUTE_PROOFS`) is on; anything else is refused. The switches are read only
+inside the open-crank write check, which needs `write_leaves` credited, so today they change no gate
+row; they take effect when that field is credited.
+
+On, each proved by `test/fuzz/GasRouteSweep*.t.sol` at sampled points (no admitted gas point commits a
+failure policy; a positive control with a costlier dependency does fail):
+
+- `bounded:vrf-topup`, `deferral:yield-steth-read` (the yield distribution's VRF top-up and stETH read);
+- `bounded:afking-pull` (the AFKing stETH pull: deferrals only below the admission edge, no expiry);
+- `bounded:GNRUS._redeemTo:390` and `:400` (GNRUS redemption);
+- `bounded:DegenerusGameGameOverModule._handleGameOverAdvance:413(_terminalDrainBatch)` and
+  `bounded:DegenerusGameGameOverModule._terminalDrainBatch:507` (the post-word terminal drain).
+
+Off:
+
+- `midday`: the sweep's digest covers only the mid-day request's own writes, not the other writes the
+  route reaches.
+- `_requestTerminalRng:441`: the sweep cannot tell a refused terminal request from an accepted one.
+- `_handleGameOverAdvance:377`: the pre-swap drain is never reached by the sweep fixture.
+- `_handleFinalSweep:761`: the drain-read ruling does not cover the final sweep's read.
+- Not swept: `_seatBody:1571`, `_refillVrfNative:1198` and `:1203`, `_topUpVrfNative:1236`,
+  `BoundedCall.callValueRemaining:44`, `requestDailyRng:60`, `retryRng:71`, `_payGameOverValue:1141`.
+
+Sampling limit: the sweeps use a 2% geometric grid with every class change bisected and scanned
+densely around it. Above about 2M gas (about 0.2M for the terminal stages) the grid step exceeds the
+dense window, so a failure window isolated inside one grid step there can be missed.
+
 ## Not proven (residual classes)
 
 | residual | cause |
@@ -124,7 +155,7 @@ Ruled gas route: the game-over drain's stETH read falling back to zero on gas st
 | copied selection leaves | those guard leaves are copied onto the control of every crank write; 11,541 in-window and 564,712 other open-crank rows per crank fail on a copied player-written leaf the decision does not list |
 | ADMIN five-write merge | five crank writes outside the terminal phase (coinflip player state, BAF tables) carry the governance caller through a context-insensitive merge of one helper's id parameter |
 | unmarked gas hops | the corroboration tests mark 86 of the 225 variables the crank writes; a write is credited only when every gas-carrying hop of its closure is marked, so no open-crank row is credited |
-| gas-route proofs | the bounded-call, mid-day-read and yield-read routes are credited only by their gas-sweep proofs; those switches are off, so rows reached by them stay refused |
+| gas routes without a proof | the routes listed as off under "Crank gas routes" stay refused; a write reached by one is not credited |
 | UNSURE rows | 3,773,885 rows over 1,709 (input, writer) pairs: the analysis over-approximates (merged crank steps, whole-struct memory, variable-level storage) and no reviewed line settles them |
 
 These rows are recorded in the baseline below; they are unsettled, not cleared.
