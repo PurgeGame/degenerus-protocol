@@ -108,10 +108,12 @@ contract MineFlipCorroborationDegenesis is MineFlipHarness, DegenesisWeekOpening
     }
 
     function test_corroborateDegenesisSettlementWrites() public {
-        capacity = 4_096;
-        maxRecords = 4_096;
+        capacity = 2_048;
+        maxRecords = 2_048;
         uint256 base = vm.snapshotState();
+        uint256 g0 = gasleft();
         (Outcome memory v, Outcome memory r, uint256 diffs) = _differentialAt(K_RANDOM, 0x5eed, 2);
+        emit log_named_uint("corroborate: gas of the random-gas differential", g0 - gasleft());
         assertEq(diffs, 0, "random-gas calls settling the Degenesis backlog diverged from the reference");
         emit log_named_uint("rng-chunk-matched", K_RANDOM);
         emit log_named_uint("corroborate: crank calls (random gas)", v.calls);

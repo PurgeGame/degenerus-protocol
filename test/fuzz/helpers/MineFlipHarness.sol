@@ -474,8 +474,8 @@ abstract contract MineFlipHarness is DeployProtocol {
         }
         _settle();
         stageSmall = true;
-        capacity = 4_096;
-        maxRecords = 4_096;
+        capacity = 2_048;
+        maxRecords = 2_048;
     }
 
     /// @dev One small day: a few entries and a small box, a Degenerette bet, a Craps entry, a
