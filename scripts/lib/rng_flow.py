@@ -2832,28 +2832,58 @@ class Flow:
     RETHROW = {"rethrowGasFailure": "full", "rethrowGasRefusal": "refusal-only"}
     GAS_REFUSALS = ("InsufficientExecutionGas", "WorkGasBound", "EmptyRevert")
 
+    GAS_REFUSAL_REVERTS = frozenset("revert " + e + "()" for e in GAS_REFUSALS)
+
     def _gas_refusal_arm(self, n):
-        """The arm starting at n reverts only with a gas refusal (`revert InsufficientExecutionGas()`,
-        `WorkGasBound()`, `EmptyRevert()`) before any other effect: what MineFlipGas.rethrowGasFailure
-        re-raises."""
-        seen, st = set(), [n]
-        found = False
-        while st:
-            y = st.pop()
-            if y is None or y in seen:
-                continue
-            seen.add(y)
+        """Every path of the arm starting at n reverts with a gas refusal (`revert
+        InsufficientExecutionGas()`, `WorkGasBound()`, `EmptyRevert()`, matched by exact signature:
+        what MineFlipGas.rethrowGasFailure re-raises by selector) before any other effect, and
+        nothing on the way can raise anything else (no call, require/assert, other revert, assembly,
+        panic-capable arithmetic, index or enum conversion); a loop or a path that falls through
+        fails."""
+        memo = {}
+
+        def node_ok(y):
+            if y.type == NodeType.ASSEMBLY or getattr(y, "inline_asm", None):
+                return None
+            hit = False
             for op in y.irs:
-                if isinstance(op, SolidityCall) and op.function.name.startswith("revert "):
-                    if not any(e in op.function.name for e in self.GAS_REFUSALS):
-                        return False
-                    found = True
-                elif isinstance(op, (InternalCall, LibraryCall, HighLevelCall, LowLevelCall)) or \
-                        getattr(op, "lvalue", None) is not None and not isinstance(op, (Binary, Condition, Unary, Assignment, TypeConversion)):
-                    return False
-            if not found:
-                st.extend(y.sons)
-        return found
+                if isinstance(op, SolidityCall):
+                    nm = op.function.name
+                    if nm in self.GAS_REFUSAL_REVERTS:
+                        hit = True
+                        break
+                    if nm != "gasleft()":
+                        return None
+                elif isinstance(op, Binary):
+                    if op.type in self.PANIC_OPS:
+                        return None
+                elif isinstance(op, TypeConversion):
+                    if type(op.type).__name__ == "UserDefinedType":
+                        return None
+                elif isinstance(op, (Condition, Unary, Assignment)):
+                    continue
+                else:
+                    return None
+            return hit
+
+        def ok(y, onpath):
+            if y is None or y in onpath:
+                return False
+            if y in memo:
+                return memo[y]
+            r = node_ok(y)
+            if r is None:
+                res = False
+            elif r:
+                res = True
+            elif not y.sons:
+                res = False
+            else:
+                res = all(ok(z, onpath | {y}) for z in y.sons)
+            memo[y] = res
+            return res
+        return ok(n, frozenset())
 
     def _swallow_kind(self, fi, cs, flag):
         """How a call whose failure the caller can survive treats a gas failure. "full": every
@@ -3024,7 +3054,18 @@ class Flow:
         return True
 
     MEM_WRITES = ("mstore", "mstore8", "calldatacopy", "codecopy", "returndatacopy", "extcodecopy", "mcopy",
-                  "datacopy")
+                  "datacopy", "call", "callcode", "staticcall", "delegatecall")
+    # the argument a memory-writing opcode writes at (a call's output pointer)
+    MEM_DEST_ARG = {"extcodecopy": 1, "call": 5, "callcode": 5, "staticcall": 4, "delegatecall": 4}
+
+    @staticmethod
+    def _low_const(v):
+        """A constant memory address below 0x80 (the scratch words, the free-memory pointer, the
+        zero slot): never an allocated object's memory."""
+        try:
+            return int(str(v.value), 0) < 0x80
+        except (TypeError, ValueError):
+            return False
 
     def _param_written(self, g, i, depth=0, seen=None):
         """Function g (or a callee it passes the parameter to) can write into its memory parameter
@@ -4151,6 +4192,41 @@ class Flow:
             ds = g.defs.get(getattr(v, "name", None), []) if v is not None else []
             return len(ds) == 1 and isinstance(ds[0], Unary)
 
+        def implied(v, truth, depth):
+            """{(predicate tag, value)} that `v == truth` proves."""
+            if v is None or depth > 8:
+                return set()
+            if isinstance(v, StateVariable):
+                return {("gameover", truth)} if v.name == "gameOver" else set()
+            ds = g.defs.get(getattr(v, "name", None), [])
+            if len(ds) != 1:
+                return set()
+            d = ds[0]
+            if isinstance(d, (InternalCall, LibraryCall)):
+                t_ = tag_calls.get(getattr(d.function, "name", None))
+                return {(t_, truth)} if t_ else set()
+            if isinstance(d, Unary) and str(d.type).endswith("BANG"):
+                return implied(d.rvalue, not truth, depth + 1)
+            if isinstance(d, Binary):
+                if d.type == BinaryType.ANDAND and truth:
+                    return implied(d.variable_left, True, depth + 1) | implied(d.variable_right, True, depth + 1)
+                if d.type == BinaryType.OROR and not truth:
+                    return implied(d.variable_left, False, depth + 1) | implied(d.variable_right, False, depth + 1)
+            if isinstance(d, Assignment):
+                return implied(d.rvalue, truth, depth + 1)
+            return set()
+
+        def arm_label(lits):
+            if ("gameover", True) in lits:
+                return "TERMINAL"
+            if ("liveness", True) in lits:
+                return "LIVENESS"
+            if ("loans", True) in lits or ("active", True) in lits or ("complete", False) in lits:
+                return "IN_WINDOW"
+            if ("complete", True) in lits:
+                return "PRE_REQUEST"
+            return None
+
         def ret_label(n):
             for op in n.irs:
                 if isinstance(op, Return):
@@ -4180,20 +4256,14 @@ class Flow:
                 t, f_ = self._if_sons(n)
                 tg = tags(n)
                 lt, lf = lab, lab
-                if lab is None:
-                    if "gameover" in tg:
-                        lt = "TERMINAL"
-                    elif "liveness" in tg:
-                        lt = "LIVENESS"
-                    elif "loans" in tg:
-                        lt = "IN_WINDOW"
-                    elif "complete" in tg:
-                        if negated_complete(n):
-                            lt, lf = "IN_WINDOW", "PRE_REQUEST"
-                        else:
-                            lt, lf = "PRE_REQUEST", "IN_WINDOW"
-                    elif "active" in tg:
-                        lt = "IN_WINDOW"
+                if lab is None and tg:
+                    # each arm is labelled only by the predicate values its condition proves there
+                    # (through `!`, `&&` on the true arm, `||` on the false arm); any other shape
+                    # leaves the arm unlabelled, which is every phase
+                    cop = next((o for o in n.irs if isinstance(o, Condition)), None)
+                    cv_ = getattr(cop, "value", None) if cop is not None else None
+                    lt = arm_label(implied(cv_, True, 0))
+                    lf = arm_label(implied(cv_, False, 0))
                 stack += [(t, lt), (f_, lf)]
             else:
                 stack += [(y, lab) for y in n.sons]
@@ -4205,7 +4275,7 @@ class Flow:
         self._aphase_memo = (out, {n: sorted({ph for _a, ph in v}) for n, v in node_phase.items()}, g)
         return self._aphase_memo
 
-    def _phase_facts(self, D, decisions, input_writers):
+    def _phase_facts(self, D, decisions, input_writers, outside=()):
         """(action_phase, var_writer_phases, in-window guard leaves {leaf: player-writable}, per
         decision index the phases of the actions whose call graph reaches it). A write's phase is
         its action's (AT_REQUEST for the request actions' dispatches; the miner's own writes take
@@ -4272,11 +4342,17 @@ class Flow:
             if k[0] in ("S", "RS"):
                 nm = self.var_name(v if k[0] == "S" else k[1])
                 gl[nm] = bool(set(input_writers.get(nm, {}).get("player", ())) - set(self.CRANK_ENTRIES))
+        # a decision a non-crank entry's transaction can run (any time, any phase) is not confined
+        # to the crank's passes: PLAYER (a player entry) or ROLE (a role-gated entry)
+        oph = defaultdict(set)
+        for efi, label in outside:
+            for x in self.entry_closure(efi):
+                oph[x].add(label)
         dph = {}
         for i, d in enumerate(D):
             ph = set()
             for fid in d["fids"]:
-                ph |= fph.get(fid, set())
+                ph |= fph.get(fid, set()) | oph.get(fid, set())
             dph[i] = sorted(ph)
         return aph, {v: sorted(p_) for v, p_ in sorted(vph.items())}, dict(sorted(gl.items())), dph
 
@@ -5677,7 +5753,9 @@ class Flow:
             if v is None:
                 return True
             if isinstance(v, Constant):
-                continue
+                if self._low_const(v):
+                    continue
+                return True             # an allocated address: may be p's
             name = getattr(v, "name", None)
             if v is p or (name is not None and name == root):
                 return True
@@ -5706,13 +5784,14 @@ class Flow:
             # (assembly without per-op IR is unknown; with it, each memory write is judged by
             # where it writes: _mem_dest_from)
             if n.type == NodeType.ASSEMBLY and not g.yul_nodes and any(
-                    w in str(getattr(n, "inline_asm", "") or "") for w in
-                    ("mstore", "calldatacopy", "codecopy", "returndatacopy", "extcodecopy", "mcopy", "datacopy")):
+                    w in str(getattr(n, "inline_asm", "") or "") for w in self.MEM_WRITES):
                 return None
             for op in n.irs:
                 if isinstance(op, SolidityCall) and op.function.name.split("(")[0] in self.MEM_WRITES:
-                    a0 = (op.arguments or [None])[0]
-                    if not (isinstance(a0, Constant) and str(a0.value) in ("64", "0x40")) and self._mem_dest_from(g, a0, p):
+                    args_ = list(op.arguments or [])
+                    i_ = self.MEM_DEST_ARG.get(op.function.name.split("(")[0], 0)
+                    a0 = args_[i_] if i_ < len(args_) else None
+                    if not (isinstance(a0, Constant) and self._low_const(a0)) and self._mem_dest_from(g, a0, p):
                         return None
                 lv = getattr(op, "lvalue", None)
                 if lv is p:
@@ -7697,6 +7776,10 @@ class Flow:
         for dst, srcs in g.deps.items():
             for x in srcs:
                 rev[x].add(dst)
+        # a parameter passed by reference (memory struct, array, bytes): a value stored into it
+        # reaches the caller, not handed back by return
+        refp = {p.name for p in g.f.parameters if self._is_ref_type(getattr(p, "type", None))}
+        root_of = lambda nm: re.split(r"[.\[]", str(nm), 1)[0]
         while stack:
             x = stack.pop()
             k_ = self.Vk[x]
@@ -7705,6 +7788,8 @@ class Flow:
             for y in rev.get(x, ()):
                 if y not in users:
                     if self.Vk[y][0] not in ("L", "T", "R"):
+                        return False
+                    if self.Vk[y][0] == "L" and len(self.Vk[y]) > 2 and root_of(self.Vk[y][2]) in refp:
                         return False
                     users.add(y)
                     stack.append(y)
@@ -12624,7 +12709,10 @@ class Flow:
         if name in self.DEFERRAL_ROUTES:
             return "deferral:" + name
         if cs.kind not in ("internal", "library"):
-            flag = cs.ok_vid if cs.ok_vid is not None else (cs.lvals[0] if cs.lvals else None)
+            # the success flag: a low-level call's first value; a high-level call's values are data
+            flag = cs.ok_vid
+            if flag is None and (cs.kind in ("low", "send") or cs.kind.startswith("yul-")) and cs.lvals:
+                flag = cs.lvals[0]
             if flag is not None and self._rethrows(g, flag):
                 return "bounded:reraise"
         return "bounded:" + name
@@ -12742,6 +12830,22 @@ class Flow:
                     st.append(w_)
             return found, ms
 
+        pass_through = lambda k: k == "chunk" or k == "bounded:reraise"
+
+        def behind(v, active):
+            # the routes reaching v: the first marker on each way back, and past a pass-through
+            # marker (a re-raise, the worker dispatch) the routes of the data it returns as well
+            out_ = set()
+            direct, ms = back(v, True)
+            if direct:
+                out_.add("subwork")
+            for m in ms:
+                if back(m, False)[0]:
+                    out_.add(marker[m])
+                    if pass_through(marker[m]) and m not in active:
+                        out_ |= behind(m, active | {m})
+            return out_
+
         def routes(v):
             if v in memo:
                 return memo[v]
@@ -12750,12 +12854,7 @@ class Flow:
                 if v in gasl:
                     out_.add("subwork")
                 else:
-                    direct, ms = back(v, True)
-                    if direct:
-                        out_.add("subwork")
-                    for m in ms:
-                        if back(m, False)[0]:
-                            out_.add(marker[m])
+                    out_ = behind(v, frozenset({v}))
             memo[v] = out_
             return out_
         result = {}
@@ -13821,7 +13920,10 @@ class Flow:
         srcs = [{k: v for k, v in s.items() if k != "vid"} for s in self.source_list]
         # the phase of the rng cycle each miner action runs in (_action_phases), the phases of each
         # crank-written variable's writers, and per decision the phases of the passes reaching it
-        pf = self._phase_facts(D, decisions, input_writers)
+        outside = [(fi, "PLAYER" if c == "PLAYER" else "ROLE") for k, fi, c in self.entry_list
+                   if (c == "PLAYER" or str(c).startswith("ROLE")) and f"{k}.{fi.f.full_name}" not in self.CRANK_ENTRIES
+                   and not (fi.f.view or fi.f.pure)]
+        pf = self._phase_facts(D, decisions, input_writers, outside)
         if pf is not None:
             for i_, ph in pf[3].items():
                 if i_ in id_of:
