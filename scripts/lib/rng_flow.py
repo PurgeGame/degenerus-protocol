@@ -162,10 +162,18 @@ Stages (see docs/TESTING.md, "Randomness completeness gates"):
    (whether, and before which other action, it runs in this call) and are listed apart as
    "admission" when the action commutes with every other selectable action (Bernstein over the
    dispatch targets' write and read sets; the conflicting pairs are `selection_conflicts`),
-   otherwise they stay control. `gas_routes`: {"<view>:<crank entry>":
+   otherwise they stay control. `action_phase`: {miner action: phases} from the path conditions
+   of the selector's return sites (TERMINAL, IN_WINDOW: while a word is pending or unconsumed,
+   PRE_REQUEST: complete with no request, AT_REQUEST: the request actions' own dispatches);
+   `var_writer_phases`: {crank-written variable: phases of its writers}; `in_window_guard_leaves`:
+   {leaf the selector reads on an IN_WINDOW return path: a player entry other than the crank
+   writes it}; per decision
+   `action_phases`: the phases of the passes whose call graph reaches it. `gas_routes`: {"<view>:<crank entry>":
    {variable: route kinds}} for every crank write whose control, key or value lists the gas left
    or the gas multiplier: "meter" (a MineFlipGas sizing result: a child budget, the gas available),
-   "bounded:<route>" (a bounded or low-level call's success or result, by route), "midday" (the selection's
+   "bounded:<route>" (a bounded or low-level call's success or result, by route; "bounded:reraise"
+   for a pass-through; "deferral:<route>"; "chunk" for the miner's dispatch; "bounty" for the
+   miner's unpaid attempt gas), "midday" (the selection's
    midday eligibility read), "subwork" (no marker: a callee result that carries where it
    stopped), "none" (no route found);
 5. writers: per input, the entries that can write it, with the guard facts common to every write,
@@ -4103,6 +4111,170 @@ class Flow:
                     vids.add(v)
         self._mac_memo = (vids, S, set(sel["cur"]))
         return self._mac_memo
+
+    PHASE_REQUEST_ACTIONS = ("RequestDaily", "RequestMidday")
+
+    def _action_phases(self):
+        """({action: phases}, {return node: phase}, selector fi) for the miner's selector, derived from
+        the path conditions of its return sites (walking its graph from the entry): a return under
+        `gameOver` or the liveness test is TERMINAL (the liveness Wait, which can run while a word
+        is pending, is IN_WINDOW), under the loan-seizure test or a true request-active test or the
+        incomplete-word arm of `_rngComplete()` is IN_WINDOW, and past the complete-word arm is
+        PRE_REQUEST. The request actions' own dispatches seal the request: AT_REQUEST for their
+        writes (their selection is PRE_REQUEST). None without the selection facts."""
+        memo = getattr(self, "_aphase_memo", "unset")
+        if memo != "unset":
+            return memo
+        self._aphase_memo = None
+        sel = self._midday_selection()
+        if sel is None:
+            return None
+        g = self.flist[sel["selector"]]
+        tag_calls = {"_rngComplete": "complete", "_rngRequestActive": "active", "_livenessTriggered": "liveness",
+                     "_loansDuePending": "loans"}
+
+        def tags(n):
+            out = set()
+            for op in n.irs:
+                if isinstance(op, (InternalCall, LibraryCall)) and getattr(op.function, "name", None) in tag_calls:
+                    out.add(tag_calls[op.function.name])
+                for r in (getattr(op, "read", None) or []):
+                    if isinstance(r, StateVariable) and r.name == "gameOver":
+                        out.add("gameover")
+            return out
+
+        def negated_complete(n):
+            cop = next((o for o in n.irs if isinstance(o, Condition)), None)
+            v = getattr(cop, "value", None) if cop is not None else None
+            ds = g.defs.get(getattr(v, "name", None), []) if v is not None else []
+            return len(ds) == 1 and isinstance(ds[0], Unary)
+
+        def ret_label(n):
+            for op in n.irs:
+                if isinstance(op, Return):
+                    vals = list(op.values)
+                    if len(vals) == 1 and getattr(vals[0], "name", None):
+                        ds = g.defs.get(vals[0].name, [])
+                        if len(ds) == 1 and isinstance(ds[0], Member):
+                            return str(ds[0].variable_right)
+            return None
+        node_phase = {}
+        seen = set()
+        stack = [(g.f.entry_point, None)] if g.f.entry_point is not None else []
+        while stack:
+            n, lab = stack.pop()
+            if n is None or (n, lab) in seen:
+                continue
+            seen.add((n, lab))
+            a = ret_label(n)
+            if a is not None:
+                ph = lab
+                if lab == "LIVENESS":
+                    ph = "IN_WINDOW" if a == "Wait" else "TERMINAL"
+                node_phase.setdefault(n, set()).add((a, ph or "UNKNOWN"))
+            if n.type == NodeType.IF and len(n.sons) == 2:
+                t, f_ = self._if_sons(n)
+                tg = tags(n)
+                lt, lf = lab, lab
+                if lab is None:
+                    if "gameover" in tg:
+                        lt = "TERMINAL"
+                    elif "liveness" in tg:
+                        lt = "LIVENESS"
+                    elif "loans" in tg:
+                        lt = "IN_WINDOW"
+                    elif "complete" in tg:
+                        if negated_complete(n):
+                            lt, lf = "IN_WINDOW", "PRE_REQUEST"
+                        else:
+                            lt, lf = "PRE_REQUEST", "IN_WINDOW"
+                    elif "active" in tg:
+                        lt = "IN_WINDOW"
+                stack += [(t, lt), (f_, lf)]
+            else:
+                stack += [(y, lab) for y in n.sons]
+        phases = defaultdict(set)
+        for n, pairs in node_phase.items():
+            for a, ph in pairs:
+                phases[a].add(ph)
+        out = {a: sorted(v) for a, v in sorted(phases.items())}
+        self._aphase_memo = (out, {n: sorted({ph for _a, ph in v}) for n, v in node_phase.items()}, g)
+        return self._aphase_memo
+
+    def _phase_facts(self, D, decisions, input_writers):
+        """(action_phase, var_writer_phases, in-window guard leaves {leaf: player-writable}, per
+        decision index the phases of the actions whose call graph reaches it). A write's phase is
+        its action's (AT_REQUEST for the request actions' dispatches; the miner's own writes take
+        the actions the selection may hold at the write: _midday_selection's S)."""
+        ap = self._action_phases()
+        sel = self._midday_selection()
+        if ap is None or sel is None:
+            return None
+        aph, node_phase, g = ap
+        M, S, cur = sel["miner"], sel["S"], set(sel["cur"])
+
+        def wphase(a):
+            a = str(a).split(".")[-1]
+            return {"AT_REQUEST"} if a in self.PHASE_REQUEST_ACTIONS else set(aph.get(a, ["UNKNOWN"]))
+        vph = defaultdict(set)
+        fph = defaultdict(set)              # function -> phases of the passes that run it
+        direct = {}
+        for fi in self.flist:
+            d_ = set()
+            for w in fi.writes:
+                info = self._winfo.get(id(w))
+                if info:
+                    d_ |= {self.var_name(t_) for t_ in info["targets"]}
+            direct[fi.fid] = d_
+        for (csid, t), acts in sel["acts_of"].items():
+            if not acts:
+                continue
+            ph = set().union(*(wphase(a) for a in acts))
+            # (the target's call closure with call contexts respected, as the chunk facts' worker
+            # closures: a call bound by selector reaches only its own context's targets)
+            for x in self._ctx_closure(t):
+                fph[x] |= ph
+                for v in direct.get(x, ()):
+                    vph[v] |= ph
+        allph = set().union(*(set(v) for v in aph.values())) | {"AT_REQUEST"}
+        for n in M.nodes:
+            acts = set().union(*(set(S.get(n, {}).get(v, ())) for v in cur)) if S.get(n) else set()
+            ph = set().union(*(wphase(a) for a in acts)) if acts else set(allph)
+            for w in M.writes:
+                if w[4] is n:
+                    info = self._winfo.get(id(w))
+                    for t_ in (info or {}).get("targets", ()):
+                        vph[self.var_name(t_)] |= ph
+            for cs in M.calls:
+                # (internal calls, and the miner's own outside calls such as the bounty credit;
+                # the worker dispatch is taken per target above)
+                if cs.node is n and (cs.kind in ("internal", "library", "high")):
+                    for c_ in cs.callees:
+                        for x in self._ctx_closure(c_.fid):
+                            fph[x] |= ph
+                            for v in direct.get(x, ()):
+                                vph[v] |= ph
+        fph[M.fid] |= allph
+        # the in-window guard leaves: what the selector reads on its IN_WINDOW return paths
+        guards = set()
+        for n, phs in node_phase.items():
+            if "IN_WINDOW" in phs:
+                cv, _u = self._ctrl_cond_vids(g, n)
+                for v in cv:
+                    guards |= set(self._decode(self._slice_bits(v)))
+        gl = {}
+        for v in guards:
+            k = self.Vk[v]
+            if k[0] in ("S", "RS"):
+                nm = self.var_name(v if k[0] == "S" else k[1])
+                gl[nm] = bool(set(input_writers.get(nm, {}).get("player", ())) - set(self.CRANK_ENTRIES))
+        dph = {}
+        for i, d in enumerate(D):
+            ph = set()
+            for fid in d["fids"]:
+                ph |= fph.get(fid, set())
+            dph[i] = sorted(ph)
+        return aph, {v: sorted(p_) for v, p_ in sorted(vph.items())}, dict(sorted(gl.items())), dph
 
     def _selector_guards(self, gfid):
         """{enum member name: condition ids deciding a return of it (None: one has no condition
@@ -12434,6 +12606,25 @@ class Flow:
         ("pullAfkingSteth", "callRemaining"): "afking-pull",
     }
 
+    DEFERRAL_ROUTES = ("yield-steth-read",)
+
+    def _bounded_route_kind(self, g, cs, callee_names):
+        """The route kind of a dependency call's outcome: "chunk" for the miner's worker dispatch (a
+        failed pass rolls back and the committed prefix stays; the worker runs first next call),
+        "bounded:reraise" for a call whose every failing path re-raises the failure (a pass-through:
+        the callee's own routes apply), "deferral:<name>" for a read whose failure only defers the
+        work, else "bounded:<route name>"."""
+        if g.decl.split("(")[0] == "GameMiner._mineFlip" and cs.kind not in ("internal", "library"):
+            return "chunk"
+        name = self._bounded_route_name(g, cs, callee_names)
+        if name in self.DEFERRAL_ROUTES:
+            return "deferral:" + name
+        if cs.kind not in ("internal", "library"):
+            flag = cs.ok_vid if cs.ok_vid is not None else (cs.lvals[0] if cs.lvals else None)
+            if flag is not None and self._rethrows(g, flag):
+                return "bounded:reraise"
+        return "bounded:" + name
+
     def _bounded_route_name(self, g, cs, callee_names):
         """A stable name for a bounded route: the two named sweeps (vrf-topup, afking-pull), else
         `Contract.function:line` of the call site (with the wrapped helper's name)."""
@@ -12453,6 +12644,9 @@ class Flow:
         - "meter": a MineFlipGas sizing result (a child budget, the gas available, a scaled amount);
         - "bounded:<route>": a bounded or low-level call's success flag or result, or a protocol helper
           wrapping one (vrf-topup, afking-pull, else the call site `Contract.function:line`);
+          "bounded:reraise" when every failing path re-raises (a pass-through); "deferral:<route>"
+          when a failure only defers the work; "chunk" for the miner's worker dispatch; "bounty"
+          for the miner's unpaid attempt gas;
         - "midday": the selection's midday eligibility read (_minerMiddayEligible);
         - "subwork": reached with no marker (a callee's result that carries where it stopped);
         - "none": no route found (the gate keeps such a write refused)."""
@@ -12512,12 +12706,13 @@ class Flow:
                     kind = "midday"
                 elif cs.kind in ("internal", "library") and callee_names & set(self.GAS_ROUTE_HELPERS):
                     # a dependency call wrapped by a protocol helper: named by its route
-                    kind = "bounded:" + self._bounded_route_name(g, cs, callee_names)
+                    kind = self._bounded_route_kind(g, cs, callee_names)
                 elif fn in self.GAS_ROUTE_BOUNDED or cs.ok_vid is not None or cs.external or \
                         cs.kind in ("low", "send") or cs.kind.startswith("yul-"):
-                    kind = "bounded:" + self._bounded_route_name(g, cs, callee_names)
+                    kind = self._bounded_route_kind(g, cs, callee_names)
                 elif fn in self.GAS_ROUTE_SIZING and any(c_.decl.startswith("MineFlipGas.") for c_ in cs.callees):
-                    kind = "meter"
+                    # the miner's unpaid attempt gas sizes only its bounty
+                    kind = "bounty" if (gname == "GameMiner._mineFlip" and fn == "consumed") else "meter"
                 else:
                     continue
                 for x in outs_:
@@ -13620,6 +13815,13 @@ class Flow:
                             "contract": key, "writes_input": name in written_inputs,
                             "payable": bool(fi.f.payable)})
         srcs = [{k: v for k, v in s.items() if k != "vid"} for s in self.source_list]
+        # the phase of the rng cycle each miner action runs in (_action_phases), the phases of each
+        # crank-written variable's writers, and per decision the phases of the passes reaching it
+        pf = self._phase_facts(D, decisions, input_writers)
+        if pf is not None:
+            for i_, ph in pf[3].items():
+                if i_ in id_of:
+                    decisions[id_of[i_]]["action_phases"] = ph
         return {
             "version": FACTS_VERSION,
             "sources": srcs,
@@ -13632,6 +13834,9 @@ class Flow:
             "midday_writes": dict(getattr(self, "_midday_out", {})),
             "gas_routes": dict(sorted(getattr(self, "_gas_routes_out", {}).items())),
             "selection_conflicts": dict(sorted(getattr(self, "_selection_conflicts", {}).items())),
+            "action_phase": pf[0] if pf else {},
+            "var_writer_phases": pf[1] if pf else {},
+            "in_window_guard_leaves": pf[2] if pf else {},
             "bounty_writes": dict(getattr(self, "_bounty_out", {})),
             "swallow_sites": dict(sorted(self.swallow.items())),
             "swallow_arm": arms,

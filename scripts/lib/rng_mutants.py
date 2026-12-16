@@ -918,6 +918,22 @@ MUTANTS = [
        "        MineFlipGas.Meter memory meter = MineFlipGas.start(gasAllowance);\n"
        "        _mutantBump(meter, mutantFloorSrc);\n        if (meter.floor == 5) mutantMarkF = 1;\n")],
      ["mutantMarkF"]),
+    ("PA", "the Degenerette worker (an in-window action) stores the player-bought deity pass count: an IN_WINDOW writer of a value taken from a player-written leaf",
+     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
+       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantWin;\n"),
+      (DG, "    function runDegeneretteWork_g670(uint256 gasAllowance) external returns (MineFlipGas.Result memory) {\n",
+       "    function runDegeneretteWork_g670(uint256 gasAllowance) external returns (MineFlipGas.Result memory) {\n"
+       "        mutantWin = deityPassSales;\n")],
+     ["mutantWin"]),
+    ("PB", "the Degenesis settlement test moves above the rng check: a PRE_REQUEST action becomes selectable while a word is pending (its writes become IN_WINDOW)",
+     [(ST, "        if (_degenesisSettlePending()) return MinerAction.DegenesisSettle;\n", ""),
+      (ST, "        if (!_rngComplete()) {\n",
+       "        if (_degenesisSettlePending()) return MinerAction.DegenesisSettle;\n        if (!_rngComplete()) {\n")],
+     ["DegenesisSettle"]),
+    ("PC", "an in-window selection test reads the player-bought deity pass count: an in-window guard leaf a player writes",
+     [(ST, "            if (!ticketsFullyProcessed) return MinerAction.Tickets;\n",
+       "            if (deityPassSales == 7) return MinerAction.Wait;\n            if (!ticketsFullyProcessed) return MinerAction.Tickets;\n")],
+     ["deityPassSales"]),
     ("W8", "the miner's failure arm folds word data into the unpaid gas the bounty is sized from",
      [(GM, "            if (!ok) {\n                unpaidAttemptGas = MineFlipGas.consumed(beforeCall, gasleft());\n",
        "            if (!ok) {\n                unpaidAttemptGas = MineFlipGas.consumed(beforeCall, gasleft()) "
