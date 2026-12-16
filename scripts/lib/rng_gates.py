@@ -605,7 +605,7 @@ def chain_ok(root_dir, keys, root_hex, chain) -> bool:
                 continue
             levels = _chain_levels(tl)
             if levels is not None and levels[-1] == "arr" and len(chain) == len(levels) - 1:
-                levels = levels[:-1] + ["head"]      # the array's length slot (its head), offset 0
+                levels = levels[:-2] + ["head"]      # the last mapping step reaches the array's length slot
             if levels is None or len(levels) != len(chain):
                 continue
             offs = [int(o) for _k, o in chain]
