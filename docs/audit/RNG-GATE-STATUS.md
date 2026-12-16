@@ -41,9 +41,13 @@ Machine-checked from the facts (pass without evidence):
 Evidence and rulings: AMOUNT-RULED 36,680, KEY-SEPARATED 23,722, SEALED-BEFORE 248 and the ruled classes
 (RULED-POSTWORD-BOON 10,080, RULED-QUEST-AT-REQUEST 2,211, RULED-LOAN-WORD-TIMING 468,
 RULED-CLAIMANT-TIMING 152, RULED-VRF-STALL-14D 91, RULED-VRF-COORDINATOR-SWAP 90,
-RULED-FOIL-CLAIM-TIMING 44). Their checks need the witness tests' execution evidence
-(`--witness-evidence`); the CI gate run has none, so most of these rows fail I-05 there and are held in
-the baseline. `make check-rng-witness-tests` runs the named witness tests in the same CI job.
+RULED-FOIL-CLAIM-TIMING 44). Most of these rows fail I-05 and are held in the baseline. They are stale
+reviewed lines, not rows waiting for evidence: the full witness run (all 29 named witness tests pass,
+evidence accepted for this tree) leaves the gate output unchanged at 82,118 failures with or without
+`--witness-evidence`. Only 438 I-05 rows fail on an evidence or window reason; the rest fail earlier,
+on the line's static seal or binding check, which no longer holds against the current analysis (for
+example, a seal that is a view function, or one that does not dominate the request).
+`make check-rng-witness-tests` runs the named witness tests in the CI job.
 
 Open crank (the writer is `mineRun` or `gameAdvance`): 577,666 candidate rows per crank. Measured with
 write_leaves credited (not the landed configuration), under the default ruled policy, 1,413 rows per
@@ -164,12 +168,38 @@ These rows are recorded in the baseline below; they are unsettled, not cleared.
 
 ## Detection (planted bugs)
 
-<!-- TO BE UPDATED with the campaign run on the landing commit. -->
-`python3 scripts/check-rng-inputs.py --mutants <dir>` plants one selection or protection bug at a time
-and requires the gates to fail on it. Figures from the last campaign (earlier gate version): 17
-planted bugs; 15 detected at their own site; one (a new flow from a variable that is already an
-input) detected only incidentally, since it changes no row; one missed (its checks need chunk facts
-that are not credited).
+`python3 scripts/check-rng-inputs.py --mutants <dir>` plants one selection or protection bug at a time in
+a scratch copy of the tree. The campaign on this tree judged each mutant by the CI verdict (entry gate,
+identity-input gate, baseline check) with the committed baseline.
+
+- The unmutated tree passes the CI verdict.
+- All 17 planted bugs fail it; 6 (the mutants that add a new entry) also fail the entry gate.
+- 16 of 17 are caught at their own site: 15 by a record naming the planted decision or token, and the
+  bounty-sizing mutant (the miner's failure arm folding word data into the unpaid gas) by its planted
+  variable, through the rule that a changed D line on a decision with unsettled rows fails.
+- One is caught only incidentally: a winner index computed from a live queue length, where the queue is
+  already an input of the draw. A new flow from a variable that is already an input changes no decision
+  row, a limit of input-set checks; only two rows elsewhere (a store in the battle-round append) change.
+
+| planted bug | caught by |
+|---|---|
+| winner index from a live queue length | incidental (2 rows on another decision) |
+| trait roll keyed by a live balance | changed inputs at the trait-roll decisions |
+| box outcome mixing the player's live activity record | new decision at the box roll |
+| coinflip result reading a live stake | changed inputs at the coin result branch |
+| selection through a raw assembly slot read | changed inputs at the jackpot chunk draw |
+| word passed through a cross-contract call under a neutral name | new decisions and entry; entry gate |
+| word stored under a neutral name and consumed later | new decisions and entry; entry gate |
+| lock guard removed from a lock-guarded writer | stale D line of the guard; new UNSURE writer |
+| player-moved win threshold the word is measured against | new decision; entry gate |
+| crank loop break choosing a word store's index | new decision; entry gate |
+| failure-arm local mixing the block time into a word | new decision in the miner |
+| catch that decides whether the coin result is stored | new control decision; entry gate |
+| caller copied through two crank variables into a draw | new decision in the miner |
+| stored cursor compared with the word as an amount | new decision at the coin payout |
+| word-chosen constant stored through a local | new decisions; entry gate |
+| word data folded into the bounty's unpaid gas | changed D lines (word newly mixed) at the bounty decisions |
+| word-derived time compared with the block time | new decision at the coin payout |
 
 ## CI and the baseline
 
