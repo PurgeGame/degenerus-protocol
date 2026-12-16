@@ -1284,6 +1284,14 @@ ABORT_RULING = "USER 11-04 (gas may only move chunk boundaries or make the crank
 # covers it (GAS_ROUTE_RULED, with its citation); none, an unnamed bounded route or any other kind:
 # refused. A write whose gas route is missing fails closed.
 GAS_ROUTES_FIELD = "gas_routes"
+# rulings pending with the USER (coordinator 12-16), each off until the answer: "bounty-route" credits
+# the bounty route (the miner's consumed gas sizing its reward) on any write; "midday-caller-hops" lets
+# the caller of a midday entry (RequestMidday's own writes) reach other writes through hops (the
+# downstream reads of the midday state); "purchase-timeout-guard" takes the purchase-timeout guard
+# leaves (PURCHASE_TIMEOUT_LEAVES, read through _livenessTriggered's false arm on every in-window path)
+# out of the copied-leaf question
+POLICY_SWITCHES = {"bounty-route": False, "midday-caller-hops": False, "purchase-timeout-guard": False}
+PURCHASE_TIMEOUT_LEAVES = ("GAME.prizePoolsPacked", "GAME.dailyComplete", "GAME.lastDailyCompletedAt")
 # keyed by the facts' own route names: `midday`, `bounded:<name>` (vrf-topup, afking-pull,
 # yield-steth-read, or Contract.function:line(helper) for a route the sweep agent proves per line;
 # a name not listed here is off)
@@ -1319,6 +1327,8 @@ def gas_route_problem(facts, w, f_, x, exec_form):
         if k in GAS_ROUTE_PASS:
             continue
         if k == "bounty":
+            if POLICY_SWITCHES.get("bounty-route") is True:
+                continue
             return f"gas reaches {x} by the bounty route: judged by the bounty ruling (caller-keyed bounty entry only)"
         if k in GAS_ROUTE_EXEC:
             if not exec_form:
@@ -1477,7 +1487,8 @@ def crank_write_problem(facts, w, v, dd=None, root=ROOT, gas_ok=False):
                 # (the ruled abort leaves): chunk-only means in no other kind (7b-4)
                 in_chunk = chunk_ok and y in ch and y not in kvc and (y not in ab or y in gas_leaves)
                 in_abort = abort_ok and y in gas_leaves and y in ab and y not in kvc
-                if y == "SV:msg.sender" and f_ is not None and not in_chunk and x == v and (
+                hop_ok = x == v or (f_ == "midday_writes" and POLICY_SWITCHES.get("midday-caller-hops") is True)
+                if y == "SV:msg.sender" and f_ is not None and not in_chunk and hop_ok and (
                         f_ == "bounty_writes" or x == MIDDAY_CREDIT or (y in e["control"] and y not in e["key"] + e["value"])):
                     caller_ok.setdefault(y, set()).add(f_)       # the caller inside the row's own split entry
                 elif y == "SV:msg.value" and payable is False:
@@ -1507,7 +1518,8 @@ def crank_write_problem(facts, w, v, dd=None, root=ROOT, gas_ok=False):
         return (f"the crank's write of {v} takes {bad[:3]} into its key, value or condition (through the crank's own "
                 f"writes){why_}")
     ins = set((dd or {}).get("inputs", []))
-    stray = sorted(y for y in copied - {v} if not y.startswith(("SV:", "CALLDATA:"))
+    excused = set(PURCHASE_TIMEOUT_LEAVES) if POLICY_SWITCHES.get("purchase-timeout-guard") is True else set()
+    stray = sorted(y for y in copied - {v} - excused if not y.startswith(("SV:", "CALLDATA:"))
                    and any(x2 not in CRANK and y in facts.get("nocrank_writes", {}).get(x2, [y])
                            for x2 in facts.get("inputs", {}).get(y, {}).get("player", []))
                    and y not in ins)
@@ -7140,6 +7152,47 @@ def _caller_split_self_test():
         CREDIT_FIELDS = cf
         why = crank_write_problem(f_ph, W, "G.v", dict(dd_, action_phases=["IN_WINDOW"]) if want == "own" else dd_, ROOT)
         cases.append((label, None, None, None, (why is None) == (want is True or want == "own")))
+    # USER-pending policy switches: each refuses while off and credits only its own case when on
+    def sw_case(label, switch, f_sw, v_sw, dd_sw, cf):
+        global CREDIT_FIELDS
+        CREDIT_FIELDS = cf
+        off = crank_write_problem(f_sw, W, v_sw, dd_sw, ROOT, gas_ok=True)
+        POLICY_SWITCHES[switch] = True
+        try:
+            on = crank_write_problem(f_sw, W, v_sw, dd_sw, ROOT, gas_ok=True)
+        finally:
+            POLICY_SWITCHES[switch] = False
+        cases.append((label, None, None, None, off is not None and on is None))
+    f_b = {"write_leaves": {W: {"G.x": e(value=["SV:gasleft"])}}, "midday_writes": {W: {}}, "inputs": {},
+           "nocrank_writes": {}, GAS_ROUTES_FIELD: {f"main:{W}": {"G.x": ["meter", "bounty"]}}}
+    sw_case("switch bounty-route: the bounty gas route refuses while off and passes when on", "bounty-route",
+            f_b, "G.x", None, allc | {GAS_ROUTES_FIELD})
+    f_m = {"write_leaves": {W: {"G.x": e(control=["G.r"])}}, "midday_writes": {W: {"G.r": e(control=["SV:msg.sender"])}},
+           "inputs": {}, "nocrank_writes": {}}
+    sw_case("switch midday-caller-hops: a write reading a midday entry's caller refuses while off, passes when on",
+            "midday-caller-hops", f_m, "G.x", None, allc)
+    f_t = {"write_leaves": {W: {"G.x": e(control=["GAME.prizePoolsPacked"])}}, "midday_writes": {W: {}},
+           "inputs": {"GAME.prizePoolsPacked": {"player": ["GAME.purchase()"]}}, "nocrank_writes": {}}
+    sw_case("switch purchase-timeout-guard: the guard leaf copied into a write refuses while off, passes when on",
+            "purchase-timeout-guard", f_t, "G.x", {"id": "d", "inputs": []}, allc)
+    f_t2 = {"write_leaves": {W: {"G.x": e(control=["GAME.otherPlayerVar"])}}, "midday_writes": {W: {}},
+            "inputs": {"GAME.otherPlayerVar": {"player": ["GAME.purchase()"]}}, "nocrank_writes": {}}
+    POLICY_SWITCHES["purchase-timeout-guard"] = True
+    try:
+        CREDIT_FIELDS = allc
+        cases.append(("switch purchase-timeout-guard on: another copied player leaf still refuses", None, None, None,
+                      crank_write_problem(f_t2, W, "G.x", {"id": "d", "inputs": []}, ROOT) is not None))
+    finally:
+        POLICY_SWITCHES["purchase-timeout-guard"] = False
+    POLICY_SWITCHES["midday-caller-hops"] = True
+    try:
+        CREDIT_FIELDS = allc
+        cases.append(("switch midday-caller-hops on: the caller in a main-view write still refuses", None, None, None,
+                      crank_write_problem({"write_leaves": {W: {"G.x": e(control=["SV:msg.sender"])}},
+                                           "midday_writes": {W: {}}, "inputs": {}, "nocrank_writes": {}},
+                                          W, "G.x", None, ROOT) is not None))
+    finally:
+        POLICY_SWITCHES["midday-caller-hops"] = False
     # 7b-4: with the miner's sites reviewed (chunk leaves exempt), a leaf listed as both chunk and
     # abort is no chunk-only leaf unless it is the crank's gas
     global miner_sites_problem
