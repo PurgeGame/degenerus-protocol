@@ -604,6 +604,8 @@ def chain_ok(root_dir, keys, root_hex, chain) -> bool:
             elif r.get("encoding") != "mapping" or int(r.get("slot", -1)) != r_:
                 continue
             levels = _chain_levels(tl)
+            if levels is not None and levels[-1] == "arr" and len(chain) == len(levels) - 1:
+                levels = levels[:-1] + ["head"]      # the array's length slot (its head), offset 0
             if levels is None or len(levels) != len(chain):
                 continue
             offs = [int(o) for _k, o in chain]
@@ -614,6 +616,9 @@ def chain_ok(root_dir, keys, root_hex, chain) -> bool:
                 # zero key, an element slot below ARRAY_SPAN; the length is not in the evidence)
                 if not offs[-1] & ARRAY_STEP or (offs[-1] & (ARRAY_STEP - 1)) >= ARRAY_SPAN \
                         or str(chain[-1][0]).strip("0") != "":
+                    continue
+            elif levels[-1] == "head":
+                if offs[-1] != 0:
                     continue
             elif offs[-1] & ARRAY_STEP or not 0 <= offs[-1] <= _value_words(tl):
                 continue
