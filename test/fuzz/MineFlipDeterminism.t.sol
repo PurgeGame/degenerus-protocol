@@ -332,3 +332,56 @@ contract MineFlipCorroboration is MineFlipHarness {
         emit log_named_uint("corroborate: reference calls", r.calls);
     }
 }
+
+/// @title MineFlipCorroborationMore -- further small states for the gate's -vvvvv corroboration
+/// @notice The same five-player level-0 game, with the staged day widened (player doors: an sDGNRS
+///         burn, a WWXRP draw entry, a FLIP Degenerette bet, flips, a lazy pass), or with a 67 ETH
+///         ticket buy that sends the next pool past the level-1 target, or left to the 14-day stall
+///         that ends the game. Each test is a matched reference variant 0 and one gas-varying
+///         variant, ordered as in MineFlipCorroboration.
+contract MineFlipCorroborationMore is MineFlipHarness {
+    function setUp() public {
+        _deployProtocol();
+        vm.warp(vm.getBlockTimestamp() + 1 days);
+        _setupSmall();
+    }
+
+    function _emitMatched(uint8 kind, Outcome memory v, Outcome memory r) private {
+        emit log_named_uint("rng-chunk-matched", K_REFERENCE);
+        emit log_named_uint("rng-chunk-matched", kind);
+        emit log_named_uint("corroborate: crank calls", v.calls);
+        emit log_named_uint("corroborate: reference calls", r.calls);
+    }
+
+    function test_corroboratePlayerDoors() public {
+        smallDoors = 1;
+        uint256 g0 = gasleft();
+        (Outcome memory v, Outcome memory r, uint256 diffs) = _differentialAt(K_RANDOM, 0x5eed, 1);
+        emit log_named_uint("corroborate: gas", g0 - gasleft());
+        assertEq(diffs, 0, "random-gas calls diverged from the reference");
+        _emitMatched(K_RANDOM, v, r);
+    }
+
+    function test_corroborateLevelTransition() public {
+        smallDoors = 2;
+        uint256 g0 = gasleft();
+        (Outcome memory v, Outcome memory r, uint256 diffs) = _differentialAt(K_RANDOM, 0x5eed, 2);
+        emit log_named_uint("corroborate: gas", g0 - gasleft());
+        emit log_named_uint("corroborate: level after", game.currentLvl());
+        assertEq(diffs, 0, "random-gas calls diverged from the reference");
+        _emitMatched(K_RANDOM, v, r);
+    }
+
+    function test_corroborateTerminalEnding() public {
+        // The 14-day stall ends the game; the terminal work and the final sweep follow.
+        vm.warp(vm.getBlockTimestamp() + 15 days);
+        assertTrue(game.livenessTriggered(), "the stall ended the game");
+        uint256 snap = vm.snapshotState();
+        uint256 g0 = gasleft();
+        uint256 diffs = this.terminalVariant(K_RANDOM, 0x5eed, snap);
+        emit log_named_uint("corroborate: gas", g0 - gasleft());
+        assertEq(diffs, 0, "the terminal variant diverged");
+        emit log_named_uint("rng-chunk-matched", K_REFERENCE);
+        emit log_named_uint("rng-chunk-matched", 100 + uint256(K_RANDOM));
+    }
+}
