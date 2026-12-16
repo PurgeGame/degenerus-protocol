@@ -69,7 +69,7 @@ contract WWXRPIncineratorCommitmentFreezeTest is CenturyRequestFixture {
         for (uint256 i = LATE / 2; i < LATE; ++i) assertTrue(_enter(late[i], 2_000_000), "late entry accepted");
         assertEq(_bracketState(), sealedBracket, "entries after delivery left the bracket untouched");
 
-        (Draw memory d,) = _resolve(false, 0);
+        Draw memory d = _resolve(false, 0);
         assertTrue(d.found, "the skipped century BAF resolved its incinerator");
         assertEq(d.total, sealedTotal, "drawn over the sealed total");
         assertEq(d.roll, EntropyLib.hash2(RngTags.WWXRP_INCINERATOR, word) % sealedTotal, "roll is the word's");
