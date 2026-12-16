@@ -934,6 +934,10 @@ MUTANTS = [
      [(ST, "            if (!ticketsFullyProcessed) return MinerAction.Tickets;\n",
        "            if (deityPassSales == 7) return MinerAction.Wait;\n            if (!ticketsFullyProcessed) return MinerAction.Tickets;\n")],
      ["deityPassSales"]),
+    ("PD", "the Craps slot registration passes a computed (not literal) pending flag to the Game: both arms of setCrapsRngPending stay reachable from closeBattle, so the completion arm's writes (dailyComplete) keep closeBattle as a writer",
+     [("contracts/JackpotBattle.sol", "            IGameCrapsPending(ContractAddresses.GAME).setCrapsRngPending_g1406(index, true);\n",
+       "            IGameCrapsPending(ContractAddresses.GAME).setCrapsRngPending_g1406(index, slot != 0);\n")],
+     ["setCrapsRngPending_g1406"]),
     ("W8", "the miner's failure arm folds word data into the unpaid gas the bounty is sized from",
      [(GM, "            if (!ok) {\n                unpaidAttemptGas = MineFlipGas.consumed(beforeCall, gasleft());\n",
        "            if (!ok) {\n                unpaidAttemptGas = MineFlipGas.consumed(beforeCall, gasleft()) "
