@@ -19,6 +19,7 @@ contract WWXRPIncineratorCommitmentFreezeTest is CenturyRequestFixture {
     bytes32 private constant RESOLVED = keccak256("IncineratorResolved(uint24,uint32,uint256,uint256,uint256)");
 
     uint256[4] private landedByKind;
+    uint256 private lastActed;
 
     struct Draw {
         bool found;
@@ -68,7 +69,7 @@ contract WWXRPIncineratorCommitmentFreezeTest is CenturyRequestFixture {
         for (uint256 i = LATE / 2; i < LATE; ++i) assertTrue(_enter(late[i], 2_000_000), "late entry accepted");
         assertEq(_bracketState(), sealedBracket, "entries after delivery left the bracket untouched");
 
-        (Draw memory d,) = _resolve(false, 0);
+        Draw memory d = _resolve(false, 0);
         assertTrue(d.found, "the skipped century BAF resolved its incinerator");
         assertEq(d.total, sealedTotal, "drawn over the sealed total");
         assertEq(d.roll, EntropyLib.hash2(RngTags.WWXRP_INCINERATOR, word) % sealedTotal, "roll is the word's");
@@ -92,7 +93,7 @@ contract WWXRPIncineratorCommitmentFreezeTest is CenturyRequestFixture {
         _rewind(snap, clock);
         uint256 word = _skipWord(round);
         _deliver(word);
-        (Draw memory quiet,) = _resolve(false, 0);
+        Draw memory quiet = _resolve(false, 0);
         assertTrue(quiet.found, "resolved with no action");
         assertTrue(_inBracket(quiet.winnerId), "quiet winner entered before the request");
 
@@ -100,7 +101,8 @@ contract WWXRPIncineratorCommitmentFreezeTest is CenturyRequestFixture {
         uint256 acted = _perturb(round + 1);
         _deliver(word);
         acted += _perturb(round + 11);
-        (Draw memory busy, uint256 between) = _resolve(true, round + 1);
+        Draw memory busy = _resolve(true, round + 1);
+        uint256 between = lastActed;
         assertGt(landedByKind[0], 0, "vacuous: no late entry landed in the window");
         assertGt(acted + between, 0, "vacuous: no in-window action landed");
         assertTrue(busy.found, "resolved with the actions");
@@ -165,13 +167,19 @@ contract WWXRPIncineratorCommitmentFreezeTest is CenturyRequestFixture {
 
     /// @dev Mine the delivered word until the incinerator record appears. The busy run acts
     ///      before each of the first eight mining calls. Returns the record and the actions landed.
-    function _resolve(bool busy, uint256 seed) private returns (Draw memory d, uint256 acted) {
+    function _resolve(bool busy, uint256 seed) private returns (Draw memory d) {
         vm.recordLogs();
+        uint256 n;
         for (uint256 i; i < 600 && !d.found && game.rngLocked(); ++i) {
-            if (busy && i < 8) acted += _between(seed, i);
+            if (busy && i < 8) n += _between(seed, i);
             _step();
-            _scan(vm.getRecordedLogs(), d);
+            _drain(d);
         }
+        lastActed = n;
+    }
+
+    function _drain(Draw memory d) private {
+        _scan(vm.getRecordedLogs(), d);
     }
 
     function _between(uint256 seed, uint256 i) private returns (uint256) {
