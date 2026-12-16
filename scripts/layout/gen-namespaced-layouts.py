@@ -68,6 +68,9 @@ def main():
                "rows": [{"label": f"{const}.{m['member']}", "slot": str(base + m["slot"]), "offset": m["offset"],
                          "bytes": m["bytes"], "encoding": m["encoding"], "typeLabel": m["typeLabel"]}
                         for m in members]}
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+        import rng_gates
+        doc["rows_sha256"] = rng_gates.layout_rows_sha(doc["rows"])
         p = root / "scripts/layout/namespaced" / f"{key}.json"
         text = json.dumps(doc, indent=1) + "\n"
         if a.check:

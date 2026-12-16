@@ -39,5 +39,6 @@
    "encoding": "inplace",
    "typeLabel": "uint256[4]"
   }
- ]
+ ],
+ "rows_sha256": "39512002d07fa80b5b0a2ea2c3f368dd61986ce8ea771f9df327021a85bc71e4"
 }

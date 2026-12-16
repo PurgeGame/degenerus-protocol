@@ -501,6 +501,16 @@ def _evidence_cases():
          judge(ev_setup([fx_end, dict(cheat("load(address,bytes32)", int(ad["JACKPOTS"], 16), 2), out=f"0x{0:064x}",
                                       kind="STATICCALL"),
                          cheat("store(address,bytes32,bytes32)", int(ad["JACKPOTS"], 16), 2, 7)])) is None),
+        # 8b G3: the test body acting as a protocol contract (a prank) is a state edit
+        ("8b G3 a call into COINFLIP pranked as GAME inside the request window refuses the window",
+         judge(ev(win([{"to": "COINFLIP", "frm": "GAME", "data": g.calldata("creditFlip_g317(uint32,uint256)", 1, 5)},
+                       wcall]))) is not None),
+        ("8b G3 a pranked protocol call before the window refuses too (it changed the state the window ran on)",
+         judge(ev([{"to": "COINFLIP", "frm": "GAME", "data": g.calldata("creditFlip_g317(uint32,uint256)", 1, 5)}]
+                  + win([wcall]))) is not None),
+        ("8b G3 control: the coordinator's own fulfilment callback (pranked as VRF_COORDINATOR) is no edit",
+         judge(ev([req(), wcall, {"to": "GAME", "frm": "VRF_COORDINATOR", "data": g.calldata(g.FULFIL_SIG, 1, 64, 1, 12345)},
+                   crk()])) is None),
         ("7b-1 setUp vm.prank(GAME, true) (a delegate prank: foreign code on the Game's storage) refuses",
          judge(ev_setup([fx_end, cheat("prank(address,bool)", gid, 1), {"to": helper, "kind": "DELEGATECALL",
                                                                           "data": g.calldata("0x5eed5eed")}])) is not None),

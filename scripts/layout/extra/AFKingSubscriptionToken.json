@@ -80,5 +80,6 @@
    "encoding": "inplace",
    "typeLabel": "uint16"
   }
- ]
+ ],
+ "rows_sha256": "0a6787eb0bce84ddf50668ecf03382d9a08eec3d2b212018eed961e0f4841e32"
 }

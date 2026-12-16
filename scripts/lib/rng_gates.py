@@ -253,6 +253,9 @@ def _load_allowlist() -> frozenset:
 # setBlockhash, setEvmVersion, attachDelegation, allowCheatcodes, makePersistent, ...) refuses the
 # evidence (cheat_problem)
 HARMLESS_CHEATS = _load_allowlist()
+# gas-metering cheatcodes: harmless elsewhere, but under paused metering a gas-varying determinism
+# variant varies nothing, so chunk evidence (the determinism and corroboration files) refuses them
+GAS_METERING_CHEATS = ("pauseGasMetering()", "resumeGasMetering()", "resetGasMetering()")
 SNAPSHOT_CHEATS = ("snapshot()", "snapshotState()")
 ROLLBACK_CHEATS = ("revertTo(uint256)", "revertToState(uint256)", "revertToAndDelete(uint256)",
                    "revertToStateAndDelete(uint256)")
@@ -705,7 +708,8 @@ def extract_evidence(traces, addresses: dict) -> dict:
     cheats = {selector(s): s for s in list(MOCK_CHEATS) + list(STATE_CHEATS) + list(CLOCK_CHEATS) + list(CLEAR_CHEATS)
               + list(SNAPSHOT_CHEATS) + list(ROLLBACK_CHEATS) + list(DELETE_CHEATS) + list(LOAD_CHEATS)}
     calls, events, cheat_rows, created, workers, markers, sstores = [], [], [], [], [], [], []
-    unknown, frames_ns = [], []
+    unknown, frames_ns, gas_metering = [], [], []
+    meter_sels = {selector(x) for x in GAS_METERING_CHEATS}
     harmless = {selector(x) for x in HARMLESS_CHEATS}
     dprank = {selector(x): x for x in DELEGATE_PRANKS}
     ext_sels = {selector(x) for x in EXTERNAL_WORKER_SIGS}
@@ -820,6 +824,8 @@ def extract_evidence(traces, addresses: dict) -> dict:
                     continue
                 if sig is None and sel not in harmless:
                     unknown.append({"seq": s, "phase": phase, "sel": sel})
+                if sel in meter_sels:
+                    gas_metering.append(s)
                 if sig:
                     target, data4 = _cheat_args(sig, data[8:])
                     row = {"seq": s, "phase": phase, "cheat": sig.split("(")[0], "sig": sig, "target": target}
@@ -879,6 +885,7 @@ def extract_evidence(traces, addresses: dict) -> dict:
           "workers": workers, "markers": markers}
     ev["sstores"] = sstores
     ev["unknown_cheats"] = unknown
+    ev["gas_metering"] = gas_metering
     ev["frames_ns"] = frames_ns
     ev["seeded"] = seeded_rows(ev, {a: sorted(ks) for a, ks in by_addr.items()})
     return ev
@@ -1039,6 +1046,19 @@ def _state_edit(x: dict, prot: set, code_sha: dict, seeders=frozenset()) -> bool
     return False
 
 
+def _pranked_calls(ev: dict) -> list:
+    """Pseudo edit rows for the test body acting as a protocol contract: an outer kept call (no
+    protocol frame above it) whose caller is a deployed protocol address (a prank) runs protocol code
+    with a caller the protocol never had there, e.g. vm.prank(GAME) then COINFLIP.creditFlip_g317;
+    the VRF coordinator's own fulfilment callback is the one such call the protocol expects. Fixture
+    phases are seeding, judged by rng_seeding_problem."""
+    ful = selector(FULFIL_SIG)
+    return [{"seq": c["seq"], "cheat": "prank-call", "sig": "prank-call", "target": c.get("to")}
+            for c in ev.get("calls") or []
+            if c.get("outer") and c.get("kept") and c.get("from_keys") and c.get("phase") not in FIXTURE_PHASES
+            and not (c.get("sel") == ful and "VRF_COORDINATOR" in c["from_keys"])]
+
+
 def _mocks(cheats, prot: set, hi):
     """The first mock of a protocol address set before seq hi, in any phase (code substitution:
     a cleared mock still ran in its place), or None."""
@@ -1111,6 +1131,12 @@ _NS: dict = {}
 _EXTRA: dict = {}
 
 
+def layout_rows_sha(rows) -> str:
+    """sha256 of a layout file's rows (canonical JSON): the generators record it, the gate re-checks it
+    (8b G4: rows edited with the binding fields intact no longer pass); CI regenerates with --check."""
+    return hashlib.sha256(json.dumps(rows, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
 def extra_layout_rows(root, contract):
     """Golden-form rows of a contract with no golden layout from scripts/layout/extra/<contract>.json
     (solc's storageLayout, written by scripts/layout/gen-extra-layouts.py), only while every source
@@ -1123,7 +1149,8 @@ def extra_layout_rows(root, contract):
         try:
             doc = json.loads(p.read_text())
             pins = doc["sources_sha256"]
-            if isinstance(pins, dict) and pins and all(
+            if isinstance(pins, dict) and doc.get("source") in pins \
+                    and doc.get("rows_sha256") == layout_rows_sha(doc["rows"]) and all(
                     hashlib.sha256((Path(root) / f).read_bytes()).hexdigest() == h for f, h in pins.items()):
                 out = [r for r in doc["rows"] if isinstance(r, dict)]
         except (OSError, ValueError, KeyError, TypeError):
@@ -1144,7 +1171,8 @@ def namespaced_rows(root, key) -> list:
         try:
             doc = json.loads(p.read_text())
             base, sha = namespace_binding(root, doc["source"], doc["constant"])
-            if base is not None and base == int(doc["root"], 16) and sha == doc["structs_sha256"]:
+            if base is not None and base == int(doc["root"], 16) and sha == doc["structs_sha256"] \
+                    and doc.get("rows_sha256") == layout_rows_sha(doc["rows"]):
                 out = [r for r in doc["rows"] if isinstance(r, dict)
                        and str(r.get("label", "")).startswith(doc["constant"] + ".")]
         except (OSError, ValueError, KeyError, TypeError):
@@ -1439,7 +1467,7 @@ def chunk_variants(ev: dict, crank, root=None) -> list:
     inputs = [c for c in calls if c["kept"] and c["keys"] and c.get("outer", True) and c["seq"] not in o_set
               and not in_outer(c["seq"])]
     seeders = _seeder_etches(ev)
-    edits = [x for x in cheats if _state_edit(x, prot, code_sha, seeders)]
+    edits = [x for x in cheats if _state_edit(x, prot, code_sha, seeders)] + _pranked_calls(ev)
     refused = rng_seeding_problem(ev, root)
     clocks = [x["seq"] for x in cheats if x.get("sig") in CLOCK_CHEATS]
     w_seq, c_seq = [w["seq"] for w in workers], [x["seq"] for x in calls]
@@ -1476,7 +1504,7 @@ def chunk_variants(ev: dict, crank, root=None) -> list:
         # account in the history from the test's start to the variant's end, or a mock of one live
         # inside the variant
         touched = bool(_replay(edits, cheats, hi)[1]) or _mocks(cheats, prot, hi) is not None or refused is not None \
-            or cheat_problem(ev) is not None
+            or cheat_problem(ev) is not None or not isinstance(ev.get("gas_metering"), list) or bool(ev["gas_metering"])
         stops, rows, unfinished = [], [], {}
         between = sorted([x["seq"] for x in chain if x["seq"] not in info] + clocks)
 
@@ -1549,7 +1577,8 @@ def chunk_variants(ev: dict, crank, root=None) -> list:
                     "stops": stops, "failed_calls": failed, "calls": rows,
                     # the caller's choices per crank call (caller, gas limit, calldata): a variant that
                     # varies gas, multiplier, miner or entry differs here from the reference
-                    "choices": [[c.get("from"), c.get("gas"), c.get("data_sha"), c.get("to")] for c in cranks]})
+                    "choices": [[c.get("from"), c.get("gas"), c.get("data_sha"), c.get("to"), c.get("sel")]
+                                for c in cranks]})
     return out
 
 
@@ -1595,7 +1624,7 @@ def window_problem(ev: dict, key: str, sel: str, crank, mode: str = "call", reve
     is_crank = lambda c: any(k in c["keys"] and c["sel"] == s_ for k, s_ in crank)  # noqa: E731
     is_writer = lambda c: addr == c["to"] and c["sel"] == sel and not c["from_keys"]  # noqa: E731
     rel = [c for c in all_calls if c["sel"] in (req, ful) or is_crank(c) or is_writer(c)]
-    edits = [x for x in cheats if _state_edit(x, prot, code_sha, _seeder_etches(ev))]
+    edits = [x for x in cheats if _state_edit(x, prot, code_sha, _seeder_etches(ev))] + _pranked_calls(ev)
     evs = list(ev.get("events") or [])
     ended, cur = _replay(rel + evs + edits, cheats)
     stats = Counter()
@@ -1686,7 +1715,8 @@ def synth_traces(addresses: dict, frames: list, created=None, setup=()) -> list:
         def add(f, parent, depth, caller):
             i = len(arena)
             node = {"parent": parent, "children": [], "idx": i,
-                    "trace": {"depth": depth, "success": f.get("ok", True), "caller": caller, "gas_limit": f.get("gas"),
+                    "trace": {"depth": depth, "success": f.get("ok", True),
+                              "caller": addr(f["frm"]) if f.get("frm") else caller, "gas_limit": f.get("gas"),
                               "address": addr(f.get("to")), "kind": f.get("kind", "CALL"), "data": f.get("data", "0x"),
                               "output": f.get("out", "0x"), "steps": f.get("steps", [])},
                     "logs": [{"raw_log": {"topics": ["0x" + keccak(e.encode()).hex()],

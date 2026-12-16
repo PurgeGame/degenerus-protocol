@@ -49,6 +49,9 @@ def main():
         # package-lock.json)
         pins = {f: hashlib.sha256((root / f).read_bytes()).hexdigest() for f in files if f.startswith("contracts/")}
         doc = {"key": key, "contract": contract, "source": src, "solc": ver, "sources_sha256": pins, "rows": rows}
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+        import rng_gates
+        doc["rows_sha256"] = rng_gates.layout_rows_sha(doc["rows"])
         p = root / "scripts/layout/extra" / f"{contract}.json"
         text = json.dumps(doc, indent=1) + "\n"
         if a.check:

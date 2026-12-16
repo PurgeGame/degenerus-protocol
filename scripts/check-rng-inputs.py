@@ -1296,7 +1296,10 @@ PURCHASE_TIMEOUT_LEAVES = ("GAME.prizePoolsPacked", "GAME.dailyComplete", "GAME.
 # yield-steth-read, or Contract.function:line(helper) for a route the sweep agent proves per line;
 # a name not listed here is off)
 GAS_ROUTE_PROOFS = {"midday": False, "bounded:vrf-topup": False, "bounded:afking-pull": False,
-                    "bounded:yield-steth-read": False, "deferral:yield-steth-read": False}
+                    "bounded:yield-steth-read": False, "deferral:yield-steth-read": False,
+                    # the final sweep's stETH read: the 12-15 ruling covers the drain read (:560), not
+                    # this one (a zero read here strands the stETH); off until its sweep proof (8b G2)
+                    "bounded:DegenerusGameGameOverModule._handleFinalSweep:761(_boundedStethBalance)": False}
 # kinds the policy takes as they are: a bounded call whose every failing path re-raises passes the
 # gas through (the write keeps its module's own routes); chunk (a failed pass rolled back, the prefix
 # kept) is less of the same work, like meter and subwork (execution form only); bounty (the miner's
@@ -1307,8 +1310,6 @@ GAS_ROUTE_EXEC = ("meter", "subwork", "chunk")
 # tripwire test that would catch the assumption breaking); an empty or partial citation refuses
 GAS_ROUTE_RULED = {
     "bounded:DegenerusGameGameOverModule._handleGameOverDrain:560(_boundedStethBalance)":
-        ("steth-read-zero-fallback-ok-2026-12-15", "ForkDependencyEntryGas"),
-    "bounded:DegenerusGameGameOverModule._handleFinalSweep:761(_boundedStethBalance)":
         ("steth-read-zero-fallback-ok-2026-12-15", "ForkDependencyEntryGas"),
 }
 _ROUTE_VIEW = {None: "main", "midday_writes": "midday", "bounty_writes": "bounty"}
@@ -1373,6 +1374,7 @@ MIDDAY_CREDIT = "GAME.middayRngCredit"
 # first); phases IN_WINDOW (between a request and _rngComplete), PRE_REQUEST, AT_REQUEST, TERMINAL
 PHASE_FIELDS = ("action_phases", "decision_phases", "var_writer_phases")
 FROZEN_PHASES = frozenset({"PRE_REQUEST", "AT_REQUEST"})
+IN_SESSION_FACTS = frozenset({"LOCK_ON", "SESSION_ON", "CALLBACK"})     # and any STAGE_n
 
 
 def _frozen_at_request(facts, w, dd):
@@ -1392,6 +1394,19 @@ def _frozen_at_request(facts, w, dd):
         dp = trusted(facts, "decision_phases")
         ph = dp.get(dd.get("id")) if isinstance(dp, dict) else None
     if not isinstance(ph, list) or not ph or set(ph) != {"IN_WINDOW"}:
+        return frozenset()
+    # the decision must judge THIS session's word (8b G1): a word-level decision reading the session
+    # word, every one of whose windows carries an in-session fact; a stored selection judged in a later
+    # window, or a function a player entry also runs outside any session, stays strict
+    try:
+        if not Gate.reads_session_word(dd):
+            return frozenset()
+    except (KeyError, TypeError):
+        return frozenset()
+    wins = dd.get("windows")
+    if not isinstance(wins, list) or not wins or not all(
+            set(str(x).split(",")) & IN_SESSION_FACTS or any(t.startswith("STAGE_") for t in str(x).split(","))
+            for x in wins):
         return frozenset()
     per = vp.get(w) if isinstance(vp.get(w), dict) else vp
     noc, inp = facts.get("nocrank_writes", {}), facts.get("inputs", {})
@@ -1461,7 +1476,7 @@ def crank_write_problem(facts, w, v, dd=None, root=ROOT, gas_ok=False):
     # write (USER 11-04 holds whenever it runs), but a leaf reached only through a variable frozen
     # at the decision's request is no copy into the decision (the copied-leaf question only)
     frozen = _frozen_at_request(facts, w, dd)
-    copied = set()
+    copied, copied_kinds = set(), defaultdict(set)
     while todo:
         x, fz = todo.pop()
         fz = fz or x in frozen
@@ -1482,6 +1497,11 @@ def crank_write_problem(facts, w, v, dd=None, root=ROOT, gas_ok=False):
             if not isinstance(ch, list) or not isinstance(ab, list):
                 return f"no reviewed chunk or abort leaves for {x} by the crank {w}"
             kvc = e["key"] + e["value"] + e["control"]
+            for kind_, ys_ in (("key", e["key"]), ("value", e["value"]), ("control", e["control"]), ("chunk", ch),
+                               ("abort", ab)):
+                if not fz:
+                    for y_ in ys_:
+                        copied_kinds[y_].add(kind_)
             for y in kvc + ch + ab:
                 # a leaf also listed as an abort leaf is judged as one unless it is the crank's gas
                 # (the ruled abort leaves): chunk-only means in no other kind (7b-4)
@@ -1518,7 +1538,15 @@ def crank_write_problem(facts, w, v, dd=None, root=ROOT, gas_ok=False):
         return (f"the crank's write of {v} takes {bad[:3]} into its key, value or condition (through the crank's own "
                 f"writes){why_}")
     ins = set((dd or {}).get("inputs", []))
-    excused = set(PURCHASE_TIMEOUT_LEAVES) if POLICY_SWITCHES.get("purchase-timeout-guard") is True else set()
+    excused = set()
+    if POLICY_SWITCHES.get("purchase-timeout-guard") is True:
+        # only as the liveness guard's control on an in-window decision's selector path (8b G7): the
+        # reviewed in_window_guard_leaves list the leaf, the decision is reached only in-window, and the
+        # leaf reaches the write only as a control leaf (never key, value or chunk)
+        gl = trusted(facts, "in_window_guard_leaves")
+        ph = trusted(dd, "action_phases") if isinstance(dd, dict) else None
+        if isinstance(gl, dict) and isinstance(ph, list) and set(ph) == {"IN_WINDOW"}:
+            excused = {y for y in PURCHASE_TIMEOUT_LEAVES if y in gl and copied_kinds.get(y, set()) <= {"control"}}
     stray = sorted(y for y in copied - {v} - excused if not y.startswith(("SV:", "CALLDATA:"))
                    and any(x2 not in CRANK and y in facts.get("nocrank_writes", {}).get(x2, [y])
                            for x2 in facts.get("inputs", {}).get(y, {}).get("player", []))
@@ -1645,29 +1673,68 @@ def open_crank_exec_problem(facts, g, ref, d, v, w):
     written = set()
     # the kind is the test's own label: a gas-varying variant counts only when its crank calls'
     # choices (caller, gas limit, calldata, entry) differ from a matched reference run's (p03 d)
-    refs = [json.dumps(var.get("choices")) for var in (ev or {}).get("variants", [])
+    refs = [var for var in (ev or {}).get("variants", [])
             if isinstance(var, dict) and var.get("matched") is True and var.get("variant") == 0
-            and isinstance(var.get("choices"), list)]
+            and isinstance(var.get("choices"), list) and var["choices"]]
     for var in (ev or {}).get("variants", []):
         if not isinstance(var, dict) or var.get("matched") is not True or var.get("variant") not in GAS_VARIANTS:
             continue
-        ch_ = var.get("choices")
-        if not isinstance(ch_, list) or not ch_ or not refs or json.dumps(ch_) in refs \
-                or any(not isinstance(c_, list) or c_[1] is None for c_ in ch_):
+        if not _varies_from_reference(var, refs):
             continue
         for wr in var.get("wrote") or []:
             keys, slot, mask = wr[0], wr[1], (wr[2] if len(wr) > 2 else "-")
             for k in keys or []:
                 written |= storage_vars(g.root, k, slot, mask)
-    for x in [v] + sorted(_gas_hops(facts, w, v) - {v}):
-        if x != v and "#transient:" in x:
-            continue           # transient storage ends with the call: its effect on final storage is
-            #                    only through the persistent writes it feeds, each needing its own marker
+    hops = _gas_hops(facts, w, v)
+    need = {v} | {x for x in hops if "#transient:" not in x}
+    # transient storage ends with the call: its effect on final storage is only through the persistent
+    # crank writes that list it, each of which needs its own marker (8b G6)
+    for t_ in (x for x in hops if x != v and "#transient:" in x):
+        for fl in [facts.get("write_leaves") or {}] + [facts.get(f_) or {} for f_ in CALLER_SPLITS]:
+            for x, e in ((fl.get(w) or {}) if isinstance(fl, dict) else {}).items():
+                if isinstance(e, dict) and "#transient:" not in x and any(
+                        t_ in (e.get(k_) or []) for k_ in ("key", "value", "control", "chunk", "abort")):
+                    need.add(x)
+    for x in [v] + sorted(need - {v}):
         if x not in written:
             return (f"no matched gas-varying variant of {ref} (kinds {sorted(GAS_VARIANTS)}) shows a crank call writing "
                     f"{x}" + (f", a write {v} copies whose leaves carry gas" if x != v else "") + " (rng-chunk-wrote, "
                     f"corroborated by a traced SSTORE: only {rng_gates.CORROBORATION_PREFIX}* tests are traced at -vvvvv)")
     return None
+
+
+GAS_MARGIN = 0.9      # a gas-varying run's smallest crank-call gas limit at most 90% of the reference's
+
+
+def _mined_stops(var):
+    """The stop of each mined crank call of a variant (a minerAction() view call is no stop)."""
+    return [(c_.get("stop"), c_.get("broke"), c_.get("unfinished")) for c_ in var.get("calls") or []
+            if isinstance(c_, dict) and c_.get("mined") is True]
+
+
+def _varies_from_reference(var, refs):
+    """A matched gas-varying variant really varies against a matched reference run of the same test
+    (p03d, 8b G5): its crank calls' choices (caller, gas limit, calldata, entry) are recorded and differ,
+the reference's smallest mining (non-view) gas limit, or (the miners or (the miners kinds 4 and 104) runs with another set of callers.
+    A gas limit off by one, or an extra view call, is no variation."""
+    ch_ = var.get("choices")
+    if not isinstance(ch_, list) or not ch_ or not refs \
+            or any(not isinstance(c_, list) or len(c_) < 4 or c_[1] is None for c_ in ch_):
+        return False
+    for ref in refs:
+        rc = ref["choices"]
+        if json.dumps(ch_) == json.dumps(rc) or any(not isinstance(c_, list) or c_[1] is None for c_ in rc):
+            continue
+        if _mined_stops(var) != _mined_stops(ref):
+            return True
+        view = rng_gates.selector("minerAction()")
+        g_v = [c_[1] for c_ in ch_ if len(c_) >= 5 and c_[4] != view]
+        g_r = [c_[1] for c_ in rc if len(c_) >= 5 and c_[4] != view]
+        if g_v and g_r and min(g_v) <= GAS_MARGIN * min(g_r):
+            return True
+        if var.get("variant") in (4, 104) and {c_[0] for c_ in ch_} != {c_[0] for c_ in rc}:
+            return True
+    return False
 
 
 def _gas_hops(facts, w, v):
@@ -6749,6 +6816,7 @@ def _open_crank_exec_self_test(root, facts, base):
         {"label": "lo", "slot": 10, "offset": 0, "bytes": "8", "encoding": "inplace", "typeLabel": "uint64"},
         {"label": "hi", "slot": 10, "offset": 8, "bytes": "8", "encoding": "inplace", "typeLabel": "uint64"},
         {"label": "t2", "slot": 11, "offset": 0, "bytes": "32", "encoding": "inplace", "typeLabel": "uint256"},
+        {"label": "t3", "slot": 13, "offset": 0, "bytes": "32", "encoding": "inplace", "typeLabel": "uint256"},
         {"label": "owed", "slot": 12, "offset": 0, "bytes": "32", "encoding": "mapping",
          "typeLabel": "mapping(uint32 => uint256[13])"}]))
     ref = "test/fuzz/MineFlipDeterminism.t.sol::test_det"
@@ -6760,6 +6828,7 @@ def _open_crank_exec_self_test(root, facts, base):
     for x_ in ("G.lo", "G.hi"):
         fx["write_leaves"]["GAME.mineRun(uint32)"][x_] = {"key": [], "value": ["SV:gasleft"], "control": []}
     fx["write_leaves"]["GAME.mineRun(uint32)"]["G.t2"] = {"key": [], "value": ["GAME.#transient:CUR"], "control": []}
+    fx["write_leaves"]["GAME.mineRun(uint32)"]["G.t3"] = {"key": [], "value": ["GAME.#transient:CUR"], "control": []}
     fx["write_leaves"]["GAME.mineRun(uint32)"]["GAME.#transient:CUR"] = {"key": [], "value": ["SV:gasleft"],
                                                                         "control": []}
     fx[GAS_ROUTES_FIELD] = {"main:GAME.mineRun(uint32)": {x_: ["meter", "subwork"]
@@ -6770,14 +6839,16 @@ def _open_crank_exec_self_test(root, facts, base):
     d = fx["decisions"][0]["id"]
     qdata = int.from_bytes(rng_gates.keccak((8).to_bytes(32, "big")), "big") + 3
 
-    REFC = [["0xaa", 100_000_000, "c0", "0xgame"]]
+    MSEL = rng_gates.selector("mineRun(uint32)")
+    REFC = [["0xaa", 100_000_000, "c0", "0xgame", MSEL]]
 
     def ev(*variants, ref_=True):
         # each variant (kind, matched, written slots[, its crank calls' choices]); a matched
         # reference run (kind 0) with other choices is added unless ref_ is False
         vs = [{"variant": v_[0], "matched": v_[1], "wrote": [[["G"], hex(sl[0]), sl[1]] if isinstance(sl, tuple)
                                                              else [["G"], hex(sl)] for sl in v_[2]], "calls": [],
-               "choices": v_[3] if len(v_) > 3 else REFC if v_[0] == 0 else [["0xaa", 1_000_000 + v_[0], "c0", "0xgame"]]}
+               "choices": v_[3] if len(v_) > 3 else REFC if v_[0] == 0 else [["0xaa", 1_000_000 + v_[0], "c0", "0xgame",
+                                                                               MSEL]]}
               for v_ in variants]
         if ref_ and not any(v_["variant"] == 0 for v_ in vs):
             vs.append({"variant": 0, "matched": True, "wrote": [], "calls": [], "choices": REFC})
@@ -6807,17 +6878,26 @@ def _open_crank_exec_self_test(root, facts, base):
          ev((1, True, [(10, "0xff")])), "G.hi", False),
         ("7b-7 a packed slot without a recorded change attributes nothing (G.lo fails)",
          ev((1, True, [(10, "-")])), "G.lo", False),
-        ("7b-7 a transient hop needs no marker of its own (only the persistent write it feeds)",
-         ev((1, True, [11])), "G.t2", True),
+        ("7b-7 a transient hop needs no marker of its own (only the persistent writes it feeds)",
+         ev((1, True, [11, 13])), "G.t2", True),
+        ("8b G6 a transient hop that also feeds another persistent write needs that write marked too (only G.t2: "
+         "fails)", ev((1, True, [11])), "G.t3", False),
+        ("8b G6 control: both persistent writes the transient feeds marked passes", ev((1, True, [11, 13])), "G.t3", True),
         # p03 d: the kind is the test's label; a gas-varying variant must differ from the reference run
         ("p03d a variant labelled min-gas whose crank calls' choices equal the reference's fails",
          ev((1, True, [5], REFC)), "G.cursor", False),
         ("p03d a gas-varying variant without a matched reference run to compare fails", ev((1, True, [5]), ref_=False),
          "G.cursor", False),
         ("p03d a variant whose crank calls carry no recorded gas limit fails closed",
-         ev((1, True, [5], [["0xaa", None, "c1", "0xgame"]])), "G.cursor", False),
+         ev((1, True, [5], [["0xaa", None, "c1", "0xgame", MSEL]])), "G.cursor", False),
         ("p03d control: another miner (caller) with the same gas passes (the miners kind)",
-         ev((4, True, [5], [["0xbb", 100_000_000, "c0", "0xgame"]])), "G.cursor", True),
+         ev((4, True, [5], [["0xbb", 100_000_000, "c0", "0xgame", MSEL]])), "G.cursor", True),
+        ("8b G5 a min-gas variant whose gas limit is off by one from the reference (same stops) fails",
+         ev((1, True, [5], [["0xaa", 100_000_001, "c0", "0xgame", MSEL]])), "G.cursor", False),
+        ("8b G5 a variant that only adds a minerAction() view call with little gas (same mining gas, same stops) fails",
+         ev((1, True, [5], REFC + [["0xaa", 30_000, "c9", "0xgame", rng_gates.selector("minerAction()")]])), "G.cursor", False),
+        ("8b G5 a random-kind variant with another caller but the same gas and stops fails (only the miners kind may)",
+         ev((3, True, [5], [["0xbb", 100_000_000, "c0", "0xgame", MSEL]])), "G.cursor", False),
     ]
     # the gas-route policy (coordinator 12-15): meter/subwork only on execution-form evidence; a bounded
     # call or the midday read only once its route's sweep proof has landed; none refused
@@ -6868,18 +6948,23 @@ def _open_crank_exec_self_test(root, facts, base):
             GAS_ROUTE_PROOFS.update(saved_p)
         route_cases.append((label, why, want))
     # a ruled route without its citation refuses
-    k_r = "bounded:DegenerusGameGameOverModule._handleFinalSweep:761(_boundedStethBalance)"
+    k_r = "bounded:DegenerusGameGameOverModule._handleGameOverDrain:560(_boundedStethBalance)"
     fr = copy.deepcopy(fx)
     fr[GAS_ROUTES_FIELD][f"main:{W_}"]["G.queue"] = ["meter", k_r]
     saved_r = GAS_ROUTE_RULED[k_r]
     GAS_ROUTE_RULED[k_r] = ("", "ForkDependencyEntryGas")
     try:
-        route_cases.append(("gas route: the ruled final-sweep stETH read without its ruling citation refuses",
+        route_cases.append(("gas route: the ruled drain stETH read without its ruling citation refuses",
                             crank_write_problem(fr, W_, "G.queue", None, root, gas_ok=True), False))
     finally:
         GAS_ROUTE_RULED[k_r] = saved_r
-    route_cases.append(("gas route: the ruled final-sweep stETH read with its citation passes",
+    route_cases.append(("gas route: the ruled drain stETH read with its citation passes",
                         crank_write_problem(fr, W_, "G.queue", None, root, gas_ok=True), True))
+    fr2 = copy.deepcopy(fx)
+    fr2[GAS_ROUTES_FIELD][f"main:{W_}"]["G.queue"] = [
+        "meter", "bounded:DegenerusGameGameOverModule._handleFinalSweep:761(_boundedStethBalance)"]
+    route_cases.append(("8b G2 gas route: the final sweep's stETH read is no ruled route (proof switch, off): refuses",
+                        crank_write_problem(fr2, W_, "G.queue", None, root, gas_ok=True), False))
     saved_cf = CREDIT_FIELDS
     CREDIT_FIELDS = saved_cf - {GAS_ROUTES_FIELD}
     route_cases.append(("gas routes not credited: refused (fails closed)",
@@ -6986,6 +7071,17 @@ def _open_crank_exec_self_test(root, facts, base):
     ch_c = [v_["choices"] for v_ in rg.chunk_variants({"passed": True, "addresses": ad, **x_c}, crank_, root)]
     rcases.append(("p03d the reader records the crank calls' gas limits per variant (900 then 500)",
                    [[c_[1] for c_ in v_] for v_ in ch_c], [[900], [500]]))
+    x_g = rg.extract_evidence(rg.synth_traces(ad, [rg.marker_frame(1), {"to": rg.CHEATCODE,
+                                                                         "data": rg.calldata("pauseGasMetering()")},
+                                                   mine_w(5), W5, rg.matched_frame(1)]), ad)
+    x_p = rg.extract_evidence(rg.synth_traces(ad, [rg.marker_frame(1), {"to": "G", "frm": "GAME", "data": rg.calldata("0x7")},
+                                                   mine_w(5), W5, rg.matched_frame(1)]), ad)
+    rcases.append(("8b G3 a determinism variant with a call pranked as a protocol address is not matched",
+                   [v_["matched"] for v_ in rg.chunk_variants({"passed": True, "addresses": ad, **x_p}, crank_, root)],
+                   [False]))
+    rcases.append(("8b G5 a determinism variant run under pauseGasMetering is not matched",
+                   [v_["matched"] for v_ in rg.chunk_variants({"passed": True, "addresses": ad, **x_g}, crank_, root)],
+                   [False]))
     # 7b-9: a bytes log with another key is rejected before its payload's length words are trusted
     import time as _t
     kb = b"calldata"
@@ -7115,7 +7211,7 @@ def _caller_split_self_test():
             f["decision_phases"] = dph
         return f
     pc = allc | set(PHASE_FIELDS)
-    dd_ = {"id": "d", "inputs": []}
+    dd_ = {"id": "d", "inputs": [], "level": "W", "reads_word": True, "windows": ["LOCK_ON"]}
     for label, cf, f_ph, want in [
             ("phases: without phase facts the copied player leaf through the hop refuses (strict)", pc, phase_fx(), False),
             ("phases: a hop written only PRE_REQUEST stops the closure for an IN_WINDOW decision (passes)", pc,
@@ -7138,6 +7234,14 @@ def _caller_split_self_test():
              phase_fx({"G.h": ["PRE_REQUEST"]}, {"d": ["IN_WINDOW"]}), False),
             ("phases: a decision's own action_phases field is read (IN_WINDOW: passes)", pc,
              phase_fx({"G.h": ["PRE_REQUEST"]}, {}), "own"),
+            ("8b G1 phases: a stored-selection decision (level S) stays strict", pc,
+             phase_fx({"G.h": ["PRE_REQUEST"]}, {"d": ["IN_WINDOW"]}), "S"),
+            ("8b G1 phases: a decision with a window carrying no in-session fact (GO_ON) stays strict", pc,
+             phase_fx({"G.h": ["PRE_REQUEST"]}, {"d": ["IN_WINDOW"]}), "GO_ON"),
+            ("8b G1 phases: a decision not reading the session word stays strict", pc,
+             phase_fx({"G.h": ["PRE_REQUEST"]}, {"d": ["IN_WINDOW"]}), "noword"),
+            ("8b G1 control: a STAGE_1 window is in-session (relaxed: passes)", pc,
+             phase_fx({"G.h": ["PRE_REQUEST"]}, {"d": ["IN_WINDOW"]}), "STAGE"),
             ("phases: writer phases keyed per crank entry are read", pc,
              phase_fx({W: {"G.h": ["PRE_REQUEST"]}}, {"d": ["IN_WINDOW"]}), True),
             ("phases: a PRE_REQUEST-only writer carrying an unrouted gas leaf still refuses (USER 11-04)", pc,
@@ -7150,8 +7254,11 @@ def _caller_split_self_test():
              dict(phase_fx({"G.h": ["PRE_REQUEST"]}, {"d": ["IN_WINDOW"]}),
                   write_leaves={W: {"G.v": e(control=["G.h", "P.x"]), "G.h": e(value=["P.x"])}}), False)]:
         CREDIT_FIELDS = cf
-        why = crank_write_problem(f_ph, W, "G.v", dict(dd_, action_phases=["IN_WINDOW"]) if want == "own" else dd_, ROOT)
-        cases.append((label, None, None, None, (why is None) == (want is True or want == "own")))
+        dd2 = {"own": dict(dd_, action_phases=["IN_WINDOW"]), "S": dict(dd_, level="S"),
+               "GO_ON": dict(dd_, windows=["LOCK_ON", "GO_ON"]), "noword": dict(dd_, reads_word=False),
+               "STAGE": dict(dd_, windows=["GO_OFF,LOCK_OFF,SESSION_OFF,STAGE_1"])}.get(want, dd_)
+        why = crank_write_problem(f_ph, W, "G.v", dd2, ROOT)
+        cases.append((label, None, None, None, (why is None) == (want in (True, "own", "STAGE"))))
     # USER-pending policy switches: each refuses while off and credits only its own case when on
     def sw_case(label, switch, f_sw, v_sw, dd_sw, cf):
         global CREDIT_FIELDS
@@ -7172,9 +7279,25 @@ def _caller_split_self_test():
     sw_case("switch midday-caller-hops: a write reading a midday entry's caller refuses while off, passes when on",
             "midday-caller-hops", f_m, "G.x", None, allc)
     f_t = {"write_leaves": {W: {"G.x": e(control=["GAME.prizePoolsPacked"])}}, "midday_writes": {W: {}},
-           "inputs": {"GAME.prizePoolsPacked": {"player": ["GAME.purchase()"]}}, "nocrank_writes": {}}
+           "inputs": {"GAME.prizePoolsPacked": {"player": ["GAME.purchase()"]}}, "nocrank_writes": {},
+           "in_window_guard_leaves": {"GAME.prizePoolsPacked": True}}
+    dd_in = {"id": "d", "inputs": [], "action_phases": ["IN_WINDOW"]}
+    cf_t = allc | {"in_window_guard_leaves", "action_phases"}
     sw_case("switch purchase-timeout-guard: the guard leaf copied into a write refuses while off, passes when on",
-            "purchase-timeout-guard", f_t, "G.x", {"id": "d", "inputs": []}, allc)
+            "purchase-timeout-guard", f_t, "G.x", dd_in, cf_t)
+    POLICY_SWITCHES["purchase-timeout-guard"] = True
+    try:
+        CREDIT_FIELDS = cf_t
+        f_tv = dict(f_t, write_leaves={W: {"G.x": e(value=["GAME.prizePoolsPacked"])}})
+        cases.append(("8b G7 switch on: the guard leaf as a VALUE leaf still refuses (only the guard's control is excused)",
+                      None, None, None, crank_write_problem(f_tv, W, "G.x", dd_in, ROOT) is not None))
+        cases.append(("8b G7 switch on: a decision not reached only in-window still refuses", None, None, None,
+                      crank_write_problem(f_t, W, "G.x", dict(dd_in, action_phases=["IN_WINDOW", "PRE_REQUEST"]),
+                                          ROOT) is not None))
+        cases.append(("8b G7 switch on: a leaf the guard facts do not list still refuses", None, None, None,
+                      crank_write_problem(dict(f_t, in_window_guard_leaves={}), W, "G.x", dd_in, ROOT) is not None))
+    finally:
+        POLICY_SWITCHES["purchase-timeout-guard"] = False
     f_t2 = {"write_leaves": {W: {"G.x": e(control=["GAME.otherPlayerVar"])}}, "midday_writes": {W: {}},
             "inputs": {"GAME.otherPlayerVar": {"player": ["GAME.purchase()"]}}, "nocrank_writes": {}}
     POLICY_SWITCHES["purchase-timeout-guard"] = True
@@ -7264,6 +7387,7 @@ def _namespace_self_test():
     """ERC-7201 namespaces: rows come from solc's layout file (scripts/layout/namespaced/<KEY>.json)
     only while the source declares the recorded root constant and struct definitions."""
     import tempfile
+    import copy
     rg = rng_gates
     src = ("contract N {\n    struct S { uint256 a; mapping(uint32 => uint256) m;"
            " mapping(uint32 => mapping(uint32 => uint256)) nest; }\n"
@@ -7287,7 +7411,7 @@ def _namespace_self_test():
                 {"label": "N_ROOT.queue", "slot": str(base + 30), "offset": 0, "bytes": "32", "encoding": "mapping",
                  "typeLabel": "mapping(uint24 => uint256[])"}]
         doc = {"key": "NS", "source": "contracts/N.sol", "constant": "N_ROOT", "root": hex(base),
-               "structs_sha256": sha, "rows": rows}
+               "structs_sha256": sha, "rows": rows, "rows_sha256": rg.layout_rows_sha(rows)}
         (r_ / "scripts/layout/namespaced/NS.json").write_text(json.dumps(doc))
         k7, k9 = f"{7:064x}", f"{9:064x}"
         cases = [
@@ -7324,6 +7448,19 @@ def _namespace_self_test():
          rg.chain_ok(r_, ["NS"], hex(base + 1), [("0" * 64, rg.ARRAY_STEP | 1)]), False),
         ("namespace: a chain offset past an elementary value is refused",
              rg.chain_ok(r_, ["NS"], hex(base + 1), [(k7, 1)]), False)]
+        # 8b G4: rows edited with the binding fields intact (two member slots swapped) no longer bind
+        swapped = copy.deepcopy(doc)
+        swapped["rows"][1]["slot"], swapped["rows"][2]["slot"] = swapped["rows"][2]["slot"], swapped["rows"][1]["slot"]
+        (r_ / "scripts/layout/namespaced/NS.json").write_text(json.dumps(swapped))
+        rg._NS.clear()
+        rg._GOLDEN.clear()
+        _LAYOUTS.clear()
+        cases += [("8b G4 namespace: rows edited behind an intact binding (member slots swapped) attribute nothing",
+                   storage_var(r_, "NS", hex(base + 1)), None)]
+        (r_ / "scripts/layout/namespaced/NS.json").write_text(json.dumps(doc))
+        rg._NS.clear()
+        rg._GOLDEN.clear()
+        _LAYOUTS.clear()
         # a wrong namespace constant in the source: the recorded layout no longer binds
         (r_ / "contracts/N.sol").write_text(src % (base + 0x100))
         rg._NS.clear()
@@ -7351,7 +7488,20 @@ def _namespace_self_test():
                          "typeLabel": "mapping(uint256 => address)"},
                         {"label": "nextSerial", "slot": "1", "offset": 0, "bytes": "4", "encoding": "inplace",
                          "typeLabel": "uint32"}]}
+        doc["rows_sha256"] = rg.layout_rows_sha(doc["rows"])
+        for lbl_, bad_ in (("8b G4 extra layout: relabelled rows (rows hash mismatch) attribute nothing",
+                            dict(doc, rows=[dict(doc["rows"][0]), dict(doc["rows"][1], label="other")])),
+                           ("8b G4 extra layout: a pin list without the contract's own source attributes nothing",
+                            dict(doc, sources_sha256={"contracts/Y.sol": "0" * 64}))):
+            (r_ / "scripts/layout/extra/X.json").write_text(json.dumps(bad_))
+            rg._EXTRA.clear()
+            rg._GOLDEN.clear()
+            _LAYOUTS.clear()
+            cases.append((lbl_, storage_var(r_, "X", "0x1"), None))
         (r_ / "scripts/layout/extra/X.json").write_text(json.dumps(doc))
+        rg._EXTRA.clear()
+        rg._GOLDEN.clear()
+        _LAYOUTS.clear()
         got1 = (storage_var(r_, "X", "0x1"), rg.chain_ok(r_, ["X"], "0x0", [(f"{7:064x}", 0)]))
         (r_ / "contracts/X.sol").write_text("contract X { uint256 pad; mapping(uint256 => address) _owners; uint32 nextSerial; }\n")
         rg._EXTRA.clear()

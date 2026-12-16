@@ -31,5 +31,6 @@
    "encoding": "mapping",
    "typeLabel": "mapping(uint32 => uint256)"
   }
- ]
+ ],
+ "rows_sha256": "c898aea02cbaaebcf8347e9a0638ed7b5fb719e9a94f1570e11247361ffcb9d8"
 }
