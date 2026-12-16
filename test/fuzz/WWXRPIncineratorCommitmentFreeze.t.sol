@@ -85,25 +85,27 @@ contract WWXRPIncineratorCommitmentFreezeTest is CenturyRequestFixture {
     function test_InWindowActionsLeaveTheIncineratorDrawUnchanged() public {
         uint256 snap = vm.snapshotState();
         uint256 clock = vm.getBlockTimestamp();
-        for (uint256 round; round < 3; ++round) {
-            _rewind(snap, clock);
-            uint256 word = _skipWord(round);
-            _deliver(word);
-            (Draw memory quiet,) = _resolve(false, 0);
-            assertTrue(quiet.found, "resolved with no action");
-            assertTrue(_inBracket(quiet.winnerId), "quiet winner entered before the request");
+        for (uint256 round; round < 3; ++round) _checkRound(snap, clock, round);
+    }
 
-            _rewind(snap, clock);
-            uint256 acted = _perturb(round + 1);
-            _deliver(word);
-            acted += _perturb(round + 11);
-            (Draw memory busy, uint256 between) = _resolve(true, round + 1);
-            assertGt(landedByKind[0], 0, "vacuous: no late entry landed in the window");
-            assertGt(acted + between, 0, "vacuous: no in-window action landed");
-            assertTrue(busy.found, "resolved with the actions");
-            assertEq(busy.winnerId, quiet.winnerId, "in-window actions moved the incinerator winner");
-            assertEq(busy.record, quiet.record, "in-window actions moved the incinerator draw");
-        }
+    function _checkRound(uint256 snap, uint256 clock, uint256 round) private {
+        _rewind(snap, clock);
+        uint256 word = _skipWord(round);
+        _deliver(word);
+        (Draw memory quiet,) = _resolve(false, 0);
+        assertTrue(quiet.found, "resolved with no action");
+        assertTrue(_inBracket(quiet.winnerId), "quiet winner entered before the request");
+
+        _rewind(snap, clock);
+        uint256 acted = _perturb(round + 1);
+        _deliver(word);
+        acted += _perturb(round + 11);
+        (Draw memory busy, uint256 between) = _resolve(true, round + 1);
+        assertGt(landedByKind[0], 0, "vacuous: no late entry landed in the window");
+        assertGt(acted + between, 0, "vacuous: no in-window action landed");
+        assertTrue(busy.found, "resolved with the actions");
+        assertEq(busy.winnerId, quiet.winnerId, "in-window actions moved the incinerator winner");
+        assertEq(busy.record, quiet.record, "in-window actions moved the incinerator draw");
     }
 
     /// @notice Each kind of in-window action lands over a fixed set of seeds.
@@ -166,17 +168,26 @@ contract WWXRPIncineratorCommitmentFreezeTest is CenturyRequestFixture {
     function _resolve(bool busy, uint256 seed) private returns (Draw memory d, uint256 acted) {
         vm.recordLogs();
         for (uint256 i; i < 600 && !d.found && game.rngLocked(); ++i) {
-            if (busy && i < 8) acted += _perturb(uint256(keccak256(abi.encode(seed, "between", i))));
+            if (busy && i < 8) acted += _between(seed, i);
             _step();
-            Vm.Log[] memory logs = vm.getRecordedLogs();
-            for (uint256 j; j < logs.length; ++j) {
-                Vm.Log memory l = logs[j];
-                if (l.emitter != address(wwxrp) || l.topics.length != 3 || l.topics[0] != RESOLVED) continue;
-                d.found = true;
-                d.winnerId = uint32(uint256(l.topics[2]));
-                (, d.roll, d.total) = abi.decode(l.data, (uint256, uint256, uint256));
-                d.record = keccak256(abi.encode(l.topics, l.data));
-            }
+            _scan(vm.getRecordedLogs(), d);
+        }
+    }
+
+    function _between(uint256 seed, uint256 i) private returns (uint256) {
+        return _perturb(uint256(keccak256(abi.encode(seed, "between", i))));
+    }
+
+    /// @dev The incinerator record among `logs`, if one was emitted (kept out of `_resolve` to
+    ///      leave its stack shallow).
+    function _scan(Vm.Log[] memory logs, Draw memory d) private view {
+        for (uint256 j; j < logs.length; ++j) {
+            Vm.Log memory l = logs[j];
+            if (l.emitter != address(wwxrp) || l.topics.length != 3 || l.topics[0] != RESOLVED) continue;
+            d.found = true;
+            d.winnerId = uint32(uint256(l.topics[2]));
+            (, d.roll, d.total) = abi.decode(l.data, (uint256, uint256, uint256));
+            d.record = keccak256(abi.encode(l.topics, l.data));
         }
     }
 
