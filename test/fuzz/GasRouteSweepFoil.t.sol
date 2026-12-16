@@ -19,7 +19,9 @@ contract GasRouteSpinStub {
             require(s + 3_000 >= n, "starved");
             while (s - gasleft() < n - 3_000) {}
         }
-        assembly ("memory-safe") { mstore(0, 0) return(0, 32) }
+        // Counted in the delegating game's storage, where the resolver would write its effects.
+        bytes32 slot = keccak256("gasroute.spin.count");
+        assembly ("memory-safe") { sstore(slot, add(sload(slot), 1)) mstore(0, 0) return(0, 32) }
     }
 }
 
@@ -66,7 +68,8 @@ contract GasRouteSweepFoilTest is GasRouteSweep {
 
     function _digest() internal view returns (uint256) {
         return uint256(keccak256(abi.encode(
-            h.record(player), GasRouteFoilCredit(ContractAddresses.COINFLIP).credited(playerId))));
+            h.record(player), GasRouteFoilCredit(ContractAddresses.COINFLIP).credited(playerId),
+            vm.load(ContractAddresses.GAME, keccak256("gasroute.spin.count")))));
     }
 
     function _preDigest() internal override returns (uint256) { return _digest(); }
