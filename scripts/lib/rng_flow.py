@@ -9792,7 +9792,10 @@ class Flow:
                     cfid = cs.fi.fid
                     cfv = self.vid(("L", cfid, f"{var.name}.{f}"))
                     bwd[fv].add(cfv)
-                    bwd[cfv].add(fv)            # a field the callee writes is the caller's field
+                    if f in info.get("written", ()):
+                        bwd[cfv].add(fv)        # a field the callee writes is the caller's field
+                    # (a field it only reads comes back unchanged: the edge would merge every
+                    # other caller's field into this one)
                     o = own.get((cfid, var.name))
                     if o is not None:
                         bwd[cfv].add(o["start"])

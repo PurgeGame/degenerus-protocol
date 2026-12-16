@@ -910,6 +910,14 @@ MUTANTS = [
        "        _mutantDelegate(ContractAddresses.GAME_BOON_MODULE, abi.encodeWithSelector(IMutantBoonGate.mutantBoonGate.selector));\n"
        "        mutantMarkB = 1;\n")],
      ["mutantMarkB"]),
+    ("SV", "a helper writes one field of the worker's gas meter from a stored value and the Degenesis worker branches on that field: a field a callee writes still flows back to its caller",
+     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
+       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantFloorSrc;\n    uint256 internal mutantMarkF;\n\n"
+       "    function _mutantBump(MineFlipGas.Meter memory m, uint256 v) internal pure {\n        m.floor = v;\n    }\n"),
+      (DS, "        MineFlipGas.Meter memory meter = MineFlipGas.start(gasAllowance);\n",
+       "        MineFlipGas.Meter memory meter = MineFlipGas.start(gasAllowance);\n"
+       "        _mutantBump(meter, mutantFloorSrc);\n        if (meter.floor == 5) mutantMarkF = 1;\n")],
+     ["mutantMarkF"]),
     ("W8", "the miner's failure arm folds word data into the unpaid gas the bounty is sized from",
      [(GM, "            if (!ok) {\n                unpaidAttemptGas = MineFlipGas.consumed(beforeCall, gasleft());\n",
        "            if (!ok) {\n                unpaidAttemptGas = MineFlipGas.consumed(beforeCall, gasleft()) "
