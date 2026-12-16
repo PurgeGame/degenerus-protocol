@@ -235,7 +235,7 @@ contract GasRouteSweepTerminalTest is DeployProtocol, GasRouteSweep {
         mult = 10_000;
         uint256 pre = _world();
         ProbeResult memory p = _probe(30_000_000);
-        return !(p.ok && p.digest == pre);
+        return p.ok && p.digest != pre;
     }
 
     uint256 internal accFailures;
