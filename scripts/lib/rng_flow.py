@@ -158,7 +158,12 @@ Stages (see docs/TESTING.md, "Randomness completeness gates"):
    reselects its action from state, so the work moves to the next call) or that reaches a node
    only past a chunk condition's stop is chunk timing (_miner_core_ctrl), and which worker a pass
    dispatches is decided by the selector's guards of the actions that encode it (the miner's
-   if-chain over the action is implied by the action);
+   if-chain over the action is implied by the action). `gas_routes`: {"<view>:<crank entry>":
+   {variable: route kinds}} for every crank write whose control lists the gas left or the gas
+   multiplier: "meter" (a MineFlipGas sizing result: a child budget, the gas available),
+   "bounded" (a bounded or low-level call's success or result), "midday" (the selection's
+   midday eligibility read), "subwork" (no marker: a callee result that carries where it
+   stopped), "none" (no route found);
 5. writers: per input, the entries that can write it, with the guard facts common to every write,
    the writes reachable without the crank, and the buffer side of every write;
 6. requests: every function that reaches the coordinator request, with the seals that dominate it
@@ -12337,7 +12342,141 @@ class Flow:
                     self._midday_out[name] = res
                 else:
                     self._bounty_out[name] = res
+                if crank and sv is not None:
+                    self.__dict__.setdefault("_gas_routes_out", {})[f"{vname}:{name}"] = \
+                        self._gas_routes(fi, sv, res, entry_fi, name, frame)
         return out
+
+    GAS_ROUTE_SIZING = ("available", "remaining", "forwardable", "child", "scale", "budget", "consumed")
+    GAS_ROUTE_BOUNDED = ("callRemaining", "callValueRemaining", "staticcallRemaining", "staticWordRemaining",
+                         "stethBalanceOrZero")
+
+    def _gas_routes(self, fi, sv, res, entry_fi, name, frame):
+        """{written variable: sorted route kinds} for every crank write whose control lists the gas
+        left or the caller's gas multiplier: how the gas reaches it, by the first marker on the way back
+        from each condition deciding the write (the path to it, its own conditions, the aborts of an
+        isolated frame it runs in):
+        - "meter": a MineFlipGas sizing result (a child budget, the gas available, a scaled amount);
+        - "bounded": a bounded or low-level call's success flag or result;
+        - "midday": the selection's midday eligibility read (_minerMiddayEligible);
+        - "subwork": reached with no marker (a callee's result that carries where it stopped);
+        - "none": no route found (the gate keeps such a write refused)."""
+        gasl = {v for v, k in enumerate(self.Vk) if (k[0] == "SV" and k[1] == "gasleft")
+                or (k[0] == "CD" and "gasMultiplierBps" in str(k[2]))}
+        want = {v for v, e in res.items() if e != "unknown" and isinstance(e.get("control"), list)
+                and any(l == "SV:gasleft" or l.endswith("#gasMultiplierBps") for l in e["control"])}
+        if not want:
+            return {}
+        ch = sv["chunk"]
+        rec, cutt = [], []
+        orig = self._slice_bits_cut
+
+        def spy(start, *a, **k):
+            if a and len(a[0]) > 0:
+                rec.append(start)
+                if not cutt:
+                    cutt.append(a)
+            return orig(start, *a, **k)
+        writes = defaultdict(list)
+        for fid in sorted(sv["visit"]):
+            for w in self.flist[fid].writes:
+                info = self._winfo.get(id(w))
+                if info:
+                    for t in info["targets"]:
+                        writes[self.var_name(t)].append((fid, w))
+        self._slice_bits_cut = spy
+        try:
+            abort_of, path_bits, _p, _b = self._write_controls(fi, ch, sv)
+            crank_aborts = set(rec)
+            per_fid = {}
+            for v in want:
+                for fid, w in writes.get(v, ()):
+                    if fid not in per_fid:
+                        rec.clear()
+                        path_bits(fid)
+                        per_fid[fid] = set(rec)
+        finally:
+            self._slice_bits_cut = orig
+        if not cutt:
+            return {v: ["none"] for v in sorted(want)}
+        conds, cut, extra = cutt[0][0], cutt[0][1], cutt[0][5] or {}
+        cover = getattr(self, "_abort_cover", {})
+        frame_conds = defaultdict(set)
+        for h, rs in cover.items():
+            for r_ in rs:
+                frame_conds[r_] |= self._abort_cond_vids(self.flist[h])
+        marker = {}
+        for g in self.flist:
+            for cs in g.calls:
+                fn = getattr(getattr(cs.op, "function", None), "name", None) or ""
+                outs_ = [x for x in list(cs.lvals) + ([cs.ok_vid] if cs.ok_vid is not None else []) if x is not None]
+                if g.decl.split("(")[0].endswith("._nextMinerAction") and any(
+                        c_.decl.split("(")[0].endswith("._minerMiddayEligible") for c_ in cs.callees):
+                    kind = "midday"
+                elif fn in self.GAS_ROUTE_BOUNDED or cs.ok_vid is not None or cs.external or \
+                        cs.kind in ("low", "send") or cs.kind.startswith("yul-"):
+                    kind = "bounded"
+                elif fn in self.GAS_ROUTE_SIZING and any(c_.decl.startswith("MineFlipGas.") for c_ in cs.callees):
+                    kind = "meter"
+                else:
+                    continue
+                for x in outs_:
+                    marker.setdefault(x, kind)
+        memo = {}
+
+        def back(start, stop):
+            seen, st, found, ms = {start}, [start], False, set()
+            while st:
+                y = st.pop()
+                if y in gasl:
+                    found = True
+                    continue
+                if stop and y in marker and y != start:
+                    ms.add(y)
+                    continue
+                if self._is_leaf(y):
+                    continue
+                for w_ in list(self.bwd.get(y, ())) + list(extra.get(y, ())):
+                    if (y, w_) in cut or w_ in seen:
+                        continue
+                    seen.add(w_)
+                    st.append(w_)
+            return found, ms
+
+        def routes(v):
+            if v in memo:
+                return memo[v]
+            out_ = set()
+            if v not in conds:
+                if v in gasl:
+                    out_.add("subwork")
+                else:
+                    direct, ms = back(v, True)
+                    if direct:
+                        out_.add("subwork")
+                    for m in ms:
+                        if back(m, False)[0]:
+                            out_.add(marker[m])
+            memo[v] = out_
+            return out_
+        result = {}
+        for v in sorted(want):
+            ks = set()
+            for v_ in crank_aborts:
+                ks |= routes(v_)
+            for fid, w in writes.get(v, ()):
+                for v_ in per_fid.get(fid, ()):
+                    ks |= routes(v_)
+                cv, bv, _u = self._ctrl_cond_vids_core(self.flist[fid], w[4])
+                if fid == sv["miner"].fid:
+                    cv, bv = self._miner_site_conds(None, (), cv, bv, sv, node=w[4])
+                for v_ in cv:
+                    ks |= routes(v_)
+                for r_ in cover.get(fid, ()):
+                    for v_ in frame_conds[r_]:
+                        ks |= routes(v_)
+            result[v] = sorted(ks) or ["none"]
+        return result
 
     @staticmethod
     def _enum_const(fi, v):
@@ -13375,6 +13514,7 @@ class Flow:
             "writer_facts": wfacts,
             "write_leaves": self._write_leaves(input_names, entry_fi),
             "midday_writes": dict(getattr(self, "_midday_out", {})),
+            "gas_routes": dict(sorted(getattr(self, "_gas_routes_out", {}).items())),
             "bounty_writes": dict(getattr(self, "_bounty_out", {})),
             "swallow_sites": dict(sorted(self.swallow.items())),
             "swallow_arm": arms,
