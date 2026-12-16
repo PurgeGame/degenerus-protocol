@@ -1357,6 +1357,40 @@ def crank_payable(root, w):
 MIDDAY_CREDIT = "GAME.middayRngCredit"
 
 
+# phase facts (rng_flow): decision_phases {decision id: [phases of the miner actions that reach it]},
+# var_writer_phases {var: [phases of the crank actions that write it]} (or keyed per crank entry
+# first); phases IN_WINDOW (between a request and _rngComplete), PRE_REQUEST, AT_REQUEST, TERMINAL
+PHASE_FIELDS = ("decision_phases", "var_writer_phases")
+FROZEN_PHASES = frozenset({"PRE_REQUEST", "AT_REQUEST"})
+
+
+def _frozen_at_request(facts, w, dd):
+    """The crank-written variables a decision reached only from IN_WINDOW miner actions may treat as
+    frozen at its request: every crank writer of the variable runs PRE_REQUEST or AT_REQUEST and no
+    player writes it outside the crank (player writes stay judged by their own freeze rows). Empty
+    (the closure stays strict) for a decision reachable from any other phase (a PRE_REQUEST settle
+    whose window spans out-of-window actions, TERMINAL) and when a phase fact is missing, not
+    reviewed or unknown."""
+    if not isinstance(dd, dict) or "id" not in dd:
+        return frozenset()
+    dp, vp = trusted(facts, "decision_phases"), trusted(facts, "var_writer_phases")
+    if not isinstance(dp, dict) or not isinstance(vp, dict):
+        return frozenset()
+    ph = dp.get(dd["id"])
+    if not isinstance(ph, list) or not ph or set(ph) != {"IN_WINDOW"}:
+        return frozenset()
+    per = vp.get(w) if isinstance(vp.get(w), dict) else vp
+    noc, inp = facts.get("nocrank_writes", {}), facts.get("inputs", {})
+    out = set()
+    for x, phs in per.items():
+        if not isinstance(phs, list) or not phs or not set(phs) <= FROZEN_PHASES:
+            continue
+        if any(x2 not in CRANK and x in noc.get(x2, [x]) for x2 in (inp.get(x, {}) or {}).get("player", [])):
+            continue                  # player-writable: not frozen by the crank's phases
+        out.add(x)
+    return frozenset(out)
+
+
 def crank_write_problem(facts, w, v, dd=None, root=ROOT, gas_ok=False):
     """None when the reviewed write facts (write_leaves[w][x] = {"key": [..], "value": [..],
     "control": [..], "chunk": [..]}) show the crank's writes of v take neither the crank's caller,
@@ -1409,11 +1443,14 @@ def crank_write_problem(facts, w, v, dd=None, root=ROOT, gas_ok=False):
     gas_leaves = {"SV:gasleft"} | {f"CALLDATA:{c}#gasMultiplierBps" for c in CRANK}
     payable = crank_payable(root, w)
     seen, todo, leaves, chunk, caller_ok = set(), [v], set(), set(), {}
+    frozen = _frozen_at_request(facts, w, dd)
     while todo:
         x = todo.pop()
         if x in seen:
             continue
         seen.add(x)
+        if x in frozen:
+            continue                  # written only before or at the request: frozen in d's window
         entries = [(e, None) for e in [mine.get(x)] if x in mine] + \
             [(sp[x], f_) for f_, sp in splits.items() if x in sp]
         if not entries:
@@ -7043,6 +7080,45 @@ def _caller_split_self_test():
                   "midday_writes": {w_: {}}}
             why = crank_write_problem(f_, w_, "G.x", None, r_)
             cases.append((label, None, None, None, (why is None) == want))
+    # request phases: a decision reached only in its window stops its closure at crank variables
+    # written only before or at the request (frozen there), unless players write them
+    def phase_fx(vwp=None, dph=None, hop_player=False):
+        f = {"write_leaves": {W: {"G.v": e(control=["G.h"]), "G.h": e(value=["P.x"])}}, "midday_writes": {W: {}},
+             "inputs": {"P.x": {"player": ["P.buy()"]}}, "nocrank_writes": {}}
+        if hop_player:
+            f["inputs"]["G.h"] = {"player": ["P.poke()"]}
+        if vwp is not None:
+            f["var_writer_phases"] = vwp
+        if dph is not None:
+            f["decision_phases"] = dph
+        return f
+    pc = allc | set(PHASE_FIELDS)
+    dd_ = {"id": "d", "inputs": []}
+    for label, cf, f_ph, want in [
+            ("phases: without phase facts the copied player leaf through the hop refuses (strict)", pc, phase_fx(), False),
+            ("phases: a hop written only PRE_REQUEST stops the closure for an IN_WINDOW decision (passes)", pc,
+             phase_fx({"G.h": ["PRE_REQUEST"]}, {"d": ["IN_WINDOW"]}), True),
+            ("phases: an AT_REQUEST-only writer stops it too", pc, phase_fx({"G.h": ["AT_REQUEST"]}, {"d": ["IN_WINDOW"]}),
+             True),
+            ("phases: an IN_WINDOW writer of the same variable does not stop it", pc,
+             phase_fx({"G.h": ["PRE_REQUEST", "IN_WINDOW"]}, {"d": ["IN_WINDOW"]}), False),
+            ("phases: a variable players can write does not stop it", pc,
+             phase_fx({"G.h": ["PRE_REQUEST"]}, {"d": ["IN_WINDOW"]}, hop_player=True), False),
+            ("phases: a decision also reachable from a PRE_REQUEST action stays strict", pc,
+             phase_fx({"G.h": ["PRE_REQUEST"]}, {"d": ["IN_WINDOW", "PRE_REQUEST"]}), False),
+            ("phases: a TERMINAL-reached decision stays strict", pc, phase_fx({"G.h": ["PRE_REQUEST"]}, {"d": ["TERMINAL"]}),
+             False),
+            ("phases: a decision missing from decision_phases stays strict", pc,
+             phase_fx({"G.h": ["PRE_REQUEST"]}, {"other": ["IN_WINDOW"]}), False),
+            ("phases: an unknown phase on the writer does not stop it", pc,
+             phase_fx({"G.h": ["PRE_REQUEST", "SOMETIME"]}, {"d": ["IN_WINDOW"]}), False),
+            ("phases: phase facts not credited refuse (fail closed)", allc,
+             phase_fx({"G.h": ["PRE_REQUEST"]}, {"d": ["IN_WINDOW"]}), False),
+            ("phases: writer phases keyed per crank entry are read", pc,
+             phase_fx({W: {"G.h": ["PRE_REQUEST"]}}, {"d": ["IN_WINDOW"]}), True)]:
+        CREDIT_FIELDS = cf
+        why = crank_write_problem(f_ph, W, "G.v", dd_, ROOT)
+        cases.append((label, None, None, None, (why is None) == want))
     # 7b-4: with the miner's sites reviewed (chunk leaves exempt), a leaf listed as both chunk and
     # abort is no chunk-only leaf unless it is the crank's gas
     global miner_sites_problem
