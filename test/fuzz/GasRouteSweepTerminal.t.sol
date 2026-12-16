@@ -268,9 +268,13 @@ contract GasRouteSweepTerminalTest is DeployProtocol, GasRouteSweep {
         return (accFailures, accBad, accStages);
     }
 
+    /// @dev The ending has exactly six stages with work (0 to 5): a range must sweep every stage it covers, so a
+    ///      broken fixture (an ending that starts late or ends early) cannot pass vacuously.
     function _cleanTerminal(uint256 pct, string memory label, uint256 from, uint256 to) internal {
-        (, uint256 bad,) = _terminalStages(pct, label, 8, from, to);
+        (, uint256 bad, uint256 stages) = _terminalStages(pct, label, 8, from, to);
         assertEq(bad, 0, "the end state never depends on a call's gas, and no configuration is vacuous");
+        uint256 last = to < 6 ? to : 6;
+        assertEq(stages, last > from ? last - from : 0, "every stage with work in the range was swept");
     }
 
     // Stages 0-2, 3-5 and 6-9 of the ending, for each cost model.
