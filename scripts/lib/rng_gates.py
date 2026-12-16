@@ -1048,6 +1048,42 @@ def default_profile_text(root) -> str:
     return text[m_.end():m_.end() + nxt.start()] if nxt else text[m_.end():]
 
 
+def namespace_binding(root, src, const):
+    """(root constant as int or None, sha256 of the source's struct definitions) of an ERC-7201
+    namespace: what scripts/layout/gen-namespaced-layouts.py recorded with solc's layout."""
+    p = Path(root) / src
+    if not p.is_file():
+        return None, None
+    text = strip_comments_strings(p.read_text())
+    m_ = re.search(r"\bconstant\s+" + re.escape(const) + r"\s*=\s*(0x[0-9a-fA-F]{1,64})\s*;", text)
+    structs = "\n".join(re.sub(r"\s+", " ", x.group(0)) for x in re.finditer(r"\bstruct\s+\w+\s*\{[^}]*\}", text))
+    return (int(m_.group(1), 16) if m_ else None), hashlib.sha256(structs.encode()).hexdigest()
+
+
+_NS: dict = {}
+
+
+def namespaced_rows(root, key) -> list:
+    """Golden-form rows (absolute slots) of the ERC-7201 namespace deployed at key, from
+    scripts/layout/namespaced/<key>.json (solc's own layout of the namespace struct, written by
+    scripts/layout/gen-namespaced-layouts.py), only while the source still declares the recorded
+    root constant and struct definitions; [] otherwise (fails closed: regenerate after a change)."""
+    k_ = (str(Path(root).resolve()), key)
+    if k_ not in _NS:
+        out = []
+        p = Path(root) / "scripts" / "layout" / "namespaced" / f"{key}.json"
+        try:
+            doc = json.loads(p.read_text())
+            base, sha = namespace_binding(root, doc["source"], doc["constant"])
+            if base is not None and base == int(doc["root"], 16) and sha == doc["structs_sha256"]:
+                out = [r for r in doc["rows"] if isinstance(r, dict)
+                       and str(r.get("label", "")).startswith(doc["constant"] + ".")]
+        except (OSError, ValueError, KeyError, TypeError):
+            out = []
+        _NS[k_] = out
+    return _NS[k_]
+
+
 def golden_rows(root, key):
     """The golden storage layout rows of the contract a deployment profile deploys at key
     (scripts/lib/deploymentProfiles.js; else a layout named like the key), or None."""
@@ -1065,7 +1101,8 @@ def golden_rows(root, key):
                 break
             except (OSError, ValueError):
                 continue
-        _GOLDEN[k_] = rows if isinstance(rows, list) else None
+        ns = namespaced_rows(root, key) if root is not None else []
+        _GOLDEN[k_] = (rows if isinstance(rows, list) else []) + ns if isinstance(rows, list) or ns else None
     return _GOLDEN[k_]
 
 

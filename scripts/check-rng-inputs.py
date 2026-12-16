@@ -1473,8 +1473,8 @@ def storage_vars(root, key, slot_hex, mask="-"):
     except ValueError:
         return set()
     out = set()
-    for c in _default_contracts(root, key):
-        rows = _layout_rows(root, c)
+    for c in _default_contracts(root, key) + [None]:
+        rows = _layout_rows(root, c) if c else rng_gates.namespaced_rows(root, key)
         for r in rows or []:
             try:
                 base, off, size = int(r["slot"]), int(r.get("offset", 0)), int(r.get("bytes", 32))
@@ -1509,15 +1509,10 @@ def storage_var(root, key, slot_hex):
     except ValueError:
         return None
     names = set()
-    for c in _default_contracts(root, key):
-        p = Path(root) / "scripts" / "layout" / "golden" / f"{c}.json"
-        k_ = str(p)
-        if k_ not in _LAYOUTS:
-            try:
-                _LAYOUTS[k_] = json.loads(p.read_text())
-            except (OSError, ValueError):
-                _LAYOUTS[k_] = None
-        rows = _LAYOUTS[k_]
+    for c in _default_contracts(root, key) + [None]:
+        # the contract's golden layout, then the key's ERC-7201 namespace (solc's layout, bound to
+        # the source's root constant and struct definitions)
+        rows = _layout_rows(root, c) if c else rng_gates.namespaced_rows(root, key)
         if not isinstance(rows, list):
             continue
         for r in rows:
@@ -6578,6 +6573,7 @@ def self_test():
                 print("   ", why)
             ok = ok and hit
         ok = _chunk_evidence_self_test() and ok
+        ok = _namespace_self_test() and ok
         ok = _open_crank_exec_self_test(root, facts, base) and ok
         ok = _tree_binding_self_test() and ok
         ok = _caller_split_self_test() and ok
@@ -7054,6 +7050,69 @@ def _tree_binding_self_test():
         cases += [("facts of other contract sources fail (--facts from another tree)", facts_tree_problem(good, root) is not None)]
     for label, hit in cases:
         print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: {label}")
+        ok = ok and hit
+    return ok
+
+
+def _namespace_self_test():
+    """ERC-7201 namespaces: rows come from solc's layout file (scripts/layout/namespaced/<KEY>.json)
+    only while the source declares the recorded root constant and struct definitions."""
+    import tempfile
+    rg = rng_gates
+    src = ("contract N {\n    struct S { uint256 a; mapping(uint32 => uint256) m;"
+           " mapping(uint32 => mapping(uint32 => uint256)) nest; }\n"
+           "    bytes32 private constant N_ROOT = 0x%064x;\n}\n")
+    base = 0x1234 << 200
+    ok = True
+    with tempfile.TemporaryDirectory() as d:
+        r_ = Path(d)
+        (r_ / "contracts").mkdir()
+        (r_ / "scripts/layout/namespaced").mkdir(parents=True)
+        (r_ / "contracts/N.sol").write_text(src % base)
+        _b, sha = rg.namespace_binding(r_, "contracts/N.sol", "N_ROOT")
+        rows = [{"label": "N_ROOT.a", "slot": str(base), "offset": 0, "bytes": "32", "encoding": "inplace",
+                 "typeLabel": "uint256"},
+                {"label": "N_ROOT.m", "slot": str(base + 1), "offset": 0, "bytes": "32", "encoding": "mapping",
+                 "typeLabel": "mapping(uint32 => uint256)"},
+                {"label": "N_ROOT.nest", "slot": str(base + 2), "offset": 0, "bytes": "32", "encoding": "mapping",
+                 "typeLabel": "mapping(uint32 => mapping(uint32 => uint256))"}]
+        doc = {"key": "NS", "source": "contracts/N.sol", "constant": "N_ROOT", "root": hex(base),
+               "structs_sha256": sha, "rows": rows}
+        (r_ / "scripts/layout/namespaced/NS.json").write_text(json.dumps(doc))
+        k7, k9 = f"{7:064x}", f"{9:064x}"
+        cases = [
+            ("namespace: a member slot attributes to KEY.ROOT.member", storage_var(r_, "NS", hex(base)), "NS.N_ROOT.a"),
+            ("namespace: a mapping member's declared slot attributes to it", storage_var(r_, "NS", hex(base + 1)),
+             "NS.N_ROOT.m"),
+            ("namespace: a slot past the struct (root + 3) attributes to nothing", storage_var(r_, "NS", hex(base + 3)),
+             None),
+            ("namespace: a nested mapping's two-key chain from its member slot round-trips",
+             rg.chain_ok(r_, ["NS"], hex(base + 2), [(k7, 0), (k9, 0)])
+             and rg.chain_slot(base + 2, [(k7, 0), (k9, 0)]) == rg.chain_slot(rg.chain_slot(base + 2, [(k7, 0)]), [(k9, 0)]),
+             True),
+            ("namespace: a one-key chain on the nested mapping is refused (wrong depth)",
+             rg.chain_ok(r_, ["NS"], hex(base + 2), [(k7, 0)]), False),
+            ("namespace: a chain offset past an elementary value is refused",
+             rg.chain_ok(r_, ["NS"], hex(base + 1), [(k7, 1)]), False)]
+        # a wrong namespace constant in the source: the recorded layout no longer binds
+        (r_ / "contracts/N.sol").write_text(src % (base + 0x100))
+        rg._NS.clear()
+        rg._GOLDEN.clear()
+        _LAYOUTS.clear()
+        cases += [("namespace: a source whose root constant differs from the recorded one attributes nothing",
+                   (storage_var(r_, "NS", hex(base)), rg.chain_ok(r_, ["NS"], hex(base + 1), [(k7, 0)])), (None, False))]
+        (r_ / "contracts/N.sol").write_text((src % base).replace("uint256 a;", "uint128 a;"))
+        rg._NS.clear()
+        rg._GOLDEN.clear()
+        cases += [("namespace: a changed struct definition (layout not regenerated) attributes nothing",
+                   storage_var(r_, "NS", hex(base)), None)]
+        rg._NS.clear()
+        rg._GOLDEN.clear()
+    for label, got, want in cases:
+        hit = got == want
+        print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: {label}")
+        if not hit:
+            print("   ", got)
         ok = ok and hit
     return ok
 
