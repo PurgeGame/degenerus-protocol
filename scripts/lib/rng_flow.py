@@ -4217,15 +4217,19 @@ class Flow:
             return set()
 
         def arm_label(lits):
-            if ("gameover", True) in lits:
-                return "TERMINAL"
-            if ("liveness", True) in lits:
-                return "LIVENESS"
-            if ("loans", True) in lits or ("active", True) in lits or ("complete", False) in lits:
-                return "IN_WINDOW"
-            if ("complete", True) in lits:
-                return "PRE_REQUEST"
-            return None
+            # every proven predicate must point to the same phase; predicates that disagree (an
+            # impossible arm, or a meaning not modelled) leave the arm unlabelled: every phase
+            labs = set()
+            for tg_, val in lits:
+                if tg_ == "gameover" and val:
+                    labs.add("TERMINAL")
+                elif tg_ == "liveness" and val:
+                    labs.add("LIVENESS")
+                elif (tg_ in ("loans", "active") and val) or (tg_ == "complete" and not val):
+                    labs.add("IN_WINDOW")
+                elif tg_ == "complete" and val:
+                    labs.add("PRE_REQUEST")
+            return next(iter(labs)) if len(labs) == 1 else None
 
         def ret_label(n):
             for op in n.irs:
@@ -7791,6 +7795,8 @@ class Flow:
                         return False
                     if self.Vk[y][0] == "L" and len(self.Vk[y]) > 2 and root_of(self.Vk[y][2]) in refp:
                         return False
+                    if self.Vk[y][0] == "L" and len(self.Vk[y]) > 2 and self.Vk[y][2] == "#mem":
+                        return False    # stored to memory (an assembly store): may reach the caller
                     users.add(y)
                     stack.append(y)
         if users & self._abort_cond_vids(g) and not (starts and self._rethrows(g, starts[0])):
@@ -13921,7 +13927,7 @@ class Flow:
         # the phase of the rng cycle each miner action runs in (_action_phases), the phases of each
         # crank-written variable's writers, and per decision the phases of the passes reaching it
         outside = [(fi, "PLAYER" if c == "PLAYER" else "ROLE") for k, fi, c in self.entry_list
-                   if (c == "PLAYER" or str(c).startswith("ROLE")) and f"{k}.{fi.f.full_name}" not in self.CRANK_ENTRIES
+                   if (c == "PLAYER" or "ROLE:" in str(c)) and f"{k}.{fi.f.full_name}" not in self.CRANK_ENTRIES
                    and not (fi.f.view or fi.f.pure)]
         pf = self._phase_facts(D, decisions, input_writers, outside)
         if pf is not None:

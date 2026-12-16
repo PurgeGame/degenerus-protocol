@@ -998,6 +998,25 @@ MUTANTS = [
        "        if (!mutantR7.ok) mutantSwallowMark7 = 1;\n"),
       ("contracts/sDGNRS.sol", "    receive() external payable {\n", SDGNRS_POKE + "    receive() external payable {\n")],
      ["mutantSwallowMark7"]),
+    ("PK", "the helper hands a low-level call's success back through an assembly store into a memory struct argument (review 8a F6 recheck): the outcome reaches the caller through memory, so the target's revert inputs reach the mark",
+     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
+       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantSwallowMark8;\n\n"
+       "    struct MutantRes8 {\n        bool ok;\n    }\n\n"
+       "    function _mutantCall8(MutantRes8 memory r, address t, bytes memory d) internal {\n"
+       "        (bool ok,) = t.call(d);\n        assembly (\"memory-safe\") {\n            mstore(r, ok)\n        }\n    }\n"),
+      (DS, "import {IsDGNRS} from \"../interfaces/IsDGNRS.sol\";\n",
+       "import {IsDGNRS} from \"../interfaces/IsDGNRS.sol\";\n\ninterface IMutantPoke {\n    function mutantPoke() external;\n}\n"),
+      (DS, "        MineFlipGas.Meter memory meter = MineFlipGas.start(gasAllowance);\n",
+       "        MineFlipGas.Meter memory meter = MineFlipGas.start(gasAllowance);\n"
+       "        MutantRes8 memory mutantR8;\n"
+       "        _mutantCall8(mutantR8, ContractAddresses.SDGNRS, abi.encodeWithSelector(IMutantPoke.mutantPoke.selector));\n"
+       "        if (!mutantR8.ok) mutantSwallowMark8 = 1;\n"),
+      ("contracts/sDGNRS.sol", "    receive() external payable {\n", SDGNRS_POKE + "    receive() external payable {\n")],
+     ["mutantSwallowMark8"]),
+    ("PM", "an early selector return under `_rngRequestActive() && _rngComplete()` (review 8a F3 recheck): the arm proves predicates of different phases, so it is unlabelled and the action it returns gets every phase",
+     [(ST, "        if (!_rngComplete()) {\n",
+       "        if (_rngRequestActive() && _rngComplete()) return MinerAction.Craps;\n        if (!_rngComplete()) {\n")],
+     ["_rngRequestActive() && _rngComplete()"]),
     ("W8", "the miner's failure arm folds word data into the unpaid gas the bounty is sized from",
      [(GM, "            if (!ok) {\n                unpaidAttemptGas = MineFlipGas.consumed(beforeCall, gasleft());\n",
        "            if (!ok) {\n                unpaidAttemptGas = MineFlipGas.consumed(beforeCall, gasleft()) "
