@@ -98,6 +98,7 @@ contract GasRouteSweepMiddayTest is DeployProtocol, GasRouteSweep {
         vm.prank(donor);
         (bool ok, bytes memory out) = address(game).call{gas: gasAmount}(abi.encodeWithSignature("mineRun(uint32)", mult));
         r.ok = ok;
+        r.empty = !ok && out.length == 0;
         if (!ok && out.length >= 4) {
             bytes32 w;
             assembly ("memory-safe") { w := mload(add(out, 32)) }
@@ -151,7 +152,7 @@ contract GasRouteSweepMiddayTest is DeployProtocol, GasRouteSweep {
         assertEq(game.minerAction(), mode == 0 ? 17 : 18, "the request (17) or the settlement stage (18) is next");
     }
 
-    function _scenario(uint256 s, uint256 mode, uint256 needPct, string memory label) private returns (uint256 failures, uint256 deferrals) {
+    function _scenario(uint256 s, uint256 mode, uint256 needPct, string memory label) private returns (uint256 failures, uint256 deferrals, uint256 bad) {
         uint256 base = vm.snapshotState();
         _seed(s, mode);
         for (uint256 mi; mi < 8; ++mi) {
@@ -159,17 +160,17 @@ contract GasRouteSweepMiddayTest is DeployProtocol, GasRouteSweep {
             _configure(needPct);
             Tally memory t = _sweep();
             console2.log(_tag(label, s == 0 ? "below+credit" : "above", 0, mult, mode == 0), _fmt(t));
-            failures += t.failure; deferrals += t.noop;
+            failures += t.failure; deferrals += t.noop; bad += _violations(t, mult);
         }
         vm.revertToStateAndDelete(base);
     }
 
-    function _run(uint256 needPct, string memory label) internal returns (uint256 failures, uint256 deferrals) {
+    function _run(uint256 needPct, string memory label) internal returns (uint256 failures, uint256 deferrals, uint256 bad) {
         vm.fee(1 gwei);
         for (uint256 s; s < 2; ++s) {
             for (uint256 mode; mode < 2; ++mode) {
-                (uint256 f, uint256 d) = _scenario(s, mode, needPct, label);
-                failures += f; deferrals += d;
+                (uint256 f, uint256 d, uint256 b) = _scenario(s, mode, needPct, label);
+                failures += f; deferrals += d; bad += b;
             }
         }
     }
@@ -181,16 +182,16 @@ contract GasRouteSweepMiddayTest is DeployProtocol, GasRouteSweep {
     function test_Sweep_midday_selection_read_need_min() public { _clean(100, "MIDDAY need=min"); }
 
     function _clean(uint256 needPct, string memory label) internal {
-        (uint256 failures,) = _run(needPct, label);
-        assertEq(failures, 0, "no charge without the request, no different request");
+        (,, uint256 bad) = _run(needPct, label);
+        assertEq(bad, 0, "no charge without the request, no different request, no vacuous configuration");
     }
 
     /// @notice Positive control. A failed selection read is a permitted deferral, so it can never show as a
     ///         failure; the control is that a coordinator costing ten times the read's minimum visibly raises
     ///         the number of deferred (no request, no charge) points above the free coordinator's.
     function test_Control_midday_selection_read_cost_above_minimum() public {
-        (, uint256 free) = _run(0, "midday-selection-read free (control base)");
-        (uint256 failures, uint256 slow) = _run(1000, "midday-selection-read CONTROL need=10*min");
+        (, uint256 free,) = _run(0, "midday-selection-read free (control base)");
+        (uint256 failures, uint256 slow,) = _run(1000, "midday-selection-read CONTROL need=10*min");
         assertEq(failures, 0, "a failed selection read only defers");
         assertGt(slow, free, "the sweep sees the deferral when the premise fails");
     }
@@ -228,7 +229,7 @@ contract GasRouteSweepMiddayTest is DeployProtocol, GasRouteSweep {
                 _configure(needPct);
                 Tally memory t = _sweep();
                 console2.log(_tag(label, s == 0 ? "below+credit" : "above", 0, mult, false), _fmt(t));
-                failures += t.failure + t.noop; aux += t.auxSuccess;
+                failures += t.failure + t.noop + t.revertUnexpected; aux += t.auxSuccess;
             }
             vm.revertToStateAndDelete(base);
         }

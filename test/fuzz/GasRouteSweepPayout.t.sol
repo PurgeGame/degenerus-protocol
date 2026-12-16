@@ -86,11 +86,16 @@ contract GasRouteSweepPayoutTest is DeployProtocol, GasRouteSweep {
 
     function _preDigest() internal override returns (uint256) { return _digest(); }
 
+    /// @dev A payout dependency failure is not swallowed: it reverts the claim, with whatever data it carries.
+    function _acceptRevert(bytes4) internal view override returns (bool) { return true; }
+    function _emptyRevertCeiling() internal view override returns (uint256) { return type(uint256).max; }
+
     function _probe(uint256 gasAmount) internal override returns (ProbeResult memory r) {
         uint256 snap = vm.snapshotState();
         vm.prank(caller);
         (bool ok, bytes memory out) = address(game).call{gas: gasAmount}(callData);
         r.ok = ok;
+        r.empty = !ok && out.length == 0;
         if (!ok && out.length >= 4) {
             bytes32 w;
             assembly ("memory-safe") { w := mload(add(out, 32)) }
@@ -102,7 +107,7 @@ contract GasRouteSweepPayoutTest is DeployProtocol, GasRouteSweep {
         vm.revertToStateAndDelete(snap);
     }
 
-    function _run(uint256 pct, string memory label) internal returns (uint256 failures, uint256 noops, uint256 edges) {
+    function _run(uint256 pct, string memory label) internal returns (uint256 failures, uint256 noops, uint256 edges, uint256 bad) {
         for (uint256 s; s < 4; ++s) {
             uint256 base = vm.snapshotState();
             _seed(s);
@@ -110,14 +115,14 @@ contract GasRouteSweepPayoutTest is DeployProtocol, GasRouteSweep {
             Tally memory t = _sweep();
             console2.log(_tag(label, s == 0 ? "eoa" : (s == 1 ? "burn-receiver" : (s == 2 ? "sdgnrs" : "vault-steth-first")),
                 0, 0, true), _fmt(t));
-            failures += t.failure; noops += t.noop; edges += t.edge;
+            failures += t.failure; noops += t.noop; edges += t.edge; bad += _violations(t, 10_000);
             vm.revertToStateAndDelete(base);
         }
     }
 
     function _clean(uint256 pct, string memory label) internal {
-        (uint256 failures, uint256 noops,) = _run(pct, label);
-        assertEq(failures, 0, "a payout pays the same assets as with ample gas, or reverts");
+        (, uint256 noops,, uint256 bad) = _run(pct, label);
+        assertEq(bad, 0, "a payout pays the same assets as with ample gas, or reverts; no vacuous configuration");
         assertEq(noops, 0, "a payout never returns having paid nothing");
     }
 
@@ -128,8 +133,8 @@ contract GasRouteSweepPayoutTest is DeployProtocol, GasRouteSweep {
     /// @notice Positive control: the sweep sees a dependency's cost. A payout whose dependencies cost ten times
     ///         more needs more gas before it succeeds (its success edge moves up), and still never pays partly.
     function test_Control_payout_fallbacks_cost_moves_the_edge() public {
-        (uint256 f0,, uint256 e0) = _run(0, "payout free (control base)");
-        (uint256 f1,, uint256 e1) = _run(1000, "payout CONTROL need=10*min");
+        (uint256 f0,, uint256 e0,) = _run(0, "payout free (control base)");
+        (uint256 f1,, uint256 e1,) = _run(1000, "payout CONTROL need=10*min");
         assertEq(f0 + f1, 0, "no partial payout at any cost");
         assertGt(e1, e0, "the sweep sees the dependency cost");
     }

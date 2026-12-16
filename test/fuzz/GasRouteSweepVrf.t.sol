@@ -119,6 +119,7 @@ contract GasRouteSweepVrfTest is GasRouteSweep {
         (bool ok, bytes memory out) = address(h).call{gas: gasAmount}(abi.encodeWithSelector(
             h.distributeYieldSurplus.selector, uint256(0), MineFlipGas.budget(allowance_, mult, must)));
         r.ok = ok;
+        r.empty = !ok && out.length == 0;
         if (!ok) r.selector = out.length >= 4 ? bytes4(_head(out)) : bytes4(0);
         r.digest = _stateDigest();
         // The intended outcome: the subscription was topped up to the target and the remaining surplus split.
@@ -137,7 +138,7 @@ contract GasRouteSweepVrfTest is GasRouteSweep {
     /// @dev The coordinator's reads and funding cost `coordPct` percent of their declared minimums, the stETH
     ///      read `stethPct` percent of its own.
     function _run(uint256 coordPct, uint256 stethPct, string memory label)
-        internal returns (uint256 failures, uint256 noops)
+        internal returns (uint256 failures, uint256 noops, uint256 bad)
     {
         uint256[2] memory assets = [uint256(15 ether), uint256(14.2 ether)]; // yield 1.0 ether, then 0.2 ether
         for (uint256 s; s < 2; ++s) {
@@ -150,7 +151,7 @@ contract GasRouteSweepVrfTest is GasRouteSweep {
                         _configure(coordPct, stethPct, assets[s], 0);
                         Tally memory t = _sweep();
                         console2.log(_tag(label, s == 0 ? "yield1.0" : "yield0.2", gap, mult, must), _fmt(t));
-                        failures += t.failure; noops += t.noop;
+                        failures += t.failure; noops += t.noop; bad += _violations(t, mult);
                     }
                 }
             }
@@ -158,8 +159,8 @@ contract GasRouteSweepVrfTest is GasRouteSweep {
     }
 
     function _clean(uint256 coordPct, uint256 stethPct, string memory label) internal {
-        (uint256 failures, uint256 noops) = _run(coordPct, stethPct, label);
-        assertEq(failures, 0, "no point commits the top-up skip or a partial distribution");
+        (, uint256 noops, uint256 bad) = _run(coordPct, stethPct, label);
+        assertEq(bad, 0, "no point commits the top-up skip or a partial distribution, and every configuration is non-vacuous");
         // A returned call that changed nothing is the skip; with working dependencies it never occurs.
         assertEq(noops, 0, "no returned no-op");
     }
@@ -172,7 +173,7 @@ contract GasRouteSweepVrfTest is GasRouteSweep {
     /// @notice Positive control: dependencies that cost 130% of the declared minimum break the premise, and
     ///         the sweep then finds points that commit the skip (so a clean result above is not blind).
     function test_Control_vrf_topup_cost_above_minimum() public {
-        (uint256 failures,) = _run(130, 130, "vrf-topup CONTROL need=1.3*min");
+        (uint256 failures,,) = _run(130, 130, "vrf-topup CONTROL need=1.3*min");
         assertGt(failures, 0, "the sweep sees the skip when the premise fails");
     }
 

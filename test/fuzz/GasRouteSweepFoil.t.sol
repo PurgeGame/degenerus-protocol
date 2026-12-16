@@ -74,11 +74,16 @@ contract GasRouteSweepFoilTest is GasRouteSweep {
 
     function _preDigest() internal override returns (uint256) { return _digest(); }
 
+    /// @dev A failed resolver call reverts the claim (EmptyRevert, or the resolver's own data).
+    function _acceptRevert(bytes4) internal view override returns (bool) { return true; }
+    function _emptyRevertCeiling() internal view override returns (uint256) { return type(uint256).max; }
+
     function _probe(uint256 gasAmount) internal override returns (ProbeResult memory r) {
         uint256 snap = vm.snapshotState();
         (bool ok, bytes memory out) = address(h).call{gas: gasAmount}(
             abi.encodeWithSignature("claimFoilMatch(uint32,uint256,uint256)", playerId, uint256(claimDay), uint256(0)));
         r.ok = ok;
+        r.empty = !ok && out.length == 0;
         if (!ok && out.length >= 4) {
             bytes32 w;
             assembly ("memory-safe") { w := mload(add(out, 32)) }
@@ -89,7 +94,7 @@ contract GasRouteSweepFoilTest is GasRouteSweep {
         vm.revertToStateAndDelete(snap);
     }
 
-    function _run(uint256 pct, string memory label) internal returns (uint256 failures, uint256 noops, uint256 edges) {
+    function _run(uint256 pct, string memory label) internal returns (uint256 failures, uint256 noops, uint256 edges, uint256 bad) {
         for (uint256 word; word < 8; ++word) {
             uint256 base = vm.snapshotState();
             player = address(uint160(0x1000 + word));
@@ -97,14 +102,14 @@ contract GasRouteSweepFoilTest is GasRouteSweep {
             vm.etch(ContractAddresses.GAME_DEGENERETTE_MODULE, address(new GasRouteSpinStub(SPIN * pct / 100)).code);
             Tally memory t = _sweep();
             console2.log(_tag(label, string.concat("word", vm.toString(word)), 0, 0, true), _fmt(t));
-            failures += t.failure; noops += t.noop; edges += t.edge;
+            failures += t.failure; noops += t.noop; edges += t.edge; bad += _violations(t, 10_000);
             vm.revertToStateAndDelete(base);
         }
     }
 
     function _clean(uint256 pct, string memory label) internal {
-        (uint256 f, uint256 n,) = _run(pct, label);
-        assertEq(f, 0, "a foil claim pays as with ample gas, or reverts");
+        (, uint256 n,, uint256 bad) = _run(pct, label);
+        assertEq(bad, 0, "a foil claim pays as with ample gas, or reverts; no vacuous configuration");
         assertEq(n, 0, "a foil claim never returns having paid nothing");
     }
 
@@ -114,8 +119,8 @@ contract GasRouteSweepFoilTest is GasRouteSweep {
 
     /// @notice Positive control: a resolver costing ten times more raises the success edge; still never partial.
     function test_Control_foil_spin_cost_moves_the_edge() public {
-        (uint256 f0,, uint256 e0) = _run(0, "foil-spin free (control base)");
-        (uint256 f1,, uint256 e1) = _run(1000, "foil-spin CONTROL need=10*min");
+        (uint256 f0,, uint256 e0,) = _run(0, "foil-spin free (control base)");
+        (uint256 f1,, uint256 e1,) = _run(1000, "foil-spin CONTROL need=10*min");
         assertEq(f0 + f1, 0, "no partial claim at any cost");
         assertGt(e1, e0, "the sweep sees the dependency cost");
     }
