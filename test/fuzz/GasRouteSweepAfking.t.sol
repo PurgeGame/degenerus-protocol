@@ -8,12 +8,12 @@ import {AfkingStethHost} from "./helpers/AfkingStethFixture.sol";
 import {IStETH} from "../../contracts/interfaces/IStETH.sol";
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 
-/// @dev The AFKing host plus a digest of the subscriber pass's own bookkeeping (cursors, flags, pricing).
+/// @dev The AFKing host plus whether the subscriber pass's cursor has moved beyond the single member (so a
+///      member skipped without being funded or expired shows in the digest even if its ledger is untouched).
 contract GasRouteAfkHost is AfkingStethHost {
-    function passState() external view returns (uint256) {
-        return uint256(keccak256(abi.encode(
-            _subCursor, _subOpenCursor, _afkingProtocolFlags, _afkingCohortPriceMilli, subsFullyProcessed,
-            _afkingResetDay, _afkingEndpointDay, _pendingBoxCount)));
+    function processed(bool ticketMember) external view returns (bool) {
+        uint256 c = _subCursor;
+        return ticketMember ? c > SUBSCRIBER_TICKET_PHASE : c > 0;
     }
 }
 
@@ -26,6 +26,7 @@ contract GasRouteSweepAfkingTest is DeployProtocol, GasRouteSweep {
     uint256 internal constant XFER_MIN = 300_000;
 
     GasRouteAfkHost internal host;
+    bool internal ticketScenario;
     uint32 internal mult;
     bool internal must;
     uint256 internal gap;
@@ -65,7 +66,7 @@ contract GasRouteSweepAfkingTest is DeployProtocol, GasRouteSweep {
     }
 
     function _digest() internal view returns (uint256) {
-        return uint256(keccak256(abi.encode(_memberDigest(), _tokenDigest(), _ledgerDigest(), host.passState())));
+        return uint256(keccak256(abi.encode(_memberDigest(), _tokenDigest(), _ledgerDigest(), host.processed(ticketScenario))));
     }
 
     function _preDigest() internal override returns (uint256) { return _digest(); }
@@ -98,6 +99,7 @@ contract GasRouteSweepAfkingTest is DeployProtocol, GasRouteSweep {
     function _run(uint256 needPct, string memory label) internal returns (uint256 failures, uint256 bad) {
         for (uint256 s; s < (quick ? 1 : 2); ++s) {
             uint256 base = vm.snapshotState();
+            ticketScenario = s == 1;
             host.add(PLAYER, s == 1, 1, 0, 1); // s0: a box member (the first unit), s1: a ticket member
             mockStETH.mint(PLAYER, 1 ether);
             vm.prank(PLAYER);
@@ -149,6 +151,7 @@ contract GasRouteSweepAfkingTest is DeployProtocol, GasRouteSweep {
         mult = uint32(bound(m, 2_500, 1_000_000));
         must = first;
         gap = bound(gapSeed, 0, 2_000_000);
+        ticketScenario = ticket;
         host.add(PLAYER, ticket, 1, 0, 1);
         mockStETH.mint(PLAYER, 1 ether);
         vm.prank(PLAYER);

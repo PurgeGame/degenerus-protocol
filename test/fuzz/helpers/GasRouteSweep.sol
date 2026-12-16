@@ -217,19 +217,26 @@ abstract contract GasRouteSweep is Test {
         uint256 pre = _preDigest();
         (uint256 lo, uint256 firstChange) = _findFirstChange(t, pre);
         if (firstChange == 0) return t; // nothing ever committed up to the cap: every point reverts or is a no-op
-        ProbeResult memory r = _probe(firstChange * 8);
+        // The first state change can be partial progress (a cursor moving): raise the ample gas until the
+        // intended outcome appears.
+        uint256 refGas = firstChange * 8;
+        ProbeResult memory r = _probe(refGas);
+        for (uint256 i; i < 6 && !(r.ok && r.canonical && r.digest != pre) && refGas < GRID_CAP; ++i) {
+            refGas *= 8;
+            r = _probe(refGas);
+        }
         require(r.ok && r.canonical && r.digest != pre, "ample gas must produce the intended outcome");
         uint256 ref = r.digest;
         // The grid point that first changed state, then the smallest reference-equal gas below ample.
         _tally(t, firstChange, pre, ref, true);
-        t.edge = _edgeBetween(t, lo, firstChange * 8, pre, ref);
+        t.edge = _edgeBetween(t, lo, refGas, pre, ref);
         uint256 top = 3 * t.edge + 2_000_000;
         uint256 ub = _upperBound();
         if (ub > top) top = ub;
-        if (top < firstChange * 8) top = firstChange * 8;
+        if (top < refGas) top = refGas;
         if (top > TOP_CAP) top = TOP_CAP;
         _schedule(t, pre, ref, top);
-        _tally(t, firstChange * 8, pre, ref, true);
+        _tally(t, refGas, pre, ref, true);
     }
 
     function _u(uint256 v) private pure returns (string memory) { return vm.toString(v); }
