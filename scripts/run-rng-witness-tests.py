@@ -109,12 +109,79 @@ def address_map(root: Path) -> dict:
     return {k: v.lower() for k, v in json.loads(r.stdout).items()}
 
 
+_STEPS = re.compile(r'"steps"\s*:\s*\[')
+
+
+def reduced_lines(path: Path, chunk: int = 1 << 24):
+    """The lines of a forge log with every trace's "steps" list cut down to the SSTORE storage
+    changes, streamed: a -vvvvv run records every opcode (~27 bytes per gas), so the raw line can
+    be gigabytes; here only the text outside step lists and the kept steps
+    ({"storage_change": ..} with reason SSTORE) are ever held. Each step object is decoded on its
+    own (json raw_decode), so a step's strings never confuse the scan (an unescaped `"steps":[`
+    can only be a key)."""
+    dec = json.JSONDecoder()
+    buf, pos, out, eof = "", 0, [], False
+    with path.open(errors="replace") as fh:
+        def more():
+            nonlocal buf, pos, eof
+            got = fh.read(chunk)
+            eof = not got
+            buf, pos = buf[pos:] + got, 0
+        more()
+        while True:
+            m_ = _STEPS.search(buf, pos)
+            i = m_.start() if m_ else -1
+            j = buf.find("\n", pos)
+            if j >= 0 and (i < 0 or j < i):
+                out.append(buf[pos:j])
+                yield "".join(out)
+                out, pos = [], j + 1
+                continue
+            if i < 0:
+                if eof:
+                    if pos < len(buf) or out:
+                        yield "".join(out) + buf[pos:]
+                    return
+                cut = max(pos, len(buf) - 64)       # a key split across reads
+                out.append(buf[pos:cut])
+                pos = cut
+                more()
+                continue
+            out.append(buf[pos:m_.end()])
+            pos = m_.end()
+            kept = []
+            while True:
+                while pos < len(buf) and buf[pos] in " \t\r,":
+                    pos += 1
+                if pos == len(buf):
+                    if eof:
+                        raise ValueError(f"{path}: unterminated steps list")
+                    more()
+                    continue
+                if buf[pos] == "]":
+                    out.append(",".join(kept) + "]")
+                    pos += 1
+                    break
+                try:
+                    st, end = dec.raw_decode(buf, pos)
+                except ValueError:
+                    if eof:
+                        raise
+                    more()
+                    continue
+                sc = st.get("storage_change") if isinstance(st, dict) else None
+                if isinstance(sc, dict) and sc.get("reason") == "SSTORE":
+                    kept.append(json.dumps({"storage_change": sc}))
+                pos = end
+
+
 def json_results(log_dir: Path):
     """Yield (path, name, result) for every test of the `forge test --json` objects in the logs
-    under log_dir (a log line starting with `{`; other lines are compiler or runner output)."""
+    under log_dir (a log line starting with `{`; other lines are compiler or runner output). Lines
+    are read through reduced_lines: trace steps other than SSTOREs are dropped while streaming."""
     for p in sorted(log_dir.rglob("*.log")):
-        with p.open(errors="replace") as fh:
-            for line in fh:
+        if True:
+            for line in reduced_lines(p):
                 if not line.startswith("{"):
                     continue
                 try:
@@ -701,6 +768,23 @@ def self_test():
         (jrun / "b.log").write_text("Compiling 3 files\n" + json.dumps(
             {"test/a.t.sol:A": {"test_results": {"test_x()": res, "testFuzz_y(uint256)": dict(res, status="Failure")}}}) + "\n")
         jr = {(p_, n_): r_["status"] for p_, n_, r_ in json_results(jrun)}
+        # streamed step reduction: across tiny read chunks, only SSTORE steps survive, the rest of
+        # the JSON is unchanged, and a "steps":[ inside a string is not taken for a key
+        stp = [{"pc": 1, "op": "PUSH1", "stack": ["0x1"]},
+               {"pc": 2, "op": "SSTORE", "storage_change": {"key": "0x5", "value": "0x1", "had_value": "0x0",
+                                                             "reason": "SSTORE"}},
+               {"pc": 3, "op": "SLOAD", "storage_change": {"key": "0x5", "value": "0x1", "reason": "SLOAD"}},
+               {"pc": 4, "note": 'x "steps":[ y]'}]
+        big = {"test/a.t.sol:A": {"test_results": {"test_s()": {"status": "Success", "traces": [["Execution", {
+            "arena": [{"idx": 0, "trace": {"address": "0xab", "steps": stp, "data": '"steps":[1,2]'}},
+                      {"idx": 1, "trace": {"steps": []}}]}]]}}}}
+        (jrun / "s.log").write_text("noise line\n" + json.dumps(big) + "\n" + json.dumps(big)[:0] + "tail\n")
+        red = [x for x in reduced_lines(jrun / "s.log", chunk=7)]
+        want = json.loads(json.dumps(big))
+        want["test/a.t.sol:A"]["test_results"]["test_s()"]["traces"][0][1]["arena"][0]["trace"]["steps"] = [
+            {"storage_change": stp[1]["storage_change"]}]
+        cases += [("streamed step reduction keeps only SSTORE steps and the rest of the JSON, at any read size",
+                   red[0] == "noise line" and json.loads(red[1]) == want and red[2] == "tail")]
         cases += [("JSON results map suites to files and names without parameters",
                    jr == {("test/a.t.sol", "test_x"): "Success", ("test/a.t.sol", "testFuzz_y"): "Failure"})]
         edir = Path(d) / "ev"
