@@ -20,6 +20,13 @@ extra_output = ["storageLayout"]
 gas_limit = 100_000_000_000
 block_gas_limit = 100_000_000_000
 
+# EVM memory per call, raised from Foundry's 128 MiB. A twin-world window
+# (RngTwinHandler._compare) holds the event records of four worlds in one handler call, and
+# a window of a few thousand events per world passes 128 MiB; the halt reverts the handler
+# call and RngTwinReport.integrity fails the campaign. At 512 MiB the per-test gas above (and
+# deep's 400B) runs out before memory does, so a protocol call is still bounded by gas.
+memory_limit = 536_870_912
+
 # Pin block.timestamp so test setUp is DETERMINISTIC. Without this, the Foundry
 # nightly defaults block.timestamp to the real wall clock, and a protocol
 # constructor's day-arithmetic in _deployProtocol intermittently panics (0x11) at
