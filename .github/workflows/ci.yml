@@ -406,8 +406,10 @@ jobs:
           sudo chmod 600 /swapfile
           sudo mkswap /swapfile
           sudo swapon /swapfile
+      # contracts/ only: the integrity check covers scope.txt, and test helpers would only add
+      # analysis memory on the hosted runner.
       - name: Fresh production build with complete compiler inputs
-        run: forge build --skip test --build-info --force --out forge-out-slither --cache-path .foundry-cache-slither
+        run: forge build contracts --skip test --build-info --force --out forge-out-slither --cache-path .foundry-cache-slither
       - name: Require complete parsing and SlithIR
         run: |
           mkdir -p .audit-test-logs/slither
@@ -417,6 +419,8 @@ jobs:
           python3 -m pip install safe-pysha3==1.0.5
           python3 scripts/check-rng-entries.py --self-test
           python3 scripts/check-rng-inputs.py --self-test
+          python3 scripts/layout/gen-namespaced-layouts.py --check
+          python3 scripts/layout/gen-extra-layouts.py --check
           python3 scripts/check-rng-entries.py forge-out-slither
           cp forge-out-slither/rng-flow-facts.json .audit-test-logs/slither/
           python3 scripts/check-rng-inputs.py forge-out-slither --unsure-out .audit-test-logs/slither/rng-unsure-pairs.tsv

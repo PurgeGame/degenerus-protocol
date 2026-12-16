@@ -97,11 +97,13 @@ when to claim.
     `scripts/check-rng-inputs.py` (every decision the word reaches, including stores and the
     branches that decide whether a word-derived step runs, with the windows it runs in, its
     identity inputs from a backward slice over the forward edges, and each player writer; the
-    crank, crank-only writes, the daily lock, the game-over latch and the double buffers are
-    proved from the facts, other rows rest on a review with a run witness test or an owner
-    ruling). `make check-rng-witness-tests` runs the named witness tests. `--mutants` seeds
-    thirty-one selection and protection bugs and requires each to fail both gates attributably,
-    also after the manifests are regenerated. An UNSURE row fails the gate.
+    crank, crank-only writes, the daily lock, the game-over latch, the double buffers,
+    view-only decisions and separated bit fields are proved from the facts, other rows rest on a
+    review with a run witness test, a machine check or an owner ruling).
+    `make check-rng-witness-tests` runs the named witness tests. `--mutants` seeds forty
+    selection and protection bugs and requires each to fail both gates attributably, also after
+    the manifests are regenerated. An UNSURE row, or a word decision whose slice reads nothing
+    and no fresh word, fails the gate.
 
 ### Callback authority
 

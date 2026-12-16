@@ -1,0 +1,44 @@
+{
+ "key": "AFFILIATE",
+ "source": "contracts/DegenerusAffiliate.sol",
+ "struct": "DegenerusAffiliate.DegenerusAffiliateStorage",
+ "constant": "AFFILIATE_STORAGE_ROOT",
+ "root": "0x93b2738aa52d403a1d6cd7cad14e72a7cda308b6a92d312ff0746cbfb7eec800",
+ "structs_sha256": "49375e15a86b8cf0f9e7f5d537ef2758da0c61b83888e9ecfac1fd4589e475d3",
+ "solc": "0.8.38",
+ "rows": [
+  {
+   "label": "AFFILIATE_STORAGE_ROOT._affiliateCode",
+   "slot": "66805284957968375743578360778328825040172275763452996655486391024476574631936",
+   "offset": 0,
+   "bytes": "32",
+   "encoding": "mapping",
+   "typeLabel": "mapping(bytes32 => struct DegenerusAffiliate.AffiliateCodeInfo)"
+  },
+  {
+   "label": "AFFILIATE_STORAGE_ROOT.affiliateCoinEarned",
+   "slot": "66805284957968375743578360778328825040172275763452996655486391024476574631937",
+   "offset": 0,
+   "bytes": "32",
+   "encoding": "mapping",
+   "typeLabel": "mapping(uint32 => uint256)"
+  },
+  {
+   "label": "AFFILIATE_STORAGE_ROOT.playerReferralCode",
+   "slot": "66805284957968375743578360778328825040172275763452996655486391024476574631938",
+   "offset": 0,
+   "bytes": "32",
+   "encoding": "mapping",
+   "typeLabel": "mapping(uint32 => bytes32)"
+  },
+  {
+   "label": "AFFILIATE_STORAGE_ROOT._levelScore",
+   "slot": "66805284957968375743578360778328825040172275763452996655486391024476574631939",
+   "offset": 0,
+   "bytes": "128",
+   "encoding": "inplace",
+   "typeLabel": "uint256[4]"
+  }
+ ],
+ "rows_sha256": "39512002d07fa80b5b0a2ea2c3f368dd61986ce8ea771f9df327021a85bc71e4"
+}

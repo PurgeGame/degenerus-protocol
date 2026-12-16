@@ -491,18 +491,25 @@ python3 scripts/check-rng-inputs.py --mutants "$AUDIT_SCRATCH/rng-mutants"
 Both gates read the same Slither build. `scripts/lib/rng_flow.py` loads it once (about six minutes
 and 10 GB) and caches its facts in the build directory by source digest. It finds the coordinator
 callback from its sender check and follows the word through internal, library, cross-contract and
-delegate calls, inline assembly (raw slots resolved through the layout goldens, transient slots
-by constant), memory that assembly fills, and branch conditions, including the storage a callee
-writes under a word branch. Taint has three levels: the word, a stored selection and a quantity
-(a product or quotient of live values). Each level crosses storage; nothing is cut except a
-comparison of a value computed from one recorded word, a seed or a hash alone against 0, 1 or 2,
-which only tests that a word exists. A decision is a branch, an index, a raw slot, a call target,
-an argument to an outside contract or a store that the word reaches, or a branch without a word
-that controls a word-derived definition, store, return or call. Its identity inputs are the
-leaves of its backward slice over the same edges: storage (with the buffer side of each read),
-block and caller values, gas, and the calldata of player entries. Each decision carries its
-windows: the guard facts that hold on every path to it (the daily lock set or clear, the
-game-over latch, the read-consumer stage, the request transaction).
+delegate calls, inline assembly (raw slots resolved through the layout goldens, transient slots by
+constant), memory that assembly fills, and branch conditions, including the storage a callee writes
+under a word branch. Taint has three levels: the word, a stored selection and a quantity (a product
+or quotient of live values). Each level crosses storage; nothing is cut except a comparison of a
+value computed from one recorded word, a seed or a hash alone against 0, 1 or 2, which only tests
+that a word exists. A decision is a branch, an index, a raw slot, a call target, an argument to an
+outside contract or a store that the word reaches, or a branch without a word that controls a
+word-derived definition, store, return or call. Its identity inputs are the leaves of its backward
+slice over the same edges: storage (with the buffer side of each read, the bits each read can
+deliver, and a mark when the value is mixed into a word-derived value on the decision's data path,
+so a new mixing of a listed input is drift), block and caller values, gas, and the calldata of
+player entries (an entry's calldata only for decisions in its own call closure). The slice takes
+every condition of a value that carries no word, and every condition of a value the word reaches
+only through conditions (a branch-chosen constant, or a parameter of a call made under a word
+branch); a condition that carries the word is a decision of its own, except inside a callee, whose
+returned values carry every condition that chose them (a tuple destructured by the caller, and a
+memory struct or array the callee fills through a reference, included). Each decision carries its
+windows: the guard facts that hold on every path to it (the daily lock set or clear, the game-over
+latch, the read-consumer stage, the request transaction).
 
 `check-rng-entries` requires every externally callable state-changing function of the deployed
 profile, including the share tokens the Vault constructor deploys, in
@@ -511,36 +518,68 @@ dominate its effects. A player entry that writes an identity input names the twi
 doors that send it, or a test that calls it.
 
 `check-rng-inputs` requires every decision in `scripts/rng-input-manifest.tsv` with its current
-inputs and level, the entropy sources, other entropy-like values, word-holding and
-stored-selection storage as listed, every function that reaches the coordinator request, and every
-(decision, input, player writer) row settled. The gate proves five classes from the facts: the
-crank (the writer is `mineRun`, `minerAction` or `gameAdvance`), a write reachable only through
-the crank, a lock (every window of the decision has the daily lock set, and a guard that exits
-whenever the lock is set dominates every write; the guard's condition is evaluated three-valued
-with the lock assumed, through view helpers and packed fields, so a conjunction, an inverted exit
-or an unrelated condition proves nothing), the game-over latch (set-only; the decision runs only
-before it, the write only after), and a buffer (a B line names the side helpers; every read in
-the slice carries the read side, every write the write side, and the seals dominate the
-coordinator request in each fresh request function). Reviewed lines settle the other rows: an
-amount, a key separation or a seal at the request (each naming a test witness), or an owner
-ruling. A wildcard decision or input matches only inputs the D line marks reviewed, and a wildcard
-writer only the writers the line pins, so a new decision, input or writer is unsettled until
-reviewed. A line whose reason starts with `auto:` settles nothing. An UNSURE row, a FINDING, an
-unsettled row, a stale line, a failed proof or witness, or any list drift fails the gate;
-`--unsure-out` writes the UNSURE set by (input, writer) pair.
+inputs and level, the entropy sources, other entropy-like values, word-holding and stored-selection
+storage as listed, every function that reaches the coordinator request, and every (decision, input,
+player writer) row settled. The gate proves seven classes from the facts: the crank (the writer is
+`mineRun`, `minerAction` or `gameAdvance`), a write reachable only through the crank, a lock (every
+window of the decision has the daily lock set, and a guard that exits whenever the lock is set
+dominates every write; the guard's condition is evaluated three-valued with the lock assumed,
+through view helpers and packed fields, so a conjunction, an inverted exit or an unrelated
+condition proves nothing), the game-over latch (set-only; the decision runs only before it, the
+write only after), and a buffer (a B line names the side helpers; every read in the slice carries
+the read side, every write the write side, and the seals dominate the coordinator request in each
+fresh request function), a decision only view or pure entries reach, and separated bit fields
+(every write of the input by the writer changes only bits that no read of it in the slice delivers;
+a read mask follows shifts, masks and casts to the first other use, a write mask comes from a
+three-valued bit domain over the old value, an append or a raw base slot counts as changing an
+array's length, and an unknown mask proves nothing). Reviewed lines settle the other rows: an
+amount (never for an input that chooses an index key, raw slot, call target or store key: its data
+slice and the conditions that pick between definitions; a guard on whether the access runs is the
+guard's own decision), a key separation or a seal at the request (each naming a test witness), a
+registry write (an append, a write to an element whose lane a dominating exit requires to be zero,
+or bits the decision does not read; the gate checks the writes, review that decisions read only
+registered elements), the caller's own identity (never in a hash or modulo, never stored outside a
+key), a block-time gate (no block value in a hash or modulo outside the ruled affiliate roll, never
+a key, slot or target), or an analysis artifact (a typed witness naming the helper and parameter,
+pointer, call or memory struct the over-approximation rests on, checked against the source per row:
+a literal argument at every call site, a parameter union of an internal helper with two or more
+callers, a storage pointer parameter, an unknown receiver among the function's parameters, a memory
+struct, or the entry's own calldata parameter), or an owner ruling, several with checks (the
+coordinator swap: Admin governance state, the swap's re-issue state and retry bit, VRF
+configuration behind the stall guard, and sDGNRS stake in the governance functions; chunk splits
+only on gas rows, every gas read pinned by `check-gasleft`; a ruling without a check must name its
+input and pin its writers, never as a D-line class). A word or stored-selection decision with an
+empty slice that does not read the fresh word fails unless a NO-INPUT D line reviews it. A wildcard
+decision or input matches only inputs the D line marks reviewed, and a wildcard writer only the
+writers the line pins, so a new decision, input or writer is unsettled until reviewed. A line whose
+reason starts with `auto:` settles nothing. An UNSURE row, a FINDING, an unsettled row, a stale
+line, a failed proof or witness, or any list drift fails the gate; `--unsure-out` writes the UNSURE
+set by (input, writer) pair. The manifest may use a compact form (a reason table, short `d:`
+references to decisions, and lists of decisions or writers on one line); `--compact` and `--expand`
+convert, and both forms classify every row alike. Source checks read contracts/ with comments and
+string literals blanked, resolve a function by its contract, inheritance chain and signature (an
+overloaded name without a signature fails), count only call sites that can reach that function, and
+resolve modifiers from the function's header through its inheritance chain. The slice tracks memory struct
+fields one by one: a parameter used only through member reads and plain internal forwarding, at
+call sites that pass a local, takes each field from the caller's field and the caller's starting
+value, and a field the callee writes flows back to that field; any other struct stays whole. A
+memory reference copied out of a struct field or an array element, or passed into a call, aliases
+it, so writes through the copy reach every read of the field.
 
 `make check-rng-witness-tests` compiles only the witness sources the manifest names and requires
 each named test to pass. Each gate has `--self-test`. `--mutants` builds the contracts with one
 seeded bug at a time in a scratch tree (never the working tree), runs the unmodified tree as the
 baseline, and requires every mutant to fail both as the manifests stand and after `--write`
-regenerates them, with a failure the baseline lacks that names the seeded input, decision or
-entry. It takes about eight minutes per mutant.
+regenerates them (D, S, E and L lines; review lines and the O list are kept), with a failure the
+baseline lacks that names the seeded input, decision or entry. It takes about eight minutes per
+mutant.
 
 The analysis over-approximates. Locals are flow-insensitive, parameters take the union of their
-callers, storage is variable-level (the buffer side of a read is the exception), a raw slot access
-covers every variable in its slot, and a call whose receiver is not a fixed address binds to the
-deployed contracts of its declared type, else to every deployed function with its selector plus
-outside state. An unresolved raw slot, transient slot or call target fails both gates. A lock
+callers, storage is variable-level (the buffer side and bit mask of a read are the exceptions), a
+raw slot access covers every variable in its slot, and a call whose receiver is not a fixed address
+binds to the deployed contracts of its declared type, else to every deployed function with its
+selector plus outside state; a forwarded payload binds only the selectors a dominating revert
+guard admits. An unresolved raw slot, transient slot or call target fails both gates. A lock
 proof assumes a decision in the locked window consumes the word of the request that set the lock.
 A buffer proof assumes each read cohort drains before the next seal; the request functions
 require the previous cohort's completion, which the gate does not prove.

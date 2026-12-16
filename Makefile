@@ -26,6 +26,8 @@ check-rng-entries:
 	@python3 scripts/check-rng-entries.py $(if $(CHECK_ARTIFACTS),$(CHECK_ARTIFACTS),forge-out-slither)
 
 check-rng-inputs:
+	@python3 scripts/layout/gen-namespaced-layouts.py --check
+	@python3 scripts/layout/gen-extra-layouts.py --check
 	@python3 scripts/check-rng-inputs.py $(if $(CHECK_ARTIFACTS),$(CHECK_ARTIFACTS),forge-out-slither)
 
 # Runs exactly the test witnesses scripts/rng-input-manifest.tsv names (compiles only their sources).
