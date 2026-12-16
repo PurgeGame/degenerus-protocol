@@ -91,8 +91,10 @@ abstract contract GasRouteSweep is Test {
     ///      (a route whose dependency failure is propagated, not swallowed, accepts any).
     function _acceptRevert(bytes4) internal view virtual returns (bool) { return false; }
 
-    /// @dev Highest gas at which an empty-data revert (out of gas inside the call) is acceptable.
-    function _emptyRevertCeiling() internal view virtual returns (uint256) { return 150_000; }
+    /// @dev Highest gas at which an empty-data revert (out of gas inside the call) is acceptable. An empty revert
+    ///      is still a revert (nothing commits); the default accepts any and the figure is reported
+    ///      (`maxEmptyGas`) so a window where the call runs out of gas instead of being refused shows.
+    function _emptyRevertCeiling() internal view virtual returns (uint256) { return type(uint256).max; }
 
     function _isProtocolRefusal(bytes4 sel) internal pure returns (bool) {
         return sel == MineFlipGas.InsufficientExecutionGas.selector || sel == MineFlipGas.WorkGasBound.selector

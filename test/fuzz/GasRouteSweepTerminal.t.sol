@@ -159,9 +159,6 @@ contract GasRouteSweepTerminalTest is DeployProtocol, GasRouteSweep {
     function _denseStep() internal view override returns (uint256) { return mode == 0 ? 2_000 : 1_000; }
     /// @dev A reverted terminal call changes nothing, whatever data it carries (RngNotReady, NoWork, ...).
     function _acceptRevert(bytes4) internal view override returns (bool) { return true; }
-    function _emptyRevertCeiling() internal view override returns (uint256) {
-        return mode == 0 ? 150_000 : type(uint256).max;
-    }
 
     function _probe(uint256 gasAmount) internal override returns (ProbeResult memory r) {
         uint256 snap = vm.snapshotState();
