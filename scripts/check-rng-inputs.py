@@ -1294,9 +1294,13 @@ GAS_ROUTES_FIELD = "gas_routes"
 # still binds every other write.
 BOUNTY_MIDDAY_RULING = "bounty-and-midday-caller-outcomes-ruling-2026-12-16"   # USER 12-16: "yes bounty and
 #   mid day caller having different outcomes based on gas or whatever is fine"
-POLICY_RULINGS = {"bounty-route": BOUNTY_MIDDAY_RULING, "midday-caller-hops": BOUNTY_MIDDAY_RULING}
-POLICY_SWITCHES = {"bounty-route": True, "midday-caller-hops": True, "purchase-timeout-guard": False}
-POLICY_CITATIONS = {"bounty-route": BOUNTY_MIDDAY_RULING, "midday-caller-hops": BOUNTY_MIDDAY_RULING}
+PURCHASE_DEADLINE_RULING = "purchase-deadline-voiding-ruling-2026-12-16"   # USER 12-16: "ok yeah I don't
+#   care about boxes or degenerette at the deadline stuff"
+POLICY_RULINGS = {"bounty-route": BOUNTY_MIDDAY_RULING, "midday-caller-hops": BOUNTY_MIDDAY_RULING,
+                  "purchase-timeout-guard": PURCHASE_DEADLINE_RULING}
+POLICY_SWITCHES = {"bounty-route": True, "midday-caller-hops": True, "purchase-timeout-guard": True}
+POLICY_CITATIONS = {"bounty-route": BOUNTY_MIDDAY_RULING, "midday-caller-hops": BOUNTY_MIDDAY_RULING,
+                    "purchase-timeout-guard": PURCHASE_DEADLINE_RULING}
 
 
 def _policy_on(name) -> bool:
@@ -1305,7 +1309,7 @@ def _policy_on(name) -> bool:
         return False
     want = POLICY_RULINGS.get(name)
     if want is None:
-        return name == "purchase-timeout-guard"      # not ruled: on only when a test sets it
+        return False
     cite = POLICY_CITATIONS.get(name)
     return isinstance(cite, str) and cite.strip() == want
 PURCHASE_TIMEOUT_LEAVES = ("GAME.prizePoolsPacked", "GAME.dailyComplete", "GAME.lastDailyCompletedAt")
@@ -7355,7 +7359,8 @@ def _caller_split_self_test():
     dd_in = {"id": "d", "inputs": [], "action_phases": ["IN_WINDOW"], "level": "W", "windows": ["LOCK_ON"],
              "key_inputs": ["GAME.rngWordCurrent"], "value_inputs": []}
     cf_t = allc | {"in_window_guard_leaves", "action_phases", "selection_storage", "key_inputs", "value_inputs"}
-    sw_case("switch purchase-timeout-guard: the guard leaf copied into a write refuses while off, passes when on",
+    sw_case("switch purchase-timeout-guard (USER 12-16, on by default): the guard leaf copied into a write refuses "
+            "while off, passes when on with the ruling's citation, refuses with an empty or wrong citation",
             "purchase-timeout-guard", f_t, "G.x", dd_in, cf_t)
     POLICY_SWITCHES["purchase-timeout-guard"] = True
     try:
@@ -7375,7 +7380,7 @@ def _caller_split_self_test():
                       None, crank_write_problem(f_t, W, "G.x", dict(dd_in, key_inputs=["GAME.rngWordByDay"]), ROOT)
                       is not None))
     finally:
-        POLICY_SWITCHES["purchase-timeout-guard"] = False
+        POLICY_SWITCHES["purchase-timeout-guard"] = True
     f_t2 = {"write_leaves": {W: {"G.x": e(control=["GAME.otherPlayerVar"])}}, "midday_writes": {W: {}},
             "inputs": {"GAME.otherPlayerVar": {"player": ["GAME.purchase()"]}}, "nocrank_writes": {}}
     POLICY_SWITCHES["purchase-timeout-guard"] = True
@@ -7384,7 +7389,7 @@ def _caller_split_self_test():
         cases.append(("switch purchase-timeout-guard on: another copied player leaf still refuses", None, None, None,
                       crank_write_problem(f_t2, W, "G.x", {"id": "d", "inputs": []}, ROOT) is not None))
     finally:
-        POLICY_SWITCHES["purchase-timeout-guard"] = False
+        POLICY_SWITCHES["purchase-timeout-guard"] = True
     CREDIT_FIELDS = allc
     cases.append(("switch midday-caller-hops on (default): the caller in a main-view write still refuses", None, None,
                   None, crank_write_problem({"write_leaves": {W: {"G.x": e(control=["SV:msg.sender"])}},
