@@ -1280,7 +1280,7 @@ ABORT_RULING = "USER 11-04 (gas may only move chunk boundaries or make the crank
 # view main / midday / bounty): how the crank's gas or multiplier reaches each write. Policy
 # (coordinator 12-15): meter and subwork (less of the same work) only on execution-form evidence;
 # a bounded call or the midday read (admitted refusal / deferral) only once that route's gas-sweep
-# proof has landed (GAS_ROUTE_PROOFS, default off, set by the coordinator), or when a user ruling
+# proof has landed (GAS_ROUTE_PROOFS: on only for sweep-proved routes), or when a user ruling
 # covers it (GAS_ROUTE_RULED, with its citation); none, an unnamed bounded route or any other kind:
 # refused. A write whose gas route is missing fails closed.
 GAS_ROUTES_FIELD = "gas_routes"
@@ -1338,11 +1338,37 @@ PURCHASE_TIMEOUT_LEAVES = ("GAME.prizePoolsPacked", "GAME.dailyComplete", "GAME.
 # keyed by the facts' own route names: `midday`, `bounded:<name>` (vrf-topup, afking-pull,
 # yield-steth-read, or Contract.function:line(helper) for a route the sweep agent proves per line;
 # a name not listed here is off)
-GAS_ROUTE_PROOFS = {"midday": False, "bounded:vrf-topup": False, "bounded:afking-pull": False,
-                    "bounded:yield-steth-read": False, "deferral:yield-steth-read": False,
-                    # the final sweep's stETH read: the 12-15 ruling covers the drain read (:560), not
-                    # this one (a zero read here strands the stETH); off until its sweep proof (8b G2)
-                    "bounded:DegenerusGameGameOverModule._handleFinalSweep:761(_boundedStethBalance)": False}
+# ON: sweep-proved at sampled points (test/fuzz/GasRouteSweep*.t.sol; review 8c "Recheck": no admitted gas
+# point commits a failure policy, positive controls fail; sampling: the grid step exceeds the dense window
+# above about 2M gas, terminal above about 0.2M)
+GAS_ROUTE_PROOFS = {
+    "bounded:vrf-topup": True,
+    "deferral:yield-steth-read": True,
+    "bounded:afking-pull": True,
+    "bounded:GNRUS._redeemTo:390": True,
+    "bounded:GNRUS._redeemTo:400": True,
+    "bounded:DegenerusGameGameOverModule._handleGameOverAdvance:413(_terminalDrainBatch)": True,
+    "bounded:DegenerusGameGameOverModule._terminalDrainBatch:507": True,
+    # OFF:
+    # the sweep digest covers only the mid-day request's own writes, not the other writes the route reaches
+    "midday": False,
+    # the sweep cannot tell a refused terminal request from an accepted one (same tallies)
+    "bounded:DegenerusGameGameOverModule._requestTerminalRng:441(_boundedVrfRequest)": False,
+    # the pre-swap drain is never reached by the sweep fixture
+    "bounded:DegenerusGameGameOverModule._handleGameOverAdvance:377(_terminalDrainBatch)": False,
+    # the final sweep's stETH read: the drain-read ruling covers :560, not this one (a zero read here strands
+    # the stETH); off until its own sweep proof
+    "bounded:DegenerusGameGameOverModule._handleFinalSweep:761(_boundedStethBalance)": False,
+    # not swept:
+    "bounded:CrapsBattleCore._seatBody:1571": False,
+    "bounded:DegenerusGameStorage._refillVrfNative:1198(_vrfNativeBalance)": False,
+    "bounded:DegenerusGameStorage._refillVrfNative:1203(_vrfYieldSurplus)": False,
+    "bounded:DegenerusGameStorage._topUpVrfNative:1236": False,
+    "bounded:BoundedCall.callValueRemaining:44": False,
+    "bounded:DegenerusGameRngModule.requestDailyRng_g8190:60(_requestVrfWord)": False,
+    "bounded:DegenerusGameRngModule.retryRng:71(_requestVrfWord)": False,
+    "bounded:sDGNRS._payGameOverValue:1141": False,
+}
 # kinds the policy takes as they are: a bounded call whose every failing path re-raises passes the
 # gas through (the write keeps its module's own routes); chunk (a failed pass rolled back, the prefix
 # kept) is less of the same work, like meter and subwork (execution form only); bounty (the miner's
@@ -6986,8 +7012,8 @@ def _open_crank_exec_self_test(root, facts, base):
             ("gas route meter+subwork: passes the execution form", ["meter", "subwork"], {}, True, True),
             ("gas route meter: refused by the static form (execution evidence only)", ["meter"], {}, False, False),
             ("gas route none: refused", ["meter", "none"], {}, True, False),
-            ("gas route bounded:vrf-topup with its proof switch off: refused", ["meter", "bounded:vrf-topup"], {}, True,
-             False),
+            ("gas route bounded:vrf-topup with its proof switch off: refused", ["meter", "bounded:vrf-topup"],
+             {"bounded:vrf-topup": False}, True, False),
             ("gas route bounded:vrf-topup with its proof switch on: passes", ["meter", "bounded:vrf-topup"],
              {"bounded:vrf-topup": True}, True, True),
             ("gas route bounded at a named line with no proof listed: refused",
@@ -7007,8 +7033,8 @@ def _open_crank_exec_self_test(root, facts, base):
              ["meter", "bounty"], {"_off": ["bounty-route"]}, True, False),
             ("gas route bounty with the bounty-route switch on (USER 12-16, default): passes",
              ["meter", "bounty"], {}, True, True),
-            ("gas route deferral:yield-steth-read with its switch off: refused", ["deferral:yield-steth-read"], {},
-             True, False),
+            ("gas route deferral:yield-steth-read with its switch off: refused", ["deferral:yield-steth-read"],
+             {"deferral:yield-steth-read": False}, True, False),
             ("gas route deferral:yield-steth-read with its switch on: passes", ["deferral:yield-steth-read"],
              {"deferral:yield-steth-read": True}, True, True),
             ("gas route of an unknown kind: refused", ["meter", "admission"], {}, True, False),
