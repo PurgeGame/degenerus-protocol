@@ -74,7 +74,7 @@ contract LootboxPurchaseQueueTest is DeployProtocol {
 
     function setUp() public {
         _deployProtocol();
-        vm.etch(address(game), type(QueueHost).runtimeCode);
+        vm.etch(address(game), vm.getDeployedCode("BoxQueueHost.sol:QueueHost"));
         host = QueueHost(payable(address(game)));
         alice = makeAddr("queueAlice");
         bob = makeAddr("queueBob");
