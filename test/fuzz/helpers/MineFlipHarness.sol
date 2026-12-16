@@ -299,6 +299,8 @@ abstract contract MineFlipHarness is DeployProtocol {
     bool internal holdDailyWord;
     /// @dev With `stageNone`, a staged day stages nothing (a state without the staged players).
     bool internal stageNone;
+    /// @dev With `stageSmall`, a staged day is the small corroboration state (`_stageSmallDay`).
+    bool internal stageSmall;
     uint256 internal futureSeats;
 
     // =====================================================================================
@@ -441,8 +443,63 @@ abstract contract MineFlipHarness is DeployProtocol {
             uint8(MintPaymentKind.DirectEth), false));
     }
 
+    /// @dev The small state of the corroboration tests: two EOAs and the three hostile contracts,
+    ///      no passes, no seats, no loans; enough ETH, FLIP and WWXRP for the small doors.
+    function _setupSmall() internal {
+        vm.deal(address(this), 400 ether);
+        mockVRF.fundSubscriptionWithNative{value: 200 ether}(1);
+        GameFunding.credit(2, 100 ether);
+        for (uint256 i; i < 2; ++i) actors.push(address(uint160(0xD7E0000 + i)));
+        for (uint256 i; i < 3; ++i) {
+            hostile[i] = new MineFlipHostile(uint8(i), address(game), address(sdgnrs));
+            harness[address(hostile[i])] = true;
+        }
+        harness[address(this)] = true;
+        harness[KEEPER] = true;
+        harness[PAID] = true;
+        harness[CALLER] = true;
+        harness[address(vm)] = true;
+        for (uint256 i; i < actors.length; ++i) {
+            vm.deal(actors[i], 100_000 ether);
+            vm.startPrank(address(game));
+            coin.mintForGame_g152734(actors[i], 50_000_000);
+            wwxrp.mintPrize(actors[i], 1_000_000);
+            vm.stopPrank();
+        }
+        _settle();
+        for (uint256 i; i < actors.length; ++i) {
+            if (game.walletIdOf_g3120(actors[i]) == 0) _giveWalletId(actors[i]);
+            ids.push(game.walletIdOf_g3120(actors[i]));
+        }
+        _settle();
+        stageSmall = true;
+    }
+
+    /// @dev One small day: a few entries and a small box, a Degenerette bet, a Craps entry, a
+    ///      parimutuel bet and a coinflip deposit. Doors that do not land are not an error.
+    function _stageSmallDay(uint256 day) internal {
+        (,,,, uint256 price) = game.purchaseInfo_g1027();
+        _purchase(0, actors[0], 800, BoxOrderLib.boCustomFloor(1.5 ether), price * 2 + 1.5 ether);
+        _purchase(1, actors[1], 0, BoxOrderLib.boCustomFloor(1.2 ether), 1.2 ether);
+        _door(5, actors[0], address(game), 0.05 ether, abi.encodeWithSignature(
+            "betDegenerette(uint32,uint8,uint128,uint8,uint8)", uint32(0), uint8(0), uint128(0.01 ether), uint8(5),
+            uint8(day % 24)));
+        _door(9, actors[1], ContractAddresses.CRAPS, 0, abi.encodeWithSignature(
+            "playCraps(uint32,uint32,uint16)", uint32(0), uint32(0), uint16(1)));
+        for (uint256 i; i < actors.length; ++i) {
+            _door(11, actors[i], address(parimutuel), 0, abi.encodeWithSignature(
+                "placeBet(uint32,bool)", uint32(0), (day + i) % 2 == 0));
+        }
+        _door(16, actors[1], address(coinflip), 0, abi.encodeWithSignature(
+            "playCoinflip(uint32,uint256)", uint32(0), uint256(10_000)));
+    }
+
     /// @dev One day's player actions. Every run stages the same day from the same state.
     function _stageDay(uint256 day) internal {
+        if (stageSmall) {
+            _stageSmallDay(day);
+            return;
+        }
         (,,,, uint256 price) = game.purchaseInfo_g1027();
         uint256 box = (20 + uint256(keccak256(abi.encode(WORD_SEED, day, "box"))) % 101) * 1 ether;
         uint256 qty = 400 * (8 + uint256(keccak256(abi.encode(WORD_SEED, day, "qty"))) % 40);

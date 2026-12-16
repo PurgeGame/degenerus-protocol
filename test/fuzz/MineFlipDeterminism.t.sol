@@ -298,3 +298,33 @@ contract MineFlipDeterminism is MineFlipHarness {
     }
 
 }
+
+/// @title MineFlipCorroboration -- the small state the gate traces at -vvvvv
+/// @notice A fresh game with five players and one small staged day, run as the large-call reference
+///         and as two gas-varying variants (random gas and multiplier; random miners, entries and
+///         order). Each variant is `variant k`, its crank calls, its `rng-chunk-wrote` markers, the
+///         equality assertion, `matched k`, and the rollback that ends it. The state is small so the
+///         gate can trace every crank call's storage writes and check the markers against them.
+contract MineFlipCorroboration is MineFlipHarness {
+    function setUp() public {
+        _deployProtocol();
+        vm.warp(vm.getBlockTimestamp() + 1 days);
+        _setupSmall();
+    }
+
+    function test_corroborateSmallStateWrites() public {
+        uint256 base = vm.snapshotState();
+        (Outcome memory v, Outcome memory r, uint256 diffs) = _differentialAt(K_RANDOM, 0x5eed, 2);
+        assertEq(diffs, 0, "random-gas calls diverged from the reference");
+        emit log_named_uint("rng-chunk-matched", K_RANDOM);
+        emit log_named_uint("corroborate: crank calls (random gas)", v.calls);
+        emit log_named_uint("corroborate: reference calls", r.calls);
+        assertTrue(vm.revertToStateAndDelete(base));
+        base = vm.snapshotState();
+        (v, r, diffs) = _differentialAt(K_MINERS, 0x5eed, 2);
+        assertEq(diffs, 0, "miners changed an outcome");
+        emit log_named_uint("rng-chunk-matched", K_MINERS);
+        emit log_named_uint("corroborate: crank calls (miners)", v.calls);
+        assertTrue(vm.revertToStateAndDelete(base));
+    }
+}

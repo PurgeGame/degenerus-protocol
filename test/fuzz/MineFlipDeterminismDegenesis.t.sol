@@ -72,3 +72,54 @@ contract MineFlipDeterminismDegenesis is MineFlipHarness, DegenesisWeekOpening {
         _assertChunkedElsewhere(v, r);
     }
 }
+
+/// @title MineFlipCorroborationDegenesis -- the small Degenesis backlog the gate traces at -vvvvv
+/// @notice The same Degenesis week with two buyers per cohort, handed off with its settlement
+///         backlog open, run as the large-call reference and as two gas-varying variants (random
+///         gas and multiplier; random miners). Each variant is `variant k`, its crank calls, its
+///         `rng-chunk-wrote` markers, the equality assertion, `matched k`, and the rollback that
+///         ends it.
+contract MineFlipCorroborationDegenesis is MineFlipHarness, DegenesisWeekOpening {
+    function _deployTimestamp() internal pure override(DeployProtocol, DegenesisWeekOpening) returns (uint256) {
+        return DEPLOY_TS_DEGENESIS;
+    }
+
+    function _dgwBacklog() internal pure override returns (bool) {
+        return true;
+    }
+
+    function _dgwBuyers(uint256) internal pure override returns (uint256) {
+        return 2;
+    }
+
+    function setUp() public {
+        _deployProtocol();
+        _degenesisWeek(false);
+        stageNone = true;
+        harness[address(this)] = true;
+        harness[KEEPER] = true;
+        harness[PAID] = true;
+        harness[CALLER] = true;
+        harness[address(vm)] = true;
+        for (uint256 i; i < 3; ++i) {
+            hostile[i] = new MineFlipHostile(uint8(i), address(game), address(sdgnrs));
+            harness[address(hostile[i])] = true;
+        }
+    }
+
+    function test_corroborateDegenesisSettlementWrites() public {
+        uint256 base = vm.snapshotState();
+        (Outcome memory v, Outcome memory r, uint256 diffs) = _differentialAt(K_RANDOM, 0x5eed, 2);
+        assertEq(diffs, 0, "random-gas calls settling the Degenesis backlog diverged from the reference");
+        emit log_named_uint("rng-chunk-matched", K_RANDOM);
+        emit log_named_uint("corroborate: crank calls (random gas)", v.calls);
+        emit log_named_uint("corroborate: reference calls", r.calls);
+        assertTrue(vm.revertToStateAndDelete(base));
+        base = vm.snapshotState();
+        (v, r, diffs) = _differentialAt(K_MINERS, 0x5eed, 2);
+        assertEq(diffs, 0, "miners settling the Degenesis backlog changed an outcome");
+        emit log_named_uint("rng-chunk-matched", K_MINERS);
+        emit log_named_uint("corroborate: crank calls (miners)", v.calls);
+        assertTrue(vm.revertToStateAndDelete(base));
+    }
+}

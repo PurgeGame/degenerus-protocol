@@ -145,6 +145,11 @@ abstract contract DegenesisWeekOpening is DeployProtocol {
         _assertDegenesisWeekHappened();
     }
 
+    /// @dev How many buyers cohort `c` has: seven to eleven by default.
+    function _dgwBuyers(uint256 c) internal view virtual returns (uint256) {
+        return 7 + uint256(keccak256(abi.encode(dgwWordSalt, c))) % 5;
+    }
+
     /// @dev Degenesis day `c` (index c + 1): buyers spread over the day, the miner driven before
     ///      the first buy, at 1h, 7h and 13h, and after every fourth buyer.
     function _dgwSaleDay(uint256 c) internal {
@@ -152,7 +157,7 @@ abstract contract DegenesisWeekOpening is DeployProtocol {
         _dgwWarp(d, 5 minutes);
         _dgwDrive();
         require(game.currentDayView_g542950() == d, "DegenesisWeekOpening: accepted logical cohort");
-        uint256 buyers = 7 + uint256(keccak256(abi.encode(dgwWordSalt, c))) % 5;
+        uint256 buyers = _dgwBuyers(c);
         uint256[3] memory driveAt = [uint256(1 hours), 7 hours, 13 hours];
         uint256 drives;
         for (uint256 k; k < buyers; ++k) {
