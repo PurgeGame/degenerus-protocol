@@ -2806,7 +2806,22 @@ def _row_passes(facts, g, row):
 # `chunk_run_workers`) are used only once their analysis has passed review and the field is listed
 # here; until then every check that needs one fails closed, as it does when the field is absent or
 # "unknown". A decision without `selector_inputs` counts every input as choosing its key.
-CREDIT_FIELDS: frozenset = frozenset()
+# Credited (reviewed: review rounds 5, 6, 7 and 8 with their rechecks, at analysis 4573b3607):
+CREDIT_FIELDS: frozenset = frozenset({
+    "key_inputs", "key_mixed", "value_inputs", "value_mixed", "window_requests", "outcome_dependent",
+    "swallow_sites", "swallow_arm", "meter_sinks", "chunk_break_inputs", "chunk_miner_roles",
+    "chunk_local_reach", "chunk_stop_workers", "chunk_head_workers", "midday_writes", "bounty_writes",
+    "abort_leaves", "gas_routes", "action_phases", "decision_phases", "var_writer_phases"})
+# Not credited:
+#   write_leaves            reviewed, but every crank row then runs crank_write_problem uncached (~20 h per
+#                           gate run) and credits no row without witness evidence; needs memoizing first
+#   operands_cmp            not credited until its analysis changes are explained and re-reviewed
+#   controls, controls_writes   failed review (stores lose the conditions that chose their value); fixed,
+#                           not re-reviewed
+#   amount_sink, amount_arg failed review (cursors and counters marked as amounts); fixed, not re-reviewed
+#   in_window_guard_leaves, selection_storage   no review of the fields themselves
+#   chunk_run_workers       no verdict on its current gate use
+#   crank_reach             no verdict of its own
 
 
 def trusted(obj, name):
