@@ -26,6 +26,8 @@ contract GasRouteYieldHarness is DegenerusGameJackpotModule {
         claimablePool = 5 ether;
     }
     function target() external view returns (uint256 t) { (, t) = _vrfNativeLevels(); }
+    function vaultClaimable() external view returns (uint256) { return _claimableOf(VAULT_WALLET_ID); }
+    function pool() external view returns (uint256) { return claimablePool; }
     function digestState() external view returns (uint256) {
         return uint256(keccak256(abi.encode(
             address(this).balance, claimablePool, yieldAccumulator, balancesPacked[VAULT_WALLET_ID],
@@ -184,10 +186,20 @@ contract GasRouteSweepVrfTest is GasRouteSweep {
         uint256 pre = _preDigest();
         uint256 skips; uint256 partials;
         for (uint256 g = 100_000; g < 30_000_000; g = g * 12 / 10) {
-            ProbeResult memory p = _probe(g);
-            if (!p.ok) continue;
-            if (p.digest == pre) ++skips;
-            else if (!p.canonical) ++partials;
+            uint256 snap = vm.snapshotState();
+            (bool ok, bytes memory out) = address(h).call{gas: g}(abi.encodeWithSelector(
+                h.distributeYieldSurplus.selector, uint256(0), MineFlipGas.budget(g, mult, must)));
+            uint256 d = uint256(keccak256(abi.encode(h.digestState(), c.nativeBalance(), c.sent(), c.fundCalls())));
+            bool top = c.fundCalls() == 1 && c.nativeBalance() == h.target();
+            if (ok && d == pre) ++skips;
+            else if (ok && !top) {
+                ++partials;
+                console2.log(string.concat("PARTIAL g=", vm.toString(g), " fundCalls=", vm.toString(c.fundCalls()),
+                    " nativeBalance=", vm.toString(c.nativeBalance()), " sent=", vm.toString(c.sent())));
+                console2.log(string.concat(" claimableVault=", vm.toString(h.vaultClaimable()), " pool=", vm.toString(h.pool()),
+                    " out.length=", vm.toString(out.length)));
+            } else if (ok) console2.log(string.concat("top-up g=", vm.toString(g)));
+            vm.revertToStateAndDelete(snap);
         }
         assertEq(partials, 0, "a failed read is a full skip, never a partial distribution");
         assertGt(skips, 0, "the sweep sees the skip when the premise fails");

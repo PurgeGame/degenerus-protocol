@@ -164,6 +164,26 @@ contract GasRouteSweepTerminalTest is DeployProtocol, GasRouteSweep {
         }
     }
 
+    /// @notice Diagnostic: the ample-gas crank sequence of the ending, one line per crank.
+    function test_Diag_terminal_drive() public {
+        vm.prank(ALICE);
+        game.purchaseOrderFor{value: 1.01 ether}(
+            0, 400, BoxOrderLib.boCustomFloor(1 ether), bytes32(0), MintPaymentKind.DirectEth, false);
+        vm.warp(block.timestamp + 370 days);
+        _configure(0, 0);
+        for (uint256 k; k < 14; ++k) {
+            vm.prank(KEEPER);
+            (bool ok, bytes memory out) = address(game).call{gas: 30_000_000}(abi.encodeWithSignature("mineRun(uint32)", uint32(10_000)));
+            bytes4 sel = out.length >= 4 ? bytes4(out) : bytes4(0);
+            uint256 id = mockVRF.lastRequestId();
+            bool fulfilled;
+            if (id != 0) (,, fulfilled) = mockVRF.pendingRequests(id);
+            console2.log(string.concat("crank ", vm.toString(k), " ok=", ok ? "1" : "0", " sel=", vm.toString(sel),
+                " gameOver=", game.gameOver() ? "1" : "0", " lastRequest=", vm.toString(id), fulfilled ? " fulfilled" : " pending"));
+            _fulfil(k);
+        }
+    }
+
     function test_Sweep_terminal_stages_free() public { assertEq(_terminalStages(0, "terminal free"), 0, "the end state never depends on a call's gas"); }
     function test_Sweep_terminal_stages_need_min_over_1p2() public { assertEq(_terminalStages(83, "terminal need=min/1.2"), 0, "the end state never depends on a call's gas"); }
     function test_Sweep_terminal_stages_need_min() public { assertEq(_terminalStages(100, "terminal need=min"), 0, "the end state never depends on a call's gas"); }
