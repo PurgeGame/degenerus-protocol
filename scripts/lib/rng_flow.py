@@ -135,7 +135,11 @@ Stages (see docs/TESTING.md, "Randomness completeness gates"):
    the cut edges into chunk conditions; not through storage or another chunk condition; chunk
    conditions and the meter library are not counted), `chunk_stop_workers` the miner's dispatch
    targets holding a chunk condition whose cut heads its slice reaches (`*` for the miner's own),
-   through the gas meter and the selector guards but not through storage or another cut edge,
+   through the gas meter and the selector guards but not through storage or another cut edge
+   (both walks match calls and returns: a callee hands a value back through a memory argument
+   or, for the stop sets, its return only to the call that entered it; a worker's stop stays in
+   that worker's call and leaves it only through the result the miner reads, never through the
+   miner's own gas meter: a later pass's admission is that pass's chunk condition),
    `chunk_run_workers` the dispatch
    targets whose closure runs it (`*` when the miner's own frame runs it: every crank call).
    `write_leaves`: {writer: {input: {"key": leaves, "value": leaves, "control": leaves}
@@ -149,7 +153,29 @@ Stages (see docs/TESTING.md, "Randomness completeness gates"):
    ID) in `bounty_writes` (same shape; a callee shared with other crank paths stays in
    write_leaves without the bounty's arguments). An abort in a frame that reverts alone decides
    only that frame's writes; the inputs of an abort that reverts the whole crank call are listed
-   as "abort" (not "control") for every crank write;
+   as "abort" (not "control") for every crank write. In the miner's loop a condition that only
+   decides whether a later pass runs in this call (through the loop's back edge: each pass
+   reselects its action from state, so the work moves to the next call) or that reaches a node
+   only past a chunk condition's stop is chunk timing (_miner_core_ctrl), and which worker a pass
+   dispatches is decided by the selector's guards of the actions that encode it (the miner's
+   if-chain over the action is implied by the action); those guards only admit the action
+   (whether, and before which other action, it runs in this call) and are listed apart as
+   "admission" when the action commutes with every other selectable action (Bernstein over the
+   dispatch targets' write and read sets; the conflicting pairs are `selection_conflicts`),
+   otherwise they stay control. `action_phase`: {miner action: phases} from the path conditions
+   of the selector's return sites (TERMINAL, IN_WINDOW: while a word is pending or unconsumed,
+   PRE_REQUEST: complete with no request, AT_REQUEST: the request actions' own dispatches);
+   `var_writer_phases`: {crank-written variable: phases of its writers}; `in_window_guard_leaves`:
+   {leaf the selector reads on an IN_WINDOW return path: a player entry other than the crank
+   writes it}; per decision
+   `action_phases`: the phases of the passes whose call graph reaches it. `gas_routes`: {"<view>:<crank entry>":
+   {variable: route kinds}} for every crank write whose control, key or value lists the gas left
+   or the gas multiplier: "meter" (a MineFlipGas sizing result: a child budget, the gas available),
+   "bounded:<route>" (a bounded or low-level call's success or result, by route; "bounded:reraise"
+   for a pass-through; "deferral:<route>"; "chunk" for the miner's dispatch; "bounty" for the
+   miner's unpaid attempt gas), "midday" (the selection's
+   midday eligibility read), "subwork" (no marker: a callee result that carries where it
+   stopped), "none" (no route found);
 5. writers: per input, the entries that can write it, with the guard facts common to every write,
    the writes reachable without the crank, and the buffer side of every write;
 6. requests: every function that reaches the coordinator request, with the seals that dominate it
@@ -1224,6 +1250,8 @@ class Flow:
             tgt = av[1] if len(av) > 1 else None
             if tgt is not None:
                 cs.target_vids.add(tgt)
+            if base in ("call", "callcode") and len(av) > 2 and av[2] is not None:
+                cs.value_vid.add(av[2])     # the value sent: the callee frame's msg.value
             cs.args = [{mem}]
             out = self.vid(("T", fi.fid, f"#yulret{cs.idx}", 0))
             cs.lvals = [out]
@@ -1720,9 +1748,10 @@ class Flow:
                 out.append((a[1][1], True))
         return out
 
-    def joint(self, fi, vars_, depth=0, only_site=None):
+    def joint(self, fi, vars_, depth=0, only_site=None, chain=()):
         """Resolve several values of one function together, per calling context, so a target and
-        a payload passed through the same helper stay paired. Returns [[atoms per value]]."""
+        a payload passed through the same helper stay paired. Returns [[atoms per value]]. With
+        `chain`, the calling site at each further level is fixed too (_ctx_chains)."""
         syms = [self.sym(fi, v) if v is not None else frozenset() for v in vars_]
         refs = [self._param_refs(sy) for sy in syms]
         if not any(refs):
@@ -1750,7 +1779,7 @@ class Flow:
                 for idx, wrap in rf[1:]:
                     extra = self.resolve(cs.fi, argv[idx])
                     base[k] |= {("derived", x) for x in extra} if wrap else extra
-            for combo in self.joint(cs.fi, subs, depth + 1):
+            for combo in self.joint(cs.fi, subs, depth + 1, chain[0] if chain else None, chain[1:]):
                 row = []
                 for k in range(len(vars_)):
                     got = combo[k] if subs[k] is not None else set()
@@ -1877,6 +1906,18 @@ class Flow:
                 self.notes.append(f"{fi.decl}: call/delegatecall pair on one target split by storage domain")
         if any(p[0] == "empty" for p in payloads):
             cs.recipient = True           # plain value transfer
+            # empty calldata into a protocol contract runs its `receive` (else its fallback):
+            # that frame's writes are in the caller's closure, its msg.value is the value sent
+            for k in keys:
+                if k.startswith("CA:"):
+                    continue
+                kk = self._self_key(fi) if k == "SELF" else k
+                c_ = self.key2c.get(kk)
+                if c_ is None:
+                    continue
+                rf = [f for f in c_.functions if f.is_receive] or [f for f in c_.functions if f.is_fallback]
+                if rf:
+                    self._bind_target(cs, kk, rf[0], [], delegate)
         if other and not keys:
             if all(p[0] == "empty" for p in payloads):
                 return
@@ -2652,8 +2693,9 @@ class Flow:
                     D.add(self.vid(("S", "EXT", getattr(cs, "ext_label", None) or cs.kind)))
             local[fi.fid] = D
         # callees first (strongly connected components of the call graph); a callee's read nodes
-        # keep their symbolic sides inside the summary and are resolved at the outcome's own site
-        succ = self._succ_ctx()
+        # keep their symbolic sides inside the summary and are resolved at the outcome's own site.
+        # A context-dependent call's targets count at the site that fixes them (_succ_rev)
+        succ = self._succ_rev()
         rev = {}
         for comp in self._sccs(succ):
             D = set()
@@ -2670,6 +2712,7 @@ class Flow:
         self.swallow = {}
         self._swallow_arms = defaultdict(list)
         gas = self.vid(("SV", "gasleft"))
+        chains = self._ctx_chains()
         for fi in self.flist:
             for cs in fi.calls:
                 if cs.ok_vid is not None:
@@ -2685,8 +2728,28 @@ class Flow:
                 D = {x for a in cs.args for x in a} | set(cs.target_vids)
                 if not exact:
                     D.add(gas)
-                for g in cs.callees:
-                    D |= self._subst_reads((explicit if exact else rev)[g.fid], cs, g)
+                ctx = chains.get(id(cs)) if cs.ctx_dep else None
+                if ctx:
+                    # per call context: each context's targets' summaries enter at the results of
+                    # the site that fixes them; the helper's shared flag keeps only its own when
+                    # every function on the way only hands the outcome back (pure), else it also
+                    # takes the union of every context's targets
+                    if not all(p_ for (_s, _t, p_, _c) in ctx):
+                        for g in cs.callees:
+                            D |= self._subst_reads((explicit if exact else rev)[g.fid], cs, g)
+                    for (site, tg, _p, _c) in ctx:
+                        Dc = set()
+                        for gfid in tg:
+                            g = self.flist[gfid]
+                            Dc |= self._subst_reads((explicit if exact else rev)[gfid], cs, g)
+                        Dc.discard(None)
+                        if Dc:
+                            leaves = {self._tracked_leaf(x) for x in Dc}
+                            for lv in list(site.lvals) + ([site.ok_vid] if site.ok_vid is not None else []):
+                                site.fi.deps[lv] |= leaves
+                else:
+                    for g in cs.callees:
+                        D |= self._subst_reads((explicit if exact else rev)[g.fid], cs, g)
                 D |= set(cs.getters)
                 if cs.external or not cs.callees or cs.kind == "send":
                     D.add(self.vid(("S", "EXT", getattr(cs, "ext_label", None) or cs.kind)))
@@ -2718,6 +2781,13 @@ class Flow:
             for (node, v, op, kind) in fi.conds:
                 if v is None:
                     continue
+                if kind != "require" and all(self._gas_refusal_arm(sn) for sn in node.sons
+                                             if self._aborts(sn, True) or self._branch_aborts(sn)):
+                    # every aborting arm raises one of the gas refusals rethrowGasFailure re-raises
+                    # (InsufficientExecutionGas, WorkGasBound, EmptyRevert): not an explicit revert
+                    # a "full" catch can swallow
+                    if any(self._aborts(sn, True) or self._branch_aborts(sn) for sn in node.sons):
+                        continue
                 if kind == "require" or any(self._aborts(sn, True) or self._branch_aborts(sn) for sn in node.sons):
                     roots.add(v)
             for n in fi.nodes:
@@ -2765,6 +2835,60 @@ class Flow:
         return ex
 
     RETHROW = {"rethrowGasFailure": "full", "rethrowGasRefusal": "refusal-only"}
+    GAS_REFUSALS = ("InsufficientExecutionGas", "WorkGasBound", "EmptyRevert")
+
+    GAS_REFUSAL_REVERTS = frozenset("revert " + e + "()" for e in GAS_REFUSALS)
+
+    def _gas_refusal_arm(self, n):
+        """Every path of the arm starting at n reverts with a gas refusal (`revert
+        InsufficientExecutionGas()`, `WorkGasBound()`, `EmptyRevert()`, matched by exact signature:
+        what MineFlipGas.rethrowGasFailure re-raises by selector) before any other effect, and
+        nothing on the way can raise anything else (no call, require/assert, other revert, assembly,
+        panic-capable arithmetic, index or enum conversion); a loop or a path that falls through
+        fails."""
+        memo = {}
+
+        def node_ok(y):
+            if y.type == NodeType.ASSEMBLY or getattr(y, "inline_asm", None):
+                return None
+            hit = False
+            for op in y.irs:
+                if isinstance(op, SolidityCall):
+                    nm = op.function.name
+                    if nm in self.GAS_REFUSAL_REVERTS:
+                        hit = True
+                        break
+                    if nm != "gasleft()":
+                        return None
+                elif isinstance(op, Binary):
+                    if op.type in self.PANIC_OPS:
+                        return None
+                elif isinstance(op, TypeConversion):
+                    if type(op.type).__name__ == "UserDefinedType":
+                        return None
+                elif isinstance(op, (Condition, Unary, Assignment)):
+                    continue
+                else:
+                    return None
+            return hit
+
+        def ok(y, onpath):
+            if y is None or y in onpath:
+                return False
+            if y in memo:
+                return memo[y]
+            r = node_ok(y)
+            if r is None:
+                res = False
+            elif r:
+                res = True
+            elif not y.sons:
+                res = False
+            else:
+                res = all(ok(z, onpath | {y}) for z in y.sons)
+            memo[y] = res
+            return res
+        return ok(n, frozenset())
 
     def _swallow_kind(self, fi, cs, flag):
         """How a call whose failure the caller can survive treats a gas failure. "full": every
@@ -2935,7 +3059,18 @@ class Flow:
         return True
 
     MEM_WRITES = ("mstore", "mstore8", "calldatacopy", "codecopy", "returndatacopy", "extcodecopy", "mcopy",
-                  "datacopy")
+                  "datacopy", "call", "callcode", "staticcall", "delegatecall")
+    # the argument a memory-writing opcode writes at (a call's output pointer)
+    MEM_DEST_ARG = {"extcodecopy": 1, "call": 5, "callcode": 5, "staticcall": 4, "delegatecall": 4}
+
+    @staticmethod
+    def _low_const(v):
+        """A constant memory address below 0x80 (the scratch words, the free-memory pointer, the
+        zero slot): never an allocated object's memory."""
+        try:
+            return int(str(v.value), 0) < 0x80
+        except (TypeError, ValueError):
+            return False
 
     def _param_written(self, g, i, depth=0, seen=None):
         """Function g (or a callee it passes the parameter to) can write into its memory parameter
@@ -3182,6 +3317,12 @@ class Flow:
         # arguments (a callee that never writes the argument, or whose writes the site's out summary
         # carries): the gas meter passed to every helper is the main one
         self._chunk_cut |= getattr(self, "_spurious_back", set())
+        # and the miner's control edges that only decide whether a later pass runs in this call or
+        # stop a pass at a chunk condition's break (_miner_core_ctrl)
+        self._chunk_cut |= self._miner_boundary_pairs()
+        # and a call result's dependence on what reaches it inside the callee only through the
+        # callee's chunk conditions (where it stops: _chunk_summary_pairs)
+        self._chunk_cut |= self._chunk_summary_pairs()
         # an equality test on a constant-return selector's result takes only the guards of that
         # constant's return sites (_selector_edges): the other values' guards are cut
         self._chunk_extra = {}
@@ -3268,8 +3409,49 @@ class Flow:
                     defs = fi.defs.get(k[2], []) if k[0] == "L" else []
                     if len(defs) == 1 and isinstance(defs[0], Unary) and self.val(fi, defs[0].rvalue) in res:
                         out.add((fi.fid, v))
+                        continue
+                    # a combined test `more && canRun(..)` (true: go on) or `done || !canRun(..)`
+                    # (true: stop): its refusal arm is taken when the meter refuses or the work
+                    # test ends the loop; it is an admission check when that arm is stop-only
+                    if self._admission_polarity(fi, v, res) is not None:
+                        out.add((fi.fid, v))
         self._adm_memo = out
         return out
+
+    def _admission_results(self, fi):
+        """The values of fi that are a MineFlipGas.canRun result."""
+        res = set()
+        for cs in fi.calls:
+            fn = getattr(getattr(cs.op, "function", None), "name", None)
+            if fn == "canRun" and any(g.decl.startswith("MineFlipGas.") for g in cs.callees) and cs.lvals:
+                res |= {x for x in cs.lvals if x is not None}
+        return res
+
+    def _admission_polarity(self, fi, v, res, depth=0):
+        """+1 when v is true exactly where a meter admission (a canRun result in `res`) admits,
+        conjoined with other tests (`a && canRun(..)`: true means go on); -1 when v is true where
+        it refuses, disjoined with other tests (`a || !canRun(..)`: true means stop); else None."""
+        if depth > 6 or v is None:
+            return None
+        if v in res:
+            return 1
+        k = self.Vk[v]
+        defs = fi.defs.get(k[2], []) if k[0] == "L" else []
+        if len(defs) != 1:
+            return None
+        d = defs[0]
+        if isinstance(d, Unary) and str(d.type).endswith("BANG"):
+            p_ = self._admission_polarity(fi, self.val(fi, d.rvalue), res, depth + 1)
+            return None if p_ is None else -p_
+        if isinstance(d, Assignment) and not isinstance(d.rvalue, Constant):
+            return self._admission_polarity(fi, self.val(fi, d.rvalue), res, depth + 1)
+        if isinstance(d, Binary) and d.type in (BinaryType.ANDAND, BinaryType.OROR):
+            ps = [self._admission_polarity(fi, self.val(fi, x), res, depth + 1)
+                  for x in (d.variable_left, d.variable_right) if not isinstance(x, Constant)]
+            want = 1 if d.type == BinaryType.ANDAND else -1
+            if want in ps and all(p_ in (None, want) for p_ in ps):
+                return want
+        return None
 
     def _stop_region(self, fi, start):
         """(nodes, problems) of a chunk-stop arm: what runs from its first node until a loop break
@@ -3617,6 +3799,9 @@ class Flow:
                 k = self.Vk[v]
                 defs = fi.defs.get(k[2], []) if k[0] == "L" else []
                 negated = len(defs) == 1 and isinstance(defs[0], Unary)
+                pol = self._admission_polarity(fi, v, self._admission_results(fi))
+                if pol is not None:
+                    negated = pol < 0
                 items.append(("admission", fi, node, v, t if negated else f_))
         for fi in self.flist:
             if fi.decl.split("(")[0] != "GameMiner._mineFlip":
@@ -3743,6 +3928,790 @@ class Flow:
         self._meter_memo = out
         return out
 
+    def _chunk_summary_pairs(self):
+        """Edges (call result, source) the chunk slices cut: the call summaries (_summaries) taken
+        again with the control edges out of the chunk conditions dropped inside every callee; a
+        source the full summary gives a result (an argument, a storage or block value) and the
+        chunk summary does not reaches it only through where the callee stops (the gas meter
+        passed to a worker's helper decides how far it gets, not what it computes)."""
+        C = getattr(self, "_chunk_C", set())
+        if not C:
+            return set()
+        P2, R2 = defaultdict(set), defaultdict(set)
+        lval_site = self._lval_site
+        saved = (self.P_ret, self.RetDeps)
+
+        def site_srcs2(cs, pos, D):
+            self.P_ret, self.RetDeps = P2, R2
+            try:
+                return self._site_srcs(cs, pos, D)
+            finally:
+                self.P_ret, self.RetDeps = saved
+        changed, rounds = True, 0
+        while changed and rounds < 60:
+            changed = False
+            rounds += 1
+            for fi in self.flist:
+                pidx = {v: i for i, v in enumerate(self._param_vids(fi))}
+                for pos in list(range(self.nret(fi))) + [("out", i) for i in fi.outparams]:
+                    if isinstance(pos, tuple):
+                        pn = fi.f.parameters[pos[1]].name or f"#p{pos[1]}"
+                        starts = {self.vid(("L", fi.fid, pn))}
+                        pall = self.V.get(("L", fi.fid, pn + "#all"))
+                        if pall is not None:
+                            starts.add(pall)
+                    else:
+                        starts = {self.ret_vid(fi, pos)}
+                    seen, stack, P, D = set(starts), list(starts), set(), set()
+                    while stack:
+                        x = stack.pop()
+                        if x in pidx:
+                            P.add(pidx[x])
+                        if self.Vk[x][0] in ("S", "SV", "RS", "VAL"):
+                            D.add(x)
+                            continue
+                        nxt = set(fi.deps.get(x, ())) | fi.sdeps.get(x, set()) | (fi.cdeps.get(x, set()) - C)
+                        for cs, cpos in lval_site.get(x, ()):
+                            nxt |= site_srcs2(cs, cpos, D)
+                        for y in nxt:
+                            if y not in seen:
+                                seen.add(y)
+                                stack.append(y)
+                    key = (fi.fid, pos)
+                    if isinstance(pos, tuple):
+                        P.discard(pos[1])
+                    if P - P2[key] or D - R2[key]:
+                        P2[key] |= P
+                        R2[key] |= D
+                        changed = True
+        self._chunk_summ = (P2, R2)
+        pairs = set()
+        for fi in self.flist:
+            for cs in fi.calls:
+                for pos, lv in list(enumerate(cs.lvals)) + [(("out", i), o) for i, o in cs.outs]:
+                    if lv is None:
+                        continue
+                    D1, D2 = set(), set()
+                    full = self._site_srcs(cs, pos, D1) | D1
+                    cut = site_srcs2(cs, pos, D2) | D2
+                    pairs |= {(lv, y) for y in full - cut if y is not None}
+        return pairs
+
+    def _miner_core_ctrl(self):
+        """{node: condition nodes} for GameMiner._mineFlip on its graph with the loop's back edges
+        removed (a pass ends at the latch) and the break arm of every chunk condition removed (the
+        condition always lets the pass go on): the conditions that decide what runs in a pass.
+        A dependence on the full graph that is not here only decides whether a later pass runs in
+        this call (the back edge: every pass reselects from state, so the work moves to the next
+        call) or reaches its node only past a chunk condition's stop (a chunk boundary). None
+        without the miner."""
+        C = getattr(self, "_chunk_C", set())
+        memo = getattr(self, "_mcore_memo", None)
+        if memo is not None and memo[0] == (id(C), len(C)):
+            return memo[1]
+        self._mcore_memo = ((id(C), len(C)), None)
+        M = next((fi for fi in self.flist if fi.decl.split("(")[0] == "GameMiner._mineFlip"), None)
+        if M is None or not M.nodes:
+            return None
+        loops = [h for h in M.nodes if h.type == NodeType.IFLOOP]
+        body = {}
+        for h in loops:
+            b_, st_ = set(), list(h.sons)
+            while st_:
+                y = st_.pop()
+                if y in b_ or y is h:
+                    continue
+                b_.add(y)
+                st_.extend(y.sons)
+            body[h] = {y for y in b_ if self._reaches(y, h)}
+        back = {(x, h) for h in loops for x in h.fathers if x in body[h]}
+        in_loop = set().union(*body.values()) if body else set()
+
+        def leaves_pass(s_, h):
+            """every path from s_ leaves the loop of h (a break, a return, an abort) before the latch"""
+            seen, st_ = set(), [s_]
+            while st_:
+                y = st_.pop()
+                if y in seen:
+                    continue
+                seen.add(y)
+                if y is h or (y, h) in back:
+                    return False
+                if y not in body[h]:
+                    continue
+                st_.extend(y.sons)
+            return True
+        drop = set(back)
+        for a in M.nodes:
+            if a.type != NodeType.IF or not (M.cond_of.get(a, set()) & C):
+                continue
+            h = next((h for h in loops if a in body[h]), None)
+            if h is None or len(a.sons) != 2:
+                continue
+            stop = [s_ for s_ in a.sons if leaves_pass(s_, h)]
+            if len(stop) == 1:
+                drop.add((a, stop[0]))
+        sons = {n: [y for y in n.sons if (n, y) not in drop] for n in M.nodes}
+        exits = [n for n in M.nodes if not sons[n] and not self._aborts(n, True)]
+        live, stack = set(), list(exits)
+        fathers = defaultdict(list)
+        for n in M.nodes:
+            for y in sons[n]:
+                fathers[y].append(n)
+        while stack:
+            n = stack.pop()
+            if n in live:
+                continue
+            live.add(n)
+            stack.extend(fathers[n])
+        EXIT = object()
+        pdom = {n: set(live) | {EXIT} for n in live}
+        order = [n for n in M.nodes if n in live]
+        changed = True
+        while changed:
+            changed = False
+            for n in reversed(order):
+                succ = [y for y in sons[n] if y in live]
+                new = (set.intersection(*(pdom[y] for y in succ)) | {n}) if succ else {n, EXIT}
+                if new != pdom[n]:
+                    pdom[n] = new
+                    changed = True
+        ipdom = {}
+        for n in live:
+            cands = [c for c in pdom[n] if c is not n and c is not EXIT]
+            ipdom[n] = max(cands, key=lambda c: len(pdom[c])) if cands else None
+        ctrl = defaultdict(set)
+        split = {n for (n, v, op, k) in M.conds if k == "split"}
+        for a in live:
+            if a.type not in (NodeType.IF, NodeType.IFLOOP) and a not in split:
+                continue
+            for b in sons[a]:
+                if b not in live or b in pdom[a]:
+                    continue
+                stop_, cur, guard = ipdom.get(a), b, 0
+                while cur is not None and cur is not stop_ and guard < 10000:
+                    ctrl[cur].add(a)
+                    cur = ipdom.get(cur)
+                    guard += 1
+        # a node no pass reaches on the reduced graph (only past a stop) keeps no core condition
+        self._mcore_memo = ((id(C), len(C)), (M, ctrl, in_loop))
+        return self._mcore_memo[1]
+
+    def _miner_action_conds(self):
+        """(condition ids of the miner that are a function of the pass's selected action, S): a
+        test of the selected action against an enum member (through copies, `!`, `&&`, `||`), and
+        a flag every definition of which assigns a constant under such conditions only
+        (`basicResult`, `externalWorker`): given the actions possible at a node (S, the selection's
+        forward narrowing) they decide nothing the selector's guards of those actions do not.
+        None without the selection facts."""
+        memo = getattr(self, "_mac_memo", "unset")
+        if memo != "unset":
+            return memo
+        self._mac_memo = None
+        sel = self._midday_selection()
+        if sel is None:
+            return None
+        M, S, tracked = sel["miner"], sel["S"], set(sel["tracked"])
+        det = set(tracked)
+        loopc = {v for n_, vs in M.cond_of.items() if n_.type == NodeType.IFLOOP for v in vs}
+        enum_k = lambda v: self._enum_const(M, v) is not None
+        changed = True
+        while changed:
+            changed = False
+            for name, ds in M.defs.items():
+                if name in det or not ds:
+                    continue
+                ok = True
+                for d in ds:
+                    if isinstance(d, Binary) and d.type in (BinaryType.EQUAL, BinaryType.NOT_EQUAL):
+                        a_, b_ = d.variable_left, d.variable_right
+                        ok = (getattr(a_, "name", None) in det and (enum_k(b_) or getattr(b_, "name", None) in det)) or \
+                             (getattr(b_, "name", None) in det and enum_k(a_))
+                    elif isinstance(d, Binary) and d.type in (BinaryType.ANDAND, BinaryType.OROR):
+                        ok = all(getattr(x, "name", None) in det for x in (d.variable_left, d.variable_right))
+                    elif isinstance(d, Unary) and str(d.type).endswith("BANG"):
+                        ok = getattr(d.rvalue, "name", None) in det
+                    elif isinstance(d, Assignment):
+                        rv = d.rvalue
+                        if isinstance(rv, Constant):
+                            # a constant flag: decided only by action-determined conditions
+                            # (its in-pass conditions: the loop's own test decides only whether a
+                            # pass runs, the chunk stops nothing about the value)
+                            n_ = getattr(d, "node", None)
+                            cv, _bv, u = self._ctrl_cond_vids_core(M, n_) if n_ is not None else (set(), set(), True)
+                            cv = set(cv) - loopc
+                            ok = not u and all(self.Vk[c][0] in ("L", "T") and self.Vk[c][2] in det for c in cv)
+                        else:
+                            ok = getattr(rv, "name", None) in det
+                    else:
+                        ok = False
+                    if not ok:
+                        break
+                if ok:
+                    det.add(name)
+                    changed = True
+        vids = set()
+        for n_, vs in M.cond_of.items():
+            for v in vs:
+                if self.Vk[v][0] in ("L", "T") and self.Vk[v][2] in det:
+                    vids.add(v)
+        self._mac_memo = (vids, S, set(sel["cur"]))
+        return self._mac_memo
+
+    PHASE_REQUEST_ACTIONS = ("RequestDaily", "RequestMidday")
+
+    ALL_PHASES = ("IN_WINDOW", "PRE_REQUEST", "TERMINAL")
+
+    def _action_phases(self):
+        """({action: phases}, {return node: phase}, selector fi) for the miner's selector, derived from
+        the path conditions of its return sites (walking its graph from the entry): a return under
+        `gameOver` or the liveness test is TERMINAL (the liveness Wait, which can run while a word
+        is pending, is IN_WINDOW), under the loan-seizure test or a true request-active test or the
+        incomplete-word arm of `_rngComplete()` is IN_WINDOW, and past the complete-word arm is
+        PRE_REQUEST. The request actions' own dispatches seal the request: AT_REQUEST for their
+        writes (their selection is PRE_REQUEST). None without the selection facts."""
+        memo = getattr(self, "_aphase_memo", "unset")
+        if memo != "unset":
+            return memo
+        self._aphase_memo = None
+        sel = self._midday_selection()
+        if sel is None:
+            return None
+        g = self.flist[sel["selector"]]
+        tag_calls = {"_rngComplete": "complete", "_rngRequestActive": "active", "_livenessTriggered": "liveness",
+                     "_loansDuePending": "loans"}
+
+        def tags(n):
+            out = set()
+            for op in n.irs:
+                if isinstance(op, (InternalCall, LibraryCall)) and getattr(op.function, "name", None) in tag_calls:
+                    out.add(tag_calls[op.function.name])
+                for r in (getattr(op, "read", None) or []):
+                    if isinstance(r, StateVariable) and r.name == "gameOver":
+                        out.add("gameover")
+            return out
+
+        def negated_complete(n):
+            cop = next((o for o in n.irs if isinstance(o, Condition)), None)
+            v = getattr(cop, "value", None) if cop is not None else None
+            ds = g.defs.get(getattr(v, "name", None), []) if v is not None else []
+            return len(ds) == 1 and isinstance(ds[0], Unary)
+
+        def implied(v, truth, depth):
+            """{(predicate tag, value)} that `v == truth` proves."""
+            if v is None or depth > 8:
+                return set()
+            if isinstance(v, StateVariable):
+                return {("gameover", truth)} if v.name == "gameOver" else set()
+            ds = g.defs.get(getattr(v, "name", None), [])
+            if len(ds) != 1:
+                return set()
+            d = ds[0]
+            if isinstance(d, (InternalCall, LibraryCall)):
+                t_ = tag_calls.get(getattr(d.function, "name", None))
+                return {(t_, truth)} if t_ else set()
+            if isinstance(d, Unary) and str(d.type).endswith("BANG"):
+                return implied(d.rvalue, not truth, depth + 1)
+            if isinstance(d, Binary):
+                if d.type == BinaryType.ANDAND and truth:
+                    return implied(d.variable_left, True, depth + 1) | implied(d.variable_right, True, depth + 1)
+                if d.type == BinaryType.OROR and not truth:
+                    return implied(d.variable_left, False, depth + 1) | implied(d.variable_right, False, depth + 1)
+            if isinstance(d, Assignment):
+                return implied(d.rvalue, truth, depth + 1)
+            return set()
+
+        def arm_label(lits):
+            # every proven predicate must point to the same phase; predicates that disagree (an
+            # impossible arm, or a meaning not modelled) leave the arm unlabelled: every phase
+            labs = set()
+            for tg_, val in lits:
+                if tg_ == "gameover" and val:
+                    labs.add("TERMINAL")
+                elif tg_ == "liveness" and val:
+                    labs.add("LIVENESS")
+                elif (tg_ in ("loans", "active") and val) or (tg_ == "complete" and not val):
+                    labs.add("IN_WINDOW")
+                elif tg_ == "complete" and val:
+                    labs.add("PRE_REQUEST")
+            return next(iter(labs)) if len(labs) == 1 else None
+
+        def ret_label(n):
+            for op in n.irs:
+                if isinstance(op, Return):
+                    vals = list(op.values)
+                    if len(vals) == 1 and getattr(vals[0], "name", None):
+                        ds = g.defs.get(vals[0].name, [])
+                        if len(ds) == 1 and isinstance(ds[0], Member):
+                            return str(ds[0].variable_right)
+            return None
+        node_phase = {}
+        seen = set()
+        stack = [(g.f.entry_point, None)] if g.f.entry_point is not None else []
+        while stack:
+            n, lab = stack.pop()
+            if n is None or (n, lab) in seen:
+                continue
+            seen.add((n, lab))
+            a = ret_label(n)
+            if a is not None:
+                ph = lab
+                if lab == "LIVENESS":
+                    ph = "IN_WINDOW" if a == "Wait" else "TERMINAL"
+                # a return before any phase test can be taken in every phase
+                for ph_ in ((ph,) if ph else self.ALL_PHASES):
+                    node_phase.setdefault(n, set()).add((a, ph_))
+            if n.type == NodeType.IF and len(n.sons) == 2:
+                t, f_ = self._if_sons(n)
+                tg = tags(n)
+                lt, lf = lab, lab
+                if lab is None and tg:
+                    # each arm is labelled only by the predicate values its condition proves there
+                    # (through `!`, `&&` on the true arm, `||` on the false arm); any other shape
+                    # leaves the arm unlabelled, which is every phase
+                    cop = next((o for o in n.irs if isinstance(o, Condition)), None)
+                    cv_ = getattr(cop, "value", None) if cop is not None else None
+                    lt = arm_label(implied(cv_, True, 0))
+                    lf = arm_label(implied(cv_, False, 0))
+                stack += [(t, lt), (f_, lf)]
+            else:
+                stack += [(y, lab) for y in n.sons]
+        phases = defaultdict(set)
+        for n, pairs in node_phase.items():
+            for a, ph in pairs:
+                phases[a].add(ph)
+        out = {a: sorted(v) for a, v in sorted(phases.items())}
+        self._aphase_memo = (out, {n: sorted({ph for _a, ph in v}) for n, v in node_phase.items()}, g)
+        return self._aphase_memo
+
+    def _phase_facts(self, D, decisions, input_writers, outside=()):
+        """(action_phase, var_writer_phases, in-window guard leaves {leaf: player-writable}, per
+        decision index the phases of the actions whose call graph reaches it). A write's phase is
+        its action's (AT_REQUEST for the request actions' dispatches; the miner's own writes take
+        the actions the selection may hold at the write: _midday_selection's S)."""
+        ap = self._action_phases()
+        sel = self._midday_selection()
+        if ap is None or sel is None:
+            return None
+        aph, node_phase, g = ap
+        M, S, cur = sel["miner"], sel["S"], set(sel["cur"])
+
+        def wphase(a):
+            a = str(a).split(".")[-1]
+            return {"AT_REQUEST"} if a in self.PHASE_REQUEST_ACTIONS else set(aph.get(a, self.ALL_PHASES))
+        vph = defaultdict(set)
+        fph = defaultdict(set)              # function -> phases of the passes that run it
+        direct = {}
+        for fi in self.flist:
+            d_ = set()
+            for w in fi.writes:
+                info = self._winfo.get(id(w))
+                if info:
+                    d_ |= {self.var_name(t_) for t_ in info["targets"]}
+            direct[fi.fid] = d_
+        for (csid, t), acts in sel["acts_of"].items():
+            if not acts:
+                continue
+            ph = set().union(*(wphase(a) for a in acts))
+            # (the target's call closure with call contexts respected, as the chunk facts' worker
+            # closures: a call bound by selector reaches only its own context's targets)
+            for x in self._ctx_closure(t):
+                fph[x] |= ph
+                for v in direct.get(x, ()):
+                    vph[v] |= ph
+        allph = set().union(*(set(v) for v in aph.values())) | {"AT_REQUEST"}
+        for n in M.nodes:
+            acts = set().union(*(set(S.get(n, {}).get(v, ())) for v in cur)) if S.get(n) else set()
+            ph = set().union(*(wphase(a) for a in acts)) if acts else set(allph)
+            for w in M.writes:
+                if w[4] is n:
+                    info = self._winfo.get(id(w))
+                    for t_ in (info or {}).get("targets", ()):
+                        vph[self.var_name(t_)] |= ph
+            for cs in M.calls:
+                # (internal calls, and the miner's own outside calls such as the bounty credit;
+                # the worker dispatch is taken per target above)
+                if cs.node is n and (cs.kind in ("internal", "library", "high")):
+                    for c_ in cs.callees:
+                        for x in self._ctx_closure(c_.fid):
+                            fph[x] |= ph
+                            for v in direct.get(x, ()):
+                                vph[v] |= ph
+        fph[M.fid] |= allph
+        # the in-window guard leaves: what the selector reads on its IN_WINDOW return paths
+        guards = set()
+        for n, phs in node_phase.items():
+            if "IN_WINDOW" in phs:
+                cv, _u = self._ctrl_cond_vids(g, n)
+                for v in cv:
+                    guards |= set(self._decode(self._slice_bits(v)))
+        gl = {}
+        for v in guards:
+            k = self.Vk[v]
+            if k[0] in ("S", "RS"):
+                nm = self.var_name(v if k[0] == "S" else k[1])
+                gl[nm] = bool(set(input_writers.get(nm, {}).get("player", ())) - set(self.CRANK_ENTRIES))
+        # a decision a non-crank entry's transaction can run (any time, any phase) is not confined
+        # to the crank's passes: PLAYER (a player entry) or ROLE (a role-gated entry)
+        oph = defaultdict(set)
+        for efi, label in outside:
+            for x in self.entry_closure(efi):
+                oph[x].add(label)
+        dph = {}
+        for i, d in enumerate(D):
+            ph = set()
+            for fid in d["fids"]:
+                ph |= fph.get(fid, set()) | oph.get(fid, set())
+            dph[i] = sorted(ph)
+        return aph, {v: sorted(p_) for v, p_ in sorted(vph.items())}, dict(sorted(gl.items())), dph
+
+    def _selector_guards(self, gfid):
+        """{enum member name: condition ids deciding a return of it (None: one has no condition
+        value)} for a selector function (every return an enum constant), else None."""
+        memo = self.__dict__.setdefault("_selg_memo", {})
+        if gfid in memo:
+            return memo[gfid]
+        fi = self.flist[gfid]
+        rets = {}
+        for op in fi.returns_ops:
+            vals = list(op.values)
+            lab = None
+            if len(vals) == 1 and getattr(vals[0], "name", None):
+                ds = fi.defs.get(vals[0].name, [])
+                if len(ds) == 1 and isinstance(ds[0], Member) and type(ds[0].variable_left).__name__ == "EnumContract":
+                    lab = str(ds[0].variable_right)
+            if lab is None:
+                memo[gfid] = None
+                return None
+            rets.setdefault(lab, []).append(op.node)
+        out = {}
+        for lab, nodes in rets.items():
+            gs, unk = set(), False
+            for n in nodes:
+                cv, u = self._ctrl_cond_vids(fi, n)
+                gs |= cv
+                unk = unk or u
+            out[lab] = None if unk else gs
+        memo[gfid] = out or None
+        return memo[gfid]
+
+    def _ctrl_cond_vids_core(self, g, node):
+        """(core condition ids, boundary-only condition ids, unknown) for node of g: as
+        _ctrl_cond_vids, split for the miner (_miner_core_ctrl) into the conditions that decide
+        what a pass runs and those that only decide whether it runs in this call; every other
+        function has no boundary-only conditions."""
+        cv, u = self._ctrl_cond_vids(g, node)
+        mc = self._miner_core_ctrl()
+        if mc is None or g is not mc[0]:
+            return cv, set(), u
+        M, ctrl, _in = mc
+        core, seen, stack = set(), set(), [node]
+        while stack:
+            n = stack.pop()
+            for c in ctrl.get(n, ()):
+                if c in seen:
+                    continue
+                seen.add(c)
+                core |= g.cond_of.get(c) or {v for (n_, v, _op, k_) in g.conds
+                                             if n_ is c and v is not None and k_ in ("branch", "try", "split")}
+                stack.append(c)
+        core &= set(cv)
+        return core, set(cv) - core, u
+
+    def _selection_commuting(self):
+        """The selectable actions that commute with every other one (Bernstein: neither writes what
+        the other reads or writes, over the closures of the dispatch targets that run them), and the
+        conflicting pairs with the variables in conflict (self._selection_conflicts). None without
+        the selection facts."""
+        memo = getattr(self, "_selcomm_memo", "unset")
+        if memo != "unset":
+            return memo
+        self._selcomm_memo = None
+        sel = self._midday_selection()
+        if sel is None:
+            return None
+        R = {fi.fid: set() for fi in self.flist}
+        for fi in self.flist:
+            for dst, srcs in fi.deps.items():
+                R[fi.fid] |= {x for x in srcs if x is not None and self.Vk[x][0] in ("S", "RS")}
+            R[fi.fid] |= {v for (_n, v, _op, _k) in fi.conds if v is not None and self.Vk[v][0] in ("S", "RS")}
+            for cs in fi.calls:
+                R[fi.fid] |= set(cs.getters)
+        changed = True
+        while changed:
+            changed = False
+            for fi in self.flist:
+                n0 = len(R[fi.fid])
+                for cs in fi.calls:
+                    for g in cs.callees:
+                        R[fi.fid] |= R[g.fid]
+                if len(R[fi.fid]) != n0:
+                    changed = True
+        tgts = defaultdict(set)
+        for (_c, t), a in sel["acts_of"].items():
+            for k in (a or ()):
+                tgts[str(k).split(".")[-1]].add(t)
+        W = {a: set().union(*(self.Wna.get(t, set()) for t in ts)) for a, ts in tgts.items()}
+        Rd = {a: set().union(*(R.get(t, set()) for t in ts)) for a, ts in tgts.items()}
+        acts = sorted(tgts)
+        conflicts, bad = {}, set()
+        for i, a in enumerate(acts):
+            for b in acts[i + 1:]:
+                c = (W[a] & (W[b] | Rd[b])) | (W[b] & Rd[a])
+                if c:
+                    conflicts[f"{a}|{b}"] = sorted({self.var_name(x) if self.Vk[x][0] == "S" else str(self.Vk[x][:2])
+                                                    for x in c})
+                    bad |= {a, b}
+        self._selection_conflicts = conflicts
+        self._selcomm_memo = set(acts) - bad
+        return self._selcomm_memo
+
+    def _miner_site_conds(self, cs, targets, cv, bv, sel, node=None, split=False):
+        """(conditions, boundary-only conditions) deciding a miner call site (or, with `node`, a
+        miner write): which worker a pass runs is the action the selection returned, so the
+        miner's own tests of that action (_miner_action_conds) are replaced by the selector's
+        guards of the actions possible there: for a dispatch, the actions that encode the
+        target's selector (acts_of); elsewhere the actions the forward narrowing leaves at the
+        node. An unknown action set keeps the conditions as they are."""
+        mac = self._miner_action_conds()
+        ms_ = self._midday_selection()
+        sg = (self._selector_guards(ms_["selector"]) if ms_ else None) or {}
+        if mac is None or not sg:
+            return (cv, bv, set()) if split else (cv, bv)
+        det, S, cur = mac
+        acts = set()
+        if node is None and cs.kind not in ("internal", "library"):
+            for t in targets:
+                a_ = sel["acts_of"].get((id(cs), t))
+                if not a_:
+                    return (cv, bv, set()) if split else (cv, bv)
+                acts |= set(a_)
+        else:
+            n_ = node if node is not None else cs.node
+            st = S.get(n_)
+            if st is None:
+                return (cv, bv, set()) if split else (cv, bv)
+            for v in cur:
+                acts |= set(st.get(v, ()))
+        gs_ = [sg.get(str(k).split(".")[-1]) for k in acts]
+        if not acts or any(g_ is None for g_ in gs_):
+            return (cv, bv, set()) if split else (cv, bv)
+        add_ = set().union(*gs_)
+        if not split:
+            return (set(cv) - det) | add_, set(bv) - det
+        # the selector's guards only decide whether (and before which other action) this action
+        # runs in this call; that is admission, not control of what it writes, only when the
+        # action commutes with every other selectable action (_selection_commuting)
+        comm = self._selection_commuting()
+        if comm is not None and all(str(k).split(".")[-1] in comm for k in acts):
+            return set(cv) - det, set(bv) - det, add_
+        return (set(cv) - det) | add_, set(bv) - det, set()
+
+    def _miner_boundary_pairs(self):
+        """Control edges (value, condition) of the miner that only decide whether a pass runs in
+        this call (_miner_core_ctrl): cut in the crank's chunk slices like a chunk condition's."""
+        mc = self._miner_core_ctrl()
+        if mc is None:
+            return set()
+        M, ctrl, _in = mc
+        direct = lambda n, c_: {v for c in c_.get(n, ()) for v in M.cond_of.get(c, set())}
+        keep, every = defaultdict(set), defaultdict(set)
+        for n in M.nodes:
+            full, core = direct(n, M.ctrl), direct(n, ctrl)
+            xs = []
+            for op in n.irs:
+                lv = getattr(op, "lvalue", None)
+                x = self.val(M, lv) if lv is not None else None
+                if x is not None:
+                    xs.append(x)
+            for cs in M.calls:
+                if cs.node is n:
+                    xs += [o for _i, o in cs.outs] + ([cs.asmret] if cs.asmret is not None else [])
+            for x in xs:
+                every[x] |= full
+                keep[x] |= core
+        return {(x, c) for x, cs_ in every.items() for c in cs_ - keep[x]}
+
+    def _ctx_graph(self):
+        """(function of each value, parameter flags, callers per function, return edges): the
+        call structure the context-matched walks (_ctx_walker) read. Return edges run from a
+        callee's return position to the result it gives its caller (the identity graph has only
+        the callee's summary there)."""
+        memo = getattr(self, "_ctxg_memo", None)
+        if memo is not None and memo[0] == len(self.Vk):
+            return memo[1]
+        N = len(self.Vk)
+        fidof, isparam = [None] * N, [False] * N
+        for v, k in enumerate(self.Vk):
+            if k[0] in ("L", "T", "R"):
+                fidof[v] = k[1]
+            if k[0] == "L":
+                isparam[v] = str(k[2]).split(".")[0].split("#")[0] in self.flist[k[1]].params
+        callers, retf = defaultdict(set), defaultdict(set)
+        for fi in self.flist:
+            for cs in fi.calls:
+                gs = list(cs.callees)
+                for inner in self.helper_sites.get(id(cs), ()):
+                    gs += list(self.ctx_callees.get((id(inner), id(cs)), ()))
+                for g in gs:
+                    callers[g.fid].add(fi.fid)
+                low = cs.kind not in ("internal", "library", "high")
+                for g in cs.callees:
+                    n_ = self.nret(g)
+                    for pos, lv in enumerate(cs.lvals):
+                        if lv is None:
+                            continue
+                        ps = range(n_) if (low or (len(cs.lvals) == 1 and n_ > 1)) else ([pos] if pos < n_ else [])
+                        for p_ in list(ps) + ["all"]:
+                            rv = self.V.get(("R", g.fid, p_))
+                            if rv is not None:
+                                retf[rv].add(lv)
+        out = (fidof, isparam, callers, retf)
+        self._ctxg_memo = (N, out)
+        return out
+
+    def _ctx_walker(self, cut, rets, bad, noexp, extra=None):
+        """A forward walk over the identity graph (less the `cut` edges, never into a value `bad`
+        holds, not on from a value `noexp` holds) that matches calls and returns: an edge into a
+        callee's parameter is a call, an edge out of a callee's parameter (a memory argument's
+        round trip, _spurious_back included) or, with `rets`, from its return position to the
+        caller's result is a return. Entering a callee, the walk takes the callee's same-level
+        summary (what it reaches inside, and the values its returns reach) and goes on only at the
+        returns into the calling function; a walk that starts inside a function returns to any
+        caller. Returns walk(starts, inside=None, exits=(), barrier=()) -> the values reached;
+        starts are (value, function of the condition it is defined under or None): a callee
+        parameter bound under the caller's condition is the call from that caller. With
+        `inside` (a function test), the walk stays in the functions it admits and leaves them only
+        into a function in `exits` (the miner a worker returns to), after which it is unrestricted but never enters a
+        value in `barrier`."""
+        fidof, isparam, callers, retf = self._ctx_graph()
+        spall = getattr(self, "_spurious_back", set())
+        fwd = defaultdict(set)
+        for dst, srcs in self.bwd.items():
+            for y in srcs:
+                fwd[y].add(dst)
+        for t_, gs_ in (extra or {}).items():
+            for g2 in gs_:
+                fwd[g2].add(t_)
+
+        def kind(y, z):
+            fy, fz = fidof[y], fidof[z]
+            if (z, y) in spall:
+                return "ret"
+            if fy is None or fz is None:
+                return "plain"
+            if fy == fz:
+                return "intra"
+            if isparam[z] and not isparam[y]:
+                return "call"
+            if isparam[y] and not isparam[z]:
+                return "ret"
+            a, b = fz in callers.get(fy, ()), fy in callers.get(fz, ())
+            if a and not b:
+                return "ret"
+            if b and not a:
+                return "call"
+            return "plain"
+
+        def succs(y):
+            for z in fwd.get(y, ()):
+                if (z, y) in cut or bad(z):
+                    continue
+                yield z, kind(y, z)
+            if rets:
+                for z in retf.get(y, ()):
+                    if not bad(z):
+                        yield z, "ret"
+        SUM = {}
+
+        def summary(e):
+            """(return targets, values reached, escapes) of the callee entered at e."""
+            r = SUM.get(e)
+            if r == "busy":
+                return None                 # recursion: the caller walks it unmatched
+            if r is not None:
+                return r
+            SUM[e] = "busy"
+            g = fidof[e]
+            seen, st, ex, vis, esc = {e}, [e], set(), set(), set()
+            while st:
+                y = st.pop()
+                vis.add(y)
+                if noexp(y):
+                    continue
+                for z, k in succs(y):
+                    if k == "intra":
+                        if z not in seen:
+                            seen.add(z)
+                            st.append(z)
+                    elif k == "call":
+                        s_ = summary(z)
+                        if s_ is None:
+                            esc.add(z)
+                            continue
+                        vis |= s_[1]
+                        esc |= s_[2]
+                        for w in s_[0]:
+                            if fidof[w] == g and w not in seen:
+                                seen.add(w)
+                                st.append(w)
+                    elif k == "ret":
+                        ex.add(z)
+                    else:
+                        esc.add(z)
+            r = (frozenset(ex), frozenset(vis), frozenset(esc))
+            SUM[e] = r
+            return r
+
+        def walk(starts, inside=None, exits=(), barrier=()):
+            r0 = inside is not None
+            vis, seen, st = set(), set(), []
+
+            def push(z, rin):
+                if (z, rin) not in seen:
+                    seen.add((z, rin))
+                    st.append((z, rin))
+            for h, f_ in starts:
+                if f_ is not None and fidof[h] is not None and fidof[h] != f_:
+                    s_ = summary(h)
+                    if s_ is not None:
+                        vis |= s_[1]
+                        for w in s_[0]:
+                            if fidof[w] == f_:
+                                push(w, r0)
+                        for w in s_[2]:
+                            push(w, r0)
+                        continue
+                push(h, r0)
+            while st:
+                y, rin = st.pop()
+                vis.add(y)
+                if noexp(y):
+                    continue
+                for z, k in succs(y):
+                    if r0 and z in barrier:
+                        continue
+                    if k == "call":
+                        s_ = summary(z)
+                        if s_ is None:
+                            push(z, rin)
+                            continue
+                        vis |= s_[1]
+                        for w in s_[0]:
+                            if fidof[w] == fidof[y]:
+                                push(w, rin)
+                        for w in s_[2]:
+                            push(w, rin)
+                        continue
+                    fz = fidof[z]
+                    if rin and fz is not None and not inside(fz):
+                        if fz in exits:
+                            push(z, False)
+                        continue
+                    push(z, rin)
+            return vis
+        return walk
+
     def _chunk_local_facts(self, D):
         """{"heads": {label: "chunk-local" | "resume-anchored"}, "reach": {D index: chunk-local labels},
         "stops": {D index: worker selectors}, "runs": {D index: worker selectors}}.
@@ -3793,12 +4762,6 @@ class Flow:
         # reach: the identity graph (data and the conditions a value is defined under) without the
         # cut edges into chunk conditions, as the chunk slice reads it: a stop-carrying value that
         # decides a branch reaches what the branch decides (`bonus = processed == 0 ? 1 : 0`)
-        cut = self._chunk_cut
-        rev = defaultdict(set)
-        for dst, srcs in self.bwd.items():
-            for y in srcs:
-                if (dst, y) not in cut:
-                    rev[y].add(dst)
         opd = defaultdict(set)
         for i, d in enumerate(D):
             for x in d["operands"]:
@@ -3836,26 +4799,18 @@ class Flow:
         for i, labs_ in direct.items():
             if counts(i):
                 reach[i] |= labs_
+        # (context-matched: a memory argument's round trip returns only to the call that passed it,
+        # or to any caller when the walk started inside the callee; _ctx_walker)
+        rwalk = self._ctx_walker(cut=self._chunk_cut - getattr(self, "_spurious_back", set()), rets=False,
+                                 bad=lambda z: z in C or self.Vk[z][0] in ("S", "RS") or z in dead_outs,
+                                 noexp=lambda y: y in neutral)
         for x, lab_ in seeds.items():
-            seen, stack = {x}, [x]
-            while stack:
-                y = stack.pop()
+            for y in rwalk([(x, None)]):
                 for i in opd.get(y, ()):
                     if counts(i):
                         reach[i].add(lab_)
-                if y in neutral:
-                    continue
-                for z in rev.get(y, ()):
-                    if z in seen or z in C or self.Vk[z][0] in ("S", "RS") or z in dead_outs:
-                        continue
-                    seen.add(z)
-                    stack.append(z)
         lab = {}
         # crossing: which workers' chunk conditions a decision's slice crosses (identity graph)
-        rbwd = defaultdict(set)
-        for dst, srcs in self.bwd.items():
-            for y in srcs:
-                rbwd[y].add(dst)
         cond_fid = {}
         for fi in self.flist:
             for vs in fi.cond_of.values():
@@ -3867,28 +4822,33 @@ class Flow:
             f_ = cond_fid.get(c)
             labs_ = {"*"} if f_ is None or f_ in miner else (in_worker.get(f_) or {"*"})
             for g_ in labs_:
-                groups[g_] |= hs
+                groups[g_] |= {(h, f_) for h in hs}
         # a decision's stop set: the groups whose cut heads its own cut slice reaches: what the
         # slice crosses, the gas meter and the selector guards (_chunk_extra) included, but not
         # through another cut edge or storage (another call's state). Over-listing is safe, under-
-        # listing is not.
-        for t_, gs_ in getattr(self, "_chunk_extra", {}).items():
-            for g2 in gs_:
-                rbwd[g2].add(t_)
+        # listing is not. The walk is context-matched (_ctx_walker): a value leaves a callee through
+        # a memory argument or its return only to the call that entered it (to any caller when the
+        # head is in the callee), so one caller's stop does not pass to another caller's argument
+        # through a shared helper. A worker's group stays in that worker's call (the functions its
+        # dispatch target's closure holds) and leaves it only through the result it hands the miner;
+        # there it does not pass the miner's gas meter: what a worker's progress changes in a later
+        # pass through the meter is that pass's own admission (its chunk conditions) and the
+        # meter's sinks (`meter_sinks`), not a crossing of this worker's chunk condition.
+        swalk = self._ctx_walker(cut=self._chunk_cut - getattr(self, "_spurious_back", set()), rets=True,
+                                 bad=lambda z: self.Vk[z][0] in ("S", "RS"), noexp=self._is_leaf,
+                                 extra=getattr(self, "_chunk_extra", {}))
+        mfid = next(iter(miner)) if miner else None
+        mvars = {v for v, k in enumerate(self.Vk) if k[0] in ("L", "T") and k[1] == mfid
+                 and (str(k[2]).startswith("meter") or str(k[2]).startswith("#out"))}
         stops = defaultdict(set)
         for g_, hs in groups.items():
-            seen, stack = set(hs), list(hs)
-            while stack:
-                y = stack.pop()
+            if g_ == "*":
+                vis = swalk(list(hs))
+            else:
+                vis = swalk(list(hs), inside=lambda f, g_=g_: g_ in in_worker.get(f, ()), exits=miner, barrier=mvars)
+            for y in vis:
                 for i in opd.get(y, ()):
                     stops[i].add(g_)
-                if self._is_leaf(y):
-                    continue
-                for z in rbwd.get(y, ()):
-                    if z in seen or (z, y) in cut or self.Vk[z][0] in ("S", "RS"):
-                        continue
-                    seen.add(z)
-                    stack.append(z)
         runs = defaultdict(set)
         for i, d in enumerate(D):
             for fid in d["fids"]:
@@ -4790,17 +5750,57 @@ class Flow:
             memo[(g.fid, i)] = out
         return out
 
+    def _mem_dest_from(self, g, a0, p):
+        """A memory write's destination may point into p's memory: following how the pointer is
+        defined inside g (copies, casts, pointer arithmetic), it reaches p, or a definition that
+        could hand back any pointer (a call result, a parameter, a load). A constant address (the
+        scratch words, the free-memory pointer) or a fresh allocation is not p's."""
+        root = getattr(p, "name", None)
+        seen, st = set(), [a0]
+        while st:
+            v = st.pop()
+            if v is None:
+                return True
+            if isinstance(v, Constant):
+                if self._low_const(v):
+                    continue
+                return True             # an allocated address: may be p's
+            name = getattr(v, "name", None)
+            if v is p or (name is not None and name == root):
+                return True
+            if name in seen:
+                continue
+            seen.add(name)
+            ds = g.defs.get(name, []) if name else []
+            if not ds:
+                return True             # a parameter, a state or return variable: unknown
+            for d in ds:
+                if type(d).__name__.startswith("New"):
+                    continue                # a fresh allocation (new bytes, arrays, structs)
+                if isinstance(d, Assignment):
+                    st.append(d.rvalue)
+                elif isinstance(d, TypeConversion):
+                    st.append(d.variable)
+                elif isinstance(d, Binary):
+                    st.extend([d.variable_left, d.variable_right])
+                else:
+                    return True
+        return False
+
     def _pfw_scan(self, g, p, depth, seen):
         out, wnodes = {}, defaultdict(set)
         for n in g.nodes:
-            if n.type == NodeType.ASSEMBLY and any(w in str(getattr(n, "inline_asm", "") or "") for w in
-                                                   ("mstore8", "calldatacopy", "codecopy", "returndatacopy",
-                                                    "extcodecopy", "mcopy", "datacopy")):
+            # (assembly without per-op IR is unknown; with it, each memory write is judged by
+            # where it writes: _mem_dest_from)
+            if n.type == NodeType.ASSEMBLY and not g.yul_nodes and any(
+                    w in str(getattr(n, "inline_asm", "") or "") for w in self.MEM_WRITES):
                 return None
             for op in n.irs:
                 if isinstance(op, SolidityCall) and op.function.name.split("(")[0] in self.MEM_WRITES:
-                    a0 = (op.arguments or [None])[0]
-                    if not (isinstance(a0, Constant) and str(a0.value) in ("64", "0x40")):
+                    args_ = list(op.arguments or [])
+                    i_ = self.MEM_DEST_ARG.get(op.function.name.split("(")[0], 0)
+                    a0 = args_[i_] if i_ < len(args_) else None
+                    if not (isinstance(a0, Constant) and self._low_const(a0)) and self._mem_dest_from(g, a0, p):
                         return None
                 lv = getattr(op, "lvalue", None)
                 if lv is p:
@@ -5634,13 +6634,21 @@ class Flow:
                 bound_ = (bound_ - {b_}) | cap_      # the cap is where the call stops, X the end
         # a per-call cap computed from where the call started (`end = start + K`) is a chunk
         # boundary, not the loop's natural end
-        startish_ = names | copies
-        for b_ in list(bound_):
-            for d_ in fi.defs.get(b_, []):
-                dn_ = getattr(d_, "node", None)
-                if dn_ is not None and dn_ not in (L or ()) and (self._derived(fi, dn_, startish_) - startish_) & {b_}:
-                    bound_.discard(b_)
-                    break
+        startish_ = set(names | copies)
+        # (transitively: `base = start + 1; end = base + 3` before the loop)
+        grew_ = True
+        while grew_:
+            grew_ = False
+            for nm_, ds_ in fi.defs.items():
+                if nm_ in startish_ or not ds_:
+                    continue
+                dns_ = [getattr(d_, "node", None) for d_ in ds_]
+                if any(dn_ is None or dn_ in (L or ()) for dn_ in dns_):
+                    continue
+                if any(nm_ in self._derived(fi, dn_, startish_) for dn_ in set(dns_)):
+                    startish_.add(nm_)
+                    grew_ = True
+        bound_ -= startish_ - (names | copies)
         # locals decoded from the candidate before the loop and advanced by it (`cursor =
         # uint32(active >> s)`): a test of one is a test of the candidate's progress
         co_ = set()
@@ -6573,6 +7581,8 @@ class Flow:
         elif k[0] == "CD":
             cs_ = self._vclass_cd.get((k[1], k[2]), set())
             name = k[2]
+        elif k[0] == "VAL":
+            cs_ = {"num"}                   # a frame's msg.value, like SV:msg.value
         elif k[0] == "R":
             cs_ = self._vclass_l.get(x, set())
         else:
@@ -6710,6 +7720,179 @@ class Flow:
                 for inner in self.helper_sites.get(id(cs), ()):
                     out |= {g.fid for g in self.ctx_callees.get((id(inner), id(cs)), ())}
             succ[fi.fid] = out
+        return succ
+
+    def _low_dest_data(self, cs):
+        """(destination, payload) IR values of a low-level or assembly call (as _resolve_low reads
+        them), and whether it is a delegatecall."""
+        op = cs.op
+        if cs.kind.startswith("yul-"):
+            fname = cs.kind[4:]
+            args = list(op.arguments)
+            if len(args) < 4:
+                return None, None, False
+            return args[1], (args[3] if fname in ("call", "callcode") else args[2]), fname == "delegatecall"
+        data = op.arguments[0] if op.arguments else None
+        if isinstance(data, Constant) and str(data.value) in ("", "0x"):
+            data = Constant("0")
+        return op.destination, data, op.function_name == "delegatecall"
+
+    def _fwd_chains(self, fi, vars_, depth):
+        """Calling-site chains (innermost first) out of fi along which vars_ stay parameters of a
+        non-entry function: [()] when fi itself fixes them."""
+        syms = [self.sym(fi, v) if v is not None else frozenset() for v in vars_]
+        refs = [self._param_refs(sy) for sy in syms]
+        sites = self.int_sites.get(fi.fid, [])
+        if not any(refs) or not sites or depth > 6 or fi.f.visibility in ("external", "public"):
+            return [()]
+        out = []
+        for cs in sites:
+            argv = list(cs.op.arguments)
+            subs = []
+            for rf in refs:
+                rf = [r for r in rf if r[0] < len(argv)]
+                subs.append(argv[rf[0][0]] if rf else None)
+            for ch in self._fwd_chains(cs.fi, subs, depth + 1):
+                out.append((cs,) + ch)
+        return out
+
+    def _dry_targets(self, inner, rows):
+        """The callees one context's resolved rows give a context-dependent call, without binding
+        anything (a scratch copy of the site and of the shared tables)."""
+        import copy as _copy
+        p_ = _copy.copy(inner)
+        p_.callees, p_.bindings, p_.xbindings, p_.getters, p_.msgdata_sig = [], [], [], [], {}
+        saved = (self.param_binds, self.callers, self.errors, self.unresolved, self.notes)
+        self.param_binds, self.callers = defaultdict(set), defaultdict(list)
+        self.errors, self.unresolved, self.notes = [], [], []
+        try:
+            _d, _p, delegate = self._low_dest_data(inner)
+            for dest_atoms, data_atoms in rows:
+                self._low_ctx_row(p_, inner.fi, dest_atoms, data_atoms, delegate)
+        finally:
+            self.param_binds, self.callers, self.errors, self.unresolved, self.notes = saved
+        return p_.callees
+
+    def _forwards_only(self, g, starts, own):
+        """What a call returns at `starts` in g reaches no storage write, abort condition or other
+        call of g, and decides no call of g: g only hands it back (or drops it). An abort that
+        re-raises the call's failure on every failing path (_rethrows on the flag, starts[0]) hands
+        the outcome back too. `own`: the calls producing starts."""
+        if g.writes:
+            return False
+        users, stack = set(starts), list(starts)
+        rev = defaultdict(set)
+        for dst, srcs in g.deps.items():
+            for x in srcs:
+                rev[x].add(dst)
+        # a parameter passed by reference (memory struct, array, bytes): a value stored into it
+        # reaches the caller, not handed back by return
+        refp = {p.name for p in g.f.parameters if self._is_ref_type(getattr(p, "type", None))}
+        root_of = lambda nm: re.split(r"[.\[]", str(nm), 1)[0]
+        while stack:
+            x = stack.pop()
+            k_ = self.Vk[x]
+            if x not in starts and len(k_) > 2 and isinstance(k_[2], str) and k_[2].startswith("#"):
+                continue                # the memory / return-data catch-all: not followed back out
+            for y in rev.get(x, ()):
+                if y not in users:
+                    if self.Vk[y][0] not in ("L", "T", "R"):
+                        return False
+                    if self.Vk[y][0] == "L" and len(self.Vk[y]) > 2 and root_of(self.Vk[y][2]) in refp:
+                        return False
+                    if self.Vk[y][0] == "L" and len(self.Vk[y]) > 2 and self.Vk[y][2] == "#mem":
+                        return False    # stored to memory (an assembly store): may reach the caller
+                    users.add(y)
+                    stack.append(y)
+        if users & self._abort_cond_vids(g) and not (starts and self._rethrows(g, starts[0])):
+            return False                # (a re-raise of the call's failure hands the outcome back)
+        cnodes = {n for (n, v, _op, _k) in g.conds if v in users}
+        for cs in g.calls:
+            if any(cs is o for o in own):
+                continue
+            if users & ({x for a in cs.args for x in a} | set(cs.value_vid) | set(cs.target_vids)):
+                return False
+            seen, st_ = set(), [cs.node]
+            while st_:
+                n = st_.pop()
+                for c in g.ctrl.get(n, ()):
+                    if c in cnodes:
+                        return False
+                    if c not in seen:
+                        seen.add(c)
+                        st_.append(c)
+        return True
+
+    def _ctx_chains(self):
+        """Revert-summary contexts of the dispatch helpers' context-dependent calls:
+        {id(inner): [(outer site, target fids, pure, chain of sites innermost first)]}. A helper site whose function passes its
+        own parameters on as the target or payload (a wrapper like BoundedCall.callRemaining)
+        is followed out to the sites calling it, so each context is the outermost site that fixes
+        the target and payload, resolved with the site fixed at every level. `pure`: every
+        function on the way only hands the call's outcome back (_forwards_only), so the
+        context's revert summary can enter at the outer site's results instead of the helper's
+        shared flag. A chain whose targets are not a subset of the union stays the union."""
+        memo = getattr(self, "_ctx_chain_memo", None)
+        if memo is not None:
+            return memo
+        memo = {}
+        inv = defaultdict(list)
+        for fi in self.flist:
+            for hs in fi.calls:
+                for inner in self.helper_sites.get(id(hs), ()):
+                    inv[id(inner)].append((inner, hs))
+        for key, pairs in inv.items():
+            inner = pairs[0][0]
+            H0 = inner.fi
+            dest, data, _dl = self._low_dest_data(inner)
+            flag = inner.ok_vid if inner.ok_vid is not None else (inner.lvals[0] if inner.lvals else None)
+            pure0 = flag is not None and self._forwards_only(H0, [flag] + list(inner.lvals), [inner])
+            out = []
+            for _i, hs in pairs:
+                union = list(self.ctx_callees.get((id(inner), id(hs)), ()))
+                syms = [self.sym(H0, v) if v is not None else frozenset() for v in (dest, data)]
+                refs = [self._param_refs(sy) for sy in syms]
+                argv = list(hs.op.arguments)
+                subs = []
+                for rf in refs:
+                    rf = [r for r in rf if r[0] < len(argv)]
+                    subs.append(argv[rf[0][0]] if rf else None)
+                chains = self._fwd_chains(hs.fi, subs, 1)
+                if chains == [()] or len(chains) > 400:
+                    out.append((hs, frozenset(g.fid for g in union), pure0, (hs,)))
+                    continue
+                ufids = {g.fid for g in union}
+                for ch in chains:
+                    full = (hs,) + ch
+                    try:
+                        rows = self.joint(H0, [dest, data], 0, hs, ch)
+                        tg = {g.fid for g in self._dry_targets(inner, rows)}
+                    except Exception:
+                        tg = None
+                    if tg is None or not tg <= ufids:
+                        tg = ufids
+                    pure = pure0 and all(self._forwards_only(s_.fi, list(s_.lvals) + (
+                        [s_.ok_vid] if s_.ok_vid is not None else []), [s_]) for s_ in full[:-1])
+                    out.append((full[-1], frozenset(tg), pure, full))
+            memo[key] = out
+        self._ctx_chain_memo = memo
+        return memo
+
+    def _succ_rev(self):
+        """_succ_ctx for the revert summaries: a context-dependent call's targets are added to the
+        function of each outermost context site (_ctx_chains), not to a wrapper that only passes
+        its parameters on (its union of every context's targets is no context's)."""
+        chains = self._ctx_chains()
+        succ = {}
+        for fi in self.flist:
+            out = set()
+            for cs in fi.calls:
+                if not cs.ctx_dep:
+                    out |= {g.fid for g in cs.callees}
+            succ[fi.fid] = out
+        for key, lst in chains.items():
+            for (site, tg, _pure, _ch) in lst:
+                succ[site.fi.fid] |= set(tg)
         return succ
 
     @staticmethod
@@ -8648,10 +9831,11 @@ class Flow:
                             else:
                                 bwd[x].add(pv)
                                 pfw_ = self._param_field_writes(gi, i)
-                                if not key and (pfw_ == {} or pfw_ is not None and any(j == i for j, _o in cs.outs)):
+                                if not key and (pfw_ == {} or any(j == i for j, _o in cs.outs)):
                                     # the callee never writes the argument, or its writes come back
-                                    # through this site's out summary: the edge only merges every
-                                    # other caller's argument into this one
+                                    # through this site's out summary (also when they are not known
+                                    # field by field: the summary follows the callee's memory): the
+                                    # edge only merges every other caller's argument into this one
                                     spurious.add((x, pv))
                                 # a field the callee writes through the reference is the caller's field
                                 if pall is not None:
@@ -8700,7 +9884,13 @@ class Flow:
                     for g in self.ctx_callees.get((id(inner), id(cs)), ()):
                         # a dispatch helper's call: the frame calling the helper is the caller
                         callers[g.fid].append((inner, cs))
-        for k in [k for k in list(self.V) if k[0] == "VAL"]:
+        # (a worklist: a caller frame's value first created here is bound too)
+        todo_, done_ = [k for k in list(self.V) if k[0] == "VAL"], set()
+        while todo_:
+            k = todo_.pop()
+            if k in done_:
+                continue
+            done_.add(k)
             fid = k[1]
             v = self.V[k]
             # every frame also keeps the value of any transaction (the whole-program leaf the
@@ -8713,6 +9903,7 @@ class Flow:
                 if cs.kind in ("internal", "library", "yul-delegatecall") or (
                         cs.kind == "low" and str(getattr(cs.op, "function_name", "")) == "delegatecall"):
                     bwd[v].add(self.vid(("VAL", outer.fi.fid)))
+                    todo_.append(("VAL", outer.fi.fid))
                 else:
                     bwd[v] |= {x for x in cs.value_vid if x is not None}
 
@@ -8873,7 +10064,10 @@ class Flow:
                     cfid = cs.fi.fid
                     cfv = self.vid(("L", cfid, f"{var.name}.{f}"))
                     bwd[fv].add(cfv)
-                    bwd[cfv].add(fv)            # a field the callee writes is the caller's field
+                    if f in info.get("written", ()):
+                        bwd[cfv].add(fv)        # a field the callee writes is the caller's field
+                    # (a field it only reads comes back unchanged: the edge would merge every
+                    # other caller's field into this one)
                     o = own.get((cfid, var.name))
                     if o is not None:
                         bwd[cfv].add(o["start"])
@@ -9064,11 +10258,13 @@ class Flow:
         T = self.tainted
         bwd = self.bwd_data
         bits = 0
-        stack = [x for x in d["operands"] if not self._is_leaf(x)]
+        # (a frame's msg.value stands for a leaf: its value of the transaction, or what the caller
+        # sent; _value_edges)
+        own = [x for x in d["operands"] if self._is_leaf(x) or self.Vk[x][0] == "VAL"]
+        stack = [x for x in d["operands"] if x not in own]
         seen = set(stack)
-        for x in d["operands"]:
-            if self._is_leaf(x):
-                bits |= self._slice_bits(x, key="data")
+        for x in own:
+            bits |= self._slice_bits(x, key="data")
         while stack:
             y = stack.pop()
             if T.get(y) not in ("W", "S"):
@@ -10770,18 +11966,11 @@ class Flow:
         return roots
 
     def _rethrows(self, fi, flag):
-        """The success flag is used only by conditions that revert when it is false."""
-        users, stack = {flag}, [flag]
-        rev = defaultdict(set)
-        for dst, srcs in fi.deps.items():
-            for x in srcs:
-                rev[x].add(dst)
-        while stack:
-            x = stack.pop()
-            for y in rev.get(x, ()):
-                if y not in users and self.Vk[y][0] in ("L", "T") and len(users) < 50:
-                    users.add(y)
-                    stack.append(y)
+        """Every path from the call that sets the success flag reaches an abort before a normal
+        exit when the flag is false: a test of the flag (or of a copy, a negation, a conjunction
+        or disjunction its falsity decides, a `require`) follows only the arm the false flag
+        takes; any other branch follows both arms. A redefinition of the flag's name on the path
+        (a same-named local of another block) ends its tests there."""
         k_ = self.Vk[flag]
         names_ = {k_[2]} if len(k_) > 2 and isinstance(k_[2], str) else set()
         # values that are the flag alone (an assembly `ok := call(..)`, a copy)
@@ -10792,7 +11981,9 @@ class Flow:
                 if dst not in alone and srcs and set(srcs) - {None} <= alone:
                     alone.add(dst)
                     grew = True
-        names_ |= {self.Vk[x][2] for x in alone if len(self.Vk[x]) > 2 and isinstance(self.Vk[x][2], str)}
+        # (copies only: `!ok` also depends on the flag alone, but is its negation)
+        names_ |= {self.Vk[x][2] for x in alone if len(self.Vk[x]) > 2 and isinstance(self.Vk[x][2], str)
+                   and all(isinstance(d, (Assignment, Unpack)) for d in fi.defs.get(self.Vk[x][2], []))}
         grew = True
         while grew:
             grew = False
@@ -10805,27 +11996,88 @@ class Flow:
                             or isinstance(o, Assignment) and getattr(o.rvalue, "name", None) in names_:
                         names_.add(lv_)
                         grew = True
-        found = False
-        for (node, v, op, kind) in fi.conds:
-            if v not in users:
-                continue
-            cvar = getattr(op, "value", None)
-            if kind == "require":
-                # `require(ok)` or `require(ok && x)`: a false flag reverts
-                if v == flag or self._conj_has(fi, cvar, names_):
-                    found = True
-                    continue
-                return False
-            if kind == "branch" and node.type == NodeType.IF:
-                # `if (!ok) revert` or `if (ok) .. else revert`: the flag alone decides, and its
-                # false arm aborts
-                neg = self._neg_of(fi, cvar, names_)
-                arm = node.son_true if neg else (node.son_false if getattr(cvar, "name", None) in names_ else None)
-                if arm is not None and (self._aborts(arm, True) or self._branch_aborts(arm)):
-                    found = True
-                    continue
+        starts = [cs.node for cs in fi.calls if cs.ok_vid == flag or flag in cs.lvals]
+        if not starts or not names_:
             return False
-        return found
+
+        def fval(v, depth=0):
+            """v's value when the flag is false (None: not decided by it)."""
+            nm = getattr(v, "name", None)
+            if nm in names_:
+                return False
+            if depth > 10 or nm is None or isinstance(v, Constant):
+                return None
+            ds = fi.defs.get(nm, [])
+            if len(ds) != 1:
+                return None
+            d = ds[0]
+            if isinstance(d, Assignment):
+                return fval(d.rvalue, depth + 1)
+            if isinstance(d, Unary) and str(d.type).endswith("BANG"):
+                x = fval(d.rvalue, depth + 1)
+                return None if x is None else not x
+            if isinstance(d, SolidityCall) and d.function.name.split("(")[0] == "iszero" and len(d.arguments) == 1:
+                x = fval(d.arguments[0], depth + 1)
+                return None if x is None else not x
+            if isinstance(d, Binary) and d.type in (BinaryType.ANDAND, BinaryType.OROR):
+                l_, r_ = fval(d.variable_left, depth + 1), fval(d.variable_right, depth + 1)
+                if d.type == BinaryType.ANDAND:
+                    return False if False in (l_, r_) else (True if l_ is True and r_ is True else None)
+                return True if True in (l_, r_) else (False if l_ is False and r_ is False else None)
+            if isinstance(d, Binary) and d.type in (BinaryType.EQUAL, BinaryType.NOT_EQUAL):
+                for a_, c_ in ((d.variable_left, d.variable_right), (d.variable_right, d.variable_left)):
+                    if isinstance(c_, Constant):
+                        x = fval(a_, depth + 1)
+                        cv = self.const_value(c_)
+                        if x is None or cv not in (0, 1, True, False):
+                            return None
+                        eq = bool(cv) == x
+                        return eq if d.type == BinaryType.EQUAL else not eq
+            return None
+        base = set(names_)
+        seen = set()
+        stack = [(n, True, True) for n in starts]
+        steps = 0
+        while stack:
+            n, alive, first = stack.pop()
+            if (n, alive, first) in seen:
+                continue
+            seen.add((n, alive, first))
+            steps += 1
+            if steps > 20000:
+                return False
+            if not first and self._aborts(n, True):
+                continue
+            ends = False
+            for op in n.irs:
+                if isinstance(op, SolidityCall) and op.function.name.split("(")[0] in ("require", "assert") \
+                        and op.arguments and alive and fval(op.arguments[0]) is False:
+                    ends = True
+                    break
+                if isinstance(op, SolidityCall) and op.function.name.split("(")[0] == "return":
+                    return False                # an assembly `return` ends the frame normally
+            if ends:
+                continue
+            if alive and not first and any(
+                    getattr(getattr(o, "lvalue", None), "name", None) in base
+                    and not (isinstance(o, Assignment) and getattr(o.rvalue, "name", None) in names_)
+                    for o in n.irs):
+                alive = False
+            if not n.sons or n.type == NodeType.RETURN:
+                return False
+            cop = next((o for o in n.irs if isinstance(o, Condition)), None)
+            sons = list(n.sons)
+            if cop is not None and len(sons) == 2:
+                x = fval(cop.value) if alive else None
+                t_, f_ = self._if_sons(n)
+                if x is True and t_ is not None:
+                    sons = [t_]
+                elif x is False and f_ is not None:
+                    sons = [f_]
+            for y in sons:
+                if y is not None:
+                    stack.append((y, alive, False))
+        return True
 
     def _neg_of(self, fi, v, names):
         """v is `!flag` (or assembly `iszero(flag)`)."""
@@ -11124,10 +12376,16 @@ class Flow:
                     out.add(v)
                 else:
                     other.add(v)
-            # (one value deciding an aborting branch and another that does not stays a condition
-            # of the other: the abort cut is per branch)
-            memo[g.fid] = out - other
+            # (a value that also decides a branch with no aborting arm is _mixed_abort_vids: an
+            # abort condition that is plain control, never a chunk or whole-call-only condition)
+            memo[g.fid] = out
+            self.__dict__.setdefault("_mixed_acv", {})[g.fid] = out & other
         return memo[g.fid]
+
+    def _mixed_abort_vids(self, g):
+        """Abort conditions of g that also decide a branch with no aborting arm."""
+        self._abort_cond_vids(g)
+        return self._mixed_acv.get(g.fid, set())
 
     def _write_controls(self, fi, chunk=None, sel=None):
         """(abort bits, path_bits, closure has a function-pointer call): the bits of the abort
@@ -11150,6 +12408,7 @@ class Flow:
                 if chunk is not None and v not in chunk[0]:
                     cut |= self._slice_bits_cut(v, *chunk)
             return full, (cut if chunk is not None else full)
+        chains_ = self._ctx_chains()
         abort_vs = set()
         frame_aborts = defaultdict(set)         # isolated root -> abort conditions in its frame
         frames = self._abort_frames(E) if chunk is not None else {}
@@ -11165,12 +12424,15 @@ class Flow:
             if chunk is not None and frames.get(h) != "control":
                 # an abort in the crank's own frame reverts its whole transaction (changes
                 # nothing: its inputs are listed as "abort"); one in a worker frame the miner's
-                # break-only site swallows stops the chunk: neither decides a write
-                for v in self._abort_cond_vids(gi):
+                # break-only site swallows stops the chunk: neither decides a write. A value
+                # that also decides a non-aborting branch stays plain control
+                mixed_ = self._mixed_abort_vids(gi)
+                for v in self._abort_cond_vids(gi) - mixed_:
                     chunk[0].add(v)
                     chunk[4].add(v)
                 if h in whole:
-                    whole_vs |= self._abort_cond_vids(gi)
+                    whole_vs |= self._abort_cond_vids(gi) - mixed_
+                    abort_vs |= mixed_
             if chunk is not None and frames.get(h) == "control":
                 # an abort in a frame that reverts alone undoes only that frame's writes
                 for r in cover.get(h, ()):
@@ -11184,6 +12446,19 @@ class Flow:
                     pointer = True
             for cs in gi.calls:
                 ts = self._site_targets(cs) & E
+                ctx_ = chains_.get(id(cs)) if cs.ctx_dep else None
+                if ctx_:
+                    # per call context: a target is reached from the site that fixes it (under
+                    # its own conditions, those of every wrapper site on the way and the helper's
+                    # at this call), not from every context's caller through the shared helper
+                    for (osite, tg, _p, ch) in ctx_:
+                        if osite.fi.fid not in E:
+                            continue
+                        tg_ = set(tg) & E
+                        for t in tg_:
+                            rev[t].add(osite.fi.fid)
+                        sites[osite.fi.fid].append((osite, tg_, [(s_.fi, s_.node) for s_ in ch[:-1]] + [(gi, cs.node)]))
+                    ts = ts - {t for (_o, tg, _p, _c) in ctx_ for t in tg}
                 for t in ts:
                     rev[t].add(h)
                 sites[h].append((cs, ts))
@@ -11272,14 +12547,23 @@ class Flow:
                         anc.add(y)
                         stack.append(y)
             tgt = anc | {gfid}
-            vs, unknown = set(), False
+            vs, unknown, bvs, avs = set(), False, set(), set()
             for h in anc:
                 gi = self.flist[h]
-                for cs, ts in sites[h]:
+                for cs, ts, *more in sites[h]:
                     if ts & tgt:
-                        cv, u = self._ctrl_cond_vids(gi, cs.node)
+                        cv, bv, u = self._ctrl_cond_vids_core(gi, cs.node) if chunk is not None else (
+                            *self._ctrl_cond_vids(gi, cs.node)[:1], set(), self._ctrl_cond_vids(gi, cs.node)[1])
+                        if sel and h == sel["miner"].fid:
+                            cv, bv, av = self._miner_site_conds(cs, ts & tgt, cv, bv, sel, split=True)
+                            avs |= set(av)
                         unknown = unknown or u
                         vs |= cv
+                        bvs |= bv
+                        for (wf, wn) in (more[0] if more else ()):
+                            cv2, u2 = self._ctrl_cond_vids(wf, wn)
+                            unknown = unknown or u2
+                            vs |= cv2
                         if sel and h == sel["miner"].fid:
                             acts = set()
                             for t in ts & tgt:
@@ -11291,7 +12575,15 @@ class Flow:
                             if sel["influenced"](cs.node, acts):
                                 vs.add(sel["sender"])
                             vs |= {y for y, a in sel["spec"].items() if sel["influenced"](cs.node, acts, a)}
-            memo[gfid] = (bits_of(vs), unknown)
+            # (a condition that only decides whether this pass runs in this call is chunk timing:
+            # its leaves enter the full slice only)
+            b_ = bits_of(vs)
+            if bvs - vs:
+                b_ = (b_[0] | bits_of(bvs - vs)[0], b_[1])
+            # (the selection's guards of an action that commutes with every other only admit it:
+            # "admission", kept apart from control)
+            ab_ = bits_of(avs - vs) if avs - vs else (0, 0)
+            memo[gfid] = (b_, unknown, ab_)
             return memo[gfid]
         abort_of.whole = whole_bits
         return abort_of, path_bits, pointer, bits_of
@@ -11382,7 +12674,7 @@ class Flow:
                 if not res:
                     continue
                 res = {k: (v if v == "unknown" else {p: (x if x == "unknown" else sorted(x)) for p, x in v.items()
-                                                     if p not in ("chunk", "abort") or crank})
+                                                     if p not in ("chunk", "abort", "admission") or crank})
                        for k, v in sorted(res.items())}
                 if vname == "main":
                     out[name] = res
@@ -11390,7 +12682,216 @@ class Flow:
                     self._midday_out[name] = res
                 else:
                     self._bounty_out[name] = res
+                if crank and sv is not None:
+                    self.__dict__.setdefault("_gas_routes_out", {})[f"{vname}:{name}"] = \
+                        self._gas_routes(fi, sv, res, entry_fi, name, frame)
         return out
+
+    GAS_ROUTE_SIZING = ("available", "remaining", "forwardable", "child", "scale", "budget", "consumed")
+    GAS_ROUTE_BOUNDED = ("callRemaining", "callValueRemaining", "staticcallRemaining", "staticWordRemaining",
+                         "stethBalanceOrZero")
+
+    # protocol helpers that wrap one dependency call and hand back its outcome
+    GAS_ROUTE_HELPERS = ("_vrfNativeBalance", "_vrfYieldSurplus", "_topUpVrfNative", "_refillVrfNative",
+                         "_boundedStethBalance", "_boundedVrfRequest", "_tryFundAfkingSteth", "_stethFundingWord",
+                         "_shutdownVrf", "_requestVrfWord", "_terminalDrainBatch")
+    BOUNDED_ROUTE_NAMES = {
+        ("_distributeYieldSurplus", "_vrfNativeBalance"): "vrf-topup",
+        ("_distributeYieldSurplus", "_topUpVrfNative"): "vrf-topup",
+        ("_distributeYieldSurplus", "_vrfYieldSurplus"): "yield-steth-read",
+        ("_runSubscriberWork", "_tryFundAfkingSteth"): "afking-pull",
+        ("_tryFundAfkingSteth", "callRemaining"): "afking-pull",
+        ("pullAfkingSteth", "_stethFundingWord"): "afking-pull",
+        ("pullAfkingSteth", "staticWordRemaining"): "afking-pull",
+        ("pullAfkingSteth", "callRemaining"): "afking-pull",
+    }
+
+    DEFERRAL_ROUTES = ("yield-steth-read",)
+
+    def _bounded_route_kind(self, g, cs, callee_names):
+        """The route kind of a dependency call's outcome: "chunk" for the miner's worker dispatch (a
+        failed pass rolls back and the committed prefix stays; the worker runs first next call),
+        "bounded:reraise" for a call whose every failing path re-raises the failure (a pass-through:
+        the callee's own routes apply), "deferral:<name>" for a read whose failure only defers the
+        work, else "bounded:<route name>"."""
+        if g.decl.split("(")[0] == "GameMiner._mineFlip" and cs.kind not in ("internal", "library"):
+            return "chunk"
+        name = self._bounded_route_name(g, cs, callee_names)
+        if name in self.DEFERRAL_ROUTES:
+            return "deferral:" + name
+        if cs.kind not in ("internal", "library"):
+            # the success flag: a low-level call's first value; a high-level call's values are data
+            flag = cs.ok_vid
+            if flag is None and (cs.kind in ("low", "send") or cs.kind.startswith("yul-")) and cs.lvals:
+                flag = cs.lvals[0]
+            if flag is not None and self._rethrows(g, flag):
+                return "bounded:reraise"
+        return "bounded:" + name
+
+    def _bounded_route_name(self, g, cs, callee_names):
+        """A stable name for a bounded route: the two named sweeps (vrf-topup, afking-pull), else
+        `Contract.function:line` of the call site (with the wrapped helper's name)."""
+        gshort = g.decl.split("(")[0].split(".")[-1]
+        for c_ in sorted(callee_names):
+            n_ = self.BOUNDED_ROUTE_NAMES.get((gshort, c_))
+            if n_:
+                return n_
+        helper = sorted(callee_names & set(self.GAS_ROUTE_HELPERS))
+        return f"{g.decl.split('(')[0]}:{Site(g, cs.node).line}" + (f"({helper[0]})" if helper else "")
+
+    def _gas_routes(self, fi, sv, res, entry_fi, name, frame):
+        """{written variable: sorted route kinds} for every crank write whose control, key or value
+        lists the gas left or the caller's gas multiplier: how the gas reaches it, by the first marker
+        on the way back from each condition deciding the write (the path to it, its own conditions,
+        the aborts of an isolated frame it runs in) and from its key and stored value:
+        - "meter": a MineFlipGas sizing result (a child budget, the gas available, a scaled amount);
+        - "bounded:<route>": a bounded or low-level call's success flag or result, or a protocol helper
+          wrapping one (vrf-topup, afking-pull, else the call site `Contract.function:line`);
+          "bounded:reraise" when every failing path re-raises (a pass-through); "deferral:<route>"
+          when a failure only defers the work; "chunk" for the miner's worker dispatch; "bounty"
+          for the miner's unpaid attempt gas;
+        - "midday": the selection's midday eligibility read (_minerMiddayEligible);
+        - "subwork": reached with no marker (a callee's result that carries where it stopped);
+        - "none": no route found (the gate keeps such a write refused)."""
+        gasl = {v for v, k in enumerate(self.Vk) if (k[0] == "SV" and k[1] == "gasleft")
+                or (k[0] == "CD" and "gasMultiplierBps" in str(k[2]))}
+        isgas = lambda l: l == "SV:gasleft" or l.endswith("#gasMultiplierBps")
+        want = {v for v, e in res.items() if e != "unknown" and any(
+            isinstance(e.get(p_), list) and any(isgas(l) for l in e[p_]) for p_ in ("control", "key", "value"))}
+        if not want:
+            return {}
+        ch = sv["chunk"]
+        rec, cutt = [], []
+        orig = self._slice_bits_cut
+
+        def spy(start, *a, **k):
+            if a and len(a[0]) > 0:
+                rec.append(start)
+                if not cutt:
+                    cutt.append(a)
+            return orig(start, *a, **k)
+        writes = defaultdict(list)
+        for fid in sorted(sv["visit"]):
+            for w in self.flist[fid].writes:
+                info = self._winfo.get(id(w))
+                if info:
+                    for t in info["targets"]:
+                        writes[self.var_name(t)].append((fid, w))
+        self._slice_bits_cut = spy
+        try:
+            abort_of, path_bits, _p, _b = self._write_controls(fi, ch, sv)
+            crank_aborts = set(rec)
+            per_fid = {}
+            for v in want:
+                for fid, w in writes.get(v, ()):
+                    if fid not in per_fid:
+                        rec.clear()
+                        path_bits(fid)
+                        per_fid[fid] = set(rec)
+        finally:
+            self._slice_bits_cut = orig
+        if not cutt:
+            return {v: ["none"] for v in sorted(want)}
+        conds, cut, extra = cutt[0][0], cutt[0][1], cutt[0][5] or {}
+        cover = getattr(self, "_abort_cover", {})
+        frame_conds = defaultdict(set)
+        for h, rs in cover.items():
+            for r_ in rs:
+                frame_conds[r_] |= self._abort_cond_vids(self.flist[h])
+        marker = {}
+        for g in self.flist:
+            gname = g.decl.split("(")[0]
+            for cs in g.calls:
+                fn = getattr(getattr(cs.op, "function", None), "name", None) or ""
+                outs_ = [x for x in list(cs.lvals) + ([cs.ok_vid] if cs.ok_vid is not None else []) if x is not None]
+                callee_names = {c_.decl.split("(")[0].split(".")[-1] for c_ in cs.callees}
+                if gname.endswith("._nextMinerAction") and "_minerMiddayEligible" in callee_names:
+                    kind = "midday"
+                elif cs.kind in ("internal", "library") and callee_names & set(self.GAS_ROUTE_HELPERS):
+                    # a dependency call wrapped by a protocol helper: named by its route
+                    kind = self._bounded_route_kind(g, cs, callee_names)
+                elif fn in self.GAS_ROUTE_BOUNDED or cs.ok_vid is not None or cs.external or \
+                        cs.kind in ("low", "send") or cs.kind.startswith("yul-"):
+                    kind = self._bounded_route_kind(g, cs, callee_names)
+                elif fn in self.GAS_ROUTE_SIZING and any(c_.decl.startswith("MineFlipGas.") for c_ in cs.callees):
+                    # the miner's unpaid attempt gas sizes only its bounty
+                    kind = "bounty" if (gname == "GameMiner._mineFlip" and fn == "consumed") else "meter"
+                else:
+                    continue
+                for x in outs_:
+                    marker.setdefault(x, kind)
+        memo = {}
+
+        def back(start, stop):
+            seen, st, found, ms = {start}, [start], False, set()
+            while st:
+                y = st.pop()
+                if y in gasl:
+                    found = True
+                    continue
+                if stop and y in marker and y != start:
+                    ms.add(y)
+                    continue
+                if self._is_leaf(y):
+                    continue
+                for w_ in list(self.bwd.get(y, ())) + list(extra.get(y, ())):
+                    if (y, w_) in cut or w_ in seen:
+                        continue
+                    seen.add(w_)
+                    st.append(w_)
+            return found, ms
+
+        pass_through = lambda k: k == "chunk" or k == "bounded:reraise"
+
+        def behind(v, active):
+            # the routes reaching v: the first marker on each way back, and past a pass-through
+            # marker (a re-raise, the worker dispatch) the routes of the data it returns as well
+            out_ = set()
+            direct, ms = back(v, True)
+            if direct:
+                out_.add("subwork")
+            for m in ms:
+                if back(m, False)[0]:
+                    out_.add(marker[m])
+                    if pass_through(marker[m]) and m not in active:
+                        out_ |= behind(m, active | {m})
+            return out_
+
+        def routes(v):
+            if v in memo:
+                return memo[v]
+            out_ = set()
+            if v not in conds:
+                if v in gasl:
+                    out_.add("subwork")
+                else:
+                    out_ = behind(v, frozenset({v}))
+            memo[v] = out_
+            return out_
+        result = {}
+        for v in sorted(want):
+            ks = set()
+            for v_ in crank_aborts:
+                ks |= routes(v_)
+            for fid, w in writes.get(v, ()):
+                # the write's key and stored value (a gas amount stored or keyed by)
+                roles = self._write_roles(w, leaves=True)
+                for ops in (roles or ((), ())):
+                    for v_ in ops:
+                        ks |= routes(v_)
+                for v_ in per_fid.get(fid, ()):
+                    ks |= routes(v_)
+                cv, bv, _u = self._ctrl_cond_vids_core(self.flist[fid], w[4])
+                if fid == sv["miner"].fid:
+                    cv, bv = self._miner_site_conds(None, (), cv, bv, sv, node=w[4])
+                    # (an admission guard routes gas like control: the walk covers both)
+                for v_ in cv:
+                    ks |= routes(v_)
+                for r_ in cover.get(fid, ()):
+                    for v_ in frame_conds[r_]:
+                        ks |= routes(v_)
+            result[v] = sorted(ks) or ["none"]
+        return result
 
     @staticmethod
     def _enum_const(fi, v):
@@ -11664,6 +13165,9 @@ class Flow:
             loop_nodes |= {y for y in body_ if self._reaches(y, h)} | {h}
         cur = {nm for nm in tracked if not nm.startswith("TMP_")
                and any(getattr(d, "node", None) in loop_nodes for d in M.defs.get(nm, []))}
+        if not loop_nodes or not cur:
+            self._midday_memo = None
+            return None                     # no dispatch loop carrying the selection: shape not met
         latches = [x for h in M.nodes if h.type == NodeType.IFLOOP for x in h.fathers if x in loop_nodes and x is not h]
         carried = any(R & S.get(x, top).get(v, ALL) for x in latches for v in cur) or not latches or not cur
         out_names = {getattr(cs.op.arguments[i_], "name", None) for cs in sites for i_, _o in cs.outs
@@ -11899,6 +13403,9 @@ class Flow:
                 c_ = self._subst_reads(c_, cs, g) if c_ else set()
                 own[g.fid] = c_ | {self._tracked_leaf(x) for x in c_}
             common = {x for a in cs.args for x in a} | set(cs.target_vids) | set(cs.value_vid)
+            # leaves the call site adds itself (the forwarded gas, outside state, getters)
+            common |= {self.vid(("SV", "gasleft"))} | set(cs.getters) | {
+                x for x in range(len(self.Vk)) if self.Vk[x][0] == "S" and self.Vk[x][1] == "EXT"}
             for lv in list(cs.lvals) + ([cs.ok_vid] if cs.ok_vid is not None else []):
                 for y in self.bwd.get(lv, ()):
                     if not self._is_leaf(y) or y in common:
@@ -11921,7 +13428,11 @@ class Flow:
         return {"miner": M, "influenced": sel["influenced"], "acts_of": sel["acts_of"], "sender": sel["sender"],
                 "spec": {y: frozenset(a) for y, a in spec.items()},
                 "exclude": frozenset(X) if mode == "main" else frozenset(),
-                "full": (set(), cut, {}, {}, reach_add, {k_: set(v_) for k_, v_ in sel["extra"].items()}),
+                # (the memory-argument round trips that only merge other callers' arguments are no
+                # flow in either slice)
+                "full": (set(), cut | getattr(self, "_spurious_back", set()), {}, {},
+                         reach_add | {x for (x, _w) in getattr(self, "_spurious_back", set())},
+                         {k_: set(v_) for k_, v_ in sel["extra"].items()}),
                 "chunk": (chunk[0], chunk[1] | cut, {}, {}, set(chunk[4]) | reach_add, dict(extra)),
                 "visit": (E - X) if mode == "main" else (rcl if mode == "midday" else bcl)}
 
@@ -11947,17 +13458,27 @@ class Flow:
                     ctl_state = self._write_controls(fi, ch if crank else None, sv)
                 abort_of, path_bits, pointer, bits_of = ctl_state
                 abort_bits = abort_of(fid)
-                pb, pu = path_bits(fid)
-                cv, cu = self._ctrl_cond_vids(g, w[4])
+                pb, pu, pa = path_bits(fid)
+                cv, bv, cu = self._ctrl_cond_vids_core(g, w[4]) if crank else (
+                    *self._ctrl_cond_vids(g, w[4])[:1], set(), self._ctrl_cond_vids(g, w[4])[1])
+                wa = (0, 0)
+                if sv and fid == sv["miner"].fid:
+                    cv, bv, av = self._miner_site_conds(None, (), cv, bv, sv, node=w[4], split=True)
+                    if set(av) - set(cv):
+                        wa = bits_of(set(av) - set(cv))
                 if sv and fid == sv["miner"].fid:
                     if sv["influenced"](w[4]):
                         cv = set(cv) | {sv["sender"]}
                     cv = set(cv) | {y for y, a in sv["spec"].items() if sv["influenced"](w[4], None, a)}
                 wb = bits_of(cv)
-                cfull = abort_bits[0] | pb[0] | wb[0]
+                if bv - set(cv):
+                    wb = (wb[0] | bits_of(bv - set(cv))[0], wb[1])
+                cfull = abort_bits[0] | pb[0] | wb[0] | pa[0] | wa[0]
                 ccut = abort_bits[1] | pb[1] | wb[1]
                 cnames = "unknown" if (pointer or pu or cu) else self._leaf_names(self._decode(ccut), {fid}, entry_fi, name, frame)
-                allfull, allcut = cfull, ccut
+                anames = self._leaf_names(self._decode(pa[1] | wa[1]), {fid}, entry_fi, name, frame) \
+                    if (pa[1] | wa[1]) else set()
+                allfull, allcut = cfull, ccut | pa[1] | wa[1]
                 for tn in tnames:
                     cur = res.setdefault(tn, {"key": set(), "value": set(), "control": set(), "chunk": set()})
                     if cur == "unknown":
@@ -11977,14 +13498,19 @@ class Flow:
                         cur["control"] = "unknown"
                     else:
                         cur["control"] |= cnames
+                    if crank and anames:
+                        cur.setdefault("admission", set()).update(anames)
                     if crank:
                         cur["chunk"] |= self._leaf_names(self._decode(allfull & ~allcut), {fid}, entry_fi, name, frame)
                         cur.setdefault("abort", set()).update(
                             self._leaf_names(self._decode(getattr(abort_of, "whole", 0)), {fid}, entry_fi, name, frame))
         for v in res.values():
+            if v != "unknown" and "admission" in v and v["control"] != "unknown":
+                # a guard leaf that also keys, fills or decides the write is listed there
+                v["admission"] -= set(v["key"]) | set(v["value"]) | set(v["control"])
             if v != "unknown" and "abort" in v and v["control"] != "unknown":
                 # an input that also keys, fills or decides the write is listed there
-                v["abort"] -= set(v["key"]) | set(v["value"]) | set(v["control"])
+                v["abort"] -= set(v["key"]) | set(v["value"]) | set(v["control"]) | set(v.get("admission", ()))
         return res
 
     def _early_return_param(self, g):
@@ -12403,6 +13929,16 @@ class Flow:
                             "contract": key, "writes_input": name in written_inputs,
                             "payable": bool(fi.f.payable)})
         srcs = [{k: v for k, v in s.items() if k != "vid"} for s in self.source_list]
+        # the phase of the rng cycle each miner action runs in (_action_phases), the phases of each
+        # crank-written variable's writers, and per decision the phases of the passes reaching it
+        outside = [(fi, "PLAYER" if c == "PLAYER" else "ROLE") for k, fi, c in self.entry_list
+                   if (c == "PLAYER" or "ROLE:" in str(c)) and f"{k}.{fi.f.full_name}" not in self.CRANK_ENTRIES
+                   and not (fi.f.view or fi.f.pure)]
+        pf = self._phase_facts(D, decisions, input_writers, outside)
+        if pf is not None:
+            for i_, ph in pf[3].items():
+                if i_ in id_of:
+                    decisions[id_of[i_]]["action_phases"] = ph
         return {
             "version": FACTS_VERSION,
             "sources": srcs,
@@ -12413,6 +13949,11 @@ class Flow:
             "writer_facts": wfacts,
             "write_leaves": self._write_leaves(input_names, entry_fi),
             "midday_writes": dict(getattr(self, "_midday_out", {})),
+            "gas_routes": dict(sorted(getattr(self, "_gas_routes_out", {}).items())),
+            "selection_conflicts": dict(sorted(getattr(self, "_selection_conflicts", {}).items())),
+            "action_phase": pf[0] if pf else {},
+            "var_writer_phases": pf[1] if pf else {},
+            "in_window_guard_leaves": pf[2] if pf else {},
             "bounty_writes": dict(getattr(self, "_bounty_out", {})),
             "swallow_sites": dict(sorted(self.swallow.items())),
             "swallow_arm": arms,
@@ -12516,24 +14057,81 @@ class Flow:
 
     def entry_closure(self, fi):
         """Functions an entry reaches, with call contexts respected (forwarded calldata reaches
-        only the callee of the entry's own selector; a dispatch helper only its site's targets)."""
+        only the callee of the entry's own selector; a dispatch helper only its site's targets; a
+        boolean literal passed to a callee prunes the arm of its `if (p)` that it never takes:
+        _const_dead_nodes)."""
         memo = self._closure_memo.get(fi.fid)
         if memo is not None:
             return memo
-        start = (fi.fid, fi.f.solidity_signature, None)
+        start = (fi.fid, fi.f.solidity_signature, None, frozenset())
         seen = {start}
         stack = [start]
         while stack:
-            fid, sig, hs = stack.pop()
+            fid, sig, hs, cmap = stack.pop()
+            dead = self._const_dead_nodes(fid, cmap) if cmap else frozenset()
             for cs in self.flist[fid].calls:
+                if cs.node in dead:
+                    continue
                 for g, s2, h2 in self.callees_in_ctx(cs, sig, hs):
-                    st = (g.fid, s2, h2)
+                    st = (g.fid, s2, h2, self._const_args(cs, g))
                     if st not in seen:
                         seen.add(st)
                         stack.append(st)
         out = {x[0] for x in seen}
         self._closure_memo[fi.fid] = out
         return out
+
+    def _const_args(self, cs, g):
+        """{(parameter name, value)} for the boolean literals a call passes its callee."""
+        args = list(getattr(cs.op, "arguments", None) or [])
+        out = set()
+        for i, a in enumerate(args):
+            if i < len(g.params) and isinstance(a, Constant) and isinstance(a.value, bool):
+                out.add((g.params[i], a.value))
+        return frozenset(out)
+
+    def _const_dead_nodes(self, fid, cmap):
+        """Nodes of fid that a call binding the boolean parameters in cmap never runs: the region of
+        the arm of `if (p)` / `if (!p)` the bound value does not take (control dependent on the test
+        and not reachable from the taken arm). A call passing a non-literal keeps both arms."""
+        memo = self.__dict__.setdefault("_cdead_memo", {})
+        key = (fid, cmap)
+        if key in memo:
+            return memo[key]
+        g = self.flist[fid]
+        # a parameter the body reassigns no longer holds the literal
+        vals = {k: v for k, v in cmap if not g.defs.get(k)}
+        dead = set()
+        for n in g.nodes:
+            if n.type != NodeType.IF or len(n.sons) != 2:
+                continue
+            cop = next((o for o in n.irs if isinstance(o, Condition)), None)
+            v = getattr(cop, "value", None) if cop is not None else None
+            name, neg = getattr(v, "name", None), False
+            if name not in vals:
+                ds = g.defs.get(name, []) if name else []
+                if len(ds) == 1 and isinstance(ds[0], Unary) and str(ds[0].type).endswith("BANG") \
+                        and getattr(ds[0].rvalue, "name", None) in vals:
+                    name, neg = ds[0].rvalue.name, True
+                else:
+                    continue
+            truth = vals[name] != neg
+            t, f_ = self._if_sons(n)
+            taken, other = (t, f_) if truth else (f_, t)
+
+            def reach_from(s0):
+                r_, st = set(), [s0]
+                while st:
+                    y = st.pop()
+                    if y is None or y in r_ or y is n:
+                        continue
+                    r_.add(y)
+                    st.extend(y.sons)
+                return r_
+            # what only the arm not taken reaches (its nested branches included)
+            dead |= reach_from(other) - reach_from(taken)
+        memo[key] = frozenset(dead)
+        return memo[key]
 
     def direct_writes(self, fi):
         out = set()
