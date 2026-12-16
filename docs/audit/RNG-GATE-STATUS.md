@@ -25,8 +25,8 @@ A row left UNSURE, a stale or drifted line, or a failed proof or witness check i
 | decisions | 5,358 (word 3,880, stored selection 1,456, amount 22) |
 | identity inputs | 538 |
 | rows | 3,984,273 |
-| rows UNSURE (no reviewed line, or a line that leaves them UNSURE) | 3,773,885 over 1,709 (input, writer) pairs |
-| gate failures | 82,118 (I-02 159, I-05 72,872, I-06 260, I-07 6,745, I-08 365, I-10 1,709, I-11 3, I-13 2, I-15 3) |
+| rows UNSURE (no reviewed line, or a line that leaves them UNSURE) | 3,790,649 over 1,709 (input, writer) pairs |
+| gate failures | 59,252 (I-02 405, I-05 55,933, I-07 1,198, I-10 1,709, I-13 7) |
 
 Machine-checked from the facts (pass without evidence):
 
@@ -38,15 +38,23 @@ Machine-checked from the facts (pass without evidence):
 | FIELD-SEPARATED | 76,154 | the writer changes only bits no read in the slice delivers |
 | VIEW-ONLY | 13,406 | no state-changing transaction runs the decision |
 
-Evidence and rulings: AMOUNT-RULED 36,680, KEY-SEPARATED 23,722, SEALED-BEFORE 248 and the ruled classes
-(RULED-POSTWORD-BOON 10,080, RULED-QUEST-AT-REQUEST 2,211, RULED-LOAN-WORD-TIMING 468,
-RULED-CLAIMANT-TIMING 152, RULED-VRF-STALL-14D 91, RULED-VRF-COORDINATOR-SWAP 90,
-RULED-FOIL-CLAIM-TIMING 44). Most of these rows fail I-05 and are held in the baseline. They are stale
-reviewed lines, not rows waiting for evidence: the full witness run (all 29 named witness tests pass,
-evidence accepted for this tree) leaves the gate output unchanged at 82,118 failures with or without
-`--witness-evidence`. Only 438 I-05 rows fail on an evidence or window reason; the rest fail earlier,
-on the line's static seal or binding check, which no longer holds against the current analysis (for
-example, a seal that is a view function, or one that does not dominate the request).
+Evidence and rulings (rows each class claims): AMOUNT-RULED 34,751, KEY-SEPARATED 21,508, SEALED-BEFORE 217 and
+the ruled classes (RULED-POSTWORD-BOON 1,485, RULED-QUEST-AT-REQUEST 616, RULED-LOAN-WORD-TIMING 443,
+RULED-VRF-COORDINATOR-SWAP 90, RULED-VRF-STALL-14D 75, RULED-FOIL-CLAIM-TIMING 44, RULED-CLAIMANT-TIMING 22).
+A ruled line names the exact decisions its ruling's words cover; rows outside them sit on exact UNSURE lines.
+55,933 rows fail I-05 and are held in the baseline (lines of class AMOUNT-RULED 33,868, KEY-SEPARATED 21,844,
+SEALED-BEFORE 217, RULED-VRF-COORDINATOR-SWAP 4). Their reasons were re-read against the code and hold;
+the gate cannot yet check them:
+- KEY-SEPARATED needs the decision's key-choosing inputs, which the analysis records only for index, slot,
+  target and store decisions (a branch or require decision has none), and a seal in `sealed_by` of every
+  fresh request. No seal qualifies when it sits in another contract (`onDailyRequest`,
+  `prepareRequestBoundary`), runs later in the request transaction (the terminal buffer swap), or is a
+  writer-side guard.
+- AMOUNT-RULED on a word or stored-selection branch needs the `operands_cmp` and `controls` facts, which are
+  not credited (see "Credited fields").
+- SEALED-BEFORE rows need a witness test that calls each writer between a request and its fulfilment.
+Execution evidence settles none of these rows: the full witness run (all 29 named witness tests pass)
+changes no I-05 row.
 `make check-rng-witness-tests` runs the named witness tests in the CI job.
 
 Open crank (the writer is `mineRun` or `gameAdvance`): 577,666 candidate rows per crank. Measured with
@@ -162,7 +170,8 @@ dense window, so a failure window isolated inside one grid step there can be mis
 | ADMIN five-write merge | five crank writes outside the terminal phase (coinflip player state, BAF tables) carry the governance caller through a context-insensitive merge of one helper's id parameter |
 | unmarked gas hops | the corroboration tests mark 86 of the 225 variables the crank writes; a write is credited only when every gas-carrying hop of its closure is marked, so no open-crank row is credited |
 | gas routes without a proof | the routes listed as off under "Crank gas routes" stay refused; a write reached by one is not credited |
-| UNSURE rows | 3,773,885 rows over 1,709 (input, writer) pairs: the analysis over-approximates (merged crank steps, whole-struct memory, variable-level storage) and no reviewed line settles them |
+| UNSURE rows | 3,790,649 rows over 1,709 (input, writer) pairs: the analysis over-approximates (merged crank steps, whole-struct memory, variable-level storage, and every input that controls reaching a decision: a decision's slice has a median of 94 inputs against 12 data inputs) and no reviewed line settles them |
+| dropped dependence | the analysis no longer ties the Decimator's generated-run placement (`_insert` / `_less`, which decide the champion) to the owner's saved Craps board, read through extsload in `_runGenerated`; the board's only writer `_rememberBoard` refuses while the RNG lock is set, and the lock spans the request to the end of the run (reviewed, not machine-checked) |
 
 These rows are recorded in the baseline below; they are unsettled, not cleared.
 
