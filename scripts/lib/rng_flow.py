@@ -158,10 +158,14 @@ Stages (see docs/TESTING.md, "Randomness completeness gates"):
    reselects its action from state, so the work moves to the next call) or that reaches a node
    only past a chunk condition's stop is chunk timing (_miner_core_ctrl), and which worker a pass
    dispatches is decided by the selector's guards of the actions that encode it (the miner's
-   if-chain over the action is implied by the action). `gas_routes`: {"<view>:<crank entry>":
-   {variable: route kinds}} for every crank write whose control lists the gas left or the gas
-   multiplier: "meter" (a MineFlipGas sizing result: a child budget, the gas available),
-   "bounded" (a bounded or low-level call's success or result), "midday" (the selection's
+   if-chain over the action is implied by the action); those guards only admit the action
+   (whether, and before which other action, it runs in this call) and are listed apart as
+   "admission" when the action commutes with every other selectable action (Bernstein over the
+   dispatch targets' write and read sets; the conflicting pairs are `selection_conflicts`),
+   otherwise they stay control. `gas_routes`: {"<view>:<crank entry>":
+   {variable: route kinds}} for every crank write whose control, key or value lists the gas left
+   or the gas multiplier: "meter" (a MineFlipGas sizing result: a child budget, the gas available),
+   "bounded:<route>" (a bounded or low-level call's success or result, by route), "midday" (the selection's
    midday eligibility read), "subwork" (no marker: a callee result that carries where it
    stopped), "none" (no route found);
 5. writers: per input, the entries that can write it, with the guard facts common to every write,
@@ -4153,7 +4157,55 @@ class Flow:
         core &= set(cv)
         return core, set(cv) - core, u
 
-    def _miner_site_conds(self, cs, targets, cv, bv, sel, node=None):
+    def _selection_commuting(self):
+        """The selectable actions that commute with every other one (Bernstein: neither writes what
+        the other reads or writes, over the closures of the dispatch targets that run them), and the
+        conflicting pairs with the variables in conflict (self._selection_conflicts). None without
+        the selection facts."""
+        memo = getattr(self, "_selcomm_memo", "unset")
+        if memo != "unset":
+            return memo
+        self._selcomm_memo = None
+        sel = self._midday_selection()
+        if sel is None:
+            return None
+        R = {fi.fid: set() for fi in self.flist}
+        for fi in self.flist:
+            for dst, srcs in fi.deps.items():
+                R[fi.fid] |= {x for x in srcs if x is not None and self.Vk[x][0] in ("S", "RS")}
+            R[fi.fid] |= {v for (_n, v, _op, _k) in fi.conds if v is not None and self.Vk[v][0] in ("S", "RS")}
+            for cs in fi.calls:
+                R[fi.fid] |= set(cs.getters)
+        changed = True
+        while changed:
+            changed = False
+            for fi in self.flist:
+                n0 = len(R[fi.fid])
+                for cs in fi.calls:
+                    for g in cs.callees:
+                        R[fi.fid] |= R[g.fid]
+                if len(R[fi.fid]) != n0:
+                    changed = True
+        tgts = defaultdict(set)
+        for (_c, t), a in sel["acts_of"].items():
+            for k in (a or ()):
+                tgts[str(k).split(".")[-1]].add(t)
+        W = {a: set().union(*(self.Wna.get(t, set()) for t in ts)) for a, ts in tgts.items()}
+        Rd = {a: set().union(*(R.get(t, set()) for t in ts)) for a, ts in tgts.items()}
+        acts = sorted(tgts)
+        conflicts, bad = {}, set()
+        for i, a in enumerate(acts):
+            for b in acts[i + 1:]:
+                c = (W[a] & (W[b] | Rd[b])) | (W[b] & Rd[a])
+                if c:
+                    conflicts[f"{a}|{b}"] = sorted({self.var_name(x) if self.Vk[x][0] == "S" else str(self.Vk[x][:2])
+                                                    for x in c})
+                    bad |= {a, b}
+        self._selection_conflicts = conflicts
+        self._selcomm_memo = set(acts) - bad
+        return self._selcomm_memo
+
+    def _miner_site_conds(self, cs, targets, cv, bv, sel, node=None, split=False):
         """(conditions, boundary-only conditions) deciding a miner call site (or, with `node`, a
         miner write): which worker a pass runs is the action the selection returned, so the
         miner's own tests of that action (_miner_action_conds) are replaced by the selector's
@@ -4164,27 +4216,35 @@ class Flow:
         ms_ = self._midday_selection()
         sg = (self._selector_guards(ms_["selector"]) if ms_ else None) or {}
         if mac is None or not sg:
-            return cv, bv
+            return (cv, bv, set()) if split else (cv, bv)
         det, S, cur = mac
         acts = set()
         if node is None and cs.kind not in ("internal", "library"):
             for t in targets:
                 a_ = sel["acts_of"].get((id(cs), t))
                 if not a_:
-                    return cv, bv
+                    return (cv, bv, set()) if split else (cv, bv)
                 acts |= set(a_)
         else:
             n_ = node if node is not None else cs.node
             st = S.get(n_)
             if st is None:
-                return cv, bv
+                return (cv, bv, set()) if split else (cv, bv)
             for v in cur:
                 acts |= set(st.get(v, ()))
         gs_ = [sg.get(str(k).split(".")[-1]) for k in acts]
         if not acts or any(g_ is None for g_ in gs_):
-            return cv, bv
+            return (cv, bv, set()) if split else (cv, bv)
         add_ = set().union(*gs_)
-        return (set(cv) - det) | add_, set(bv) - det
+        if not split:
+            return (set(cv) - det) | add_, set(bv) - det
+        # the selector's guards only decide whether (and before which other action) this action
+        # runs in this call; that is admission, not control of what it writes, only when the
+        # action commutes with every other selectable action (_selection_commuting)
+        comm = self._selection_commuting()
+        if comm is not None and all(str(k).split(".")[-1] in comm for k in acts):
+            return set(cv) - det, set(bv) - det, add_
+        return (set(cv) - det) | add_, set(bv) - det, set()
 
     def _miner_boundary_pairs(self):
         """Control edges (value, condition) of the miner that only decide whether a pass runs in
@@ -7451,8 +7511,9 @@ class Flow:
 
     def _forwards_only(self, g, starts, own):
         """What a call returns at `starts` in g reaches no storage write, abort condition or other
-        call of g, and decides no call of g: g only hands it back (or drops it). `own`: the calls
-        producing starts."""
+        call of g, and decides no call of g: g only hands it back (or drops it). An abort that
+        re-raises the call's failure on every failing path (_rethrows on the flag, starts[0]) hands
+        the outcome back too. `own`: the calls producing starts."""
         if g.writes:
             return False
         users, stack = set(starts), list(starts)
@@ -7471,8 +7532,8 @@ class Flow:
                         return False
                     users.add(y)
                     stack.append(y)
-        if users & self._abort_cond_vids(g):
-            return False
+        if users & self._abort_cond_vids(g) and not (starts and self._rethrows(g, starts[0])):
+            return False                # (a re-raise of the call's failure hands the outcome back)
         cnodes = {n for (n, v, _op, _k) in g.conds if v in users}
         for cs in g.calls:
             if any(cs is o for o in own):
@@ -12211,7 +12272,7 @@ class Flow:
                         anc.add(y)
                         stack.append(y)
             tgt = anc | {gfid}
-            vs, unknown, bvs = set(), False, set()
+            vs, unknown, bvs, avs = set(), False, set(), set()
             for h in anc:
                 gi = self.flist[h]
                 for cs, ts, *more in sites[h]:
@@ -12219,7 +12280,8 @@ class Flow:
                         cv, bv, u = self._ctrl_cond_vids_core(gi, cs.node) if chunk is not None else (
                             *self._ctrl_cond_vids(gi, cs.node)[:1], set(), self._ctrl_cond_vids(gi, cs.node)[1])
                         if sel and h == sel["miner"].fid:
-                            cv, bv = self._miner_site_conds(cs, ts & tgt, cv, bv, sel)
+                            cv, bv, av = self._miner_site_conds(cs, ts & tgt, cv, bv, sel, split=True)
+                            avs |= set(av)
                         unknown = unknown or u
                         vs |= cv
                         bvs |= bv
@@ -12243,7 +12305,10 @@ class Flow:
             b_ = bits_of(vs)
             if bvs - vs:
                 b_ = (b_[0] | bits_of(bvs - vs)[0], b_[1])
-            memo[gfid] = (b_, unknown)
+            # (the selection's guards of an action that commutes with every other only admit it:
+            # "admission", kept apart from control)
+            ab_ = bits_of(avs - vs) if avs - vs else (0, 0)
+            memo[gfid] = (b_, unknown, ab_)
             return memo[gfid]
         abort_of.whole = whole_bits
         return abort_of, path_bits, pointer, bits_of
@@ -12334,7 +12399,7 @@ class Flow:
                 if not res:
                     continue
                 res = {k: (v if v == "unknown" else {p: (x if x == "unknown" else sorted(x)) for p, x in v.items()
-                                                     if p not in ("chunk", "abort") or crank})
+                                                     if p not in ("chunk", "abort", "admission") or crank})
                        for k, v in sorted(res.items())}
                 if vname == "main":
                     out[name] = res
@@ -12351,20 +12416,48 @@ class Flow:
     GAS_ROUTE_BOUNDED = ("callRemaining", "callValueRemaining", "staticcallRemaining", "staticWordRemaining",
                          "stethBalanceOrZero")
 
+    # protocol helpers that wrap one dependency call and hand back its outcome
+    GAS_ROUTE_HELPERS = ("_vrfNativeBalance", "_vrfYieldSurplus", "_topUpVrfNative", "_refillVrfNative",
+                         "_boundedStethBalance", "_boundedVrfRequest", "_tryFundAfkingSteth", "_stethFundingWord",
+                         "_shutdownVrf", "_requestVrfWord", "_terminalDrainBatch")
+    BOUNDED_ROUTE_NAMES = {
+        ("_distributeYieldSurplus", "_vrfNativeBalance"): "vrf-topup",
+        ("_distributeYieldSurplus", "_topUpVrfNative"): "vrf-topup",
+        ("_distributeYieldSurplus", "_vrfYieldSurplus"): "yield-steth-read",
+        ("_runSubscriberWork", "_tryFundAfkingSteth"): "afking-pull",
+        ("_tryFundAfkingSteth", "callRemaining"): "afking-pull",
+        ("pullAfkingSteth", "_stethFundingWord"): "afking-pull",
+        ("pullAfkingSteth", "staticWordRemaining"): "afking-pull",
+        ("pullAfkingSteth", "callRemaining"): "afking-pull",
+    }
+
+    def _bounded_route_name(self, g, cs, callee_names):
+        """A stable name for a bounded route: the two named sweeps (vrf-topup, afking-pull), else
+        `Contract.function:line` of the call site (with the wrapped helper's name)."""
+        gshort = g.decl.split("(")[0].split(".")[-1]
+        for c_ in sorted(callee_names):
+            n_ = self.BOUNDED_ROUTE_NAMES.get((gshort, c_))
+            if n_:
+                return n_
+        helper = sorted(callee_names & set(self.GAS_ROUTE_HELPERS))
+        return f"{g.decl.split('(')[0]}:{Site(g, cs.node).line}" + (f"({helper[0]})" if helper else "")
+
     def _gas_routes(self, fi, sv, res, entry_fi, name, frame):
-        """{written variable: sorted route kinds} for every crank write whose control lists the gas
-        left or the caller's gas multiplier: how the gas reaches it, by the first marker on the way back
-        from each condition deciding the write (the path to it, its own conditions, the aborts of an
-        isolated frame it runs in):
+        """{written variable: sorted route kinds} for every crank write whose control, key or value
+        lists the gas left or the caller's gas multiplier: how the gas reaches it, by the first marker
+        on the way back from each condition deciding the write (the path to it, its own conditions,
+        the aborts of an isolated frame it runs in) and from its key and stored value:
         - "meter": a MineFlipGas sizing result (a child budget, the gas available, a scaled amount);
-        - "bounded": a bounded or low-level call's success flag or result;
+        - "bounded:<route>": a bounded or low-level call's success flag or result, or a protocol helper
+          wrapping one (vrf-topup, afking-pull, else the call site `Contract.function:line`);
         - "midday": the selection's midday eligibility read (_minerMiddayEligible);
         - "subwork": reached with no marker (a callee's result that carries where it stopped);
         - "none": no route found (the gate keeps such a write refused)."""
         gasl = {v for v, k in enumerate(self.Vk) if (k[0] == "SV" and k[1] == "gasleft")
                 or (k[0] == "CD" and "gasMultiplierBps" in str(k[2]))}
-        want = {v for v, e in res.items() if e != "unknown" and isinstance(e.get("control"), list)
-                and any(l == "SV:gasleft" or l.endswith("#gasMultiplierBps") for l in e["control"])}
+        isgas = lambda l: l == "SV:gasleft" or l.endswith("#gasMultiplierBps")
+        want = {v for v, e in res.items() if e != "unknown" and any(
+            isinstance(e.get(p_), list) and any(isgas(l) for l in e[p_]) for p_ in ("control", "key", "value"))}
         if not want:
             return {}
         ch = sv["chunk"]
@@ -12407,15 +12500,19 @@ class Flow:
                 frame_conds[r_] |= self._abort_cond_vids(self.flist[h])
         marker = {}
         for g in self.flist:
+            gname = g.decl.split("(")[0]
             for cs in g.calls:
                 fn = getattr(getattr(cs.op, "function", None), "name", None) or ""
                 outs_ = [x for x in list(cs.lvals) + ([cs.ok_vid] if cs.ok_vid is not None else []) if x is not None]
-                if g.decl.split("(")[0].endswith("._nextMinerAction") and any(
-                        c_.decl.split("(")[0].endswith("._minerMiddayEligible") for c_ in cs.callees):
+                callee_names = {c_.decl.split("(")[0].split(".")[-1] for c_ in cs.callees}
+                if gname.endswith("._nextMinerAction") and "_minerMiddayEligible" in callee_names:
                     kind = "midday"
+                elif cs.kind in ("internal", "library") and callee_names & set(self.GAS_ROUTE_HELPERS):
+                    # a dependency call wrapped by a protocol helper: named by its route
+                    kind = "bounded:" + self._bounded_route_name(g, cs, callee_names)
                 elif fn in self.GAS_ROUTE_BOUNDED or cs.ok_vid is not None or cs.external or \
                         cs.kind in ("low", "send") or cs.kind.startswith("yul-"):
-                    kind = "bounded"
+                    kind = "bounded:" + self._bounded_route_name(g, cs, callee_names)
                 elif fn in self.GAS_ROUTE_SIZING and any(c_.decl.startswith("MineFlipGas.") for c_ in cs.callees):
                     kind = "meter"
                 else:
@@ -12465,11 +12562,17 @@ class Flow:
             for v_ in crank_aborts:
                 ks |= routes(v_)
             for fid, w in writes.get(v, ()):
+                # the write's key and stored value (a gas amount stored or keyed by)
+                roles = self._write_roles(w, leaves=True)
+                for ops in (roles or ((), ())):
+                    for v_ in ops:
+                        ks |= routes(v_)
                 for v_ in per_fid.get(fid, ()):
                     ks |= routes(v_)
                 cv, bv, _u = self._ctrl_cond_vids_core(self.flist[fid], w[4])
                 if fid == sv["miner"].fid:
                     cv, bv = self._miner_site_conds(None, (), cv, bv, sv, node=w[4])
+                    # (an admission guard routes gas like control: the walk covers both)
                 for v_ in cv:
                     ks |= routes(v_)
                 for r_ in cover.get(fid, ()):
@@ -13043,11 +13146,14 @@ class Flow:
                     ctl_state = self._write_controls(fi, ch if crank else None, sv)
                 abort_of, path_bits, pointer, bits_of = ctl_state
                 abort_bits = abort_of(fid)
-                pb, pu = path_bits(fid)
+                pb, pu, pa = path_bits(fid)
                 cv, bv, cu = self._ctrl_cond_vids_core(g, w[4]) if crank else (
                     *self._ctrl_cond_vids(g, w[4])[:1], set(), self._ctrl_cond_vids(g, w[4])[1])
+                wa = (0, 0)
                 if sv and fid == sv["miner"].fid:
-                    cv, bv = self._miner_site_conds(None, (), cv, bv, sv, node=w[4])
+                    cv, bv, av = self._miner_site_conds(None, (), cv, bv, sv, node=w[4], split=True)
+                    if set(av) - set(cv):
+                        wa = bits_of(set(av) - set(cv))
                 if sv and fid == sv["miner"].fid:
                     if sv["influenced"](w[4]):
                         cv = set(cv) | {sv["sender"]}
@@ -13055,10 +13161,12 @@ class Flow:
                 wb = bits_of(cv)
                 if bv - set(cv):
                     wb = (wb[0] | bits_of(bv - set(cv))[0], wb[1])
-                cfull = abort_bits[0] | pb[0] | wb[0]
+                cfull = abort_bits[0] | pb[0] | wb[0] | pa[0] | wa[0]
                 ccut = abort_bits[1] | pb[1] | wb[1]
                 cnames = "unknown" if (pointer or pu or cu) else self._leaf_names(self._decode(ccut), {fid}, entry_fi, name, frame)
-                allfull, allcut = cfull, ccut
+                anames = self._leaf_names(self._decode(pa[1] | wa[1]), {fid}, entry_fi, name, frame) \
+                    if (pa[1] | wa[1]) else set()
+                allfull, allcut = cfull, ccut | pa[1] | wa[1]
                 for tn in tnames:
                     cur = res.setdefault(tn, {"key": set(), "value": set(), "control": set(), "chunk": set()})
                     if cur == "unknown":
@@ -13078,14 +13186,19 @@ class Flow:
                         cur["control"] = "unknown"
                     else:
                         cur["control"] |= cnames
+                    if crank and anames:
+                        cur.setdefault("admission", set()).update(anames)
                     if crank:
                         cur["chunk"] |= self._leaf_names(self._decode(allfull & ~allcut), {fid}, entry_fi, name, frame)
                         cur.setdefault("abort", set()).update(
                             self._leaf_names(self._decode(getattr(abort_of, "whole", 0)), {fid}, entry_fi, name, frame))
         for v in res.values():
+            if v != "unknown" and "admission" in v and v["control"] != "unknown":
+                # a guard leaf that also keys, fills or decides the write is listed there
+                v["admission"] -= set(v["key"]) | set(v["value"]) | set(v["control"])
             if v != "unknown" and "abort" in v and v["control"] != "unknown":
                 # an input that also keys, fills or decides the write is listed there
-                v["abort"] -= set(v["key"]) | set(v["value"]) | set(v["control"])
+                v["abort"] -= set(v["key"]) | set(v["value"]) | set(v["control"]) | set(v.get("admission", ()))
         return res
 
     def _early_return_param(self, g):
@@ -13515,6 +13628,7 @@ class Flow:
             "write_leaves": self._write_leaves(input_names, entry_fi),
             "midday_writes": dict(getattr(self, "_midday_out", {})),
             "gas_routes": dict(sorted(getattr(self, "_gas_routes_out", {}).items())),
+            "selection_conflicts": dict(sorted(getattr(self, "_selection_conflicts", {}).items())),
             "bounty_writes": dict(getattr(self, "_bounty_out", {})),
             "swallow_sites": dict(sorted(self.swallow.items())),
             "swallow_arm": arms,

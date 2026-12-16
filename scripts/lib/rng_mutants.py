@@ -880,6 +880,36 @@ MUTANTS = [
        "        if (!mutantOk3) {\n            MineFlipGas.rethrowGasFailure(mutantData3);\n            mutantSwallowMark2 = 1;\n        }\n"),
       ("contracts/sDGNRS.sol", "    receive() external payable {\n", SDGNRS_POKE + "    receive() external payable {\n")],
      ["mutantSwallowMark2"]),
+    ("SR", "a mid-day request pass no longer ends the miner's loop: the caller's RequestMidday-or-Idle selection carries into the later passes, which reselect after the request's writes",
+     [(GM, "            if (action == MinerAction.Terminal || request) break;\n",
+       "            if (action == MinerAction.Terminal || action == MinerAction.RequestDaily) break;\n")],
+     ["_mineFlip"]),
+    ("SS", "the Degenerette worker doubles a stored value and the human box worker adds one to it: the two selectable actions do not commute, so the selection's guards decide the value written (control, not admission)",
+     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
+       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantOrd;\n"),
+      (DG, "    function runDegeneretteWork_g670(uint256 gasAllowance) external returns (MineFlipGas.Result memory) {\n",
+       "    function runDegeneretteWork_g670(uint256 gasAllowance) external returns (MineFlipGas.Result memory) {\n"
+       "        mutantOrd = mutantOrd * 2;\n"),
+      (AF, "    function runHumanBoxWork_g315(uint256 gasAllowance) external returns (MineFlipGas.Result memory) {\n",
+       "    function runHumanBoxWork_g315(uint256 gasAllowance) external returns (MineFlipGas.Result memory) {\n"
+       "        mutantOrd = mutantOrd + 1;\n")],
+     ["mutantOrd"]),
+    ("SU", "a re-raising delegate helper (like GameComponentCall._componentDelegate) is called from the Degenesis worker into a boon-module function that reverts on a stored gate, then a mark is written: per-context binding of the helper's flag must keep that context's own revert input",
+     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
+       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantGateB;\n    uint256 internal mutantMarkB;\n\n"
+       "    function _mutantDelegate(address target, bytes memory payload) internal returns (bytes memory data) {\n"
+       "        bool ok;\n        (ok, data) = target.delegatecall(payload);\n"
+       "        if (!ok) {\n            if (data.length == 0) revert();\n"
+       "            assembly (\"memory-safe\") { revert(add(data, 32), mload(data)) }\n        }\n    }\n"),
+      ("contracts/modules/DegenerusGameBoonModule.sol", "    function checkAndClearExpiredBoon(",
+       "    function mutantBoonGate() external view {\n        require(mutantGateB == 0);\n    }\n\n    function checkAndClearExpiredBoon("),
+      (DS, "import {IsDGNRS} from \"../interfaces/IsDGNRS.sol\";\n",
+       "import {IsDGNRS} from \"../interfaces/IsDGNRS.sol\";\n\ninterface IMutantBoonGate {\n    function mutantBoonGate() external view;\n}\n"),
+      (DS, "        MineFlipGas.Meter memory meter = MineFlipGas.start(gasAllowance);\n",
+       "        MineFlipGas.Meter memory meter = MineFlipGas.start(gasAllowance);\n"
+       "        _mutantDelegate(ContractAddresses.GAME_BOON_MODULE, abi.encodeWithSelector(IMutantBoonGate.mutantBoonGate.selector));\n"
+       "        mutantMarkB = 1;\n")],
+     ["mutantMarkB"]),
     ("W8", "the miner's failure arm folds word data into the unpaid gas the bounty is sized from",
      [(GM, "            if (!ok) {\n                unpaidAttemptGas = MineFlipGas.consumed(beforeCall, gasleft());\n",
        "            if (!ok) {\n                unpaidAttemptGas = MineFlipGas.consumed(beforeCall, gasleft()) "
