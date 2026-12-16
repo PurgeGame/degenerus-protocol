@@ -45,10 +45,12 @@ RULED-FOIL-CLAIM-TIMING 44). Their checks need the witness tests' execution evid
 (`--witness-evidence`); the CI gate run has none, so most of these rows fail I-05 there and are held in
 the baseline. `make check-rng-witness-tests` runs the named witness tests in the same CI job.
 
-Open crank (the writer is `mineRun` or `gameAdvance`): 577,666 candidate rows per crank. Under the
-default ruled policy, 1,413 rows per crank (all in-window) pass the write-facts and copied-leaf rules;
-none is credited, because crediting needs execution evidence that marks every gas-carrying hop of the
-write's closure, and no corroboration test covers one (see "Not proven").
+Open crank (the writer is `mineRun` or `gameAdvance`): 577,666 candidate rows per crank. Measured with
+write_leaves credited (not the landed configuration), under the default ruled policy, 1,413 rows per
+crank (all in-window) pass the write-facts and copied-leaf rules; none is credited, because crediting
+needs execution evidence that marks every gas-carrying hop of the write's closure, and no
+corroboration test covers one (see "Not proven"). In the landed configuration write_leaves is not
+credited, so every open-crank row fails with no reviewed write facts and is held in the baseline.
 
 Execution evidence outside the per-row credit:
 
