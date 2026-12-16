@@ -1303,6 +1303,28 @@ POLICY_CITATIONS = {"bounty-route": BOUNTY_MIDDAY_RULING, "midday-caller-hops": 
                     "purchase-timeout-guard": PURCHASE_DEADLINE_RULING}
 
 
+# the bounty credit's stake writes (GameMiner's bounty arm -> creditFlip_g317 -> _addFlipStake for the
+# miner's own id): under bounty-route (USER 12-16, "the gas-sized miner bounty, including its stake and
+# claim writes") the caller may key them, also where other writes read them downstream
+BOUNTY_STAKE_VARS = ("COINFLIP.coinflipStakeRing", "COINFLIP.coinflipStakeOverflow")
+
+
+def _bounty_stake_entry(facts, w, f_, x) -> bool:
+    """x's entry in split field f_ of crank w is the bounty credit's stake write: x is a Coinflip stake
+    variable, and the entry is a bounty_writes entry (the miner's own bounty account) or a midday_writes
+    entry whose reviewed gas route is the bounty (the bounty paid inside a midday call); bounty-route on.
+    Never a main-view (write_leaves) entry, never another variable."""
+    if x not in BOUNTY_STAKE_VARS or not _policy_on("bounty-route"):
+        return False
+    if f_ == "bounty_writes":
+        return True
+    if f_ == "midday_writes":
+        routes = trusted(facts, GAS_ROUTES_FIELD)
+        kinds = (routes.get(f"midday:{w}") or {}).get(x) if isinstance(routes, dict) else None
+        return isinstance(kinds, list) and "bounty" in kinds
+    return False
+
+
 def _policy_on(name) -> bool:
     """A policy switch that is set and, where a USER ruling is required, cites exactly that ruling."""
     if POLICY_SWITCHES.get(name) is not True:
@@ -1537,6 +1559,8 @@ def crank_write_problem(facts, w, v, dd=None, root=ROOT, gas_ok=False):
                 if y == "SV:msg.sender" and f_ is not None and not in_chunk and hop_ok and (
                         f_ == "bounty_writes" or x == MIDDAY_CREDIT or (y in e["control"] and y not in e["key"] + e["value"])):
                     caller_ok.setdefault(y, set()).add(f_)       # the caller inside the row's own split entry
+                elif y == "SV:msg.sender" and not in_chunk and _bounty_stake_entry(facts, w, f_, x):
+                    caller_ok.setdefault(y, set()).add("bounty-stake")  # USER 12-16: the bounty credit's own stake
                 elif y == "SV:msg.value" and payable is False:
                     pass                                         # a non-payable entry's value is 0
                 elif in_abort and not in_chunk:
@@ -7400,6 +7424,38 @@ def _caller_split_self_test():
                   crank_write_problem({"write_leaves": {W: {"G.x": e(control=["G.r"])}},
                                        "midday_writes": {W: {"G.r": e(key=["SV:msg.sender"])}}, "inputs": {},
                                        "nocrank_writes": {}}, W, "G.x", None, ROOT) is not None))
+    # bounty-route extension (USER 12-16): the caller keying the bounty credit's stake writes, read downstream
+    def bfx(view, x, routes=None, main=None):
+        f = {"write_leaves": {W: main or {"G.x": e(control=[x])}}, "midday_writes": {W: {}}, "bounty_writes": {W: {}},
+             "inputs": {}, "nocrank_writes": {}}
+        f[view][W][x] = e(key=["SV:msg.sender"], value=["SV:msg.sender"])
+        if routes is not None:
+            f[GAS_ROUTES_FIELD] = routes
+        return f
+    cbx = allc | {"bounty_writes", GAS_ROUTES_FIELD}
+    CREDIT_FIELDS = cbx
+    stake = "COINFLIP.coinflipStakeRing"
+    for lbl_, f_b2, want_b in [
+            ("bounty-route: a write reading the bounty credit's stake (bounty view, caller as key/value) passes",
+             bfx("bounty_writes", stake), True),
+            ("bounty-route: a write reading a midday-view stake write whose gas route is the bounty passes",
+             bfx("midday_writes", stake, {f"midday:{W}": {stake: ["meter", "bounty"]}}), True),
+            ("bounty-route: the caller as key on another COINFLIP variable (bounty view) read downstream refuses",
+             bfx("bounty_writes", "COINFLIP.playerState"), False),
+            ("bounty-route: a midday-view stake write NOT from the bounty credit (no bounty route) refuses",
+             bfx("midday_writes", stake, {f"midday:{W}": {stake: ["meter", "midday"]}}), False),
+            ("bounty-route: the caller keying a main-view stake write (outside the bounty arm) refuses",
+             {"write_leaves": {W: {"G.x": e(control=[stake]), stake: e(key=["SV:msg.sender"])}},
+              "midday_writes": {W: {}}, "bounty_writes": {W: {}}, "inputs": {}, "nocrank_writes": {}}, False)]:
+        cases.append((lbl_, None, None, None, (crank_write_problem(f_b2, W, "G.x", None, ROOT) is None) == want_b))
+    saved_b = POLICY_CITATIONS["bounty-route"]
+    POLICY_CITATIONS["bounty-route"] = "wrong-ruling"
+    try:
+        cases.append(("bounty-route with a wrong citation: the bounty stake read downstream refuses", None, None, None,
+                      crank_write_problem(bfx("bounty_writes", stake), W, "G.x", None, ROOT) is not None))
+    finally:
+        POLICY_CITATIONS["bounty-route"] = saved_b
+    CREDIT_FIELDS = allc
     cases.append(("USER 11-04 still binds with both ruled switches on: unrouted gas in a write refuses", None, None,
                   None, crank_write_problem({"write_leaves": {W: {"G.x": e(value=["SV:gasleft"])}},
                                              "midday_writes": {W: {}}, "inputs": {}, "nocrank_writes": {},
