@@ -858,6 +858,28 @@ MUTANTS = [
        "        MineFlipGas.Meter memory meter = MineFlipGas.start(gasAllowance);\n"
        "        _mutantAsmStamp(meter, mutantStampSrc);\n        if (meter.multiplierBps == 7) mutantStampMark = 1;\n")],
      ["mutantStampMark"]),
+    ("SP", "the Degenesis worker swallows a failed sDGNRS poke without rethrowGasFailure and records a mark: a swallowed failure that gas can cause decides a write (control)",
+     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
+       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantSwallowMark;\n"),
+      (DS, "import {IsDGNRS} from \"../interfaces/IsDGNRS.sol\";\n",
+       "import {IsDGNRS} from \"../interfaces/IsDGNRS.sol\";\n\ninterface IMutantPoke {\n    function mutantPoke() external;\n}\n"),
+      (DS, "        MineFlipGas.Meter memory meter = MineFlipGas.start(gasAllowance);\n",
+       "        MineFlipGas.Meter memory meter = MineFlipGas.start(gasAllowance);\n"
+       "        (bool mutantOk2,) = ContractAddresses.SDGNRS.call(abi.encodeWithSelector(IMutantPoke.mutantPoke.selector));\n"
+       "        if (!mutantOk2) mutantSwallowMark = 1;\n"),
+      ("contracts/sDGNRS.sol", "    receive() external payable {\n", SDGNRS_POKE + "    receive() external payable {\n")],
+     ["mutantSwallowMark"]),
+    ("SQ", "the same swallow after MineFlipGas.rethrowGasFailure on the revert data: gas failures are re-raised, so the swallowed arm (and its mark) is decided by the explicit revert only (precision check: gas is not control of the mark)",
+     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
+       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantSwallowMark2;\n"),
+      (DS, "import {IsDGNRS} from \"../interfaces/IsDGNRS.sol\";\n",
+       "import {IsDGNRS} from \"../interfaces/IsDGNRS.sol\";\n\ninterface IMutantPoke {\n    function mutantPoke() external;\n}\n"),
+      (DS, "        MineFlipGas.Meter memory meter = MineFlipGas.start(gasAllowance);\n",
+       "        MineFlipGas.Meter memory meter = MineFlipGas.start(gasAllowance);\n"
+       "        (bool mutantOk3, bytes memory mutantData3) = ContractAddresses.SDGNRS.call(abi.encodeWithSelector(IMutantPoke.mutantPoke.selector));\n"
+       "        if (!mutantOk3) {\n            MineFlipGas.rethrowGasFailure(mutantData3);\n            mutantSwallowMark2 = 1;\n        }\n"),
+      ("contracts/sDGNRS.sol", "    receive() external payable {\n", SDGNRS_POKE + "    receive() external payable {\n")],
+     ["mutantSwallowMark2"]),
     ("W8", "the miner's failure arm folds word data into the unpaid gas the bounty is sized from",
      [(GM, "            if (!ok) {\n                unpaidAttemptGas = MineFlipGas.consumed(beforeCall, gasleft());\n",
        "            if (!ok) {\n                unpaidAttemptGas = MineFlipGas.consumed(beforeCall, gasleft()) "

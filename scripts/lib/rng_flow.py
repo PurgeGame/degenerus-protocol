@@ -2759,6 +2759,13 @@ class Flow:
             for (node, v, op, kind) in fi.conds:
                 if v is None:
                     continue
+                if kind != "require" and all(self._gas_refusal_arm(sn) for sn in node.sons
+                                             if self._aborts(sn, True) or self._branch_aborts(sn)):
+                    # every aborting arm raises one of the gas refusals rethrowGasFailure re-raises
+                    # (InsufficientExecutionGas, WorkGasBound, EmptyRevert): not an explicit revert
+                    # a "full" catch can swallow
+                    if any(self._aborts(sn, True) or self._branch_aborts(sn) for sn in node.sons):
+                        continue
                 if kind == "require" or any(self._aborts(sn, True) or self._branch_aborts(sn) for sn in node.sons):
                     roots.add(v)
             for n in fi.nodes:
@@ -2806,6 +2813,30 @@ class Flow:
         return ex
 
     RETHROW = {"rethrowGasFailure": "full", "rethrowGasRefusal": "refusal-only"}
+    GAS_REFUSALS = ("InsufficientExecutionGas", "WorkGasBound", "EmptyRevert")
+
+    def _gas_refusal_arm(self, n):
+        """The arm starting at n reverts only with a gas refusal (`revert InsufficientExecutionGas()`,
+        `WorkGasBound()`, `EmptyRevert()`) before any other effect: what MineFlipGas.rethrowGasFailure
+        re-raises."""
+        seen, st = set(), [n]
+        found = False
+        while st:
+            y = st.pop()
+            if y is None or y in seen:
+                continue
+            seen.add(y)
+            for op in y.irs:
+                if isinstance(op, SolidityCall) and op.function.name.startswith("revert "):
+                    if not any(e in op.function.name for e in self.GAS_REFUSALS):
+                        return False
+                    found = True
+                elif isinstance(op, (InternalCall, LibraryCall, HighLevelCall, LowLevelCall)) or \
+                        getattr(op, "lvalue", None) is not None and not isinstance(op, (Binary, Condition, Unary, Assignment, TypeConversion)):
+                    return False
+            if not found:
+                st.extend(y.sons)
+        return found
 
     def _swallow_kind(self, fi, cs, flag):
         """How a call whose failure the caller can survive treats a gas failure. "full": every
