@@ -820,6 +820,31 @@ abstract contract MineFlipHarness is DeployProtocol {
         }
     }
 
+    /// @dev GAME.ticketQueue is `mapping(uint24 => uint256[])` at slot 9: an element's data slot is
+    ///      keccak256(head) + i, which no mapping recording resolves (the preimage is the 32-byte head).
+    ///      The written slot is tested against the data starts of the keys a small game uses (levels
+    ///      0..15, with the far-future and slot-parity key bits); the chain is the mapping step (key,
+    ///      offset 0) and the array data step (zero key, offset (1 << 255) | i).
+    function _ticketQueueChain(bytes32 slot) private pure returns (bytes memory) {
+        uint256 flags = 0;
+        for (uint256 f; f < 4; ++f) {
+            flags = f << 22;
+            for (uint256 l; l < 16; ++l) {
+                uint256 key = l | flags;
+                bytes32 head = keccak256(abi.encode(key, uint256(9)));
+                uint256 data = uint256(keccak256(abi.encode(head)));
+                if (uint256(slot) >= data && uint256(slot) - data < (uint256(1) << 32)) {
+                    bytes32[] memory ks = new bytes32[](2);
+                    uint256[] memory os = new uint256[](2);
+                    ks[0] = bytes32(key);
+                    os[1] = (uint256(1) << 255) | (uint256(slot) - data);
+                    return abi.encode(uint256(9), ks, os);
+                }
+            }
+        }
+        return "";
+    }
+
     /// @dev Empty for a slot outside every mapping; else abi.encode(rootSlot, keys, offsets).
     function _chainOf(address account, bytes32 slot) internal returns (bytes memory) {
         bytes32[] memory keys = new bytes32[](8);
@@ -842,7 +867,7 @@ abstract contract MineFlipHarness is DeployProtocol {
             ++depth;
             s = parent;
         }
-        if (depth == 0) return "";
+        if (depth == 0) return account == address(game) ? _ticketQueueChain(slot) : bytes("");
         // Reverse into root-outward order.
         bytes32[] memory k = new bytes32[](depth);
         uint256[] memory o = new uint256[](depth);
