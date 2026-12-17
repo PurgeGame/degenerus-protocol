@@ -1,0 +1,161 @@
+variable	domain	key_class
+GAME.rngWordByDay	WORD	crank-only
+GAME.rngDayTags	WORD	crank-only
+GAME.rngRequestDay	WORD	crank-only
+GAME.dailyHeroWagers	HERO	player-written
+GAME.lootboxRngPacked	HERO	player-written
+GAME.goldenTicket	PHASE	crank-only
+GAME.dailyIdx	PHASE	crank-only
+GAME.jackpotWork	PHASE	crank-only
+GAME.level	PHASE	crank-only
+GAME.currentPrizePool	PHASE	crank-only
+GAME.prizePoolsPacked	POOL	player-written
+GAME.jackpotCounter	PHASE	crank-only
+GAME.jackpotFlags	PHASE	crank-only
+GAME.dailyTicketBudgetsPacked	PHASE	crank-only
+GAME.ticketBufferLevels	TRAIT	crank-only
+GAME.traitBucketStale	TRAIT	crank-only
+GAME.traitBucketLive	TRAIT	crank-only
+GAME.lvlTraitEntry	TRAIT	crank-only
+GAME.deityBySymbol	LOCK	player-written
+GAME.decJackpotPlans	DEC	crank-only
+GAME.decBattleRounds	DEC	player-written
+GAME.dailyFoilDraw	WORD	crank-only
+GAME.snapShift	PHASE	crank-only
+GAME.levelPrizePool	PHASE	crank-only
+GAME.ticketQueue	LOCK	player-written
+GAME.earlyTicketLevel	PHASE	crank-only
+GAME.lastPurchaseDay	PHASE	crank-only
+GAME.rngLockedFlag	PHASE	crank-only
+CRAPS._jackpotRounds	LOCK	crank-only
+GAME.rngWordCurrent	WORD	crank-only
+GAME.rngFlagsAndNudges	TERM	player-written
+GAME.dailyHeroWagers	TERM	player-written
+GAME.lootboxRngPacked	TERM	player-written
+GAME.deityBySymbol	TERM	player-written
+GAME.purchaseStartDay	PHASE	crank-only
+SDGNRS._totalSupply	NOFIT	n/a
+SDGNRS._escrowedSupply	NOFIT	n/a
+SDGNRS.centurySupplyCheckpoint	PHASE	crank-only
+SDGNRS.lastRecycledCentury	PHASE	crank-only
+SDGNRS.recyclingClosed	PHASE	crank-only
+GAME.rngWordCurrent	WORD	player-written
+GAME.rngFlagsAndNudges	LOCK	player-written
+COINFLIP.coinflipStakeRing	FLIPDAY	player-written
+COINFLIP.coinflipStakeOverflow	FLIPDAY	player-written
+COINFLIP.playerState	FLIPDAY	player-written
+COINFLIP.requestedDailyIdx	FLIPDAY	crank-only
+COINFLIP.flipsClaimableDay	FLIPDAY	crank-only
+GAME.jackpotPhaseFlag	PHASE	crank-only
+COINFLIP.bafDrawDay	FLIPDAY	crank-only
+COINFLIP.bafDrawHeader	FLIPDAY	player-written
+COINFLIP.bafDrawEntry	FLIPDAY	player-written
+JACKPOTS.bafTop	LVLKEY	player-written
+JACKPOTS.bafTopLevels	LVLKEY	player-written
+JACKPOTS.bafLevel	LVLKEY	player-written
+JACKPOTS.bafPlayer	LVLKEY	player-written
+GAME.ticketQueue	TKT	player-written
+GAME.decimatorFlags	DEC	crank-only
+GAME.gameOver	TERM	crank-only
+QUESTS.QUESTS_STORAGE_ROOT.activeQuestsPacked	PHASE	crank-only
+GAME.protocolBoonPools	DAYKEY	player-written
+GAME.protocolBoonEntries	DAYKEY	player-written
+GAME.lootboxRngPacked	RBUF	player-written
+GAME._subscribers	SUB	player-written
+GAME._subBoxCount	SUB	player-written
+GAME._afkingProtocolFlags	SUB	player-written
+GAME._subMeta	SUB	player-written
+GAME._afkingEndpointDay	SUB	crank-only
+GAME.ticketPending	TKT	player-written
+GAME.farFutureOwed	TKT	player-written
+GAME.snapShift/snapLevel/snapPendingShift	PHASE	crank-only
+GAME.ticketCursor/ticketLevel/ticketSeats/ticketSoloOffset	TKT	crank-only
+GAME.ticketWriteSlot	TKT	crank-only
+GAME.level/lastPurchaseDay/rngLockedFlag/jackpotPhaseFlag/earlyTicketLevel/lootboxRngPacked(mid-day latch)	PHASE	crank-only
+GAME.traitBucketLive/ticketBufferLevels/traitBucketStale	TRAIT	crank-only
+GAME.ticketRound	TKT	crank-only
+GAME.ticketCursor/ticketLevel/ticketSeats	TKT	crank-only
+GAME.foilQueue	FOIL	player-written
+GAME.foilReadCount/foilCursor/foilWriteSlot	FOIL	crank-only
+GAME.foilRecord	ONCE	player-written
+GAME.gameOver/lootboxRngPacked(LR_GO_*)	TERM	crank-only
+GAME.foilFirstDrawDay/foilGenerationDay/dailyIdx/dailyFoilDraw	FOIL	crank-only
+GAME.rngWordByDay/rngDayTags	WORD	crank-only
+GAME.foilMatchClaimed	ONCE	player-written
+calldata ticketIndex/day	NOFIT	n/a
+live level+1, EV-cap allowance, boonPacked, future-pool cap	NOFIT	n/a
+GAME.rngDayTags/dailyIdx	WORD	crank-only
+GAME.degenesisWord	WORD	crank-only
+GAME.degenesisClosed	DAYKEY	crank-only
+GAME.degenesisDays	DAYKEY	player-written
+GAME.degenesisOrders	DAYKEY	player-written
+GAME.degenesisActive	DAYKEY	crank-only
+SDGNRS.poolBalances	DAYKEY	player-written
+GAME.degenesisActive/degenesisDays	DAYKEY	crank-only
+GAME.mintPacked_ (HAS_DEITY_PASS) / GAME.deityPassIds / GAME.deityBySymbol	NOFIT	n/a
+GAME.boonPacked [id] + _gameDay()	NOFIT	n/a
+GAME.boxQueue	RBUF	player-written
+GAME.rngFlagsAndNudges	RBUF	player-written
+GAME.boxReadCount	RBUF	crank-only
+GAME.boxCursor	RBUF	crank-only
+GAME.humanReadComplete	RBUF	crank-only
+GAME._pendingBoxCount	SUB	crank-only
+GAME._subOpenCursor	SUB	crank-only
+GAME._afkingCohortPriceMilli	SUB	crank-only
+GAME.degeneretteQueue	RBUF	player-written
+GAME.degeneretteReadCount	RBUF	crank-only
+GAME.degeneretteCursor	RBUF	crank-only
+GAME.degeneretteRecordBounty	RBUF	player-written
+(none: pure function of the seed handed in)	NOFIT	n/a
+SDGNRS._settlingBatch	REDEEM	crank-only
+SDGNRS._redemptionBatches	REDEEM	player-written
+SDGNRS._batchPlayers	REDEEM	player-written
+SDGNRS._batchPlayerCounts	REDEEM	player-written
+SDGNRS._redemptionCursor	REDEEM	crank-only
+(word) window cohort word via _slotWord	WORD	crank-only
+CRAPS._slotState	CSLOT	player-written
+(constant) bound=slot number	NOFIT	n/a
+(word) r.drawWord = hash2(FUTURE_BATTLE,dailyWord)	WORD	crank-only
+CRAPS._activeJackpotSlot	LOCK	crank-only
+CRAPS._battles	CSLOT	player-written
+CRAPS._dayTickets	CSLOT	player-written
+CRAPS._bets	CSLOT	player-written
+CRAPS._highField	CSLOT	player-written
+(seed) from dice-window/dice-jackpot	NOFIT	n/a
+CRAPS._passCreditsById	LOCK	player-written
+CRAPS._battles	ONCE	player-written
+CRAPS._customBattle	ONCE	crank-only
+CRAPS._boostBudget	PHASE	player-written
+(amount) paid, betId	NOFIT	n/a
+GAME.rngWordByDay/rngDayTags[openingDay]	WORD	ruled
+GAME.levelPrizePool/level	PHASE	crank-only
+CRAPS._bets	LOCK	player-written
+GAME.decBattleRounds.count	DEC	crank-only
+GAME.decJackpotPlans.generatedEntries	DEC	crank-only
+GAME.rngWordCurrent/rngWordByDay (daily word of the window-closing request)	WORD	crank-only
+GAME.decBattleEntries	DEC	player-written
+GAME.decEntriesLevel	DEC	crank-only
+GAME.decBattleRounds.count/totalCreditedStack/capacity/winners	DEC	crank-only
+GAME.decBattleHeap	DEC	crank-only
+GAME.decBattleHeap + round.winners + round.capacity	DEC	crank-only
+GAME.decJackpotPlans.weights/generatedEntries	DEC	crank-only
+GAME.jackpotWork.traits	PHASE	crank-only
+GAME.traitBucketStale / GAME.ticketBufferLevels	TRAIT	crank-only
+GAME.jackpotWork.budget + terms.shares/targets (via pools)	POOL	crank-only
+GAME.decBattleRounds.poolWei (from post-skim futurePool)	POOL	crank-only
+GAME.decGeneratedOwners	DEC	crank-only
+GAME.decBattleHeap + round.winners/champion/paid	DEC	crank-only
+GAME.decBattleEntries.playerId	DEC	crank-only
+WWXRP._drawHeader	DAYKEY	player-written
+WWXRP._drawEntry	DAYKEY	player-written
+GAME.rngWordByDay/rngDayTags (word d+1)	WORD	crank-only
+bucket-of-entrant hash (day, walletId)	NOFIT	n/a
+WWXRP._incinHeader	LVLKEY	player-written
+WWXRP._incinEntry	LVLKEY	player-written
+GAME.lootboxRngPacked LR_GO_LVL (drain level)	TERM	crank-only
+GAME.rngFlagsAndNudges bit13 (terminal latch)	TERM	crank-only
+GAME.ticketQueue read cohort of drainLevel + foil tail	TKT	crank-only
+GAME.lvlTraitEntry[drainLevel&1] buckets	TRAIT	crank-only
+GAME.dailyHeroWagers live pool (terminal heroDay=dailyIdx)	TERM	crank-only
+GAME.rngRequestDay	TERM	crank-only
+GAME.dailyIdx	TERM	crank-only

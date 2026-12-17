@@ -2,11 +2,24 @@
 
 `scripts/rng-writeset.py` computes, for every externally callable function of every deployed contract
 in both deployment profiles, a sound over-approximation of the storage the call can write (and read)
-in its own transaction. It is the input to Layer B1 of the RNG proof plan: an entry whose write set
-misses every key of a freeze domain needs no lemma for that domain.
+in its own transaction. The table answers one question: which entries can write a given storage
+location.
+
+It is used to show that player-callable entries cannot write the keys a pending randomness draw reads.
+The draws are the decisions a VRF word reaches, and the storage they read is what
+[`RNG-GATE-STATUS.md`](RNG-GATE-STATUS.md) calls their identity inputs. For such a variable the table
+lists every entry that can write it. An entry that does not list it needs no further argument for it;
+every other writer needs a guard (a lock flag, the read/write buffer side, a later key, a separate bit
+lane) shown to keep its write away from the keys the draw reads. The table does not model those guards;
+it says where they are needed.
 
 It is independent of `scripts/lib/rng_flow.py`: it reads solc's own AST and storage layout, not
 SlithIR, and shares no code with the gate.
+
+The table is evidence for the contracts whose hashes `docs/audit/source-sha256.txt` lists at the build:
+`docs/audit/writeset/SOURCE-DIGEST` records the digest of those lines, and
+`test/unit/test_writeset.py` fails, asking for a regenerated table, when the manifest's contract lines
+no longer hash to it (same digest as `STORE_ELIMINATOR_REVIEWED` in `scripts/check-compiler-bugs.py`).
 
 ## Files
 
@@ -17,11 +30,13 @@ SlithIR, and shares no code with the gate.
 | `docs/audit/writeset/writeset-<profile>.json.gz` | the full table: per entry its writes and reads by container and label with every site (up to 8), TOP rows, outside calls, transient accesses; `writers`, `top_writers`; `write_site_text` (the source line of each write site, for the key shape) |
 | `docs/audit/writeset/profile-diff.tsv` | every write one profile has and the other lacks |
 | `docs/audit/writeset/facts-diff.tsv` | both directions against rng_flow's writer facts |
-| `docs/audit/writeset/known-misses.tsv`, `known-misses-check.tsv` | the 38 frozen items the per-draw inventory found missing from the facts, and where the read sets have them |
+| `docs/audit/writeset/known-misses.tsv`, `known-misses-check.tsv` | 38 items found missing from rng_flow's writer facts, and where the table's read sets have them. `known-misses.tsv` columns: `n`, `group`, `draw` (the decision the read belongs to), `frozen_variable`, `read_site` (cited source lines); the check adds the verdict and detail |
 | `docs/audit/writeset/dyn-containment.json`, `dyn-sample.tsv` | the dynamic containment run and the tests it ran |
 | `docs/audit/writeset/facts-gap-chains.json` | the call chain of each write the facts miss (the 28 traced chains) |
-| `docs/audit/writeset/closure-sdgnrs-runRedemptionWork-<profile>.json` | outgoing-call closure of the redemption worker (H-callee) |
-| `docs/audit/writeset/domain-writers.tsv`, `crank-only-writers.tsv` | per freeze-domain variable (from the per-draw domain map's `domains.tsv`, outside the repo), the entries other than the crank and the forwarders that can write it |
+| `docs/audit/writeset/closure-sdgnrs-runRedemptionWork-<profile>.json` | outgoing-call closure of the redemption worker |
+| `docs/audit/writeset/freeze-domains.tsv` | input of the `domains` query: the storage variables that randomness-dependent decisions read, with a domain code and a key class (columns below) |
+| `docs/audit/writeset/domain-writers.tsv`, `crank-only-writers.tsv` | output of the `domains` query on `freeze-domains.tsv`: per variable, the entries other than the crank and the forwarders that can write it (`crank-only-writers.tsv`: the rows whose key class is `crank-only`) |
+| `docs/audit/writeset/SOURCE-DIGEST` | `contracts-sha256`: sha256 over the sorted `contracts/` lines of `docs/audit/source-sha256.txt` when the table was built, and the number of those lines |
 
 Labels: the container's state variable, `[]` for a mapping value or array element, `.field` for a struct
 member (`playerState[].streak`); a dynamic array's own slot (its length) is the bare name; an ERC-7201
@@ -36,7 +51,7 @@ Queries:
     zcat docs/audit/writeset/writes.tsv.gz | awk -F'\t' '$2=="GAME.purchase(...)"'
     python3 scripts/rng-writeset.py why 'CRAPS.closeBattle(uint64)=GAME.dailyComplete'   # the call chain
     python3 scripts/rng-writeset.py closure sDGNRS.runRedemptionWork --callers-of GAME,COINFLIP
-    python3 scripts/rng-writeset.py domains <domains.tsv> --key-class crank-only
+    python3 scripts/rng-writeset.py domains docs/audit/writeset/freeze-domains.tsv --key-class crank-only
 
 `why` prints the shortest call chain (function by function, with the storage container each runs on)
 from an entry to a write of a location; `closure` lists every protocol frame a function's calls can
@@ -47,10 +62,35 @@ Each entry's `frames` field in the JSON lists the frames it can enter.
 The `class` column is rng_flow's caller class (PLAYER, CONTRACT:<caller>, ROLE:<check>), copied from the
 facts JSON given to `build --facts`; this tool does not model access control.
 
-Regenerate (about 30 s, 0.6 GB; no via-IR build):
+`freeze-domains.tsv` has one row per distinct (variable, domain, key class), tab separated, with a header:
+
+| column | content |
+|---|---|
+| `variable` | the storage variable as `CONTAINER.name` (`GAME.rngWordByDay`). The cell is free text: it may name several variables or describe an input that is not storage (`calldata ...`, `(constant) ...`); the query takes every `CONTAINER.name` in it, for the containers GAME, COINFLIP, JACKPOTS, CRAPS, SDGNRS, QUESTS, AFFILIATE, WWXRP, ADMIN |
+| `domain` | a short code grouping variables a decision reads under the same protection (`WORD`, `PHASE`, `TRAIT`, `RBUF`, `LOCK`, ...); carried to the output, not interpreted |
+| `key_class` | `crank-only`: no player entry is claimed to write it; `player-written`: some player entry writes it and a guard separates the write from the read; `ruled`: an accepted design decision; `n/a`: not a storage variable |
+
+The list and the key classes are a reviewed input (160 rows: 90 `crank-only`, 58 `player-written`, 11
+`n/a`, 1 `ruled`), not derived by the tool. The `domains` query tests the `crank-only` claim: it lists
+every entry that can write the variable apart from the crank, the forwarders that reach it and module
+self-calls.
+
+Regenerate. The build compiles the committed state (`HEAD`), refuses to run unless every `contracts/` file
+committed there has the hash `docs/audit/source-sha256.txt` lists, and writes `SOURCE-DIGEST`. It takes about
+30 s and 0.6 GB (no via-IR build); its scratch trees and compiler output go to `$RNG_WRITESET_WORK`
+(default `~/.cache/rng-writeset`). The facts file is the `rng-flow-facts.json` the randomness gate writes
+next to its Slither build (`forge-out-slither/`, see `.github/workflows/ci.yml`):
 
     python3 scripts/rng-writeset.py build --facts <forge-out-slither>/rng-flow-facts.json
+    python3 scripts/rng-writeset.py diff-facts <forge-out-slither>/rng-flow-facts.json --out docs/audit/writeset/facts-diff.tsv
+    python3 scripts/rng-writeset.py misses --out docs/audit/writeset/known-misses-check.tsv
+    python3 scripts/rng-writeset.py domains docs/audit/writeset/freeze-domains.tsv --key-class "" --out docs/audit/writeset/domain-writers.tsv > /dev/null
+    python3 scripts/rng-writeset.py domains docs/audit/writeset/freeze-domains.tsv --out docs/audit/writeset/crank-only-writers.tsv > /dev/null
     python3 scripts/rng-writeset.py --self-test
+
+(`--key-class ""` keeps every key class; the default is `crank-only`.) `facts-gap-chains.json`, the
+`closure-*` files and `dyn-containment.json` are written by the `why`, `closure` and `dyn` commands
+(below and in Validation).
 
 ## Method
 
@@ -159,8 +199,8 @@ Precision refinements (each keeps soundness; each has a self-test):
   entry.
 - Constructors and deployment-time state are not entries.
 - Granularity is the declared field. Bit lanes inside one uint256 (lootboxRngPacked, rngFlagsAndNudges,
-  `_passCreditsById`) and key-level separation (which day, which buffer) are Layer B2's job; the
-  `write_site_text` column gives the key shape at each site.
+  `_passCreditsById`) and key-level separation (which day, which buffer) need a separate argument per
+  guard; the `write_site_text` column gives the key shape at each site.
 - Reads are over-approximated more loosely than writes; 10 entries per profile keep a read-side TOP row
   (the CRAPS `extsload` view entries read any slot by design; WWXRP views whose bucket argument is
   unchecked before the slot arithmetic; the forwarders that reach them).
@@ -213,7 +253,7 @@ memory struct fields and in memory arguments the callee fills; a raw offset insi
 element; allowlist and selector guards; recursion; foreign-layout delegatecalls landing by slot; an
 unresolved slot is TOP.
 
-**The 38 known misses** (`known-misses-check.tsv`): every one of the 33 storage items is in the read sets.
+**The 38 items found missing from rng_flow's writer facts** (`known-misses-check.tsv`): every one of the 33 storage items is in the read sets.
 25 are read at the cited line; 8 inside the helper the cited line calls: `_topEntry` (`bafTop`, twice),
 `_recordedDailyWord` (`rngWordByDay`), `_lrRead` (`lootboxRngPacked`, twice), the CRAPS
 `extsload_g2807007` body reached from the Decimator (`_passCreditsById`), and the ticket-queue and
@@ -280,23 +320,23 @@ Reproduce the dynamic run: in a scratch copy of the tree (node_modules and lib/f
 `scripts/run-rng-witness-tests.py` (`reduced_lines`), then
 `python3 scripts/rng-writeset.py dyn <log dirs> --tree <scratch tree> --out dyn-containment.json`.
 
-## What the table says for the proof layers
+## What the table says about the variables decisions read
 
-- **Crank-only keys** (`crank-only-writers.tsv`, the domain map's 276 crank-only items, 67 distinct
-  variables): 37 variables have no writer but the crank (`GAME.mineRun`, `SDGNRS.gameAdvance`), the
+- **Crank-only keys** (`crank-only-writers.tsv`, the 90 `crank-only` rows of `freeze-domains.tsv`, 65
+  distinct variables): 37 variables have no writer but the crank (the advance entries `GAME.mineRun` and `SDGNRS.gameAdvance`), the
   forwarders that reach it (`VAULT.playerAction` allowlists `GAME.mineRun`; `OWNER_GOVERNANCE.directAction`
   reaches `VAULT.playerAction`; `OWNER_GOVERNANCE.execute`) and module self-calls. GAME slot 0's lock fields
   (`rngLockedFlag`, `ticketWriteSlot`, `prizePoolFrozen`, `gameOver`) have no other writer in either profile. The others have
-  contract-only (CONTRACT:/ROLE:) writers, and a few have PLAYER writers that need a key or bit-lane lemma:
+  contract-only (CONTRACT:/ROLE:) writers, and a few have PLAYER writers that need a key or bit-lane argument:
   `lootboxRngPacked` (purchases, betDegenerette, CRAPS.closeBattle through setCrapsRngPending's masked raw
   write), `rngFlagsAndNudges` (redeemFlip, reverseFlip, ADMIN.vote, CRAPS.closeBattle), `ticketQueue`
   (purchases, claims, borrow, redemption claims), `decBattleRounds`/`decBattleEntries` (COIN.decimatorBurn),
   `dailyHeroWagers` (betDegenerette).
 - **Writes the facts miss** (`facts-gap-chains.json`): 28 (entry, variable) pairs, each with its call chain;
   among them PLAYER entries writing `GAME.dailyComplete` and `lastDailyCompletedAt` (CRAPS.closeBattle ->
-  registerRngSlot_g709 -> GAME.setCrapsRngPending_g1406 -> `_certifyRngComplete`), which the lifecycle
-  invariants need in their writer sets.
-- **H-callee** (`closure-sdgnrs-runRedemptionWork-*.json`, both profiles alike): of the redemption worker's
+  registerRngSlot_g709 -> GAME.setCrapsRngPending_g1406 -> `_certifyRngComplete`), which any writer list
+  for the daily-completion state must include.
+- **Calls back into sDGNRS from the redemption worker** (`closure-sdgnrs-runRedemptionWork-*.json`, both profiles alike): of the redemption worker's
   calls into the Game and Coinflip, `GAME.resolveRedemptionLootbox` can call back
   `sDGNRS.transferFromPool_g106128` (writes sDGNRS `poolBalances[]`, `balanceOf[]`, `_totalSupply`) and
   `GAME.claimClaimable` can reach `sDGNRS.depositSteth` / `sDGNRS.receive` (no sDGNRS storage writes); the
