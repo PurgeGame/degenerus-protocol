@@ -1,0 +1,557 @@
+{
+ "function": "sDGNRS.runRedemptionWork",
+ "profile": "eip170",
+ "contexts": 2,
+ "frames": [
+  [
+   "ADMIN",
+   "VAULT",
+   "DegenerusVault.receive",
+   "call",
+   false,
+   "contracts/DegenerusAdmin.sol:519"
+  ],
+  [
+   "CRAPS",
+   "GAME",
+   "DegenerusGame.dailyScheduleOpen_g214",
+   "call",
+   true,
+   "contracts/LootboxCraps.sol:116"
+  ],
+  [
+   "CRAPS",
+   "GAME",
+   "DegenerusGame.extsload_g2807007",
+   "staticcall",
+   true,
+   "contracts/LootboxCraps.sol:159"
+  ],
+  [
+   "GAME",
+   "ADMIN",
+   "DegenerusAdmin.receive",
+   "call",
+   false,
+   "contracts/modules/DegenerusGamePayoutUtils.sol:69"
+  ],
+  [
+   "GAME",
+   "ADMIN",
+   "DegenerusAdmin.receive",
+   "call",
+   false,
+   "contracts/modules/GameActions.sol:77"
+  ],
+  [
+   "GAME",
+   "COINFLIP",
+   "Coinflip.creditFlip_g317",
+   "call",
+   false,
+   "contracts/modules/DegenerusGameLootboxModule.sol:436"
+  ],
+  [
+   "GAME",
+   "CRAPS",
+   "CrapsBattle.deliverPasses",
+   "call",
+   false,
+   "contracts/modules/DegenerusGameLootboxModule.sol:451"
+  ],
+  [
+   "GAME",
+   "DGNRS",
+   "DGNRS.receive",
+   "call",
+   false,
+   "contracts/modules/DegenerusGamePayoutUtils.sol:69"
+  ],
+  [
+   "GAME",
+   "DGNRS",
+   "DGNRS.receive",
+   "call",
+   false,
+   "contracts/modules/GameActions.sol:77"
+  ],
+  [
+   "GAME",
+   "GAME",
+   "DegenerusGame.receive",
+   "call",
+   false,
+   "contracts/modules/DegenerusGamePayoutUtils.sol:69"
+  ],
+  [
+   "GAME",
+   "GAME",
+   "DegenerusGame.receive",
+   "call",
+   false,
+   "contracts/modules/GameActions.sol:77"
+  ],
+  [
+   "GAME",
+   "GAME_ACTIONS_MODULE",
+   "Eip170Actions.claimClaimable",
+   "delegatecall",
+   false,
+   "contracts/modules/GameComponentCall.sol:10"
+  ],
+  [
+   "GAME",
+   "GAME_ACTIONS_MODULE",
+   "Eip170Actions.recordAfkingSecondary_g3316",
+   "delegatecall",
+   false,
+   "contracts/modules/GameComponentCall.sol:10"
+  ],
+  [
+   "GAME",
+   "GAME_BOON_MODULE",
+   "Eip170Boon.rollBoxBoons",
+   "delegatecall",
+   false,
+   "contracts/modules/GameComponentCall.sol:10"
+  ],
+  [
+   "GAME",
+   "GAME_DEGENERETTE_MODULE",
+   "Eip170Degenerette.resolveEthSpinFromBox",
+   "delegatecall",
+   false,
+   "contracts/modules/GameComponentCall.sol:10"
+  ],
+  [
+   "GAME",
+   "GAME_DEGENERETTE_MODULE",
+   "Eip170Degenerette.resolveFlipSpinsFromBox",
+   "delegatecall",
+   false,
+   "contracts/modules/GameComponentCall.sol:10"
+  ],
+  [
+   "GAME",
+   "GAME_DEGENERETTE_MODULE",
+   "Eip170Degenerette.resolveWwxrpSpinFromBox",
+   "delegatecall",
+   false,
+   "contracts/modules/GameComponentCall.sol:10"
+  ],
+  [
+   "GAME",
+   "GAME_LOOTBOX_MODULE",
+   "Eip170Lootbox.creditRedemptionDirect",
+   "delegatecall",
+   false,
+   "contracts/modules/GameFacade.sol:1058"
+  ],
+  [
+   "GAME",
+   "GAME_LOOTBOX_MODULE",
+   "Eip170Lootbox.resolveLootboxDirect",
+   "delegatecall",
+   false,
+   "contracts/modules/DegenerusGameDegeneretteModule.sol:1127"
+  ],
+  [
+   "GAME",
+   "GAME_LOOTBOX_MODULE",
+   "Eip170Lootbox.resolveRedemptionLootbox",
+   "delegatecall",
+   false,
+   "contracts/modules/GameFacade.sol:1046"
+  ],
+  [
+   "GAME",
+   "GNRUS",
+   "GNRUS.receive",
+   "call",
+   false,
+   "contracts/modules/DegenerusGamePayoutUtils.sol:69"
+  ],
+  [
+   "GAME",
+   "GNRUS",
+   "GNRUS.receive",
+   "call",
+   false,
+   "contracts/modules/GameActions.sol:77"
+  ],
+  [
+   "GAME",
+   "QUESTS",
+   "Eip170Quests.awardQuestStreakBonus",
+   "call",
+   false,
+   "contracts/modules/GameBoonActions.sol:712"
+  ],
+  [
+   "GAME",
+   "QUESTS",
+   "Eip170Quests.awardQuestStreakShield",
+   "call",
+   false,
+   "contracts/modules/GameBoonActions.sol:542"
+  ],
+  [
+   "GAME",
+   "SDGNRS",
+   "sDGNRS.depositSteth",
+   "call",
+   false,
+   "contracts/modules/DegenerusGamePayoutUtils.sol:38"
+  ],
+  [
+   "GAME",
+   "SDGNRS",
+   "sDGNRS.poolBalance",
+   "call",
+   true,
+   "contracts/modules/DegenerusGameDegeneretteModule.sol:861"
+  ],
+  [
+   "GAME",
+   "SDGNRS",
+   "sDGNRS.poolBalance",
+   "call",
+   true,
+   "contracts/modules/DegenerusGameLootboxModule.sol:1021"
+  ],
+  [
+   "GAME",
+   "SDGNRS",
+   "sDGNRS.receive",
+   "call",
+   false,
+   "contracts/modules/DegenerusGamePayoutUtils.sol:69"
+  ],
+  [
+   "GAME",
+   "SDGNRS",
+   "sDGNRS.receive",
+   "call",
+   false,
+   "contracts/modules/GameActions.sol:77"
+  ],
+  [
+   "GAME",
+   "SDGNRS",
+   "sDGNRS.redemptionSettlementPending_g153837",
+   "call",
+   true,
+   "contracts/storage/DegenerusGameStorage.sol:4796"
+  ],
+  [
+   "GAME",
+   "SDGNRS",
+   "sDGNRS.transferFromPool_g106128",
+   "call",
+   false,
+   "contracts/modules/DegenerusGameDegeneretteModule.sol:870"
+  ],
+  [
+   "GAME",
+   "SDGNRS",
+   "sDGNRS.transferFromPool_g106128",
+   "call",
+   false,
+   "contracts/modules/DegenerusGameLootboxModule.sol:1318"
+  ],
+  [
+   "GAME",
+   "VAULT",
+   "DegenerusVault.receive",
+   "call",
+   false,
+   "contracts/modules/DegenerusGamePayoutUtils.sol:69"
+  ],
+  [
+   "GAME",
+   "VAULT",
+   "DegenerusVault.receive",
+   "call",
+   false,
+   "contracts/modules/GameActions.sol:77"
+  ],
+  [
+   "GAME",
+   "WWXRP",
+   "WWXRP.creditPrize",
+   "call",
+   false,
+   "contracts/modules/DegenerusGameLootboxModule.sol:437"
+  ],
+  [
+   "QUESTS",
+   "GAME",
+   "DegenerusGame.recordAfkingSecondary_g3316",
+   "call",
+   false,
+   "contracts/DegenerusQuests.sol:651"
+  ],
+  [
+   "SDGNRS",
+   "COINFLIP",
+   "Coinflip.creditFlip_g317",
+   "call",
+   false,
+   "contracts/sDGNRS.sol:1251"
+  ],
+  [
+   "SDGNRS",
+   "GAME",
+   "DegenerusGame.claimClaimable",
+   "call",
+   false,
+   "contracts/sDGNRS.sol:1125"
+  ],
+  [
+   "SDGNRS",
+   "GAME",
+   "DegenerusGame.claimableWinningsOf",
+   "call",
+   true,
+   "contracts/sDGNRS.sol:1448"
+  ],
+  [
+   "SDGNRS",
+   "GAME",
+   "DegenerusGame.creditRedemptionDirect",
+   "call",
+   false,
+   "contracts/sDGNRS.sol:1278"
+  ],
+  [
+   "SDGNRS",
+   "GAME",
+   "DegenerusGame.creditRedemptionDirect",
+   "call",
+   false,
+   "contracts/sDGNRS.sol:1284"
+  ],
+  [
+   "SDGNRS",
+   "GAME",
+   "DegenerusGame.redemptionReserve",
+   "call",
+   true,
+   "contracts/sDGNRS.sol:1449"
+  ],
+  [
+   "SDGNRS",
+   "GAME",
+   "DegenerusGame.resolveRedemptionLootbox",
+   "call",
+   false,
+   "contracts/sDGNRS.sol:1273"
+  ],
+  [
+   "SDGNRS",
+   "GAME",
+   "DegenerusGame.rngConsumerStage_g379",
+   "call",
+   true,
+   "contracts/sDGNRS.sol:534"
+  ]
+ ],
+ "writes": {
+  "COINFLIP": [
+   "coinflipStakeOverflow[][]",
+   "coinflipStakeRing[][]"
+  ],
+  "CRAPS": [
+   "_bets[]",
+   "_daySeated[][]",
+   "_dayTickets[]",
+   "_passCreditsById[]"
+  ],
+  "GAME": [
+   "_redemptionReserveStored",
+   "_subscribers[]",
+   "balancesPacked[]",
+   "boonPacked[].slot0",
+   "boonPacked[].slot1",
+   "claimablePool",
+   "farFutureOwed[][]",
+   "lootboxEvCapPacked[]",
+   "mintPacked_[]",
+   "prizePoolsPacked",
+   "ticketPending[]",
+   "ticketQueue[]",
+   "ticketQueue[][]",
+   "wallets[]"
+  ],
+  "QUESTS": [
+   "ns(DegenerusQuestsStorage).questPlayerState[].baseStreak",
+   "ns(DegenerusQuestsStorage).questPlayerState[].completionMask",
+   "ns(DegenerusQuestsStorage).questPlayerState[].lastActiveDay",
+   "ns(DegenerusQuestsStorage).questPlayerState[].lastSyncDay",
+   "ns(DegenerusQuestsStorage).questPlayerState[].shieldCenturyHighWater",
+   "ns(DegenerusQuestsStorage).questPlayerState[].streak",
+   "ns(DegenerusQuestsStorage).questPlayerState[].streakShield"
+  ],
+  "SDGNRS": [
+   "_batchPlayerCounts",
+   "_pendingRedemptionEthValue",
+   "_redemptionBatches[].ethPayout",
+   "_redemptionBatches[].flipReward",
+   "_redemptionBatches[].roll",
+   "_redemptionCursor",
+   "_settlingBatch",
+   "_settlingReserveLeft",
+   "_totalSupply",
+   "balanceOf[]",
+   "poolBalances[]"
+  ],
+  "WWXRP": [
+   "_claimable[]"
+  ]
+ },
+ "top_writes": [],
+ "calls_into": [
+  {
+   "call": [
+    "COINFLIP",
+    "Coinflip.creditFlip_g317",
+    "call",
+    "contracts/sDGNRS.sol:1251"
+   ],
+   "reaches_frames": 0,
+   "state_changing_callbacks_into_SDGNRS": [],
+   "writes_in_SDGNRS": [],
+   "top": []
+  },
+  {
+   "call": [
+    "GAME",
+    "DegenerusGame.claimClaimable",
+    "call",
+    "contracts/sDGNRS.sol:1125"
+   ],
+   "reaches_frames": 15,
+   "state_changing_callbacks_into_SDGNRS": [
+    [
+     "GAME",
+     "SDGNRS",
+     "sDGNRS.depositSteth",
+     "call",
+     false,
+     "contracts/modules/DegenerusGamePayoutUtils.sol:38"
+    ],
+    [
+     "GAME",
+     "SDGNRS",
+     "sDGNRS.receive",
+     "call",
+     false,
+     "contracts/modules/DegenerusGamePayoutUtils.sol:69"
+    ],
+    [
+     "GAME",
+     "SDGNRS",
+     "sDGNRS.receive",
+     "call",
+     false,
+     "contracts/modules/GameActions.sol:77"
+    ]
+   ],
+   "writes_in_SDGNRS": [],
+   "top": []
+  },
+  {
+   "call": [
+    "GAME",
+    "DegenerusGame.claimableWinningsOf",
+    "call",
+    "contracts/sDGNRS.sol:1448"
+   ],
+   "reaches_frames": 0,
+   "state_changing_callbacks_into_SDGNRS": [],
+   "writes_in_SDGNRS": [],
+   "top": []
+  },
+  {
+   "call": [
+    "GAME",
+    "DegenerusGame.creditRedemptionDirect",
+    "call",
+    "contracts/sDGNRS.sol:1278"
+   ],
+   "reaches_frames": 1,
+   "state_changing_callbacks_into_SDGNRS": [],
+   "writes_in_SDGNRS": [],
+   "top": []
+  },
+  {
+   "call": [
+    "GAME",
+    "DegenerusGame.creditRedemptionDirect",
+    "call",
+    "contracts/sDGNRS.sol:1284"
+   ],
+   "reaches_frames": 1,
+   "state_changing_callbacks_into_SDGNRS": [],
+   "writes_in_SDGNRS": [],
+   "top": []
+  },
+  {
+   "call": [
+    "GAME",
+    "DegenerusGame.redemptionReserve",
+    "call",
+    "contracts/sDGNRS.sol:1449"
+   ],
+   "reaches_frames": 0,
+   "state_changing_callbacks_into_SDGNRS": [],
+   "writes_in_SDGNRS": [],
+   "top": []
+  },
+  {
+   "call": [
+    "GAME",
+    "DegenerusGame.resolveRedemptionLootbox",
+    "call",
+    "contracts/sDGNRS.sol:1273"
+   ],
+   "reaches_frames": 19,
+   "state_changing_callbacks_into_SDGNRS": [
+    [
+     "GAME",
+     "SDGNRS",
+     "sDGNRS.transferFromPool_g106128",
+     "call",
+     false,
+     "contracts/modules/DegenerusGameDegeneretteModule.sol:870"
+    ],
+    [
+     "GAME",
+     "SDGNRS",
+     "sDGNRS.transferFromPool_g106128",
+     "call",
+     false,
+     "contracts/modules/DegenerusGameLootboxModule.sol:1318"
+    ]
+   ],
+   "writes_in_SDGNRS": [
+    "_totalSupply",
+    "balanceOf[]",
+    "poolBalances[]"
+   ],
+   "top": []
+  },
+  {
+   "call": [
+    "GAME",
+    "DegenerusGame.rngConsumerStage_g379",
+    "call",
+    "contracts/sDGNRS.sol:534"
+   ],
+   "reaches_frames": 1,
+   "state_changing_callbacks_into_SDGNRS": [],
+   "writes_in_SDGNRS": [],
+   "top": []
+  }
+ ]
+}

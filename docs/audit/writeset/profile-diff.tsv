@@ -1,0 +1,139 @@
+entry	kind	only_in	container	label
+CRAPS_LIFECYCLE_MODULE.admitCustom(uint64)	entry	eip170		
+CRAPS_LIFECYCLE_MODULE.appendJackpotBattle(uint256[],uint256,bool)	entry	eip170		
+CRAPS_LIFECYCLE_MODULE.closeBattle(uint64)	entry	eip170		
+CRAPS_LIFECYCLE_MODULE.convertNormalToHigh(uint32,uint32)	entry	eip170		
+CRAPS_LIFECYCLE_MODULE.createBattle(uint32,uint8,uint16,uint24,uint40,bool,uint16)	entry	eip170		
+CRAPS_LIFECYCLE_MODULE.donate(bool,uint256,uint24)	entry	eip170		
+CRAPS_LIFECYCLE_MODULE.finalizeBattle_g3665(CrapsBattleStorage.Window,uint256,uint256)	entry	eip170		
+CRAPS_LIFECYCLE_MODULE.jackpotProgress()	entry	eip170		
+CRAPS_LIFECYCLE_MODULE.lockJackpotBattle(uint24,uint256,uint24)	entry	eip170		
+CRAPS_LIFECYCLE_MODULE.payBattlePot(uint64,bytes32,uint256,uint256,uint256,uint256)	entry	eip170		
+CRAPS_LIFECYCLE_MODULE.prepareJackpotBattle(uint24,uint256)	entry	eip170		
+CRAPS_LIFECYCLE_MODULE.registerRngSlot_g709(uint48,uint64,bytes32)	entry	eip170		
+CRAPS_LIFECYCLE_MODULE.runCrapsMaintenance_g10712(uint256)	entry	eip170		
+CRAPS_LIFECYCLE_MODULE.runCrapsReadWork(uint48,uint256)	entry	eip170		
+CRAPS_LIFECYCLE_MODULE.runDailyBattleWork(uint256)	entry	eip170		
+CRAPS_LIFECYCLE_MODULE.setBattleCreator(address,bool)	entry	eip170		
+CRAPS_LIFECYCLE_MODULE.settleHighRollerReserve(uint64)	entry	eip170		
+CRAPS_LIFECYCLE_MODULE.upgradeReservedDay(uint32,uint24)	entry	eip170		
+GAME_ACTIONS_MODULE.adminStakeEthForStEth(uint256)	entry	eip170		
+GAME_ACTIONS_MODULE.adminSwapEthForStEth(address,uint256)	entry	eip170		
+GAME_ACTIONS_MODULE.boonPacked()	entry	eip170		
+GAME_ACTIONS_MODULE.claimAffiliateDgnrs(uint32)	entry	eip170		
+GAME_ACTIONS_MODULE.claimBingo(uint32,uint24,uint8,uint32[8])	entry	eip170		
+GAME_ACTIONS_MODULE.claimClaimable(uint32)	entry	eip170		
+GAME_ACTIONS_MODULE.claimWinnings(uint32,uint256)	entry	eip170		
+GAME_ACTIONS_MODULE.claimWinningsStethFirst()	entry	eip170		
+GAME_ACTIONS_MODULE.depositAfkingFunding(uint32)	entry	eip170		
+GAME_ACTIONS_MODULE.drainAffiliateBases(uint256,uint256)	entry	eip170		
+GAME_ACTIONS_MODULE.floorAfkingStreakBase(uint32,uint16)	entry	eip170		
+GAME_ACTIONS_MODULE.gameOver()	entry	eip170		
+GAME_ACTIONS_MODULE.payRecordSdgnrs(uint32,uint256)	entry	eip170		
+GAME_ACTIONS_MODULE.recordAfkingSecondary_g3316(uint32,uint16)	entry	eip170		
+GAME_ACTIONS_MODULE.registerWalletIdentity(address)	entry	eip170		
+GAME_ACTIONS_MODULE.registerWallet_g9539(address,bool)	entry	eip170		
+GAME_ACTIONS_MODULE.reverseFlip(uint256)	entry	eip170		
+GAME_ACTIONS_MODULE.setLootboxRngThreshold(uint256)	entry	eip170		
+GAME_ACTIONS_MODULE.setMiddayMaxBasefee(uint256)	entry	eip170		
+GAME_ACTIONS_MODULE.setOperatorApproval(uint32,address,bool)	entry	eip170		
+GAME_ADVANCE_MODULE.runDailyPhase_g2582(uint256)	W	glamsterdam	MODULE_SELF	ticketCursor
+GAME_ADVANCE_MODULE.runDailyPhase_g2582(uint256)	W	glamsterdam	MODULE_SELF	ticketLevel
+GAME_ADVANCE_MODULE.runDailyPhase_g2582(uint256)	W	glamsterdam	MODULE_SELF	ticketSoloOffset
+GAME_ADVANCE_MODULE.runTerminalPhase(uint256)	W	glamsterdam	MODULE_SELF	decBattleHeap[]
+GAME_ADVANCE_MODULE.runTerminalPhase(uint256)	W	glamsterdam	MODULE_SELF	decBattleRounds[].capacity
+GAME_ADVANCE_MODULE.runTerminalPhase(uint256)	W	glamsterdam	MODULE_SELF	decBattleRounds[].poolWei
+GAME_ADVANCE_MODULE.runTerminalPhase(uint256)	W	glamsterdam	MODULE_SELF	decBattleRounds[].winners
+GAME_ADVANCE_MODULE.runTerminalPhase(uint256)	W	glamsterdam	MODULE_SELF	decGeneratedOwners[]
+GAME_ADVANCE_MODULE.runTerminalPhase(uint256)	W	glamsterdam	MODULE_SELF	decJackpotPlans[].cursor
+GAME_ADVANCE_MODULE.runTerminalPhase(uint256)	W	glamsterdam	MODULE_SELF	decJackpotPlans[].generatedEntries
+GAME_ADVANCE_MODULE.runTerminalPhase(uint256)	W	glamsterdam	MODULE_SELF	decJackpotPlans[].mode
+GAME_ADVANCE_MODULE.runTerminalPhase(uint256)	W	glamsterdam	MODULE_SELF	decJackpotPlans[].soloAmount
+GAME_ADVANCE_MODULE.runTerminalPhase(uint256)	W	glamsterdam	MODULE_SELF	decJackpotPlans[].weights
+GAME_ADVANCE_MODULE.runTerminalPhase(uint256)	W	glamsterdam	MODULE_SELF	goldenTicket
+GAME_AFKING_MODULE.boonPacked()	entry	eip170		
+GAME_AFKING_MODULE.gameOver()	entry	eip170		
+GAME_BOON_MODULE.boonPacked()	entry	eip170		
+GAME_BOON_MODULE.consumeCoinflipBoon_g2902(uint32)	entry	eip170		
+GAME_BOON_MODULE.consumeDecimatorBoon(uint32)	entry	eip170		
+GAME_BOON_MODULE.gameOver()	entry	eip170		
+GAME_BOON_MODULE.giveBoon(uint32,uint32,uint8)	entry	eip170		
+GAME_DEGENERETTE_MODULE.betDegenerette(uint32,uint8,uint128,uint8,uint8)	entry	eip170		
+GAME_DEGENERETTE_MODULE.boonPacked()	entry	eip170		
+GAME_DEGENERETTE_MODULE.gameOver()	entry	eip170		
+GAME_FOILPACK_MODULE.boonPacked()	entry	eip170		
+GAME_FOILPACK_MODULE.gameOver()	entry	eip170		
+GAME_GAMEOVER_MODULE.boonPacked()	entry	eip170		
+GAME_GAMEOVER_MODULE.gameOver()	entry	eip170		
+GAME_JACKPOT_DRAW_MODULE.boonPacked()	entry	eip170		
+GAME_JACKPOT_DRAW_MODULE.gameOver()	entry	eip170		
+GAME_JACKPOT_MODULE.boonPacked()	entry	eip170		
+GAME_JACKPOT_MODULE.gameOver()	entry	eip170		
+GAME_MINER_MODULE.boonPacked()	entry	eip170		
+GAME_MINER_MODULE.gameOver()	entry	eip170		
+GAME_MINER_MODULE.mineRun(uint32)	entry	eip170		
+GAME_MINER_MODULE.minerAction()	entry	eip170		
+GAME_PURCHASE_MODULE.boonPacked()	entry	eip170		
+GAME_PURCHASE_MODULE.borrow(uint32,uint24,uint256,uint256)	entry	eip170		
+GAME_PURCHASE_MODULE.clearDebtNow(uint32)	entry	eip170		
+GAME_PURCHASE_MODULE.gameOver()	entry	eip170		
+GAME_PURCHASE_MODULE.purchase(uint32,uint256,uint256,bytes32,MintPaymentKind)	entry	eip170		
+GAME_PURCHASE_MODULE.redeemFlip(uint32,uint256)	entry	eip170		
+GAME_PURCHASE_MODULE.sweepAccounts(uint32[])	entry	eip170		
+GAME_PURCHASE_MODULE.withdrawAfkingFunding(uint32,uint256)	entry	eip170		
+GAME_TICKET_MODULE.boonPacked()	entry	eip170		
+GAME_TICKET_MODULE.gameOver()	entry	eip170		
+OWNER_GOVERNANCE.execute(uint256,bytes)	W	eip170	MODULE_SELF	_activeJackpotSlot
+OWNER_GOVERNANCE.execute(uint256,bytes)	W	eip170	MODULE_SELF	_afkingResetDay
+OWNER_GOVERNANCE.execute(uint256,bytes)	W	eip170	MODULE_SELF	_battleCreator[]
+OWNER_GOVERNANCE.execute(uint256,bytes)	W	eip170	MODULE_SELF	_battleDays[]
+OWNER_GOVERNANCE.execute(uint256,bytes)	W	eip170	MODULE_SELF	_battles[]
+OWNER_GOVERNANCE.execute(uint256,bytes)	W	eip170	MODULE_SELF	_bets[]
+OWNER_GOVERNANCE.execute(uint256,bytes)	W	eip170	MODULE_SELF	_customBattleCount
+OWNER_GOVERNANCE.execute(uint256,bytes)	W	eip170	MODULE_SELF	_customBattle[]
+OWNER_GOVERNANCE.execute(uint256,bytes)	W	eip170	MODULE_SELF	_dayStaked[]
+OWNER_GOVERNANCE.execute(uint256,bytes)	W	eip170	MODULE_SELF	_dayTickets[]
+OWNER_GOVERNANCE.execute(uint256,bytes)	W	eip170	MODULE_SELF	_fundedCustomSlots[]
+OWNER_GOVERNANCE.execute(uint256,bytes)	W	eip170	MODULE_SELF	_highField[]
+OWNER_GOVERNANCE.execute(uint256,bytes)	W	eip170	MODULE_SELF	_highRollerReserve
+OWNER_GOVERNANCE.execute(uint256,bytes)	W	eip170	MODULE_SELF	_jackpotRounds[].added
+OWNER_GOVERNANCE.execute(uint256,bytes)	W	eip170	MODULE_SELF	_jackpotRounds[].awardTarget
+OWNER_GOVERNANCE.execute(uint256,bytes)	W	eip170	MODULE_SELF	_jackpotRounds[].bankroll
+OWNER_GOVERNANCE.execute(uint256,bytes)	W	eip170	MODULE_SELF	_jackpotRounds[].bountyUnits
+OWNER_GOVERNANCE.execute(uint256,bytes)	W	eip170	MODULE_SELF	_jackpotRounds[].day
+OWNER_GOVERNANCE.execute(uint256,bytes)	W	eip170	MODULE_SELF	_jackpotRounds[].drawCursor
+OWNER_GOVERNANCE.execute(uint256,bytes)	W	eip170	MODULE_SELF	_jackpotRounds[].drawWord
+OWNER_GOVERNANCE.execute(uint256,bytes)	W	eip170	MODULE_SELF	_jackpotRounds[].drawnCount
+OWNER_GOVERNANCE.execute(uint256,bytes)	W	eip170	MODULE_SELF	_jackpotRounds[].drawnUnits
+OWNER_GOVERNANCE.execute(uint256,bytes)	W	eip170	MODULE_SELF	_jackpotRounds[].entryPrice
+OWNER_GOVERNANCE.execute(uint256,bytes)	W	eip170	MODULE_SELF	_jackpotRounds[].level
+OWNER_GOVERNANCE.execute(uint256,bytes)	W	eip170	MODULE_SELF	_jackpotRounds[].multiplierBps
+OWNER_GOVERNANCE.execute(uint256,bytes)	W	eip170	MODULE_SELF	_jackpotRounds[].paidCount
+OWNER_GOVERNANCE.execute(uint256,bytes)	W	eip170	MODULE_SELF	_jackpotRounds[].paidUnits
+OWNER_GOVERNANCE.execute(uint256,bytes)	W	eip170	MODULE_SELF	_jackpotRounds[].potRemainder
+OWNER_GOVERNANCE.execute(uint256,bytes)	W	eip170	MODULE_SELF	_jackpotRounds[].requestDay
+OWNER_GOVERNANCE.execute(uint256,bytes)	W	eip170	MODULE_SELF	_jackpotRounds[].started
+OWNER_GOVERNANCE.execute(uint256,bytes)	W	eip170	MODULE_SELF	_jackpotRounds[].subsidyMultiplierBps
+OWNER_GOVERNANCE.execute(uint256,bytes)	W	eip170	MODULE_SELF	_jackpotRounds[].totalPool
+OWNER_GOVERNANCE.execute(uint256,bytes)	W	eip170	MODULE_SELF	_loansDueCount[]
+OWNER_GOVERNANCE.execute(uint256,bytes)	W	eip170	MODULE_SELF	_loansDue[][]
+OWNER_GOVERNANCE.execute(uint256,bytes)	W	eip170	MODULE_SELF	_minerSlot
+OWNER_GOVERNANCE.execute(uint256,bytes)	W	eip170	MODULE_SELF	_passCreditsById[]
+OWNER_GOVERNANCE.execute(uint256,bytes)	W	eip170	MODULE_SELF	_progressive
+OWNER_GOVERNANCE.execute(uint256,bytes)	W	eip170	MODULE_SELF	_rngSlotCursor[]
+OWNER_GOVERNANCE.execute(uint256,bytes)	W	eip170	MODULE_SELF	_rngSlots[]
+OWNER_GOVERNANCE.execute(uint256,bytes)	W	eip170	MODULE_SELF	_rngSlots[][]
+OWNER_GOVERNANCE.execute(uint256,bytes)	W	eip170	MODULE_SELF	_slotState[]
+OWNER_GOVERNANCE.execute(uint256,bytes)	W	eip170	MODULE_SELF	dailyHeroWagers[][]
+OWNER_GOVERNANCE.execute(uint256,bytes)	W	eip170	MODULE_SELF	degeneretteQueue[][]
+OWNER_GOVERNANCE.execute(uint256,bytes)	W	eip170	MODULE_SELF	degeneretteRecordBounty[]
+OWNER_GOVERNANCE.execute(uint256,bytes)	W	eip170	MODULE_SELF	deityRecipientBoonCount[]
+OWNER_GOVERNANCE.execute(uint256,bytes)	W	eip170	MODULE_SELF	operatorApprovals[][]
+OWNER_GOVERNANCE.execute(uint256,bytes)	W	eip170	MODULE_SELF	playerClaimWord[]
+OWNER_GOVERNANCE.execute(uint256,bytes)	W	eip170	MODULE_SELF	protocolBoonEntries[][][].cumulativeWeight
+OWNER_GOVERNANCE.execute(uint256,bytes)	W	eip170	MODULE_SELF	protocolBoonEntries[][][].playerId
+OWNER_GOVERNANCE.execute(uint256,bytes)	W	eip170	MODULE_SELF	protocolBoonEntries[][][].scoreSnapshot
+OWNER_GOVERNANCE.execute(uint256,bytes)	W	eip170	MODULE_SELF	protocolBoonPools[][].day
+OWNER_GOVERNANCE.execute(uint256,bytes)	W	eip170	MODULE_SELF	protocolBoonPools[][].entryCount
+OWNER_GOVERNANCE.execute(uint256,bytes)	W	eip170	MODULE_SELF	protocolBoonPools[][].totalWageredWei
+OWNER_GOVERNANCE.execute(uint256,bytes)	W	eip170	MODULE_SELF	protocolBoonPools[][].totalWeight

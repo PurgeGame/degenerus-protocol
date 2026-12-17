@@ -1,0 +1,520 @@
+[
+ {
+  "entry": "CRAPS.upgradeDayWindows(uint32,uint24,uint8)",
+  "location": "COIN._crapsCompAllowance",
+  "chains": [
+   [
+    "CrapsBattle.upgradeDayWindows@CRAPS",
+    "CrapsBattle._upgradeDayWindows@CRAPS",
+    "CrapsBattle._burnForCraps@CRAPS",
+    "FLIP.burnCoinForCraps_g292454@COIN",
+    "write COIN._crapsCompAllowance at contracts/FLIP.sol:681"
+   ]
+  ]
+ },
+ {
+  "entry": "SDGNRS.claimRedemption(uint32,uint32)",
+  "location": "CRAPS._bets",
+  "chains": [
+   [
+    "sDGNRS.claimRedemption@SDGNRS",
+    "sDGNRS._claimRedemptionFor@SDGNRS",
+    "DegenerusGame.resolveRedemptionLootbox@GAME",
+    "Eip170Lootbox.resolveRedemptionLootbox@GAME",
+    "Eip170Lootbox._rollOrder@GAME",
+    "Eip170Lootbox._flushBoxAcc@GAME",
+    "Eip170Lootbox._deliverPasses@GAME",
+    "CrapsBattle.deliverPasses@CRAPS",
+    "CrapsBattle._reserveDay@CRAPS",
+    "CrapsBattle._reserveDaySeat@CRAPS",
+    "CrapsBattle._writeDaySeat@CRAPS",
+    "CrapsBattle._writeSlip@CRAPS",
+    "CrapsBattle._appendBetOnDay@CRAPS",
+    "CrapsBattle._writeBetLane@CRAPS",
+    "write CRAPS._bets at contracts/storage/CrapsBattleStorage.sol:571"
+   ]
+  ]
+ },
+ {
+  "entry": "SDGNRS.claimRedemption(uint32,uint32)",
+  "location": "CRAPS._daySeated",
+  "chains": [
+   [
+    "sDGNRS.claimRedemption@SDGNRS",
+    "sDGNRS._claimRedemptionFor@SDGNRS",
+    "DegenerusGame.resolveRedemptionLootbox@GAME",
+    "Eip170Lootbox.resolveRedemptionLootbox@GAME",
+    "Eip170Lootbox._rollOrder@GAME",
+    "Eip170Lootbox._flushBoxAcc@GAME",
+    "Eip170Lootbox._deliverPasses@GAME",
+    "CrapsBattle.deliverPasses@CRAPS",
+    "CrapsBattle._reserveDay@CRAPS",
+    "CrapsBattle._reserveDaySeat@CRAPS",
+    "CrapsBattle._writeDaySeat@CRAPS",
+    "CrapsBattle._storeDaySeat@CRAPS",
+    "write CRAPS._daySeated at contracts/storage/CrapsBattleStorage.sol:586"
+   ]
+  ]
+ },
+ {
+  "entry": "SDGNRS.claimRedemption(uint32,uint32)",
+  "location": "CRAPS._dayTickets",
+  "chains": [
+   [
+    "sDGNRS.claimRedemption@SDGNRS",
+    "sDGNRS._claimRedemptionFor@SDGNRS",
+    "DegenerusGame.resolveRedemptionLootbox@GAME",
+    "Eip170Lootbox.resolveRedemptionLootbox@GAME",
+    "Eip170Lootbox._rollOrder@GAME",
+    "Eip170Lootbox._flushBoxAcc@GAME",
+    "Eip170Lootbox._deliverPasses@GAME",
+    "CrapsBattle.deliverPasses@CRAPS",
+    "CrapsBattle._reserveDay@CRAPS",
+    "CrapsBattle._reserveDaySeat@CRAPS",
+    "CrapsBattle._writeDaySeat@CRAPS",
+    "CrapsBattle._storeDayTickets@CRAPS",
+    "write CRAPS._dayTickets at contracts/storage/CrapsBattleStorage.sol:1127"
+   ]
+  ]
+ },
+ {
+  "entry": "SDGNRS.claimRedemption(uint32,uint32)",
+  "location": "CRAPS._passCreditsById",
+  "chains": [
+   [
+    "sDGNRS.claimRedemption@SDGNRS",
+    "sDGNRS._claimRedemptionFor@SDGNRS",
+    "DegenerusGame.resolveRedemptionLootbox@GAME",
+    "Eip170Lootbox.resolveRedemptionLootbox@GAME",
+    "Eip170Lootbox._rollOrder@GAME",
+    "Eip170Lootbox._flushBoxAcc@GAME",
+    "Eip170Lootbox._deliverPasses@GAME",
+    "CrapsBattle.deliverPasses@CRAPS",
+    "CrapsBattle._bankPasses@CRAPS",
+    "CrapsBattle._credit@CRAPS",
+    "write CRAPS._passCreditsById at contracts/storage/CrapsBattleStorage.sol:1199"
+   ]
+  ]
+ },
+ {
+  "entry": "CRAPS.upgradeDayWindows(uint32,uint24,uint8)",
+  "location": "GAME._subscribers",
+  "chains": [
+   [
+    "CrapsBattle.upgradeDayWindows@CRAPS",
+    "CrapsBattle._upgradeDayWindows@CRAPS",
+    "CrapsBattle._burnForCraps@CRAPS",
+    "FLIP.burnCoinForCraps_g292454@COIN",
+    "Eip170Quests.recordCrapsAction_g14623@QUESTS",
+    "Eip170Quests._awardStreakBonus@QUESTS",
+    "DegenerusGame.recordAfkingSecondary_g3316@GAME",
+    "DegenerusGame._gameRecordAfkingSecondary@GAME",
+    "DegenerusGame._componentDelegate@GAME",
+    "Eip170Actions.recordAfkingSecondary_g3316@GAME",
+    "Eip170Actions._actionRecordAfkingSecondary@GAME",
+    "Eip170Actions._recordAfkingSecondary@GAME",
+    "Eip170Actions._setSubLaneAt@GAME",
+    "write GAME._subscribers at contracts/storage/DegenerusGameStorage.sol:4770"
+   ]
+  ]
+ },
+ {
+  "entry": "SDGNRS.claimRedemption(uint32,uint32)",
+  "location": "GAME._subscribers",
+  "chains": [
+   [
+    "sDGNRS.claimRedemption@SDGNRS",
+    "sDGNRS._claimRedemptionFor@SDGNRS",
+    "DegenerusGame.resolveRedemptionLootbox@GAME",
+    "Eip170Lootbox.resolveRedemptionLootbox@GAME",
+    "Eip170Lootbox._rollOrder@GAME",
+    "Eip170Lootbox._rollBoxes@GAME",
+    "Eip170Lootbox._boxRollBoxBoons@GAME",
+    "Eip170Lootbox._componentDelegate@GAME",
+    "Eip170Boon.rollBoxBoons@GAME",
+    "Eip170Boon._localboxRollBoxBoons@GAME",
+    "Eip170Boon._rollBoxBoonLane@GAME",
+    "Eip170Boon._deliverBoon@GAME",
+    "Eip170Boon._applyBoon@GAME",
+    "Eip170Boon._creditActivity@GAME",
+    "Eip170Quests.awardQuestStreakBonus@QUESTS",
+    "Eip170Quests._awardStreakBonus@QUESTS",
+    "DegenerusGame.recordAfkingSecondary_g3316@GAME",
+    "DegenerusGame._gameRecordAfkingSecondary@GAME",
+    "DegenerusGame._componentDelegate@GAME",
+    "Eip170Actions.recordAfkingSecondary_g3316@GAME",
+    "Eip170Actions._actionRecordAfkingSecondary@GAME",
+    "Eip170Actions._recordAfkingSecondary@GAME",
+    "Eip170Actions._setSubLaneAt@GAME",
+    "write GAME._subscribers at contracts/storage/DegenerusGameStorage.sol:4770"
+   ]
+  ]
+ },
+ {
+  "entry": "CRAPS.upgradeDayWindows(uint32,uint24,uint8)",
+  "location": "GAME.boonPacked",
+  "chains": [
+   [
+    "CrapsBattle.upgradeDayWindows@CRAPS",
+    "CrapsBattle._upgradeDayWindows@CRAPS",
+    "CrapsBattle._burnForCraps@CRAPS",
+    "FLIP.burnCoinForCraps_g292454@COIN",
+    "DegenerusGame.consumeCoinflipBoon_g2902@GAME",
+    "DegenerusGame._gameConsumeActionBoon@GAME",
+    "DegenerusGame._consumeActionBoon@GAME",
+    "write GAME.boonPacked at contracts/modules/GameBoonActions.sol:37"
+   ]
+  ]
+ },
+ {
+  "entry": "SDGNRS.claimRedemption(uint32,uint32)",
+  "location": "GAME.boonPacked",
+  "chains": [
+   [
+    "sDGNRS.claimRedemption@SDGNRS",
+    "sDGNRS._claimRedemptionFor@SDGNRS",
+    "DegenerusGame.resolveRedemptionLootbox@GAME",
+    "Eip170Lootbox.resolveRedemptionLootbox@GAME",
+    "Eip170Lootbox._rollOrder@GAME",
+    "Eip170Lootbox._rollBoxes@GAME",
+    "Eip170Lootbox._boxRollBoxBoons@GAME",
+    "Eip170Lootbox._componentDelegate@GAME",
+    "Eip170Boon.rollBoxBoons@GAME",
+    "Eip170Boon._localboxRollBoxBoons@GAME",
+    "Eip170Boon._boxBoonContext@GAME",
+    "Eip170Boon.checkAndClearExpiredBoon@GAME",
+    "write GAME.boonPacked at contracts/modules/DegenerusGameBoonModule.sol:368"
+   ]
+  ]
+ },
+ {
+  "entry": "CRAPS.closeBattle(uint64)",
+  "location": "GAME.dailyComplete",
+  "chains": [
+   [
+    "CrapsBattle.closeBattle@CRAPS",
+    "CrapsBattle._delegateLifecycle@CRAPS",
+    "Eip170JackpotBattle.closeBattle@CRAPS",
+    "CrapsBattle.registerRngSlot_g709@CRAPS",
+    "CrapsBattle._delegateLifecycle@CRAPS",
+    "Eip170JackpotBattle.registerRngSlot_g709@CRAPS",
+    "DegenerusGame.setCrapsRngPending_g1406@GAME",
+    "DegenerusGame._tryCompleteRng@GAME",
+    "DegenerusGame._certifyRngComplete@GAME",
+    "write GAME.dailyComplete at contracts/storage/DegenerusGameStorage.sol:4824"
+   ]
+  ]
+ },
+ {
+  "entry": "CRAPS.registerRngSlot_g709(uint48,uint64,bytes32)",
+  "location": "GAME.dailyComplete",
+  "chains": [
+   [
+    "CrapsBattle.registerRngSlot_g709@CRAPS",
+    "CrapsBattle._delegateLifecycle@CRAPS",
+    "Eip170JackpotBattle.registerRngSlot_g709@CRAPS",
+    "DegenerusGame.setCrapsRngPending_g1406@GAME",
+    "DegenerusGame._tryCompleteRng@GAME",
+    "DegenerusGame._certifyRngComplete@GAME",
+    "write GAME.dailyComplete at contracts/storage/DegenerusGameStorage.sol:4824"
+   ]
+  ]
+ },
+ {
+  "entry": "CRAPS.runCrapsMaintenance_g10712(uint256)",
+  "location": "GAME.dailyComplete",
+  "chains": [
+   [
+    "CrapsBattle.runCrapsMaintenance_g10712@CRAPS",
+    "CrapsBattle._delegateLifecycle@CRAPS",
+    "Eip170JackpotBattle.runCrapsMaintenance_g10712@CRAPS",
+    "Eip170JackpotBattle._keepScheduled@CRAPS",
+    "Eip170JackpotBattle._jackpotArmSlot@CRAPS",
+    "CrapsBattle.registerRngSlot_g709@CRAPS",
+    "CrapsBattle._delegateLifecycle@CRAPS",
+    "Eip170JackpotBattle.registerRngSlot_g709@CRAPS",
+    "DegenerusGame.setCrapsRngPending_g1406@GAME",
+    "DegenerusGame._tryCompleteRng@GAME",
+    "DegenerusGame._certifyRngComplete@GAME",
+    "write GAME.dailyComplete at contracts/storage/DegenerusGameStorage.sol:4824"
+   ]
+  ]
+ },
+ {
+  "entry": "SDGNRS.claimRedemption(uint32,uint32)",
+  "location": "GAME.farFutureOwed",
+  "chains": [
+   [
+    "sDGNRS.claimRedemption@SDGNRS",
+    "sDGNRS._claimRedemptionFor@SDGNRS",
+    "DegenerusGame.resolveRedemptionLootbox@GAME",
+    "Eip170Lootbox.resolveRedemptionLootbox@GAME",
+    "Eip170Lootbox._rollOrder@GAME",
+    "Eip170Lootbox._flushBoxAcc@GAME",
+    "Eip170Lootbox._queueEntries@GAME",
+    "Eip170Lootbox._setEntryOwed@GAME",
+    "write GAME.farFutureOwed at contracts/storage/DegenerusGameStorage.sol:2050"
+   ]
+  ]
+ },
+ {
+  "entry": "CRAPS.closeBattle(uint64)",
+  "location": "GAME.lastDailyCompletedAt",
+  "chains": [
+   [
+    "CrapsBattle.closeBattle@CRAPS",
+    "CrapsBattle._delegateLifecycle@CRAPS",
+    "Eip170JackpotBattle.closeBattle@CRAPS",
+    "CrapsBattle.registerRngSlot_g709@CRAPS",
+    "CrapsBattle._delegateLifecycle@CRAPS",
+    "Eip170JackpotBattle.registerRngSlot_g709@CRAPS",
+    "DegenerusGame.setCrapsRngPending_g1406@GAME",
+    "DegenerusGame._tryCompleteRng@GAME",
+    "DegenerusGame._certifyRngComplete@GAME",
+    "write GAME.lastDailyCompletedAt at contracts/storage/DegenerusGameStorage.sol:4825"
+   ]
+  ]
+ },
+ {
+  "entry": "CRAPS.registerRngSlot_g709(uint48,uint64,bytes32)",
+  "location": "GAME.lastDailyCompletedAt",
+  "chains": [
+   [
+    "CrapsBattle.registerRngSlot_g709@CRAPS",
+    "CrapsBattle._delegateLifecycle@CRAPS",
+    "Eip170JackpotBattle.registerRngSlot_g709@CRAPS",
+    "DegenerusGame.setCrapsRngPending_g1406@GAME",
+    "DegenerusGame._tryCompleteRng@GAME",
+    "DegenerusGame._certifyRngComplete@GAME",
+    "write GAME.lastDailyCompletedAt at contracts/storage/DegenerusGameStorage.sol:4825"
+   ]
+  ]
+ },
+ {
+  "entry": "CRAPS.runCrapsMaintenance_g10712(uint256)",
+  "location": "GAME.lastDailyCompletedAt",
+  "chains": [
+   [
+    "CrapsBattle.runCrapsMaintenance_g10712@CRAPS",
+    "CrapsBattle._delegateLifecycle@CRAPS",
+    "Eip170JackpotBattle.runCrapsMaintenance_g10712@CRAPS",
+    "Eip170JackpotBattle._keepScheduled@CRAPS",
+    "Eip170JackpotBattle._jackpotArmSlot@CRAPS",
+    "CrapsBattle.registerRngSlot_g709@CRAPS",
+    "CrapsBattle._delegateLifecycle@CRAPS",
+    "Eip170JackpotBattle.registerRngSlot_g709@CRAPS",
+    "DegenerusGame.setCrapsRngPending_g1406@GAME",
+    "DegenerusGame._tryCompleteRng@GAME",
+    "DegenerusGame._certifyRngComplete@GAME",
+    "write GAME.lastDailyCompletedAt at contracts/storage/DegenerusGameStorage.sol:4825"
+   ]
+  ]
+ },
+ {
+  "entry": "SDGNRS.claimRedemption(uint32,uint32)",
+  "location": "GAME.lootboxEvCapPacked",
+  "chains": [
+   [
+    "sDGNRS.claimRedemption@SDGNRS",
+    "sDGNRS._claimRedemptionFor@SDGNRS",
+    "DegenerusGame.resolveRedemptionLootbox@GAME",
+    "Eip170Lootbox.resolveRedemptionLootbox@GAME",
+    "Eip170Lootbox._rollOrder@GAME",
+    "Eip170Lootbox._drawEvBenefit@GAME",
+    "Eip170Lootbox._setLootboxEvUsedFor@GAME",
+    "write GAME.lootboxEvCapPacked at contracts/storage/DegenerusGameStorage.sol:3696"
+   ]
+  ]
+ },
+ {
+  "entry": "SDGNRS.claimRedemption(uint32,uint32)",
+  "location": "GAME.prizePoolsPacked",
+  "chains": [
+   [
+    "sDGNRS.claimRedemption@SDGNRS",
+    "sDGNRS._claimRedemptionFor@SDGNRS",
+    "DegenerusGame.resolveRedemptionLootbox@GAME",
+    "Eip170Lootbox.resolveRedemptionLootbox@GAME",
+    "Eip170Lootbox._setPrizePools@GAME",
+    "write GAME.prizePoolsPacked at contracts/storage/DegenerusGameStorage.sol:1674"
+   ]
+  ]
+ },
+ {
+  "entry": "SDGNRS.claimRedemption(uint32,uint32)",
+  "location": "GAME.ticketPending",
+  "chains": [
+   [
+    "sDGNRS.claimRedemption@SDGNRS",
+    "sDGNRS._claimRedemptionFor@SDGNRS",
+    "DegenerusGame.resolveRedemptionLootbox@GAME",
+    "Eip170Lootbox.resolveRedemptionLootbox@GAME",
+    "Eip170Lootbox._rollOrder@GAME",
+    "Eip170Lootbox._flushBoxAcc@GAME",
+    "Eip170Lootbox._queueEntries@GAME",
+    "Eip170Lootbox._setEntryOwed@GAME",
+    "write GAME.ticketPending at contracts/storage/DegenerusGameStorage.sol:2078"
+   ]
+  ]
+ },
+ {
+  "entry": "SDGNRS.claimRedemption(uint32,uint32)",
+  "location": "GAME.ticketQueue",
+  "chains": [
+   [
+    "sDGNRS.claimRedemption@SDGNRS",
+    "sDGNRS._claimRedemptionFor@SDGNRS",
+    "DegenerusGame.resolveRedemptionLootbox@GAME",
+    "Eip170Lootbox.resolveRedemptionLootbox@GAME",
+    "Eip170Lootbox._rollOrder@GAME",
+    "Eip170Lootbox._flushBoxAcc@GAME",
+    "Eip170Lootbox._queueEntries@GAME",
+    "Eip170Lootbox._tqAppend@GAME",
+    "write GAME.ticketQueue at contracts/storage/DegenerusGameStorage.sol:2297"
+   ]
+  ]
+ },
+ {
+  "entry": "SDGNRS.claimRedemption(uint32,uint32)",
+  "location": "GAME.wallets",
+  "chains": [
+   [
+    "sDGNRS.claimRedemption@SDGNRS",
+    "sDGNRS._claimRedemptionFor@SDGNRS",
+    "DegenerusGame.resolveRedemptionLootbox@GAME",
+    "Eip170Lootbox.resolveRedemptionLootbox@GAME",
+    "Eip170Lootbox._rollOrder@GAME",
+    "Eip170Lootbox._rollBoxes@GAME",
+    "Eip170Lootbox._boxRollBoxBoons@GAME",
+    "Eip170Lootbox._componentDelegate@GAME",
+    "Eip170Boon.rollBoxBoons@GAME",
+    "Eip170Boon._localboxRollBoxBoons@GAME",
+    "Eip170Boon._rollBoxBoonLane@GAME",
+    "Eip170Boon._deliverBoon@GAME",
+    "Eip170Boon._applyBoon@GAME",
+    "Eip170Boon._addHalfPasses@GAME",
+    "write GAME.wallets at contracts/storage/DegenerusGameStorage.sol:1892"
+   ]
+  ]
+ },
+ {
+  "entry": "CRAPS.upgradeDayWindows(uint32,uint24,uint8)",
+  "location": "QUESTS.levelQuestPlayerState",
+  "chains": [
+   [
+    "CrapsBattle.upgradeDayWindows@CRAPS",
+    "CrapsBattle._upgradeDayWindows@CRAPS",
+    "CrapsBattle._burnForCraps@CRAPS",
+    "FLIP.burnCoinForCraps_g292454@COIN",
+    "Eip170Quests.recordCrapsAction_g14623@QUESTS",
+    "Eip170Quests._handleLevelQuestProgress@QUESTS",
+    "write QUESTS.levelQuestPlayerState at contracts/DegenerusQuests.sol:2627"
+   ]
+  ]
+ },
+ {
+  "entry": "CRAPS.upgradeDayWindows(uint32,uint24,uint8)",
+  "location": "QUESTS.questPlayerState",
+  "chains": [
+   [
+    "CrapsBattle.upgradeDayWindows@CRAPS",
+    "CrapsBattle._upgradeDayWindows@CRAPS",
+    "CrapsBattle._burnForCraps@CRAPS",
+    "FLIP.burnCoinForCraps_g292454@COIN",
+    "Eip170Quests.recordCrapsAction_g14623@QUESTS",
+    "Eip170Quests._awardStreakBonus@QUESTS",
+    "write QUESTS.questPlayerState at contracts/DegenerusQuests.sol:662"
+   ]
+  ]
+ },
+ {
+  "entry": "SDGNRS.claimRedemption(uint32,uint32)",
+  "location": "QUESTS.questPlayerState",
+  "chains": [
+   [
+    "sDGNRS.claimRedemption@SDGNRS",
+    "sDGNRS._claimRedemptionFor@SDGNRS",
+    "DegenerusGame.resolveRedemptionLootbox@GAME",
+    "Eip170Lootbox.resolveRedemptionLootbox@GAME",
+    "Eip170Lootbox._rollOrder@GAME",
+    "Eip170Lootbox._rollBoxes@GAME",
+    "Eip170Lootbox._boxRollBoxBoons@GAME",
+    "Eip170Lootbox._componentDelegate@GAME",
+    "Eip170Boon.rollBoxBoons@GAME",
+    "Eip170Boon._localboxRollBoxBoons@GAME",
+    "Eip170Boon._rollBoxBoonLane@GAME",
+    "Eip170Boon._deliverBoon@GAME",
+    "Eip170Boon._applyBoon@GAME",
+    "Eip170Quests.awardQuestStreakShield@QUESTS",
+    "write QUESTS.questPlayerState at contracts/DegenerusQuests.sol:717"
+   ]
+  ]
+ },
+ {
+  "entry": "SDGNRS.claimRedemption(uint32,uint32)",
+  "location": "SDGNRS._totalSupply",
+  "chains": [
+   [
+    "sDGNRS.claimRedemption@SDGNRS",
+    "sDGNRS._claimRedemptionFor@SDGNRS",
+    "DegenerusGame.resolveRedemptionLootbox@GAME",
+    "Eip170Lootbox.resolveRedemptionLootbox@GAME",
+    "Eip170Lootbox._rollOrder@GAME",
+    "Eip170Lootbox._flushBoxAcc@GAME",
+    "Eip170Lootbox._creditDgnrsReward@GAME",
+    "sDGNRS.transferFromPool_g106128@SDGNRS",
+    "write SDGNRS._totalSupply at contracts/sDGNRS.sol:905"
+   ]
+  ]
+ },
+ {
+  "entry": "SDGNRS.claimRedemption(uint32,uint32)",
+  "location": "SDGNRS.balanceOf",
+  "chains": [
+   [
+    "sDGNRS.claimRedemption@SDGNRS",
+    "sDGNRS._claimRedemptionFor@SDGNRS",
+    "DegenerusGame.resolveRedemptionLootbox@GAME",
+    "Eip170Lootbox.resolveRedemptionLootbox@GAME",
+    "Eip170Lootbox._rollOrder@GAME",
+    "Eip170Lootbox._flushBoxAcc@GAME",
+    "Eip170Lootbox._creditDgnrsReward@GAME",
+    "sDGNRS.transferFromPool_g106128@SDGNRS",
+    "write SDGNRS.balanceOf at contracts/sDGNRS.sol:908"
+   ]
+  ]
+ },
+ {
+  "entry": "SDGNRS.claimRedemption(uint32,uint32)",
+  "location": "SDGNRS.poolBalances",
+  "chains": [
+   [
+    "sDGNRS.claimRedemption@SDGNRS",
+    "sDGNRS._claimRedemptionFor@SDGNRS",
+    "DegenerusGame.resolveRedemptionLootbox@GAME",
+    "Eip170Lootbox.resolveRedemptionLootbox@GAME",
+    "Eip170Lootbox._rollOrder@GAME",
+    "Eip170Lootbox._flushBoxAcc@GAME",
+    "Eip170Lootbox._creditDgnrsReward@GAME",
+    "sDGNRS.transferFromPool_g106128@SDGNRS",
+    "write SDGNRS.poolBalances at contracts/sDGNRS.sol:900"
+   ]
+  ]
+ },
+ {
+  "entry": "SDGNRS.claimRedemption(uint32,uint32)",
+  "location": "WWXRP._claimable",
+  "chains": [
+   [
+    "sDGNRS.claimRedemption@SDGNRS",
+    "sDGNRS._claimRedemptionFor@SDGNRS",
+    "DegenerusGame.resolveRedemptionLootbox@GAME",
+    "Eip170Lootbox.resolveRedemptionLootbox@GAME",
+    "Eip170Lootbox._rollOrder@GAME",
+    "Eip170Lootbox._flushBoxAcc@GAME",
+    "WWXRP.creditPrize@WWXRP",
+    "write WWXRP._claimable at contracts/WWXRP.sol:611"
+   ]
+  ]
+ }
+]
