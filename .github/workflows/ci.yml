@@ -288,12 +288,13 @@ jobs:
           if [ "$selected" = "$MAINNET_RPC_URL" ]; then echo "Using the MAINNET_RPC_URL secret"; else echo "Using $selected"; fi
           export MAINNET_RPC_URL="$selected"
           mkdir -p .audit-test-logs/foundry
-          # Budget and subscriber-admission probes require cold isolated calls;
-          # the remaining fork suites keep the non-isolated runner.
+          # Budget, subscriber-admission and dependency entry-gas / gas-boundary probes require
+          # cold isolated calls; the remaining fork suites keep the non-isolated runner.
           plain=()
           for file in test/fork/*.t.sol; do
             case "$file" in
-              test/fork/ForkGlamsterdamBudgets.t.sol|test/fork/SubscriberAdmissionRecoveryFork.t.sol) ;;
+              test/fork/ForkGlamsterdamBudgets.t.sol|test/fork/SubscriberAdmissionRecoveryFork.t.sol|\
+              test/fork/ForkDependencyEntryGas.t.sol|test/fork/ForkDependencyGasBoundary.t.sol) ;;
               *) plain+=(--file "$file") ;;
             esac
           done
@@ -301,7 +302,9 @@ jobs:
           FOUNDRY_ISOLATE=false python3 scripts/test-foundry-groups.py "${plain[@]}" --threads 2 || status=1
           FOUNDRY_ISOLATE=true python3 scripts/test-foundry-groups.py \
             --file test/fork/ForkGlamsterdamBudgets.t.sol \
-            --file test/fork/SubscriberAdmissionRecoveryFork.t.sol --threads 2 || status=1
+            --file test/fork/SubscriberAdmissionRecoveryFork.t.sol \
+            --file test/fork/ForkDependencyEntryGas.t.sol \
+            --file test/fork/ForkDependencyGasBoundary.t.sol --threads 2 || status=1
           exit $status
       # The runner redacts each finished batch, but a cancelled or timed-out run can leave a raw
       # log behind, and uploaded artifacts are not secret-masked: scrub every file before upload.
