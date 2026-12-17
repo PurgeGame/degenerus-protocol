@@ -40,6 +40,43 @@ def solc_binary() -> str:
     raise RuntimeError(f"solc {SOLC_VERSION} not found (expected {p})")
 
 
+MANIFEST = "docs/audit/source-sha256.txt"
+SOURCE_DIGEST_FILE = "SOURCE-DIGEST"
+
+
+def contracts_digest(manifest_text: str) -> tuple[str, int]:
+    """(sha256 over the sorted contracts/ lines of the source manifest, number of lines): the pin
+    scripts/check-compiler-bugs.py keeps in STORE_ELIMINATOR_REVIEWED, computed the same way."""
+    lines = []
+    for line in manifest_text.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[1].lstrip("*").startswith("contracts/"):
+            lines.append(line)
+    return hashlib.sha256("\n".join(sorted(lines)).encode()).hexdigest(), len(lines)
+
+
+def source_digest(root: Path, rev: str = "HEAD") -> str:
+    """The text of the SOURCE-DIGEST file for `rev`: the contracts digest of the manifest committed
+    there, after checking that every contracts/ file committed at `rev` has the hash the manifest
+    lists (the table is evidence for exactly those sources)."""
+    def show(path):
+        return subprocess.run(["git", "-C", str(root), "show", f"{rev}:{path}"], capture_output=True,
+                              check=True).stdout
+    manifest = show(MANIFEST).decode()
+    for line in manifest.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[1].lstrip("*").startswith("contracts/"):
+            if hashlib.sha256(show(parts[1].lstrip("*"))).hexdigest() != parts[0]:
+                raise RuntimeError(f"{parts[1]} at {rev} differs from {MANIFEST}: commit the manifest "
+                                   "update before building the write-set table")
+    digest, n = contracts_digest(manifest)
+    return (f"contracts-sha256 {digest}\ncontract-files {n}\nmanifest {MANIFEST}\n")
+
+
+def parse_source_digest(text: str) -> dict:
+    return dict(line.split(None, 1) for line in text.splitlines() if line.strip())
+
+
 def node_modules_of(root: Path) -> Path:
     """node_modules for the OpenZeppelin imports: the tree's own, else the main checkout's (a git
     worktree shares no untracked files)."""

@@ -168,6 +168,7 @@ def cmd_build(args):
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     classes = classes_from_facts(args.facts)
+    src_digest = wb.source_digest(ROOT)         # fails before the long analysis if the manifest is stale
     tables = {}
     for p in PROFILES:
         t = run_big(analyse, p, ROOT, classes)
@@ -205,6 +206,7 @@ def cmd_build(args):
         for row in diff:
             fh.write("\t".join(row) + "\n")
     print(f"profile differences: {len(diff)} rows over {len({r[0] for r in diff})} entries")
+    (out / wb.SOURCE_DIGEST_FILE).write_text(src_digest)
     return 0
 
 
