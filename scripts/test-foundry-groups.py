@@ -111,6 +111,8 @@ FORK_PATCH = ["node", "scripts/lib/patchForFork.js"]
 COLD_FORK_SOURCES = {
     "test/fork/ForkGlamsterdamBudgets.t.sol",
     "test/fork/SubscriberAdmissionRecoveryFork.t.sol",
+    "test/fork/ForkDependencyEntryGas.t.sol",
+    "test/fork/ForkDependencyGasBoundary.t.sol",
 }
 ISOLATED_DIRECTORIES = {"craps", "differential", "economics", "gas", "mutation", "invariant", "governance"}
 
@@ -175,7 +177,7 @@ def groups():
 
 
 def source_isolation(path):
-    """Match the CI execution mode, including focused sources and the two cold fork suites."""
+    """Match the CI execution mode, including focused sources and the cold fork suites."""
     return path.parts[1] in ISOLATED_DIRECTORIES or str(path) in COLD_FORK_SOURCES
 
 
