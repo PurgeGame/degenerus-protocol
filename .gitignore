@@ -70,6 +70,9 @@ docs/audit/*
 !docs/audit/ETH-EXIT-ASSURANCE.md
 !docs/audit/COMPILER-BUGS.md
 !docs/audit/RNG-GATE-STATUS.md
+!docs/audit/WRITESET.md
+!docs/audit/writeset/
+!docs/audit/writeset/**
 !docs/audit/rng-gate-baseline.json.gz
 !docs/audit/eth-exit-proof-2026-11-02/
 !docs/audit/eth-exit-proof-2026-11-02/**
