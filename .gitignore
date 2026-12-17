@@ -21,6 +21,7 @@
 !/package-lock.json
 !/.env.example
 !/Makefile
+!/requirements-ci.txt
 
 # ── Tests (full suite: unit, integration, fuzz, invariant, gas, ...) ─────
 !/test

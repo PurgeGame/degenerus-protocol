@@ -1,0 +1,5 @@
+# Python packages the CI jobs install (Halmos is pinned separately in the proofs job).
+# A local mirror of a CI job should run from a clean environment built from this file, e.g.
+#   python3 -m venv .venv-ci && .venv-ci/bin/pip install -r requirements-ci.txt
+safe-pysha3==1.0.5
+slither-analyzer==0.11.5
