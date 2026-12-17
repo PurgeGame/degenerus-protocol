@@ -78,7 +78,8 @@ self-calls.
 Regenerate. The build compiles the committed state (`HEAD`), refuses to run unless every `contracts/` file
 committed there has the hash `docs/audit/source-sha256.txt` lists, and writes `SOURCE-DIGEST`. It takes about
 30 s and 0.6 GB (no via-IR build); its scratch trees and compiler output go to `$RNG_WRITESET_WORK`
-(default `~/.cache/rng-writeset`). The facts file is the `rng-flow-facts.json` the randomness gate writes
+(default `~/.cache/rng-writeset`). The tool runs itself under `PYTHONHASHSEED=0`, so a rebuild of the same
+commit reproduces every output byte for byte. The facts file is the `rng-flow-facts.json` the randomness gate writes
 next to its Slither build (`forge-out-slither/`, see `.github/workflows/ci.yml`):
 
     python3 scripts/rng-writeset.py build --facts <forge-out-slither>/rng-flow-facts.json

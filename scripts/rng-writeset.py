@@ -31,6 +31,12 @@ import sys
 import threading
 from pathlib import Path
 
+# Set iteration order reaches the read-side fixpoint (site counts in the read sets); a fixed hash seed
+# makes every output of a build reproducible byte for byte.
+if os.environ.get("PYTHONHASHSEED") != "0":
+    os.environ["PYTHONHASHSEED"] = "0"
+    os.execv(sys.executable, [sys.executable, *sys.argv])
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts" / "lib"))
 
