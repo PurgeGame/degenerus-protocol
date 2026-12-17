@@ -75,11 +75,10 @@ jobs:
 
       # The recipient-call gate self-tests need the pinned solc binary, installed
       # in ~/.svm by the production build above; Foundry alone does not install it.
-      # The randomness gate self-tests hash selectors with Keccak-256 (safe-pysha3, as in the
-      # Slither job).
+      # The randomness gate self-tests hash selectors with Keccak-256 (requirements-ci.txt).
       - name: Assurance runner and source-gate tests
         run: |
-          python3 -m pip install safe-pysha3==1.0.5
+          python3 -m pip install -r requirements-ci.txt
           make test-assurance-tools
 
       - name: Contract size ceilings (EIP-170, 24,576 runtime / 49,152 initcode)
@@ -292,24 +291,10 @@ jobs:
           if [ "$selected" = "$MAINNET_RPC_URL" ]; then echo "Using the MAINNET_RPC_URL secret"; else echo "Using $selected"; fi
           export MAINNET_RPC_URL="$selected"
           mkdir -p .audit-test-logs/foundry
-          # Budget, subscriber-admission and dependency entry-gas / gas-boundary probes require
-          # cold isolated calls; the remaining fork suites keep the non-isolated runner.
-          plain=()
-          for file in test/fork/*.t.sol; do
-            case "$file" in
-              test/fork/ForkGlamsterdamBudgets.t.sol|test/fork/SubscriberAdmissionRecoveryFork.t.sol|\
-              test/fork/ForkDependencyEntryGas.t.sol|test/fork/ForkDependencyGasBoundary.t.sol) ;;
-              *) plain+=(--file "$file") ;;
-            esac
-          done
-          status=0
-          FOUNDRY_ISOLATE=false python3 scripts/test-foundry-groups.py "${plain[@]}" --threads 2 || status=1
-          FOUNDRY_ISOLATE=true python3 scripts/test-foundry-groups.py \
-            --file test/fork/ForkGlamsterdamBudgets.t.sol \
-            --file test/fork/SubscriberAdmissionRecoveryFork.t.sol \
-            --file test/fork/ForkDependencyEntryGas.t.sol \
-            --file test/fork/ForkDependencyGasBoundary.t.sol --threads 2 || status=1
-          exit $status
+          # The runner splits the fork group by source: the cold suites it lists (budget,
+          # subscriber-admission, dependency entry-gas and gas-boundary probes) run isolated, the
+          # rest non-isolated. FOUNDRY_ISOLATE stays unset so that split applies.
+          python3 scripts/test-foundry-groups.py --group fork --threads 2
       # The runner redacts each finished batch, but a cancelled or timed-out run can leave a raw
       # log behind, and uploaded artifacts are not secret-masked: scrub every file before upload.
       - name: Redact the RPC secret from fork evidence
@@ -370,8 +355,8 @@ jobs:
         with:
           version: ${{ env.AUDIT_FOUNDRY_VERSION }}
       - run: npm ci
-      - name: Install Python Keccak reference dependency
-        run: python3 -m pip install safe-pysha3==1.0.5
+      - name: Install the pinned Python tooling (Keccak reference)
+        run: python3 -m pip install -r requirements-ci.txt
       - name: Full configured Hardhat selection
         env:
           # Test harnesses deploy initcode above the EIP-3860 cap; production sizes are gated above.
@@ -404,7 +389,7 @@ jobs:
         with:
           version: ${{ env.AUDIT_FOUNDRY_VERSION }}
       - run: npm ci
-      - run: python3 -m pip install slither-analyzer==0.11.5
+      - run: python3 -m pip install -r requirements-ci.txt
       - name: Add swap space for compiler and analysis
         run: |
           sudo swapoff -a || true
@@ -423,7 +408,6 @@ jobs:
           python3 scripts/check-slither.py forge-out-slither > .audit-test-logs/slither/integrity.json
       - name: Randomness completeness gates (entries, identity inputs)
         run: |
-          python3 -m pip install safe-pysha3==1.0.5
           python3 scripts/check-rng-entries.py --self-test
           python3 scripts/check-rng-inputs.py --self-test
           python3 scripts/run-rng-witness-tests.py --self-test
