@@ -11,7 +11,7 @@
   python3 scripts/rng-writeset.py diff-facts FACTS.json [--dir DIR]
       both directions against rng_flow's writer facts (inputs[*].all), by entry and variable
   python3 scripts/rng-writeset.py misses [--dir DIR]
-      the 38 frozen items the per-draw inventory found missing from the facts, against the reads
+      the 38 items found missing from rng_flow's writer facts, against the read sets
   python3 scripts/rng-writeset.py --self-test
       the soundness self-tests (compile small fixtures with the pinned solc)
 
@@ -25,6 +25,7 @@ import collections
 import gzip
 import hashlib
 import json
+import os
 import re
 import sys
 import threading
@@ -38,7 +39,9 @@ import writeset_build as wb    # noqa: E402
 
 PROFILES = ("eip170", "glamsterdam")
 DEFAULT_DIR = ROOT / "docs" / "audit" / "writeset"
-WORK = Path.home() / ".cache" / "purgegame-tmp" / "writeset-build"
+# scratch trees and compiler output of a build (the committed state, switched per profile); override
+# with RNG_WRITESET_WORK. The self-tests compile into temporary directories and do not use it.
+WORK = Path(os.environ.get("RNG_WRITESET_WORK") or Path.home() / ".cache" / "rng-writeset")
 FORMAT = "rng-writeset/1"
 SITE_CAP = 8
 
@@ -519,7 +522,7 @@ def main(argv=None):
     wy.add_argument("pairs", nargs="+", help="ENTRY=CONTAINER.label, e.g. 'CRAPS.closeBattle(uint64)=GAME.dailyComplete'")
     wy.add_argument("--profile", choices=PROFILES, default="eip170")
     wy.add_argument("--out")
-    cl = sub.add_parser("closure", help="outgoing protocol-call closure of a function (H-callee)")
+    cl = sub.add_parser("closure", help="outgoing protocol-call closure of a function")
     cl.add_argument("function", help="Contract.function, e.g. sDGNRS.runRedemptionWork")
     cl.add_argument("--profile", choices=PROFILES, default="eip170")
     cl.add_argument("--callers-of", help="comma-separated instances: report each direct call into them")

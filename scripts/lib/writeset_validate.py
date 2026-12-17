@@ -1,5 +1,6 @@
-"""Validations of the write-set table against the per-draw inventory's known misses and against
-rng_flow's writer facts (scripts/rng-writeset.py misses / diff-facts)."""
+"""Validations of the write-set table against the 38 items found missing from rng_flow's writer
+facts (docs/audit/writeset/known-misses.tsv) and against those facts (scripts/rng-writeset.py
+misses / diff-facts)."""
 
 from __future__ import annotations
 

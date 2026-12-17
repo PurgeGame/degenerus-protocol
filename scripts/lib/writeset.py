@@ -1998,7 +1998,7 @@ class FnEval:
         if self.final and not self._yq:
             self.callees.add(s.key)
             # a frame this call enters: (caller container, callee instance, function, call kind,
-            # static, call site, callee context) -- for closure queries (H-callee)
+            # static, call site, callee context) -- for closure queries
             self.effects.add(("FRAME", self.container, key, f"{self.p.nodes[inst.cid]['name']}.{fn.get('name') or fn.get('kind')}",
                               kind, bool(st2), site, s.key))
         rets = s.returns
