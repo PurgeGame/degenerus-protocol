@@ -307,6 +307,12 @@ MARKER_SIG = "log_named_uint(string,uint256)"
 
 
 def keccak(data: bytes) -> bytes:
+    """Keccak-256 via pysha3 (CI pins safe-pysha3), pycryptodome or eth-hash, whichever is installed."""
+    try:
+        import sha3
+        return sha3.keccak_256(data).digest()
+    except ImportError:
+        pass
     try:
         from Crypto.Hash import keccak as _k
         h = _k.new(digest_bits=256)
