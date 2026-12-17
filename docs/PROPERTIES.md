@@ -88,6 +88,13 @@ when to claim.
     `::test_EntryAfterTheRequestCannotJoinTheBracket` ("in-window entries left the bracket
     untouched"), `::test_InWindowActionsLeaveTheIncineratorDrawUnchanged` ("in-window actions moved
     the incinerator winner")
+  - Door sweeps over the real deployment, one per window kind: `test/fuzz/RngSweepTwinDailyLevel0.t.sol`,
+    `RngSweepTwinJackpotDay.t.sol`, `RngSweepTwinLevelTransition.t.sol`, `RngSweepTwinBafLevel.t.sol`,
+    `RngSweepTwinDecimatorClose.t.sol`, `RngSweepTwinMiddayBox.t.sol` and `RngSweepTwinTerminal.t.sol`
+    (e.g. `RngSweepTwinJackpotDay.t.sol::test_jackpotDayWordSelectsTheSameWithTheSweep`): the window's
+    word is consumed with no player doors and with every door after the request, after the word and
+    between crank calls; every record the crank emits while consuming the word must match, with only
+    the amount words `test/helpers/RngSweepTwin.sol` names masked
   - Record claim share, computed inside the claiming call rather than by a mining call:
     `test/fuzz/RecordShareLiveReads.t.sol::test_ClaimShareIgnoresBalancesAWalletCanMove` ("the claim
     share read a balance a wallet can move")
@@ -98,11 +105,13 @@ when to claim.
     branches that decide whether a word-derived step runs, with the windows it runs in, its
     identity inputs from a backward slice over the forward edges, and each player writer; the
     crank, crank-only writes, the daily lock, the game-over latch, the double buffers,
-    view-only decisions and separated bit fields are proved from the facts, other rows rest on a
-    review with a run witness test, a machine check or an owner ruling).
-    `make check-rng-witness-tests` runs the named witness tests. `--mutants` seeds forty
-    selection and protection bugs and requires each to fail both gates attributably, also after
-    the manifests are regenerated. An UNSURE row, or a word decision whose slice reads nothing
+    view-only decisions and separated bit fields are checked from the facts, which are only as
+    sound as the analysis (`docs/audit/RNG-GATE-STATUS.md` lists its known limits); other rows rest
+    on a review with a run witness test, a machine check or an owner ruling).
+    `make check-rng-witness-tests` runs the named witness tests. `--mutants` plants the seeded bugs
+    of `scripts/lib/rng_mutants.py` one at a time and requires each to fail both gates
+    attributably, also after the manifests are regenerated; the latest campaign on this tree is
+    reported in `docs/audit/RNG-GATE-STATUS.md`. An UNSURE row, or a word decision whose slice reads nothing
     and no fresh word, fails the gate.
 
 ### Callback authority
@@ -237,6 +246,18 @@ same. Mining rewards depend on gas spent per call.
     ("checkpoint partitions preserve exact ordered entries"; foil module harness);
     `test/fuzz/DecimatorBattle.t.sol::test_SuppliedGasPartitionsPreserveRealDiceTranscriptAndPayouts`
     (harness); `test/fuzz/CrapsKeeperBudgetGas.t.sol::test_ColdRemainderPartitionsPreserveFieldAndEveryPlayerPayment`
+  - Crank determinism against a matched reference run:
+    `test/fuzz/MineFlipDeterminism.t.sol::testFuzz_MinimumGasCallsMatchTheReference`,
+    `::testFuzz_RandomGasAndMultiplierMatchTheReference`, `::testFuzz_MinimumPlusOffsetsAndAdmissionEdges`,
+    `::testFuzz_GrowthSettlementDayMatchesTheReference`;
+    `test/fuzz/MineFlipDeterminismDegenesis.t.sol::testFuzz_DegenesisSettlementRandomGasMatchesTheReference`,
+    `::testFuzz_DegenesisSettlementMinersMatchTheReference` (random gas, multipliers and miners;
+    outcomes must equal the reference run's)
+  - Gas routes swept at sampled points: `test/fuzz/GasRouteSweepVrf.t.sol`, `GasRouteSweepAfking.t.sol`,
+    `GasRouteSweepMidday.t.sol`, `GasRouteSweepPayout.t.sol`, `GasRouteSweepFoil.t.sol` and
+    `GasRouteSweepTerminal.t.sol` (e.g. `GasRouteSweepAfking.t.sol::testFuzz_afking_pull_any_gas_any_multiplier`):
+    no admitted gas point commits a failure policy; a positive control with a costlier dependency
+    does fail. The grid is sampled (see "Crank gas routes" in `docs/audit/RNG-GATE-STATUS.md`)
   - Mining reward: `test/fuzz/MinerRewardMinimum.t.sol::testFuzz_RewardIsTheNormalizedRawPay`
     ("reward == normalize(raw)")
   - Whole days:
