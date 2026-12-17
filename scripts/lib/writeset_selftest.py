@@ -167,6 +167,18 @@ contract A is Store {
         P2 storage q = pairs2[i & 1];
         assembly { sstore(add(q.slot, 1), 5) }
     }
+    // 21. recursion, a storage pointer returned by a function, a foreign-layout delegatecall
+    function rec(uint256 n, uint256 k) external { _rec(n, k); }
+    function _rec(uint256 n, uint256 k) internal {
+        if (n > 0) _rec(n - 1, k);
+        assembly { mstore(0, k) mstore(32, flat.slot) sstore(keccak256(0, 64), 1) }
+    }
+    function _get(uint256 k) internal view returns (S storage) { return m[k]; }
+    function retPtr(uint256 k) external { _get(k).a = 1; }
+    function foreign(uint256 k) external {
+        (bool ok,) = ContractAddresses.OUTSIDE_TOKEN.delegatecall(abi.encodeWithSelector(Other.w.selector, k));
+        require(ok);
+    }
     // 18. a callee that fills a memory argument
     function memOut(uint256 k) external {
         Box memory b;
@@ -228,6 +240,12 @@ contract B {
     function anything(uint256) external { anyVar = 2; }
 }
 
+contract Other {
+    uint256 internal q;
+    mapping(uint256 => uint256) internal mm;
+    function w(uint256 k) external { mm[k] = 1; q = 2; }
+}
+
 contract Mod is Store {
     function modWrite(uint256 v) external { plain = v; }
 }
@@ -238,6 +256,7 @@ DEPLOY = [
     {"key": "B", "contract": "B", "aliases": ["B"]},
     {"key": "M", "contract": "Mod", "aliases": ["M"]},
     {"key": "F", "contract": "F", "aliases": ["F"]},
+    {"key": "O", "contract": "Other", "aliases": ["OUTSIDE_TOKEN"]},
 ]
 
 # entry -> (kind, container, expected labels that must appear, labels that must not appear)
@@ -269,6 +288,9 @@ CASES = [
     ("17 slot in a memory struct field", "A.memField(uint256)", "W", "A", {"flat[]"}, {"x", "y", "z"}),
     ("18 slot written into a memory argument by the callee", "A.memOut(uint256)", "W", "A", {"flat[]"}, set()),
     ("20 raw offset in a static struct array element", "A.rawPair(uint256)", "W", "A", {"pairs2[].pb"}, {"afterPairs"}),
+    ("21 recursion keeps the callee's writes", "A.rec(uint256,uint256)", "W", "A", {"flat[]"}, {"x"}),
+    ("21 storage pointer returned by a function", "A.retPtr(uint256)", "W", "A", {"m[].a"}, {"m[].b"}),
+    ("21 foreign-layout delegatecall lands by slot", "A.foreign(uint256)", "W", "A", {"x", "y", "z", "m[].a", "m[].b", "m[].c"}, set()),
     ("19 allowlist guard: only the allowed pair", "F.fwd(address,bytes)", "W", "B", {"byKey[]", "pokes"}, {"anyVar"}),
     ("19 selector guard: only the allowed selectors", "F.fwd2(bytes)", "W", "B", {"byKey[]", "pokes"}, {"anyVar"}),
     ("19 unguarded forwarder reaches everything", "F.fwdAny(address,bytes)", "W", "B", {"byKey[]", "pokes", "anyVar"}, set()),

@@ -309,39 +309,109 @@ def harvest(res, protocol):
     return keys
 
 
-def frames(res, protocol, addr2key):
+CHEATCODE = "0x7109709ecfa91a80626ff3989d68f67f5b1dd12d"
+ETCH = "b4d6c782"                                  # etch(address,bytes)
+
+
+def masked_sha(code: bytes, ranges):
+    import hashlib
+    b = bytearray(code)
+    for start, length in ranges:
+        b[start:start + length] = bytes(min(length, max(0, len(b) - start)))
+    return hashlib.sha256(bytes(b)).hexdigest()
+
+
+def is_protocol_code(cands, code: bytes):
+    """cands: [(sha256 of the artifact runtime with immutables zeroed, immutable byte ranges)]."""
+    return any(len(code) >= max((s + l for s, l in r), default=0) and masked_sha(code, r) == h for h, r in cands)
+
+
+def etched(res, protocol):
+    """Protocol addresses whose code the test replaced (vm.etch, deployCodeTo): the code there is the
+    test's, so those accounts count as outside the protocol for this test."""
+    out = set()
+    for phase, body in res.get("traces") or []:
+        for n in (body or {}).get("arena") or []:
+            t = n["trace"]
+            if (t.get("address") or "").lower() == CHEATCODE:
+                data = (t.get("data") or "0x")[2:]
+                if data[:8] == ETCH and len(data) >= 72:
+                    a = "0x" + data[8 + 24:8 + 64]
+                    if a in protocol:
+                        out.add(a)
+    return out
+
+
+def frames(res, protocol, addr2key, expected=None, foreign_log=None):
     """Yield (phase, entry (key, selector) or None, ctx key, sstores, why) per protocol frame with
-    SSTORE steps."""
+    SSTORE steps, and (phase, entry, None, (callee key, selector, kind), "frame") per protocol frame
+    entered from a protocol frame. With `expected` ({address: set of runtime-code sha256}), a frame
+    whose code address holds code the test etched (vm.etch with other bytes, until it etches the
+    protocol's code back) is the test's code: it is not a protocol frame, and calls it makes into
+    the protocol are entries."""
+    import hashlib
+    code_state = {}                       # address -> True while it holds foreign code
     for phase, body in res.get("traces") or []:
         arena = (body or {}).get("arena") or []
-        by = {n["idx"]: n for n in arena}
-        ctx, entry, created = {}, {}, {}
+        ctx, entry, created, prot = {}, {}, {}, {}
         for n in arena:
             i, t, p = n["idx"], n["trace"], n.get("parent")
             kind = t.get("kind", "")
             to = (t.get("address") or "").lower()
-            caller = (t.get("caller") or "").lower()
+            if expected is not None and to == CHEATCODE:
+                data = (t.get("data") or "0x")[2:]
+                if data[:8] == ETCH and len(data) >= 136:
+                    a = "0x" + data[8 + 24:8 + 64]
+                    if a in protocol:
+                        try:
+                            off = int(data[8 + 64:8 + 128], 16) * 2
+                            ln = int(data[8 + off:8 + off + 64], 16)
+                            code = bytes.fromhex(data[8 + off + 64:8 + off + 64 + 2 * ln])
+                            ok = is_protocol_code(expected.get(a, ()), code)
+                        except ValueError:
+                            ok = False
+                        code_state[a] = not ok
+                        if foreign_log is not None and not ok:
+                            foreign_log.add(a)
+            if expected is not None and kind in ("CREATE", "CREATE2") and to in protocol:
+                # a test that deploys its own contracts can land one on a predicted protocol
+                # address: only the protocol's runtime (immutables masked) counts as protocol code
+                out_ = (t.get("output") or "0x")[2:]
+                try:
+                    ok = is_protocol_code(expected.get(to, ()), bytes.fromhex(out_))
+                except ValueError:
+                    ok = False
+                code_state[to] = not ok
+                if foreign_log is not None and not ok:
+                    foreign_log.add(to)
             ctx[i] = ctx.get(p, to) if kind in ("DELEGATECALL", "CALLCODE") and p is not None else to
             created[i] = kind in ("CREATE", "CREATE2") or (p is not None and created.get(p, False))
-            pctx = ctx.get(p) if p is not None else None
-            if ctx[i] in protocol and kind in ("CALL", "STATICCALL") and (pctx not in protocol):
+            prot[i] = ctx[i] in protocol and not code_state.get(to, False)
+            pprot = prot.get(p, False) if p is not None else False
+            if prot[i] and kind in ("CALL", "STATICCALL") and not pprot:
                 data = (t.get("data") or "0x")[2:]
                 sel = data[:8] if len(data) >= 8 else None
                 entry[i] = (addr2key[ctx[i]], sel)
-            elif ctx[i] in protocol and p is not None and pctx in protocol:
+            elif prot[i] and pprot:
                 entry[i] = entry.get(p)
-            elif ctx[i] in protocol:
+            elif prot[i]:
                 entry[i] = ("?delegate-from-outside", None)
             else:
                 entry[i] = None
             steps = t.get("steps") or []
             sc = [st["storage_change"] for st in steps if isinstance(st, dict)
                   and isinstance(st.get("storage_change"), dict) and st["storage_change"].get("reason") == "SSTORE"]
-            if sc and ctx[i] in protocol:
+            if sc and prot[i]:
                 yield phase, entry[i], addr2key[ctx[i]], sc, ("constructor" if created[i] else None)
+            # a protocol frame entered from inside another protocol frame: (callee key, selector)
+            if (p is not None and pprot and prot[i] and to in protocol and kind in ("CALL", "DELEGATECALL", "STATICCALL")
+                    and not created[i]):
+                data = (t.get("data") or "0x")[2:]
+                yield phase, entry[i], None, (addr2key[to], data[:8] if len(data) >= 8 else None, kind), "frame"
 
 
-def check(log_paths, table, prog_types, layouts, addresses, reduced_lines, log=print):
+def check(log_paths, table, prog_types, layouts, addresses, reduced_lines, log=lambda m: print(m, flush=True),
+          expected=None):
     """Containment over every SSTORE in the logs. table: the eip170 write-set table;
     layouts: {container key: Layout}; addresses: {key: address}."""
     addr2key = {}
@@ -355,7 +425,10 @@ def check(log_paths, table, prog_types, layouts, addresses, reduced_lines, log=p
         sel_index[(e["instance"], e["selector"])] = name
     static = collections.defaultdict(lambda: collections.defaultdict(set))
     tops = collections.defaultdict(set)
+    static_frames = collections.defaultdict(set)
     for name, e in table["entries"].items():
+        for f in e.get("frames", []):
+            static_frames[name].add(tuple(f[:4]))
         for c, labels in e["writes"].items():
             static[name][c] |= set(labels)
         for c, why, _ in e["top_writes"]:
@@ -364,14 +437,28 @@ def check(log_paths, table, prog_types, layouts, addresses, reduced_lines, log=p
     keys = set(range(1 << 13)) | {i | f for i in range(4096) for f in FLAGS}
     keys |= {int(a, 16) for a in addresses.values()}
     observed = collections.defaultdict(set)
+    actor_tests = collections.Counter()
+    frame_accounts = set()
     ntests = 0
     for suite, name, res in iter_tests(log_paths, reduced_lines):
         ntests += 1
-        keys |= harvest(res, protocol)
-        for phase, ent, c, scs, why in frames(res, protocol, addr2key):
+        prot_t = protocol if expected is not None else protocol - etched(res, protocol)
+        hk = harvest(res, prot_t)
+        keys |= hk
+        actor_tests.update(k for k in hk if (1 << 152) <= k < (1 << 160))
+        for phase, body in res.get("traces") or []:
+            for n in (body or {}).get("arena") or []:
+                for a in (n["trace"].get("address"), n["trace"].get("caller")):
+                    if a:
+                        frame_accounts.add(int(a, 16))
+        for phase, ent, c, scs, why in frames(res, prot_t, addr2key, expected):
+            if why == "frame":
+                continue
             for ch in scs:
                 observed[c].add(int(str(ch["key"]), 16))
-    actors = {k for k in keys if (1 << 120) <= k < (1 << 160)}      # address-shaped words
+    # nested mappings are expanded over a product of key sets, so only the accounts that ran a
+    # frame and the 1,536 address-shaped words seen in the most tests join the small integers there
+    actors = frame_accounts | {k for k, _ in actor_tests.most_common(1536)}
     keys2 = set(range(2048)) | {i | f for i in range(2048) for f in FLAGS} | {int(a, 16) for a in addresses.values()} | actors
     keys3 = set(range(512)) | {int(a, 16) for a in addresses.values()} | actors
     log(f"pass 1: {ntests} test results, {len(keys)} candidate keys")
@@ -387,11 +474,45 @@ def check(log_paths, table, prog_types, layouts, addresses, reduced_lines, log=p
     stats = collections.Counter()
     violations = collections.defaultdict(list)
     unresolved = collections.Counter()
+    unresolved_samples = []
+    etched_keys = collections.Counter()
     entries_seen = collections.Counter()
     tests_seen = set()
     for suite, tname, res in iter_tests(log_paths, reduced_lines):
         tests_seen.add(f"{suite}::{tname}")
-        for phase, ent, c, scs, why in frames(res, protocol, addr2key):
+        if expected is None:
+            et = etched(res, protocol)
+            if et:
+                stats["tests_with_etched_protocol_code"] += 1
+                etched_keys.update(addr2key[a] for a in et)
+            it = frames(res, protocol - et, addr2key)
+        else:
+            flog = set()
+            it = list(frames(res, protocol, addr2key, expected, flog))
+            if flog:
+                stats["tests_with_foreign_code_etched"] += 1
+                etched_keys.update(addr2key[a] for a in flog)
+        for phase, ent, c, scs, why in it:
+            if why == "frame":
+                if ent is None or ent[0] == "?delegate-from-outside":
+                    continue
+                sel0 = ent[1] if ent[1] else None
+                name0 = sel_index.get((ent[0], sel0)) or sel_index.get((ent[0], "receive" if sel0 is None else "fallback"))
+                if name0 is None:
+                    continue
+                key, sel, kind = scs
+                callee = sel_index.get((key, sel)) if sel else (sel_index.get((key, "receive")) or sel_index.get((key, "fallback")))
+                if callee is None:
+                    callee = sel_index.get((key, "fallback"))
+                stats["frames"] += 1
+                fname = callee[len(key) + 1:].split("(")[0] if callee else None
+                got = {(f[1], f[2].split(".", 1)[1]) for f in static_frames[name0]}
+                if callee is not None and (key, fname) in got:
+                    stats["frames_contained"] += 1
+                else:
+                    stats["frame_violation"] += 1
+                    violations[("FRAME", name0, f"{key}.{sel}:{kind}")].append(f"{suite}::{tname}")
+                continue
             if why == "constructor":
                 stats["sstore_in_constructor"] += len(scs)
                 continue
@@ -418,6 +539,8 @@ def check(log_paths, table, prog_types, layouts, addresses, reduced_lines, log=p
                 if parts is None:
                     stats["unresolved"] += 1
                     unresolved[(name, c)] += 1
+                    if len(unresolved_samples) < 40:
+                        unresolved_samples.append(f"{name} {c} {hex(slot)} {suite}::{tname}")
                     continue
                 stats["decoded"] += 1
                 if c in tops[name]:
@@ -442,4 +565,6 @@ def check(log_paths, table, prog_types, layouts, addresses, reduced_lines, log=p
     return {"tests": len(tests_seen), "stats": dict(stats), "entries_observed": len(entries_seen),
             "entries": dict(entries_seen.most_common()),
             "violations": {"|".join(k): v[:5] + ([f"... {len(v)} total"] if len(v) > 5 else []) for k, v in violations.items()},
-            "unresolved_by_entry": {f"{k[0]}|{k[1]}": v for k, v in unresolved.most_common()}}
+            "unresolved_by_entry": {f"{k[0]}|{k[1]}": v for k, v in unresolved.most_common()},
+            "unresolved_samples": unresolved_samples,
+            "etched_accounts": dict(etched_keys)}

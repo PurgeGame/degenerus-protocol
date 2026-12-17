@@ -1977,6 +1977,9 @@ class FnEval:
         container = self.container if kind == "delegatecall" else key
         st = self.static or static or kind == "staticcall"
         if fn.get("nodeType") == "VariableDeclaration":
+            if self.final and not self._yq:
+                self.effects.add(("FRAME", self.container, key, f"{self.p.nodes[inst.cid]['name']}.{fn['name']}",
+                                  kind, True, site, None))
             if fn.get("constant"):
                 return (self.an.const_value(fn),)
             if fn.get("mutability") == "immutable":

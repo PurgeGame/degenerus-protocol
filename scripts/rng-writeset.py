@@ -317,7 +317,30 @@ def cmd_dyn(args):
     layouts = run_big(prep)
     logs = sorted(p for d in args.logs for p in Path(d).rglob("*.log"))
     print(f"{len(logs)} log files")
-    out = wd.check(logs, table, prog.types, layouts, addresses, wit.reduced_lines)
+    # the protocol's runtime code at each address, from the tree's Foundry artifacts: a test that
+    # etches other bytes there runs its own code until it etches these back
+    import hashlib
+    expected = {}
+    for key, inst in table["instances"].items():
+        a = addresses.get(key) or addresses.get({"VAULT.ethShare": "DGVE", "VAULT.flipShare": "DGVF"}.get(key, ""))
+        name = inst["contract"]
+        hits = list((tree / "forge-out").glob(f"*/{name}.json"))
+        for h in hits:
+            try:
+                db = json.loads(h.read_text())["deployedBytecode"]
+                code = db["object"]
+            except (KeyError, ValueError):
+                continue
+            code = code[2:] if code.startswith("0x") else code
+            ranges = [(int(r["start"]), int(r["length"])) for refs in (db.get("immutableReferences") or {}).values()
+                      for r in refs]
+            if a and code:
+                expected.setdefault(a.lower(), []).append((wd.masked_sha(bytes.fromhex(code), ranges), ranges))
+        for al in inst["aliases"]:
+            if al in addresses and a and addresses[al].lower() != a.lower():
+                expected.setdefault(addresses[al].lower(), []).extend(expected.get(a.lower(), []))
+    out = wd.check(logs, table, prog.types, layouts, addresses, wit.reduced_lines,
+                   expected=expected if args.code_identity else None)
     text = json.dumps(out, indent=1, sort_keys=True)
     if args.out:
         Path(args.out).write_text(text + "\n")
@@ -326,6 +349,76 @@ def cmd_dyn(args):
     for k, v in sorted(out["violations"].items()):
         print("VIOLATION", k, v[:2])
     return 1 if out["violations"] else 0
+
+
+def why_chains(prog, an, res, entry_key, container, label, limit=1):
+    """Call chains (function by function, frame by frame) from an entry's context to a context
+    that writes `label` (or a label under it) in `container`: breadth first, shortest first."""
+    import collections as _c
+    par = {entry_key: None}
+    q = _c.deque([entry_key])
+    hits = []
+    while q and len(hits) < limit:
+        k = q.popleft()
+        sm = an.memo.get(k)
+        if sm is None:
+            continue
+        for e in sm.effects:
+            if e[0] == "W" and e[3] == container:
+                labs = res.resolve(e[1], e[2], e[3], e[4])
+                def hit(l):
+                    for x in (l, re.sub(r"^ns\(\w+\)\.", "", l)):
+                        if x == label or x.startswith((label + ".", label + "[", label + "~")):
+                            return True
+                    return False
+                if not isinstance(labs, str) and any(hit(l) for l in labs):
+                    hits.append((k, e[5]))
+                    break
+        for c in sorted(sm.callees, key=str):
+            if c not in par:
+                par[c] = k
+                q.append(c)
+    out = []
+    for k, site in hits:
+        chain = []
+        while k is not None:
+            fn = prog.nodes[k[0]]
+            chain.append(f"{prog.nodes[k[1]]['name']}.{fn.get('name') or fn.get('kind')}@{k[2]}")
+            k = par[k]
+        out.append(list(reversed(chain)) + [f"write {container}.{label} at {site}"])
+    return out
+
+
+def cmd_why(args):
+    """The call chain by which an entry writes a location (for writes the facts miss)."""
+    def go():
+        b = wb.build(ROOT, args.profile, WORK)
+        prog = ws.Program(b["output"], Path(b["tree"]), b["deployments"]["deployments"])
+        an, res, rows = ws.analyze_profile(prog)
+        keys = {}
+        for k in an.entry_keys:
+            inst = prog.insts[k[2]]
+            fn = prog.nodes[k[0]]
+            keys[ws.entry_name(k[2], fn)] = k
+        out = []
+        for spec in args.pairs:
+            entry, loc = spec.rsplit("=", 1)
+            c, label = loc.split(".", 1)
+            if entry not in keys:
+                out.append({"entry": entry, "location": loc, "chains": [], "error": "no such entry"})
+                continue
+            out.append({"entry": entry, "location": loc, "chains": why_chains(prog, an, res, keys[entry], c, label)})
+        return out
+    out = run_big(go)
+    if args.out:
+        Path(args.out).write_text(json.dumps(out, indent=1) + "\n")
+    for r in out:
+        print(f"{r['entry']} writes {r['location']}:")
+        for ch in r["chains"]:
+            print("   " + " -> ".join(ch))
+        if not r["chains"]:
+            print("   (no chain found)" + (f" {r.get('error')}" if r.get("error") else ""))
+    return 0
 
 
 def cmd_closure(args):
@@ -422,6 +515,10 @@ def main(argv=None):
     dm.add_argument("--key-class", default="crank-only")
     dm.add_argument("--dir", default=str(DEFAULT_DIR))
     dm.add_argument("--out")
+    wy = sub.add_parser("why", help="call chain by which an entry writes a location")
+    wy.add_argument("pairs", nargs="+", help="ENTRY=CONTAINER.label, e.g. 'CRAPS.closeBattle(uint64)=GAME.dailyComplete'")
+    wy.add_argument("--profile", choices=PROFILES, default="eip170")
+    wy.add_argument("--out")
     cl = sub.add_parser("closure", help="outgoing protocol-call closure of a function (H-callee)")
     cl.add_argument("function", help="Contract.function, e.g. sDGNRS.runRedemptionWork")
     cl.add_argument("--profile", choices=PROFILES, default="eip170")
@@ -432,6 +529,9 @@ def main(argv=None):
     dy.add_argument("--tree", required=True, help="the tree the tests ran in (its Foundry address pins)")
     dy.add_argument("--dir", default=str(DEFAULT_DIR))
     dy.add_argument("--out")
+    dy.add_argument("--code-identity", action="store_true",
+                    help="count a protocol address as protocol code only while its runtime equals the artifact's "
+                         "(immutables masked); default: every vm.etch target is the test's code for that test")
     args = ap.parse_args(argv)
     if args.cmd == "dyn":
         return cmd_dyn(args)
@@ -445,6 +545,8 @@ def main(argv=None):
     if args.cmd == "diff-facts":
         import writeset_validate
         return writeset_validate.diff_facts(args)
+    if args.cmd == "why":
+        return cmd_why(args)
     if args.cmd == "closure":
         return cmd_closure(args)
     if args.cmd == "domains":

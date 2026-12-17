@@ -1,0 +1,39 @@
+n	group	draw	frozen_variable	read_site
+1	A-jackpot	jackpot/eth-recipient	GAME.traitBucketStale	contracts/storage/DegenerusGameStorage.sol:4894-4905 (_bucketLengthUnchecked, assembly)
+2	A-jackpot	jackpot/flip-recipient	GAME.traitBucketStale	contracts/modules/DegenerusGameJackpotDrawModule.sol:249-267; contracts/storage/DegenerusGameStorage.sol:4888-4905
+3	A-jackpot	jackpot/terminal-draw	GAME.traitBucketStale	contracts/modules/DegenerusGameJackpotModule.sol:1128-1144; contracts/storage/DegenerusGameStorage.sol:4888-4905
+4	A-jackpot	pool/baf-gate	GAME.dailyIdx	contracts/modules/DegenerusGameAdvanceModule.sol:757
+5	B-flip-baf-quest-boon	coinflip/day-win	GAME.rngRequestDay	DegenerusGameAdvanceModule.sol:122 (day = rngRequestDay) -> :131
+6	B-flip-baf-quest-boon	coinflip/day-win	COINFLIP.coinflipStakeRing	CoinflipCore.sol:864 (_flipStakePage :1977-1982), :867-868
+7	B-flip-baf-quest-boon	coinflip/day-win	COINFLIP.coinflipStakeOverflow	CoinflipCore.sol:1979-1981 (_flipStakePage)
+8	B-flip-baf-quest-boon	coinflip/day-win	COINFLIP.playerState	CoinflipCore.sol:799-812, :873 (carry joins stake), :894-913 (rebuy routing)
+9	B-flip-baf-quest-boon	coinflip/day-reward-percent	GAME.level	DegenerusGameAdvanceModule.sol:122-129
+10	B-flip-baf-quest-boon	coinflip/day-reward-percent	GAME.jackpotPhaseFlag	DegenerusGameAdvanceModule.sol:123-125
+11	B-flip-baf-quest-boon	coinflip/day-reward-percent	GAME.jackpotCounter	DegenerusGameAdvanceModule.sol:125
+12	B-flip-baf-quest-boon	coinflip/day-reward-percent	GAME.jackpotFlags	DegenerusGameAdvanceModule.sol:125-127
+13	B-flip-baf-quest-boon	baf/head-top-bettor	JACKPOTS.bafTop	DegenerusJackpots.sol:342 -> _bafTop :619-628
+14	B-flip-baf-quest-boon	baf/head-top-bettor	JACKPOTS.bafTopLevels	DegenerusJackpots.sol:620-621
+15	B-flip-baf-quest-boon	baf/head-side	JACKPOTS.bafTop	DegenerusJackpots.sol:344 -> _bafTop :619-628
+16	B-flip-baf-quest-boon	baf/head-side	JACKPOTS.bafTopLevels	DegenerusJackpots.sol:620-621
+17	B-flip-baf-quest-boon	boon/deity-menu	GAME.rngWordByDay	modules/GameBoonActions.sol:824-826,876
+18	B-flip-baf-quest-boon	boon/deity-menu	GAME.rngDayTags	DegenerusGameStorage.sol:682-686 (via _recordedDailyWord(day-1))
+19	B-flip-baf-quest-boon	boon/deity-menu	GAME.dailyIdx	GameBoonActions.sol:824 ; DegenerusGameStorage.sol:3263-3265
+20	B-flip-baf-quest-boon	boon/box-lane-type	GAME.lootboxRngPacked	DegenerusGameBoonModule.sol:543-553 ; GameBoonActions.sol:340,718
+21	C-tickets-foil-degenesis	foil/claim-currency-spin	calldata ticketIndex/day	FoilCore.sol:636-639,662
+22	D-box-bet-redeem	box/order-root	GAME.boxReadCount	GameAfkingModule.sol:969
+23	D-box-bet-redeem	box/open-roll	GAME.boxReadCount	GameAfkingModule.sol:969
+24	D-box-bet-redeem	box/boon	GAME.boxReadCount	GameAfkingModule.sol:969
+25	D-box-bet-redeem	box/secondary-spins	GAME.boxReadCount	GameAfkingModule.sol:969
+26	D-box-bet-redeem	degenerette/spin-internals	(none: pure function of the seed handed in)	DegeneretteModule.sol:664-690 _rollSpin/_playerTicket/_spinSymbol
+27	E-craps	craps/dice-window	(constant) bound=slot number	CrapsEngine.sol:93; CrapsBattleCore.sol:228-241
+28	E-craps	craps/round	(amount) paid, betId	CrapsEngine.sol:112-115 (amount only)
+29	F-dec-wwxrp-terminal	decimator/run	CRAPS._passCreditsById	contracts/modules/DegenerusGameDecimatorModule.sol:319-322; CrapsPreferenceLib.sol:34-46
+30	F-dec-wwxrp-terminal	decimator/generated-owner	GAME.traitBucketStale / GAME.ticketBufferLevels	contracts/storage/DegenerusGameStorage.sol:4894-4907
+31	F-dec-wwxrp-terminal	decimator/generated-owner	GAME.jackpotWork.budget + terms.shares/targets (via pools)	contracts/modules/DegenerusGameDecimatorModule.sol:255-281; JackpotModule:355-376,390-396
+32	F-dec-wwxrp-terminal	decimator/generated-owner	GAME.decBattleRounds.poolWei (from post-skim futurePool)	contracts/modules/DegenerusGameDecimatorModule.sol:272-286; AdvanceModule:773-781
+33	F-dec-wwxrp-terminal	wwxrp/daily	bucket-of-entrant hash (day, walletId)	contracts/WWXRP.sol:952-962
+34	F-dec-wwxrp-terminal	terminal/cohort-and-jackpot	GAME.lootboxRngPacked LR_GO_LVL (drain level)	contracts/modules/DegenerusGameGameOverModule.sol:288-297; Storage:1005-1009
+35	F-dec-wwxrp-terminal	terminal/cohort-and-jackpot	GAME.rngFlagsAndNudges bit13 (terminal latch)	GameBingo.sol:99; GameDegeneretteBet.sol:128; Storage:3276-3282
+36	F-dec-wwxrp-terminal	terminal/cohort-and-jackpot	GAME.ticketQueue read cohort of drainLevel + foil tail	GameOverModule.sol:392-393,495-530
+37	F-dec-wwxrp-terminal	terminal/cohort-and-jackpot	GAME.lvlTraitEntry[drainLevel&1] buckets	GameOverModule.sol:719-729 -> JackpotModule:_runTerminalJackpot
+38	F-dec-wwxrp-terminal	terminal/cohort-and-jackpot	GAME.dailyHeroWagers live pool (terminal heroDay=dailyIdx)	JackpotModule.sol:1175-1184; Storage:3738-3747
