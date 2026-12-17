@@ -12,7 +12,8 @@ it runs in, and its identity inputs: the storage, block, caller, gas and calldat
 backward slice. A row is one (decision, input, player writer). The gate requires every decision in
 `scripts/rng-input-manifest.tsv` with its live inputs and level, and every row settled by one of:
 
-- a proof from the facts (machine-checked);
+- a check from the facts (machine-checked against the analysis facts, so only as sound as the facts; see
+  "Limits of the facts");
 - a reviewed line whose check names a test witness or a source check (evidence);
 - an owner ruling, cited by the line or by a policy switch (ruled).
 
@@ -30,7 +31,7 @@ A row left UNSURE, a stale or drifted line, or a failed proof or witness check i
 
 Machine-checked from the facts (pass without evidence):
 
-| class | rows | what is proved |
+| class | rows | what is checked |
 |---|---|---|
 | FROZEN-LOCK | 41,460 | every window of the decision has the daily lock set, and the writer exits whenever the lock is set |
 | POST-LATCH | 5,554 | the decision runs only before the game-over latch, the write only after |
@@ -43,8 +44,8 @@ the ruled classes (RULED-POSTWORD-BOON 1,485, RULED-QUEST-AT-REQUEST 616, RULED-
 RULED-VRF-COORDINATOR-SWAP 90, RULED-VRF-STALL-14D 75, RULED-FOIL-CLAIM-TIMING 44, RULED-CLAIMANT-TIMING 22).
 A ruled line names the exact decisions its ruling's words cover; rows outside them sit on exact UNSURE lines.
 55,933 rows fail I-05 and are held in the baseline (lines of class AMOUNT-RULED 33,868, KEY-SEPARATED 21,844,
-SEALED-BEFORE 217, RULED-VRF-COORDINATOR-SWAP 4). Their reasons were re-read against the code and hold;
-the gate cannot yet check them:
+SEALED-BEFORE 217, RULED-VRF-COORDINATOR-SWAP 4). Their reasons were re-read against the code and hold (a review,
+not a machine check); the gate cannot check them:
 - KEY-SEPARATED needs the decision's key-choosing inputs, which the analysis records only for index, slot,
   target and store decisions (a branch or require decision has none), and a seal in `sealed_by` of every
   fresh request. No seal qualifies when it sits in another contract (`onDailyRequest`,
@@ -55,7 +56,8 @@ the gate cannot yet check them:
 - SEALED-BEFORE rows need a witness test that calls each writer between a request and its fulfilment.
 Execution evidence settles none of these rows: the full witness run (all 29 named witness tests pass)
 changes no I-05 row.
-`make check-rng-witness-tests` runs the named witness tests in the CI job.
+`make check-rng-witness-tests` runs the named witness tests in the CI job as tests; CI does not pass their
+evidence to the gate (`--witness-evidence`), so CI's gate run credits no row by witness evidence.
 
 Open crank (the writer is `mineRun` or `gameAdvance`): 577,666 candidate rows per crank. Measured with
 write_leaves credited (not the landed configuration), under the default ruled policy, 1,413 rows per
@@ -93,6 +95,26 @@ decision_phases, var_writer_phases. Every check that needs another field fails c
 - in_window_guard_leaves, selection_storage: the fields themselves are not reviewed.
 - chunk_run_workers: no verdict on its current use by the gate.
 - crank_reach: no verdict of its own.
+
+## Limits of the facts
+
+Every machine-checked class above rests on the facts of `scripts/lib/rng_flow.py`. Known ways the facts
+under-approximate dependence or over-state a guard:
+
+- Packed neighbours read through another variable's slot. An assembly read `sload(x.slot)` records `x`
+  only, not the other variables packed into that slot, and an `.offset` term is ignored. Example:
+  `_bucketLengthUnchecked` reads `traitBucketStale` through `ticketBufferLevels.slot`; `CoinflipCore`
+  reads the clocks packed with `requestedDailyIdx` through `requestedDailyIdx.slot`. A decision that reads
+  this way lacks those inputs, so no row for their writers exists.
+- Lock facts are not cleared where the code clears the lock. Guard facts flow down the call graph and are
+  not removed when a function sets `rngLockedFlag = false`, so a decision that runs after `_unlockRng` in
+  the same transaction (the subscriber draw, `runSubDraw_g1232`) counts as running under the lock. No other
+  transaction can run in between; only calls made between the clear and the decision could, and the one
+  there today is the stETH balance read (a non-hostile dependency by ruling).
+- A seal later in the request transaction counts when the request dominates its call, including a call
+  that runs on only some paths after the request (dominance, not post-dominance).
+- One deployment profile. The analysis builds the `eip170` profile; the `glamsterdam` profile is size- and
+  layout-checked in CI but not analysed.
 
 ## Owner rulings the gate cites
 
@@ -138,8 +160,9 @@ when its proof switch (`GAS_ROUTE_PROOFS`) is on; anything else is refused. The 
 inside the open-crank write check, which needs `write_leaves` credited, so today they change no gate
 row; they take effect when that field is credited.
 
-On, each proved by `test/fuzz/GasRouteSweep*.t.sol` at sampled points (no admitted gas point commits a
-failure policy; a positive control with a costlier dependency does fail):
+On, each sweep-tested by `test/fuzz/GasRouteSweep*.t.sol` at sampled points, a test over a sampled grid and not
+a proof (no admitted gas point commits a failure policy; a positive control with a costlier dependency does
+fail). The switch constant is named `GAS_ROUTE_PROOFS` in the gate:
 
 - `bounded:vrf-topup`, `deferral:yield-steth-read` (the yield distribution's VRF top-up and stETH read);
 - `bounded:afking-pull` (the AFKing stETH pull: deferrals only below the admission edge, no expiry);
@@ -171,6 +194,8 @@ dense window, so a failure window isolated inside one grid step there can be mis
 | unmarked gas hops | the corroboration tests mark 86 of the 225 variables the crank writes; a write is credited only when every gas-carrying hop of its closure is marked, so no open-crank row is credited |
 | gas routes without a proof | the routes listed as off under "Crank gas routes" stay refused; a write reached by one is not credited |
 | UNSURE rows | 3,790,649 rows over 1,709 (input, writer) pairs: the analysis over-approximates (merged crank steps, whole-struct memory, variable-level storage, and every input that controls reaching a decision: a decision's slice has a median of 94 inputs against 12 data inputs) and no reviewed line settles them |
+| packed-slot inputs | decisions that read packed variables through another variable's slot lack those inputs (see "Limits of the facts") |
+| profile | the `glamsterdam` deployment profile is not analysed |
 | dropped dependence | the analysis no longer ties the Decimator's generated-run placement (`_insert` / `_less`, which decide the champion) to the owner's saved Craps board, read through extsload in `_runGenerated`; the board's only writer `_rememberBoard` refuses while the RNG lock is set, and the lock spans the request to the end of the run (reviewed, not machine-checked) |
 
 These rows are recorded in the baseline below; they are unsettled, not cleared.
@@ -189,6 +214,10 @@ identity-input gate, baseline check) with the committed baseline.
 - One is caught only incidentally: a winner index computed from a live queue length, where the queue is
   already an input of the draw. A new flow from a variable that is already an input changes no decision
   row, a limit of input-set checks; only two rows elsewhere (a store in the battle-round append) change.
+
+The campaign measures input-set checks. A bug that changes only how an existing input is used (an
+off-by-one key, the other buffer when both buffers are inputs) changes no row and is caught only if it
+also changes a row elsewhere, as the incidental case above did.
 
 | planted bug | caught by |
 |---|---|
