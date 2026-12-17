@@ -75,8 +75,12 @@ jobs:
 
       # The recipient-call gate self-tests need the pinned solc binary, installed
       # in ~/.svm by the production build above; Foundry alone does not install it.
+      # The randomness gate self-tests hash selectors with Keccak-256 (safe-pysha3, as in the
+      # Slither job).
       - name: Assurance runner and source-gate tests
-        run: make test-assurance-tools
+        run: |
+          python3 -m pip install safe-pysha3==1.0.5
+          make test-assurance-tools
 
       - name: Contract size ceilings (EIP-170, 24,576 runtime / 49,152 initcode)
         run: node scripts/check-deployment-sizes.js --schedule eip170 forge-out-production
