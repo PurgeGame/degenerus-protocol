@@ -1,0 +1,2 @@
+[global]
+solver-command = "scripts/halmos-xsolver.sh"

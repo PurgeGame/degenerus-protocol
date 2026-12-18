@@ -2,7 +2,8 @@
 """Run the ETH helper proofs without compiling or modifying the active checkout.
 
 Creates a small, retained project containing copies of production contracts and
-the three audit harnesses. Requires forge, Halmos 0.3.3 and its Yices solver.
+the three audit harnesses. Requires forge, Halmos 0.3.3, and bitwuzla and cvc5 in Halmos's solver cache
+(scripts/install-halmos-solvers.py); the symbolic run uses scripts/halmos-xsolver.sh, not yices.
 This verifies local transitions; it is not a whole-protocol verification command.
 """
 import argparse
@@ -11,11 +12,13 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
+SOLVER_WRAPPER = ROOT / "scripts/halmos-xsolver.sh"
 TESTS = (
     "test/halmos/EthLedgerProductionProof.t.sol",
     "test/unit/EthLedgerProductionReplay.t.sol",
@@ -64,7 +67,8 @@ def main():
     (output / "source-sha256.json").write_text(json.dumps(hashes, indent=2) + "\n")
     commands = [
         ["halmos", "--contract", "EthLedgerProductionProof", "--loop", "2",
-         "--panic-error-codes", "*", "--solver", "yices", "--solver-timeout-assertion", "60000",
+         "--panic-error-codes", "*", "--solver-command", shlex.quote(str(SOLVER_WRAPPER)),
+         "--solver-timeout-assertion", "60000",
          "--solver-threads", "2", "--json-output", "symbolic-results.json"],
         ["forge", "test", "--match-contract", "EthLedgerProductionReplay|EthLoanBootstrapTest",
          "--threads", "1", "-vv"],
@@ -73,6 +77,7 @@ def main():
     # accidentally inherit a caller's Foundry profile, output path or run limits.
     env = {k: v for k, v in os.environ.items() if not k.startswith("FOUNDRY_") and k != "DAPP_PROFILE"}
     env["PYTHONUNBUFFERED"] = "1"
+    env.setdefault("XSOLVER_LOG", str(output / "solver-disagreements.log"))
     results = []
     print(f"Evidence: {output}", flush=True)
     for command, log_name in zip(commands, ("symbolic.log", "concrete.log")):
@@ -81,7 +86,8 @@ def main():
         results.append(dict(command=command, log=log_name, exitcode=run.returncode))
         print(f"{log_name}: exit {run.returncode}", flush=True)
     metadata = dict(utc=datetime.now(timezone.utc).isoformat(), configuration=CONFIG,
-                    commands=results, scope="local production helpers and whale-ticket bootstrap parity")
+                    commands=results, scope="local production helpers and whale-ticket bootstrap parity",
+                    solver="bitwuzla and z3 must agree; cvc5 breaks a tie (scripts/halmos-xsolver.sh)")
     (output / "run.json").write_text(json.dumps(metadata, indent=2) + "\n")
     raise SystemExit(0 if all(r["exitcode"] == 0 for r in results) else 1)
 

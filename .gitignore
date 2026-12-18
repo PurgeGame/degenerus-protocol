@@ -12,6 +12,7 @@
 
 # ── Build & reproducibility (pinned toolchain) ──────────────────────────
 !/foundry.toml
+!/halmos.toml
 !/foundry.lock
 !/remappings.txt
 !/.gitmodules

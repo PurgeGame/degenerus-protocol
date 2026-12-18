@@ -56,8 +56,12 @@ every caller.
 All nine checks passed with no bounded-loop cutoff and no unresolved query in the final run. The
 loop bound was 2; these particular helpers have no loop whose truncation limits the result. The
 toolchain was Solidity 0.8.38, via-IR, optimizer runs 1000, Osaka, Foundry
-`c07d504b4ae67754584f4e05ff0c547a43c50f7b`, Halmos 0.3.3, and Yices. This retains the usual
-compiler, EVM-model and solver assumptions. It verifies helper behavior in the harness, not bytecode
+`c07d504b4ae67754584f4e05ff0c547a43c50f7b`, and Halmos 0.3.3 with the solver wrapper
+[halmos-xsolver.sh](../../scripts/halmos-xsolver.sh): a query is answered only when bitwuzla and z3
+agree, with cvc5 settling a disagreement only by agreeing with one of them; the run's disagreement
+log is retained beside its other results. Yices is not used because it answers some queries wrongly
+([test/solver-queries](../../test/solver-queries/README.md)). This retains the usual compiler,
+EVM-model and solver assumptions. It verifies helper behavior in the harness, not bytecode
 equivalence of a separately compiled deployment.
 
 ## Loan economics: a narrow extraction loop is bounded

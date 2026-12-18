@@ -13,9 +13,9 @@ import {Craps} from "../../contracts/Craps.sol";
 ///         of a board, and the saturating won-component. The `check_` properties hold for EVERY
 ///         input in their domain (symbolic); the `testFuzz_` properties are the nonlinear
 ///         ones (a product bracketed by a division, two monotonicities in a product's factor) that
-///         time out on z3 and yices at 256-bit width, so forge fuzzes them instead. Run with:
+///         time out on the SMT solvers at 256-bit width, so forge fuzzes them instead. From the repository root:
 ///           FOUNDRY_PROFILE=halmos halmos --match-contract '^CrapsArithmeticSymbolicTest$' \
-///             --forge-build-out forge-out-halmos --loop 8 --solver yices --solver-timeout-assertion 120000
+///             --forge-build-out forge-out-halmos --loop 8 --solver-timeout-assertion 120000
 contract CrapsArithmeticSymbolicTest is Test {
     CrapsViews internal craps;
 

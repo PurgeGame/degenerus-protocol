@@ -504,20 +504,28 @@ jobs:
         run: npm ci
       - name: Install Halmos
         run: pip install halmos==0.3.3
+      - name: Install the pinned Halmos solvers
+        env:
+          # Halmos pins and verifies checksums for its supported solver downloads; z3 comes with the halmos wheel.
+          HALMOS_ALLOW_DOWNLOAD: '1'
+        run: python3 scripts/install-halmos-solvers.py
+      - name: Halmos solver wrapper self-test
+        # yices gives wrong answers in both directions (test/solver-queries); the Halmos steps below use
+        # scripts/halmos-xsolver.sh, which answers only when bitwuzla and z3 agree (cvc5 breaks a tie).
+        run: python3 scripts/test-halmos-xsolver.py
       - name: Exact split arithmetic proofs and gate sensitivity
         run: |
           python3 scripts/test-split-arithmetic.py
           python3 scripts/check-split-arithmetic.py --json-output .audit-test-logs/halmos/split-arithmetic.json
-      - name: ETH production helper proofs and concrete replay (Yices)
-        env:
-          HALMOS_ALLOW_DOWNLOAD: '1'
+      - name: ETH production helper proofs and concrete replay
         run: python3 scripts/prove-eth-ledgers.py --output .audit-test-logs/eth-exit-helper
       - name: Configure deterministic Foundry deployment addresses
         run: node scripts/lib/patchForFoundry.js
       - name: Halmos symbolic proofs
         env:
-          # Halmos pins and verifies checksums for its supported solver downloads.
-          HALMOS_ALLOW_DOWNLOAD: '1'
+          # halmos.toml sets scripts/halmos-xsolver.sh as the solver (relative to this working directory).
+          # Solver disagreements are logged here, with each disputed query kept beside the log.
+          XSOLVER_LOG: ${{ github.workspace }}/.audit-test-logs/halmos/solver-disagreements.log
         run: |
           set -o pipefail
           mkdir -p .audit-test-logs/halmos
@@ -543,6 +551,7 @@ jobs:
             .audit-test-logs/eth-exit-helper/symbolic-results.json
             .audit-test-logs/eth-exit-helper/symbolic.log
             .audit-test-logs/eth-exit-helper/concrete.log
+            .audit-test-logs/eth-exit-helper/solver-disagreements*
             .audit-test-logs/eth-exit-helper/foundry.toml
             .audit-test-logs/eth-exit-helper/contracts/
             .audit-test-logs/eth-exit-helper/test/

@@ -12,7 +12,7 @@ from audit_scope import inventory
 ROOT = Path(__file__).resolve().parents[1]
 AUDIT = ROOT / "docs/audit"
 BUILD_INPUTS = ("package.json", "package-lock.json", "foundry.toml", "foundry.lock",
-                "hardhat.config.js", ".gitmodules", "Makefile",
+                "hardhat.config.js", "halmos.toml", ".gitmodules", "Makefile",
                 "deployments/eip170.json", ".github/workflows/ci.yml",
                 ".github/actions/install-foundry/action.yml")
 
@@ -49,7 +49,7 @@ def verification_files(build_inputs=()):
             continue
         suffix = Path(p).suffix
         if suffix in {".py", ".js", ".mjs", ".sh", ".sol", ".hex"} or (
-                p.startswith("test/") and suffix in {".cjs", ".ts", ".json", ".csv", ".tsv"}):
+                p.startswith("test/") and suffix in {".cjs", ".ts", ".json", ".csv", ".tsv", ".smt2"}):
             paths.add(p)
     paths.update(p for p in build_inputs if (ROOT / p).is_file())
     return sorted(paths)

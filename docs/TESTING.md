@@ -451,13 +451,33 @@ establish that detector findings have been rerun or triaged.
 
 ```sh
 python3 -m pip install halmos==0.3.3
+HALMOS_ALLOW_DOWNLOAD=1 python3 scripts/install-halmos-solvers.py
+python3 scripts/test-halmos-xsolver.py
 python3 scripts/prove-eth-ledgers.py --output "$AUDIT_SCRATCH/eth-ledger-proof"
 python3 scripts/test-split-arithmetic.py
 python3 scripts/check-split-arithmetic.py --json-output "$AUDIT_SCRATCH/split-arithmetic.json"
 ```
 
+Halmos runs in this repository use `scripts/halmos-xsolver.sh`: the root `halmos.toml` selects it
+(`solver-command`, a path relative to the repository root, so run Halmos from the root), and
+`prove-eth-ledgers.py` passes it explicitly. Halmos's default solver, yices, is not used: yices 2.6.4
+and 2.6.5 answer unsat on some satisfiable queries and sat on some unsatisfiable ones, so a yices pass
+can be false and a yices counterexample spurious. The wrapper runs bitwuzla and z3 on each query and
+returns sat or unsat only when they agree; on a disagreement cvc5 settles it only by agreeing with one
+of them, otherwise the query is unknown and the check does not pass. Disagreements are written to
+`XSOLVER_LOG` with the query kept. The installer fetches Halmos's pinned, checksum-verified bitwuzla
+and cvc5 builds into `~/.halmos/solvers`; z3 comes with the halmos package.
+`scripts/test-halmos-xsolver.py` runs the wrapper on the queries in
+[test/solver-queries](../test/solver-queries/README.md), including one that yices answers wrongly in
+each direction, and fails if a solver is missing.
+
+The 11 functions annotated `@custom:halmos --solver cvc5-int` in `test/halmos/Arithmetic.t.sol`,
+`test/halmos/CrapsArithmetic.t.sol` and `test/halmos/NewProperties.t.sol` run on cvc5 alone, not through
+the two-solver wrapper: a function annotation outranks `halmos.toml`, and the two-solver check does not
+finish on their 256-bit multiplication and division queries. Their results rest on one solver.
+
 The helper-proof output directory must not already exist. The script retains a separate project with
-copied production sources, concrete harnesses and symbolic results; it needs Halmos's Yices solver.
+copied production sources, concrete harnesses, symbolic results and the solver disagreement log.
 [ETH exit assurance](audit/ETH-EXIT-ASSURANCE.md) states the exact proof domain and limits. Split
 arithmetic is a source-pinned mathematical model, not bytecode equivalence of every caller. A
 timeout or unresolved query proves nothing. Halmos's unconstrained GAS model does not establish
