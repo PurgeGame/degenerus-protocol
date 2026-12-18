@@ -114,7 +114,7 @@
     "Eip170Actions._actionRecordAfkingSecondary@GAME",
     "Eip170Actions._recordAfkingSecondary@GAME",
     "Eip170Actions._setSubLaneAt@GAME",
-    "write GAME._subscribers at contracts/storage/DegenerusGameStorage.sol:4770"
+    "write GAME._subscribers at contracts/storage/DegenerusGameStorage.sol:4781"
    ]
   ]
  },
@@ -146,7 +146,7 @@
     "Eip170Actions._actionRecordAfkingSecondary@GAME",
     "Eip170Actions._recordAfkingSecondary@GAME",
     "Eip170Actions._setSubLaneAt@GAME",
-    "write GAME._subscribers at contracts/storage/DegenerusGameStorage.sol:4770"
+    "write GAME._subscribers at contracts/storage/DegenerusGameStorage.sol:4781"
    ]
   ]
  },
@@ -201,7 +201,7 @@
     "DegenerusGame.setCrapsRngPending_g1406@GAME",
     "DegenerusGame._tryCompleteRng@GAME",
     "DegenerusGame._certifyRngComplete@GAME",
-    "write GAME.dailyComplete at contracts/storage/DegenerusGameStorage.sol:4824"
+    "write GAME.dailyComplete at contracts/storage/DegenerusGameStorage.sol:4835"
    ]
   ]
  },
@@ -216,7 +216,7 @@
     "DegenerusGame.setCrapsRngPending_g1406@GAME",
     "DegenerusGame._tryCompleteRng@GAME",
     "DegenerusGame._certifyRngComplete@GAME",
-    "write GAME.dailyComplete at contracts/storage/DegenerusGameStorage.sol:4824"
+    "write GAME.dailyComplete at contracts/storage/DegenerusGameStorage.sol:4835"
    ]
   ]
  },
@@ -236,7 +236,7 @@
     "DegenerusGame.setCrapsRngPending_g1406@GAME",
     "DegenerusGame._tryCompleteRng@GAME",
     "DegenerusGame._certifyRngComplete@GAME",
-    "write GAME.dailyComplete at contracts/storage/DegenerusGameStorage.sol:4824"
+    "write GAME.dailyComplete at contracts/storage/DegenerusGameStorage.sol:4835"
    ]
   ]
  },
@@ -271,7 +271,7 @@
     "DegenerusGame.setCrapsRngPending_g1406@GAME",
     "DegenerusGame._tryCompleteRng@GAME",
     "DegenerusGame._certifyRngComplete@GAME",
-    "write GAME.lastDailyCompletedAt at contracts/storage/DegenerusGameStorage.sol:4825"
+    "write GAME.lastDailyCompletedAt at contracts/storage/DegenerusGameStorage.sol:4836"
    ]
   ]
  },
@@ -286,7 +286,7 @@
     "DegenerusGame.setCrapsRngPending_g1406@GAME",
     "DegenerusGame._tryCompleteRng@GAME",
     "DegenerusGame._certifyRngComplete@GAME",
-    "write GAME.lastDailyCompletedAt at contracts/storage/DegenerusGameStorage.sol:4825"
+    "write GAME.lastDailyCompletedAt at contracts/storage/DegenerusGameStorage.sol:4836"
    ]
   ]
  },
@@ -306,7 +306,7 @@
     "DegenerusGame.setCrapsRngPending_g1406@GAME",
     "DegenerusGame._tryCompleteRng@GAME",
     "DegenerusGame._certifyRngComplete@GAME",
-    "write GAME.lastDailyCompletedAt at contracts/storage/DegenerusGameStorage.sol:4825"
+    "write GAME.lastDailyCompletedAt at contracts/storage/DegenerusGameStorage.sol:4836"
    ]
   ]
  },
@@ -322,7 +322,7 @@
     "Eip170Lootbox._rollOrder@GAME",
     "Eip170Lootbox._drawEvBenefit@GAME",
     "Eip170Lootbox._setLootboxEvUsedFor@GAME",
-    "write GAME.lootboxEvCapPacked at contracts/storage/DegenerusGameStorage.sol:3696"
+    "write GAME.lootboxEvCapPacked at contracts/storage/DegenerusGameStorage.sol:3707"
    ]
   ]
  },

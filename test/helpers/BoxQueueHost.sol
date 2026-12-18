@@ -80,7 +80,7 @@ contract QueueHost is GamePurchaseBox, DegenerusGame {
     /// @dev Append an arbitrary entry word through the production append (for entries no
     ///      affordable purchase can build, such as maximum-size customs).
     function appendEntry(uint256 word, uint256 pendingWei) external returns (uint48 buffer, uint32 position) {
-        return _appendBoxEntry(word, pendingWei);
+        return _appendBoxEntry(word, pendingWei, false);
     }
 
     function setLevel(uint24 lvl) external { level = lvl; }

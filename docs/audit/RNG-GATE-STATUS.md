@@ -19,15 +19,15 @@ backward slice. A row is one (decision, input, player writer). The gate requires
 
 A row left UNSURE, a stale or drifted line, or a failed proof or witness check is a failure.
 
-## Counts (facts digest 3b87edab…e541951, contracts as tagged)
+## Counts (facts digest da39bf18…7bad398, contracts as tagged)
 
 | | |
 |---|---|
-| decisions | 5,358 (word 3,880, stored selection 1,456, amount 22) |
+| decisions | 5,363 (word 3,880, stored selection 1,460, amount 23) |
 | identity inputs | 538 |
-| rows | 3,984,273 |
-| rows UNSURE (no reviewed line, or a line that leaves them UNSURE) | 3,790,649 over 1,709 (input, writer) pairs |
-| gate failures | 59,252 (I-02 405, I-05 55,933, I-07 1,198, I-10 1,709, I-13 7) |
+| rows | 3,985,851 |
+| rows UNSURE (no reviewed line, or a line that leaves them UNSURE) | 3,792,160 over 1,709 (input, writer) pairs |
+| gate failures | 59,251 (I-02 405, I-05 55,932, I-07 1,198, I-10 1,709, I-13 7) |
 
 Machine-checked from the facts (pass without evidence):
 
@@ -36,14 +36,14 @@ Machine-checked from the facts (pass without evidence):
 | FROZEN-LOCK | 41,460 | every window of the decision has the daily lock set, and the writer exits whenever the lock is set |
 | POST-LATCH | 5,554 | the decision runs only before the game-over latch, the write only after |
 | BUFFER-SEPARATED | 28 | reads on the read side, writes on the write side, seals dominate the request |
-| FIELD-SEPARATED | 76,154 | the writer changes only bits no read in the slice delivers |
+| FIELD-SEPARATED | 76,221 | the writer changes only bits no read in the slice delivers |
 | VIEW-ONLY | 13,406 | no state-changing transaction runs the decision |
 
 Evidence and rulings (rows each class claims): AMOUNT-RULED 34,751, KEY-SEPARATED 21,508, SEALED-BEFORE 217 and
 the ruled classes (RULED-POSTWORD-BOON 1,485, RULED-QUEST-AT-REQUEST 616, RULED-LOAN-WORD-TIMING 443,
 RULED-VRF-COORDINATOR-SWAP 90, RULED-VRF-STALL-14D 75, RULED-FOIL-CLAIM-TIMING 44, RULED-CLAIMANT-TIMING 22).
 A ruled line names the exact decisions its ruling's words cover; rows outside them sit on exact UNSURE lines.
-55,933 rows fail I-05 and are held in the baseline (lines of class AMOUNT-RULED 33,868, KEY-SEPARATED 21,844,
+55,932 rows fail I-05 and are held in the baseline (lines of class AMOUNT-RULED 33,868, KEY-SEPARATED 21,843,
 SEALED-BEFORE 217, RULED-VRF-COORDINATOR-SWAP 4). Their reasons were re-read against the code and hold (a review,
 not a machine check); the gate cannot check them:
 - KEY-SEPARATED needs the decision's key-choosing inputs, which the analysis records only for index, slot,
@@ -193,7 +193,7 @@ dense window, so a failure window isolated inside one grid step there can be mis
 | ADMIN five-write merge | five crank writes outside the terminal phase (coinflip player state, BAF tables) carry the governance caller through a context-insensitive merge of one helper's id parameter |
 | unmarked gas hops | the corroboration tests mark 86 of the 225 variables the crank writes; a write is credited only when every gas-carrying hop of its closure is marked, so no open-crank row is credited |
 | gas routes without a proof | the routes listed as off under "Crank gas routes" stay refused; a write reached by one is not credited |
-| UNSURE rows | 3,790,649 rows over 1,709 (input, writer) pairs: the analysis over-approximates (merged crank steps, whole-struct memory, variable-level storage, and every input that controls reaching a decision: a decision's slice has a median of 94 inputs against 12 data inputs) and no reviewed line settles them |
+| UNSURE rows | 3,792,160 rows over 1,709 (input, writer) pairs: the analysis over-approximates (merged crank steps, whole-struct memory, variable-level storage, and every input that controls reaching a decision: a decision's slice has a median of 94 inputs against 12 data inputs) and no reviewed line settles them |
 | packed-slot inputs | decisions that read packed variables through another variable's slot lack those inputs (see "Limits of the facts") |
 | profile | the `glamsterdam` deployment profile is not analysed |
 | dropped dependence | the analysis no longer ties the Decimator's generated-run placement (`_insert` / `_less`, which decide the champion) to the owner's saved Craps board, read through extsload in `_runGenerated`; the board's only writer `_rememberBoard` refuses while the RNG lock is set, and the lock spans the request to the end of the run (reviewed, not machine-checked) |

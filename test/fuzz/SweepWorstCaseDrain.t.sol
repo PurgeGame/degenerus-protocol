@@ -35,7 +35,7 @@ contract SweepViewer is DegenerusGame {
     /// @dev Append `count` copies of the complete entry `word` to the write buffer, through the
     ///      production append (no pending ETH): more, smaller entries, each admitted on its own.
     function appendClones(uint256 word, uint256 count) external {
-        for (uint256 i; i < count; ++i) _appendBoxEntry(word, 0);
+        for (uint256 i; i < count; ++i) _appendBoxEntry(word, 0, false);
     }
 
     /// @dev Fixture seal of the write cohort as a mid-day request leaves it before its word lands

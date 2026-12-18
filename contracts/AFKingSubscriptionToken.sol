@@ -418,11 +418,13 @@ contract AFKingSubscriptionToken {
     /// @custom:reverts ZeroAddress When to is address(0)
     /// @custom:reverts FreeTrancheOpen While fewer than 5,000 free seats are out
     /// @custom:reverts SeatCapReached When live seats + amount + the subscriber-set
-    ///                 length would pass SEAT_CAP
+    ///                 length would pass SEAT_CAP, or fewer than SEAT_CAP serials remain
     function vaultMintSeats(address to, uint256 amount) external {
         if (msg.sender != ContractAddresses.VAULT) revert OnlyVault();
         if (to == address(0)) revert ZeroAddress();
         if (freeClaims < FREE_TRANCHE) revert FreeTrancheOpen();
+        // The cap check below bounds amount by SEAT_CAP, so serials stay below 2^32 - 1.
+        if (nextSerial > type(uint32).max - SEAT_CAP) revert SeatCapReached();
         if (uint256(liveSeats) + amount + game.subscriberSetLength() > SEAT_CAP)
             revert SeatCapReached();
         for (uint256 i; i < amount; ) {

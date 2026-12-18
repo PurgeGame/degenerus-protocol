@@ -637,7 +637,7 @@ abstract contract GamePurchase is
 
     /// @dev Append a purchase's completed entry and announce its ordinary leg.
     function _appendBoxOrder(uint256 word, uint256 ordinaryCost) private {
-        (uint48 index, uint32 position) = _appendBoxEntry(word, ordinaryCost);
+        (uint48 index, uint32 position) = _appendBoxEntry(word, ordinaryCost, true);
         if (ordinaryCost != 0) emit LootBoxBuy(uint32(word), index, position, ordinaryCost);
     }
 

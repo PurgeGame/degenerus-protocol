@@ -49,7 +49,7 @@
    "Coinflip.creditFlip_g317",
    "call",
    false,
-   "contracts/modules/DegenerusGameLootboxModule.sol:436"
+   "contracts/modules/DegenerusGameLootboxModule.sol:438"
   ],
   [
    "GAME",
@@ -57,7 +57,7 @@
    "CrapsBattle.deliverPasses",
    "call",
    false,
-   "contracts/modules/DegenerusGameLootboxModule.sol:451"
+   "contracts/modules/DegenerusGameLootboxModule.sol:453"
   ],
   [
    "GAME",
@@ -217,7 +217,7 @@
    "sDGNRS.poolBalance",
    "call",
    true,
-   "contracts/modules/DegenerusGameLootboxModule.sol:1021"
+   "contracts/modules/DegenerusGameLootboxModule.sol:1023"
   ],
   [
    "GAME",
@@ -241,7 +241,7 @@
    "sDGNRS.redemptionSettlementPending_g153837",
    "call",
    true,
-   "contracts/storage/DegenerusGameStorage.sol:4796"
+   "contracts/storage/DegenerusGameStorage.sol:4807"
   ],
   [
    "GAME",
@@ -257,7 +257,7 @@
    "sDGNRS.transferFromPool_g106128",
    "call",
    false,
-   "contracts/modules/DegenerusGameLootboxModule.sol:1318"
+   "contracts/modules/DegenerusGameLootboxModule.sol:1320"
   ],
   [
    "GAME",
@@ -281,7 +281,7 @@
    "WWXRP.creditPrize",
    "call",
    false,
-   "contracts/modules/DegenerusGameLootboxModule.sol:437"
+   "contracts/modules/DegenerusGameLootboxModule.sol:439"
   ],
   [
    "QUESTS",
@@ -531,7 +531,7 @@
      "sDGNRS.transferFromPool_g106128",
      "call",
      false,
-     "contracts/modules/DegenerusGameLootboxModule.sol:1318"
+     "contracts/modules/DegenerusGameLootboxModule.sol:1320"
     ]
    ],
    "writes_in_SDGNRS": [

@@ -1,5 +1,5 @@
-Compiling 325 files with Solc 0.8.38
-Solc 0.8.38 finished in 203.09s
+Compiling 329 files with Solc 0.8.38
+Solc 0.8.38 finished in 282.55s
 Compiler run successful with warnings:
 Warning (6335): "error" will be promoted to keyword in the future and will not be allowed as an identifier anymore.
     --> lib/forge-std/src/Vm.sol:1339:9:
@@ -356,15 +356,15 @@ Warning (6335): "at" will be promoted to keyword in the future and will not be a
    |                     ^^^^^^^^^
 
 Warning (6335): "at" will be promoted to keyword in the future and will not be allowed as an identifier anymore.
-    --> test/fuzz/handlers/RngTwinHandler.sol:2042:9:
+    --> test/fuzz/handlers/RngTwinHandler.sol:2086:9:
      |
-2042 |         string memory at = string.concat(
+2086 |         string memory at = string.concat(
      |         ^^^^^^^^^^^^^^^^
 
 Warning (6335): "at" will be promoted to keyword in the future and will not be allowed as an identifier anymore.
-    --> test/fuzz/handlers/RngTwinHandler.sol:2222:43:
+    --> test/fuzz/handlers/RngTwinHandler.sol:2266:43:
      |
-2222 |     function _maskRelease(World memory w, uint256 at) internal pure {
+2266 |     function _maskRelease(World memory w, uint256 at) internal pure {
      |                                           ^^^^^^^^^^
 
 Warning (6335): "at" will be promoted to keyword in the future and will not be allowed as an identifier anymore.
@@ -378,6 +378,18 @@ Warning (6335): "leave" will be promoted to keyword in the future and will not b
     |
 364 |             uint256 leave = seed % 3;
     |             ^^^^^^^^^^^^^
+
+Warning (6335): "at" will be promoted to keyword in the future and will not be allowed as an identifier anymore.
+    --> test/fuzz/helpers/MineFlipHarness.sol:1840:17:
+     |
+1840 |                 uint256 at = uint256(h) & mask;
+     |                 ^^^^^^^^^^
+
+Warning (6335): "at" will be promoted to keyword in the future and will not be allowed as an identifier anymore.
+    --> test/fuzz/helpers/MineFlipHarness.sol:1857:14:
+     |
+1857 |         for (uint256 at; at < size; ++at) {
+     |              ^^^^^^^^^^
 
 Warning (6335): "at" will be promoted to keyword in the future and will not be allowed as an identifier anymore.
    --> test/helpers/BafStageHost.sol:540:27:
@@ -415,9 +427,9 @@ Note: The shadowed declaration is here:
    |     ^ (Relevant source part starts here and spans across multiple lines).
 
 Warning (2519): This declaration shadows an existing declaration.
-    --> contracts/storage/DegenerusGameStorage.sol:3660:43:
+    --> contracts/storage/DegenerusGameStorage.sol:3671:43:
      |
-3660 |     function _lootboxEvUsedFor(uint32 id, uint24 level)
+3671 |     function _lootboxEvUsedFor(uint32 id, uint24 level)
      |                                           ^^^^^^^^^^^^
 Note: The shadowed declaration is here:
    --> contracts/storage/DegenerusGameStorage.sol:348:5:
@@ -426,9 +438,9 @@ Note: The shadowed declaration is here:
     |     ^^^^^^^^^^^^^^^^^^^^^^^^^
 
 Warning (2519): This declaration shadows an existing declaration.
-    --> contracts/storage/DegenerusGameStorage.sol:3676:9:
+    --> contracts/storage/DegenerusGameStorage.sol:3687:9:
      |
-3676 |         uint24 level,
+3687 |         uint24 level,
      |         ^^^^^^^^^^^^
 Note: The shadowed declaration is here:
    --> contracts/storage/DegenerusGameStorage.sol:348:5:
@@ -437,9 +449,9 @@ Note: The shadowed declaration is here:
     |     ^^^^^^^^^^^^^^^^^^^^^^^^^
 
 Warning (2519): This declaration shadows an existing declaration.
-    --> contracts/storage/DegenerusGameStorage.sol:3800:41:
+    --> contracts/storage/DegenerusGameStorage.sol:3811:41:
      |
-3800 |     function _centuryUsedFor(uint32 id, uint256 level) internal view returns (uint256) {
+3811 |     function _centuryUsedFor(uint32 id, uint256 level) internal view returns (uint256) {
      |                                         ^^^^^^^^^^^^^
 Note: The shadowed declaration is here:
    --> contracts/storage/DegenerusGameStorage.sol:348:5:
@@ -448,9 +460,9 @@ Note: The shadowed declaration is here:
     |     ^^^^^^^^^^^^^^^^^^^^^^^^^
 
 Warning (2519): This declaration shadows an existing declaration.
-    --> contracts/storage/DegenerusGameStorage.sol:3806:44:
+    --> contracts/storage/DegenerusGameStorage.sol:3817:44:
      |
-3806 |     function _setCenturyUsedFor(uint32 id, uint256 level, uint256 used) internal {
+3817 |     function _setCenturyUsedFor(uint32 id, uint256 level, uint256 used) internal {
      |                                            ^^^^^^^^^^^^^
 Note: The shadowed declaration is here:
    --> contracts/storage/DegenerusGameStorage.sol:348:5:
@@ -669,6 +681,12 @@ Warning (3149): The result type of the shift operation is equal to the type of t
    |
 36 |         _seedOwedAt(rk, player, (uint80(id) << OWNER_IDX_SHIFT) | packedOwedRem);
    |                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Warning (6321): Unnamed return variable can remain unassigned. Add an explicit return with value to all non-reverting code paths or name the variable.
+    --> test/fuzz/helpers/MineFlipHarness.sol:1152:82:
+     |
+1152 |     function _contains(bytes32[] memory table, bytes32 h) internal pure returns (bool) {
+     |                                                                                  ^^^^
 
 Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
   --> contracts/modules/CrapsLifecycleRouter.sol:11:9:
@@ -1133,9 +1151,9 @@ Warning (5667): Unused function parameter. Remove or comment out the variable na
    |                               ^^^^^^^^^^^^^^^^^^^^
 
 Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-   --> contracts/modules/DegenerusGameLootboxModule.sol:699:67:
+   --> contracts/modules/DegenerusGameLootboxModule.sol:701:67:
     |
-699 |     function _localboxResolveAfkingBox(uint32 id, uint256 amount, uint24 day, uint256 rngWord, uint16 activityScore)
+701 |     function _localboxResolveAfkingBox(uint32 id, uint256 amount, uint24 day, uint256 rngWord, uint16 activityScore)
     |                                                                   ^^^^^^^^^^
 
 Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
@@ -1457,25 +1475,107 @@ Warning (2018): Function state mutability can be restricted to view
    |     ^ (Relevant source part starts here and spans across multiple lines).
 
 Warning (2018): Function state mutability can be restricted to pure
+   --> test/fuzz/helpers/GasRouteSweep.sol:113:5:
+    |
+113 |     function _classify(ProbeResult memory p, uint256 pre, uint256 ref, bool hasRef) private view returns (uint256) {
+    |     ^ (Relevant source part starts here and spans across multiple lines).
+
+Warning (2018): Function state mutability can be restricted to view
+   --> test/fuzz/helpers/GasRouteSweep.sol:124:5:
+    |
+124 |     function _tallyProbe(Tally memory t, uint256 gasAmount, ProbeResult memory p, uint256 pre, uint256 ref, bool hasRef)
+    |     ^ (Relevant source part starts here and spans across multiple lines).
+
+Warning (2018): Function state mutability can be restricted to view
+   --> test/fuzz/helpers/MineFlipHarness.sol:889:5:
+    |
+889 |     function _chainOf(address account, bytes32 slot) internal returns (bytes memory) {
+    |     ^ (Relevant source part starts here and spans across multiple lines).
+
+Warning (2018): Function state mutability can be restricted to pure
+    --> test/fuzz/helpers/MineFlipHarness.sol:2003:5:
+     |
+2003 |     function _assertKinds(uint256 firsts, uint256 required) internal {
+     |     ^ (Relevant source part starts here and spans across multiple lines).
+
+Warning (2018): Function state mutability can be restricted to pure
+    --> test/fuzz/helpers/MineFlipHarness.sol:2013:5:
+     |
+2013 |     function _assertResumes(Outcome memory o, uint256 required) internal {
+     |     ^ (Relevant source part starts here and spans across multiple lines).
+
+Warning (2018): Function state mutability can be restricted to pure
+    --> test/fuzz/helpers/MineFlipHarness.sol:2022:5:
+     |
+2022 |     function _assertChunkedElsewhere(Outcome memory v, Outcome memory r) internal {
+     |     ^ (Relevant source part starts here and spans across multiple lines).
+
+Warning (2018): Function state mutability can be restricted to pure
    --> test/helpers/BoundedGasProbe.sol:161:5:
     |
 161 |     function _surcharge(VmSafe.AccountA ... ccountCount, uint256 firstWrites) {
+    |     ^ (Relevant source part starts here and spans across multiple lines).
+
+Warning (2018): Function state mutability can be restricted to view
+    --> test/helpers/RngDoorSweep.sol:1702:5:
+     |
+1702 |     function _assertDoorsNoOp(uint256 expected) internal {
+     |     ^ (Relevant source part starts here and spans across multiple lines).
+
+Warning (2018): Function state mutability can be restricted to view
+    --> test/helpers/RngDoorSweep.sol:1765:5:
+     |
+1765 |     function _assertDoorsRefused(uint256 expected, bytes4 selector) internal {
+     |     ^ (Relevant source part starts here and spans across multiple lines).
+
+Warning (2018): Function state mutability can be restricted to pure
+   --> test/helpers/RngSweepTwin.sol:461:5:
+    |
+461 |     function _label(uint8 point, uint256 chunkAt) internal view returns (string memory) {
     |     ^ (Relevant source part starts here and spans across multiple lines).
 
 Warning (4591): There are more than 256 warnings. Ignoring the rest.
 
 Ran 17 tests for test/fuzz/DeadVrfEnding.t.sol:DeadVrfEndingTest
 [PASS] test_SameStableOwnerClaimsThreeTerminalDomainsExactlyOnce() (gas: 4452746)
+Logs:
+  rng-fixture-end: 0
+
 [PASS] test_UnattendedPurchaseDeadlineEndsWithoutCalendarCredit() (gas: 7934413)
+Logs:
+  rng-fixture-end: 0
+
 [PASS] test_claimsCloseAtTheFinalSweep() (gas: 4349681)
+Logs:
+  rng-fixture-end: 0
+
 [PASS] test_deadEndingSplitsThePotDeterministically() (gas: 4775920)
+Logs:
+  rng-fixture-end: 0
+
 [PASS] test_fulfilmentAfterTheDeadLatchIsANoOp() (gas: 4069962)
-[PASS] test_lootboxOnlyMiddayRequestIsReissuedBySwap() (gas: 9040600)
+Logs:
+  rng-fixture-end: 0
+
+[PASS] test_lootboxOnlyMiddayRequestIsReissuedBySwap() (gas: 9040637)
+Logs:
+  rng-fixture-end: 0
+
 [PASS] test_pendingRedemptionResolvesAtExpectedValue() (gas: 4250992)
+Logs:
+  rng-fixture-end: 0
+
 [PASS] test_sdgnrsDeterministicBurnWorksAfterTheDeadEnding() (gas: 4324070)
-[PASS] test_stallAcrossDeadlineKeepsTheLevelRescuable() (gas: 21612082)
+Logs:
+  rng-fixture-end: 0
+
+[PASS] test_stallAcrossDeadlineKeepsTheLevelRescuable() (gas: 21612119)
+Logs:
+  rng-fixture-end: 0
+
 [PASS] test_starvedPreSwapBatchCannotCloseTheSwapWindow() (gas: 229889754)
 Logs:
+  rng-fixture-end: 0
   batchGas: 78318
   requestGas: 131035
   witnessGas: 20273
@@ -1483,18 +1583,37 @@ Logs:
 
 [PASS] test_starvedPreSwapBatchWithRefusingCoordinatorCannotCloseTheSwapWindow() (gas: 229790032)
 Logs:
+  rng-fixture-end: 0
   batchGas: 78318
   requestGas: 30908
   witnessGas: 20273
   leakGas: 0
 
 [PASS] test_stuckDayWithAppliedWordEndsOnAFreshWord() (gas: 2421999)
+Logs:
+  rng-fixture-end: 0
+
 [PASS] test_stuckDayWithDeliveredWordEndsOnAFreshWord() (gas: 2187292)
+Logs:
+  rng-fixture-end: 0
+
 [PASS] test_swapDefersTheDailyRetry() (gas: 8202745)
-[PASS] test_unansweredMiddayRequestAtDeadlineEndsDeterministically() (gas: 7295183)
+Logs:
+  rng-fixture-end: 0
+
+[PASS] test_unansweredMiddayRequestAtDeadlineEndsDeterministically() (gas: 7295220)
+Logs:
+  rng-fixture-end: 0
+
 [PASS] test_weightsPastSixtyFourBitsClaimExactly() (gas: 4783896)
+Logs:
+  rng-fixture-end: 0
+
 [PASS] test_wordDeliveredAfterTheWindowIsDiscarded() (gas: 4088532)
-Suite result: ok. 17 passed; 0 failed; 0 skipped; finished in 311.13ms (305.40ms CPU time)
+Logs:
+  rng-fixture-end: 0
+
+Suite result: ok. 17 passed; 0 failed; 0 skipped; finished in 397.36ms (387.72ms CPU time)
 
 Ran 8 tests for test/fuzz/DeadVrfEnding.t.sol:DeadVrfLivenessTest
 [PASS] test_backlogWordIsNeverDead() (gas: 105838)
@@ -1505,60 +1624,121 @@ Ran 8 tests for test/fuzz/DeadVrfEnding.t.sol:DeadVrfLivenessTest
 [PASS] test_onlyAPublishedWordKeepsVrfAlivePastTheWindow() (gas: 69160)
 [PASS] test_retryBitKeepsTheWindowAndTheDay() (gas: 61798)
 [PASS] test_stallAcrossDeadlineWaitsForTheVrfDeadWindow() (gas: 61887)
-Suite result: ok. 8 passed; 0 failed; 0 skipped; finished in 439.42µs (289.85µs CPU time)
+Suite result: ok. 8 passed; 0 failed; 0 skipped; finished in 356.46µs (232.68µs CPU time)
 
 Ran 8 tests for test/fuzz/DegeneretteFreezeResolution.t.sol:DegeneretteFreezeResolutionTest
-[PASS] testBatchedPayoutEqualsPerSpinExpectation_Tier1() (gas: 453992)
+[PASS] testBatchedPayoutEqualsPerSpinExpectation_Tier1() (gas: 454027)
 Logs:
+  rng-fixture-end: 0
   tier1_eth_claimable_delta: 10125000000000000
   tier1_flip_delta: 4100
   tier1_wwxrp_delta: 0
 
-[PASS] testDegeneretteUnfrozenPathRegression() (gas: 283711)
-[PASS] testDgnrsAwardStaysPerSpin() (gas: 984631)
+[PASS] testDegeneretteUnfrozenPathRegression() (gas: 283724)
 Logs:
+  rng-fixture-end: 0
+
+[PASS] testDgnrsAwardStaysPerSpin() (gas: 984644)
+Logs:
+  rng-fixture-end: 0
   dgnrs_parent_per_spin: 4037980161600000000000
   dgnrs_parent_stale_hypothetical: 4079592000000000000000
   dgnrs_nested_box_awards: 0
 
-[PASS] testEthCapBindsOnIdenticalSpin_Tier2() (gas: 408071)
+[PASS] testEthCapBindsOnIdenticalSpin_Tier2() (gas: 408084)
 Logs:
+  rng-fixture-end: 0
   tier2_eth_credited: 167900000000000000
   tier2_spins_capped: 2
 
-[PASS] testFlipSurvivalFlipLossZeroesMint() (gas: 306225)
-[PASS] testLootboxSummedPerBetIdNotAcrossBets() (gas: 3264849)
+[PASS] testFlipSurvivalFlipLossZeroesMint() (gas: 306238)
 Logs:
+  rng-fixture-end: 0
+
+[PASS] testLootboxSummedPerBetIdNotAcrossBets() (gas: 3264884)
+Logs:
+  rng-fixture-end: 0
   perbetid_eth_one_call: 95000000000000000
   perbetid_eth_two_calls: 95000000000000000
 
-[PASS] testResolveBetsRevertsPostGameOver_InsolvencyReproClosed() (gas: 591576)
-[PASS] test_SharedBoardAcrossPlayersCurrenciesAndBets() (gas: 639711)
-Suite result: ok. 8 passed; 0 failed; 0 skipped; finished in 11.38ms (6.55ms CPU time)
+[PASS] testResolveBetsRevertsPostGameOver_InsolvencyReproClosed() (gas: 591589)
+Logs:
+  rng-fixture-end: 0
+
+[PASS] test_SharedBoardAcrossPlayersCurrenciesAndBets() (gas: 639768)
+Logs:
+  rng-fixture-end: 0
+
+Suite result: ok. 8 passed; 0 failed; 0 skipped; finished in 12.01ms (6.90ms CPU time)
 
 Ran 15 tests for test/fuzz/DegeneretteSingleSymbol.t.sol:DegeneretteSingleSymbolTest
 [PASS] testAllAxesAllHeroesAndWildsAgainstIndependentScoreAndRig() (gas: 398732037)
-[PASS] testAutomaticFlipReelsExposeHeroAndUseIndependentColorsAndSharedMath() (gas: 238461)
-[PASS] testAutomaticFlipRejectsOversizedPerSpinStakeWithoutTruncation() (gas: 40185)
-[PASS] testAutomaticWwxrpHashesItsSeedAndScoresTheRiggedReel() (gas: 3625383)
+Logs:
+  rng-fixture-end: 0
+
+[PASS] testAutomaticFlipReelsExposeHeroAndUseIndependentColorsAndSharedMath() (gas: 238549)
+Logs:
+  rng-fixture-end: 0
+
+[PASS] testAutomaticFlipRejectsOversizedPerSpinStakeWithoutTruncation() (gas: 40203)
+Logs:
+  rng-fixture-end: 0
+
+[PASS] testAutomaticWwxrpHashesItsSeedAndScoresTheRiggedReel() (gas: 3629257)
+Logs:
+  rng-fixture-end: 0
+
 [PASS] testDiceBetsRejectAtomicallyForEveryCurrencyAndFundingRoute() (gas: 2837742)
-[PASS] testDifferentHeroesRerollRemainingTicketButShareHouse() (gas: 2040480)
-[PASS] testFuzzPayoutBoundsAndWwxrpBonusTiers(uint128,uint8,uint8,uint16) (runs: 1000, μ: 17580, ~: 18616)
-[PASS] testHeroIsStoredOnlyInTheSelectedSymbol() (gas: 698232)
+Logs:
+  rng-fixture-end: 0
+
+[PASS] testDifferentHeroesRerollRemainingTicketButShareHouse() (gas: 2040524)
+Logs:
+  rng-fixture-end: 0
+
+[PASS] testFuzzPayoutBoundsAndWwxrpBonusTiers(uint128,uint8,uint8,uint16) (runs: 1000, μ: 17604, ~: 18616)
+Logs:
+  rng-fixture-end: 0
+
+[PASS] testHeroIsStoredOnlyInTheSelectedSymbol() (gas: 698254)
+Logs:
+  rng-fixture-end: 0
+
 [PASS] testHouseProducerAllColorSymbolPairsAndWildNibble() (gas: 2543558)
-[PASS] testInvalidSymbolRejectedAndNewBetJoinsUnrevealedWriteCohort() (gas: 467118)
-[PASS] testNaturalEthJackpotCapsCashAndResolvesOverflow() (gas: 451734)
-[PASS] testNaturalWwxrpJackpotPaysTokens() (gas: 59847)
-[PASS] testSharedHeroTicketsAndPrefixAcrossPlayersBetsStakesAndEthFlip() (gas: 1783870)
+Logs:
+  rng-fixture-end: 0
+
+[PASS] testInvalidSymbolRejectedAndNewBetJoinsUnrevealedWriteCohort() (gas: 467140)
+Logs:
+  rng-fixture-end: 0
+
+[PASS] testNaturalEthJackpotCapsCashAndResolvesOverflow() (gas: 451756)
+Logs:
+  rng-fixture-end: 0
+
+[PASS] testNaturalWwxrpJackpotPaysTokens() (gas: 59864)
+Logs:
+  rng-fixture-end: 0
+
+[PASS] testSharedHeroTicketsAndPrefixAcrossPlayersBetsStakesAndEthFlip() (gas: 1783936)
+Logs:
+  rng-fixture-end: 0
+
 [PASS] testUnsupportedCurrenciesRejectAtomicallyForEveryFundingRoute() (gas: 700687)
+Logs:
+  rng-fixture-end: 0
+
 [PASS] testWildScoringAndNoGoldPremium() (gas: 15769)
-Suite result: ok. 15 passed; 0 failed; 0 skipped; finished in 554.87ms (549.90ms CPU time)
+Logs:
+  rng-fixture-end: 0
+
+Suite result: ok. 15 passed; 0 failed; 0 skipped; finished in 562.19ms (556.92ms CPU time)
 
 Ran 3 tests for test/fuzz/helpers/NonceCheck.t.sol:NonceCheck
 [PASS] test_deployerIsTestContract() (gas: 379)
 [PASS] test_nonceIncrements() (gas: 47513)
 [PASS] test_startingNonce() (gas: 2555)
-Suite result: ok. 3 passed; 0 failed; 0 skipped; finished in 93.68µs (24.25µs CPU time)
+Suite result: ok. 3 passed; 0 failed; 0 skipped; finished in 76.85µs (25.66µs CPU time)
 
 Ran 6 tests for test/fuzz/helpers/RunFloors.t.sol:RunFloorsTest
 [PASS] test_ContractsKeepSeparateTallies() (gas: 365631)
@@ -1567,88 +1747,140 @@ Ran 6 tests for test/fuzz/helpers/RunFloors.t.sol:RunFloorsTest
 [PASS] test_FloorNeverMetFailsOnceJudged() (gas: 127716)
 [PASS] test_InapplicableRunsAreNotCounted() (gas: 194188)
 [PASS] test_OneIdleRunDoesNotFail() (gas: 478336)
-Suite result: ok. 6 passed; 0 failed; 0 skipped; finished in 2.67ms (2.59ms CPU time)
+Suite result: ok. 6 passed; 0 failed; 0 skipped; finished in 2.71ms (2.63ms CPU time)
 
 Ran 1 test for test/fuzz/handlers/SolvencyActionHandler.t.sol:SolvencyActionHandlerDegenesis
-[PASS] testDegenesisBuyEarnsCreditAndSplitsAtTheDailyRequest() (gas: 6481218)
-Suite result: ok. 1 passed; 0 failed; 0 skipped; finished in 12.34ms (7.52ms CPU time)
+[PASS] testDegenesisBuyEarnsCreditAndSplitsAtTheDailyRequest() (gas: 6481366)
+Logs:
+  rng-fixture-end: 0
+
+Suite result: ok. 1 passed; 0 failed; 0 skipped; finished in 13.16ms (7.97ms CPU time)
 
 Ran 3 tests for test/fuzz/handlers/SolvencyActionHandler.t.sol:SolvencyActionHandlerShape
 [PASS] testActorsAreInDisjointRange() (gas: 36953)
+Logs:
+  rng-fixture-end: 0
+
 [PASS] testGhostCountersStartZero() (gas: 20076)
+Logs:
+  rng-fixture-end: 0
+
 [PASS] testTrackedAddrsIsCompleteCover() (gas: 27934)
-Suite result: ok. 3 passed; 0 failed; 0 skipped; finished in 4.47ms (74.69µs CPU time)
+Logs:
+  rng-fixture-end: 0
+
+Suite result: ok. 3 passed; 0 failed; 0 skipped; finished in 4.97ms (86.72µs CPU time)
 
 Ran 10 tests for test/fuzz/StethLossLiveness.t.sol:StethLossLiveness
-[PASS] testFuzz_stethLossAnyFractionAnyTime(uint256,uint8) (runs: 24, μ: 2368590773, ~: 2321462726)
+[PASS] testFuzz_stethLossAnyFractionAnyTime(uint256,uint8) (runs: 24, μ: 2368596672, ~: 2321463790)
 Logs:
+  rng-fixture-end: 0
   redemption roll: 160
   redemption pending tokens: 0
 
-[PASS] test_stethLoss100Percent_afterGameOver() (gas: 2509940626)
+[PASS] test_stethLoss100Percent_afterGameOver() (gas: 2509941690)
 Logs:
+  rng-fixture-end: 0
   redemption roll: 160
   redemption pending tokens: 0
 
-[PASS] test_stethLoss100Percent_beforeSweep() (gas: 2321403814)
+[PASS] test_stethLoss100Percent_beforeSweep() (gas: 2321404878)
 Logs:
+  rng-fixture-end: 0
   redemption roll: 160
   redemption pending tokens: 0
 
-[PASS] test_stethLoss100Percent_midGame() (gas: 2321463984)
+[PASS] test_stethLoss100Percent_midGame() (gas: 2321465048)
 Logs:
+  rng-fixture-end: 0
   redemption roll: 160
   redemption pending tokens: 0
 
-[PASS] test_stethLoss10Percent_afterGameOver() (gas: 2509993241)
+[PASS] test_stethLoss10Percent_afterGameOver() (gas: 2509994305)
 Logs:
+  rng-fixture-end: 0
   redemption roll: 160
   redemption pending tokens: 0
 
-[PASS] test_stethLoss10Percent_beforeSweep() (gas: 2321461788)
+[PASS] test_stethLoss10Percent_beforeSweep() (gas: 2321462852)
 Logs:
+  rng-fixture-end: 0
   redemption roll: 160
   redemption pending tokens: 0
 
-[PASS] test_stethLoss10Percent_midGame() (gas: 2321462052)
+[PASS] test_stethLoss10Percent_midGame() (gas: 2321463116)
 Logs:
+  rng-fixture-end: 0
   redemption roll: 160
   redemption pending tokens: 0
 
-[PASS] test_stethLoss50Percent_afterGameOver() (gas: 2509993373)
+[PASS] test_stethLoss50Percent_afterGameOver() (gas: 2509994437)
 Logs:
+  rng-fixture-end: 0
   redemption roll: 160
   redemption pending tokens: 0
 
-[PASS] test_stethLoss50Percent_beforeSweep() (gas: 2321460952)
+[PASS] test_stethLoss50Percent_beforeSweep() (gas: 2321462016)
 Logs:
+  rng-fixture-end: 0
   redemption roll: 160
   redemption pending tokens: 0
 
-[PASS] test_stethLoss50Percent_midGame() (gas: 2321460943)
+[PASS] test_stethLoss50Percent_midGame() (gas: 2321462007)
 Logs:
+  rng-fixture-end: 0
   redemption roll: 160
   redemption pending tokens: 0
 
-Suite result: ok. 10 passed; 0 failed; 0 skipped; finished in 67.35s (67.35s CPU time)
+Suite result: ok. 10 passed; 0 failed; 0 skipped; finished in 70.10s (70.09s CPU time)
 
 Ran 1 test for test/fuzz/TerminalLoanSettlement.t.sol:TerminalLoanPendingBatchTest
 [PASS] test_HardDeadlineBypassesUnfinishedNormalLoanBatch() (gas: 34567847)
-Suite result: ok. 1 passed; 0 failed; 0 skipped; finished in 35.21ms (29.59ms CPU time)
+Logs:
+  rng-fixture-end: 0
+
+Suite result: ok. 1 passed; 0 failed; 0 skipped; finished in 36.61ms (31.23ms CPU time)
 
 Ran 7 tests for test/fuzz/TerminalLoanSettlement.t.sol:TerminalLoanSettlementTest
-[PASS] testFuzz_RandomBookSettlesOnceAtTheRepaymentPrice(uint256) (runs: 24, μ: 9168210, ~: 9154524)
+[PASS] testFuzz_RandomBookSettlesOnceAtTheRepaymentPrice(uint256) (runs: 24, μ: 9227590, ~: 9285547)
+Logs:
+  rng-fixture-end: 0
+
 [PASS] test_ChunkedSettlementResumesAroundManualRepayment() (gas: 39893386)
+Logs:
+  rng-fixture-end: 0
+
 [PASS] test_DeadVrfAtTheDecisionLeavesLoansUntouched() (gas: 6868688)
-[PASS] test_DeadlineEndingSettlesEveryLoanBeforeTheTerminalRequest() (gas: 13593585)
+Logs:
+  rng-fixture-end: 0
+
+[PASS] test_DeadlineEndingSettlesEveryLoanBeforeTheTerminalRequest() (gas: 13593661)
+Logs:
+  rng-fixture-end: 0
+
 [PASS] test_EmptyBookScansInOneCallThenTheEndingProceeds() (gas: 2731983)
+Logs:
+  rng-fixture-end: 0
+
 [PASS] test_HardDeadlineInterruptsTerminalLoanBookWithoutReversingPaidPrefix() (gas: 19264430)
+Logs:
+  rng-fixture-end: 0
+
 [PASS] test_OlderWordLandingDuringSettlementChangesNothing() (gas: 6879474)
-Suite result: ok. 7 passed; 0 failed; 0 skipped; finished in 348.36ms (342.81ms CPU time)
+Logs:
+  rng-fixture-end: 0
+
+Suite result: ok. 7 passed; 0 failed; 0 skipped; finished in 360.91ms (354.90ms CPU time)
 
 Ran 2 tests for test/repro/VrfRotationMidDayReRoll.t.sol:VrfRotationMidDayReRoll
-[PASS] test_C1_rotationAfterMidDayWordLands_doesNotReRoll(uint256) (runs: 1000, μ: 8296201, ~: 8296201)
-[PASS] test_C1_rotationDuringGenuineMidDayFlight_stillReIssues(uint256) (runs: 1000, μ: 8406318, ~: 8406318)
-Suite result: ok. 2 passed; 0 failed; 0 skipped; finished in 14.11s (14.10s CPU time)
+[PASS] test_C1_rotationAfterMidDayWordLands_doesNotReRoll(uint256) (runs: 1000, μ: 8296238, ~: 8296238)
+Logs:
+  rng-fixture-end: 0
 
-Ran 12 test suites in 82.74s (82.74s CPU time): 81 tests passed, 0 failed, 0 skipped (81 total tests)
+[PASS] test_C1_rotationDuringGenuineMidDayFlight_stillReIssues(uint256) (runs: 1000, μ: 8406355, ~: 8406355)
+Logs:
+  rng-fixture-end: 0
+
+Suite result: ok. 2 passed; 0 failed; 0 skipped; finished in 14.92s (14.91s CPU time)
+
+Ran 12 test suites in 86.41s (86.41s CPU time): 81 tests passed, 0 failed, 0 skipped (81 total tests)

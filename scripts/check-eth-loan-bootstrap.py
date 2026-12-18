@@ -60,8 +60,12 @@ SOURCES = (
 # Reviewed 2026-12-06 (second edit): Storage changes three comments only (the pass front-load's order
 # wording, the far-future activation note and the early-ticket-level note); no code line differs, so
 # the loan model is unaffected.
+# Reviewed 2026-12-17: Storage's `_appendBoxEntry` appends nothing to a full box write buffer (count
+# 2^32 - 1; a purchase order reverts, a pass cover box is skipped) and adds the BOX_QUEUE_FULL
+# constant; loan quote, rates, prices and whale-pass awards are unchanged, so the loan model is
+# unaffected.
 SOURCE_SHA256 = {
-    "contracts/storage/DegenerusGameStorage.sol": "c1a66d54822de575746e15eeee6e839489098008c761068c34c2a23281a4d7cd",
+    "contracts/storage/DegenerusGameStorage.sol": "36f185b08dac32a28d74ce80bb2b9aaca660475ca62248a4a5cd8530dba550a1",
     "contracts/modules/DegenerusGameMintStreakUtils.sol": "0ed8fa138b8f087df74465e3d853ef61d8a59d4abb0aac9533ba920e24c0ddd7",
     "contracts/modules/DegenerusGameWhaleModule.sol": "456c2eadd4ac12c6246fc5ce08badcb706a491f39737b17d82201f1124969855",
     "contracts/libraries/PriceLookupLib.sol": "cbec28472ed02519f3bce1e3ffc809eb9a4cab87311c37a016dc7390c92d9a46",

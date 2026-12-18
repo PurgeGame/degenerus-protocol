@@ -30,7 +30,7 @@ contract CompactQueueHarness is DegenerusGameStorage {
     }
 
     function append(uint256 entry) external returns (uint48 buffer, uint32 position) {
-        return _appendBoxEntry(entry, 0);
+        return _appendBoxEntry(entry, 0, false);
     }
 
     function entryAt(uint48 buffer, uint256 position) external view returns (uint256) {

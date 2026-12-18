@@ -259,7 +259,8 @@ abstract contract DegenerusGameLootboxModule is GameBoxInternals, GamePurchaseBo
     /// @dev Delegatecall entrypoint of the Whale module; runs in the Game's
     ///      storage context. Each box floors to whole LB_VALUE_UNITs; the remainder is reward-side
     ///      only, since the paid and credited ETH stays in the callers' accounting. A grant below
-    ///      one unit per box appends nothing, consumes no boost and never blocks the caller. The
+    ///      one unit per box appends nothing, consumes no boost and never blocks the caller; a full
+    ///      write buffer also appends nothing (after any boost is consumed) and never blocks. The
     ///      producers bound every grant to LB_UNITS_MAX per box and MAX_BOXES_PER_ORDER boxes;
     ///      nothing here re-checks those bounds.
     /// @param id Player receiving the boxes (registered; its mint word is already loaded).
@@ -281,7 +282,8 @@ abstract contract DegenerusGameLootboxModule is GameBoxInternals, GamePurchaseBo
         uint256 word = uint256(id) | (units << LB_UNITS_SHIFT) | (_scoreCode(score) << LB_SCORE_SHIFT)
             | (qty << LB_QTY_SHIFT);
         if (boost) word |= (_consumeBoxBoost(id, amountWei) * 10_000 / amountWei) << LB_BOOST_SHIFT;
-        (uint48 idx, uint32 position) = _appendBoxEntry(word, amountWei);
+        (uint48 idx, uint32 position) = _appendBoxEntry(word, amountWei, false);
+        if (position == BOX_QUEUE_FULL) return;
         emit LootBoxBuy(id, idx, position, amountWei);
     }
 

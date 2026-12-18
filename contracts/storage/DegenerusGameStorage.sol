@@ -2736,22 +2736,31 @@ abstract contract DegenerusGameStorage {
     ///      count. The count and `pendingWei` (the ordinary leg's RNG-pending ETH) commit in one
     ///      lootboxRngPacked write. Lane 0 overwrites the whole word, clearing the buffer's stale
     ///      lanes; lanes 1 and 2 OR into the word their group's lane 0 cleared, since the write
-    ///      count only grows until the buffer is resealed. Returns the buffer and position.
-    function _appendBoxEntry(uint256 entry, uint256 pendingWei) internal returns (uint48 buffer, uint32 position) {
+    ///      count only grows until the buffer is resealed. Returns the buffer and position. A full
+    ///      buffer (count 2^32 - 1) appends nothing, so the count never carries into the bet-count
+    ///      lane: `refuseWhenFull` reverts, otherwise position BOX_QUEUE_FULL is returned.
+    function _appendBoxEntry(uint256 entry, uint256 pendingWei, bool refuseWhenFull)
+        internal
+        returns (uint48 buffer, uint32 position)
+    {
         uint256 lr = lootboxRngPacked;
         position = uint32(lr >> LR_BOX_COUNT_SHIFT);
-        uint256 pending = ((lr >> LR_PENDING_ETH_SHIFT) + pendingWei / LR_ETH_SCALE) & LR_PENDING_ETH_MASK;
-        lootboxRngPacked = (lr & ~(LR_PENDING_ETH_MASK << LR_PENDING_ETH_SHIFT))
-            + (pending << LR_PENDING_ETH_SHIFT) + (uint256(1) << LR_BOX_COUNT_SHIFT);
-        buffer = _rngWriteBuffer();
-        uint256[] storage q = boxQueue[buffer];
-        assembly ("memory-safe") {
-            mstore(0x00, q.slot)
-            let slot := add(keccak256(0x00, 0x20), div(position, 3))
-            let lane := mod(position, 3)
-            switch lane
-            case 0 { sstore(slot, entry) }
-            default { sstore(slot, or(sload(slot), shl(mul(lane, LB_ENTRY_BITS), entry))) }
+        if (position == BOX_QUEUE_FULL) {
+            if (refuseWhenFull) revert E();
+        } else {
+            uint256 pending = ((lr >> LR_PENDING_ETH_SHIFT) + pendingWei / LR_ETH_SCALE) & LR_PENDING_ETH_MASK;
+            lootboxRngPacked = (lr & ~(LR_PENDING_ETH_MASK << LR_PENDING_ETH_SHIFT))
+                + (pending << LR_PENDING_ETH_SHIFT) + (uint256(1) << LR_BOX_COUNT_SHIFT);
+            buffer = _rngWriteBuffer();
+            uint256[] storage q = boxQueue[buffer];
+            assembly ("memory-safe") {
+                mstore(0x00, q.slot)
+                let slot := add(keccak256(0x00, 0x20), div(position, 3))
+                let lane := mod(position, 3)
+                switch lane
+                case 0 { sstore(slot, entry) }
+                default { sstore(slot, or(sload(slot), shl(mul(lane, LB_ENTRY_BITS), entry))) }
+            }
         }
     }
 
@@ -3425,6 +3434,8 @@ abstract contract DegenerusGameStorage {
     uint256 internal constant LR_BOX_COUNT_SHIFT = 120;
     uint256 internal constant LR_BET_COUNT_SHIFT = 152;
     uint256 internal constant LR_COUNT_MASK = 0xFFFFFFFF;                    // 32 bits
+    /// @dev The box write count at which `_appendBoxEntry` appends nothing.
+    uint32 internal constant BOX_QUEUE_FULL = type(uint32).max;
     uint256 internal constant LR_PENDING_FLIP_SHIFT = 184;
     uint256 internal constant LR_PENDING_FLIP_MASK = 0xFFFFFFFFFF;         // 40 bits
     uint256 internal constant LR_MID_DAY_SHIFT = 224;

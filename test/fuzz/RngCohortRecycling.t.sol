@@ -27,7 +27,7 @@ contract CohortRecyclingHarness is WalletSeed {
     }
     function queueBox(address player, uint256 order_) external {
         uint256 word = (order_ << 32) | _seedWallet(player);
-        _appendBoxEntry(word, 0);
+        _appendBoxEntry(word, 0, false);
     }
     function queueBet(uint256 bet) external {
         uint256 lr = lootboxRngPacked;

@@ -275,6 +275,8 @@ abstract contract GameDegeneretteBet is DegenerusGamePayoutUtils, DegenerusGameM
         // position is the buffer's write count, which `_collectBetFunds` commits in the
         // lootboxRngPacked write it makes for every bet.
         uint256 position = uint32(lootboxRngPacked >> LR_BET_COUNT_SHIFT);
+        // A full write count would carry into the pending-FLIP lane and reuse bet id 1.
+        if (position == type(uint32).max) revert InvalidBet();
         uint64 betId = uint64(position + 1);
         uint256 bet =
             uint256(c.playerId) |

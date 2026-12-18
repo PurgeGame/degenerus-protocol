@@ -53,7 +53,9 @@ aligning two sequences, so the store it names can be the surviving neighbour of 
 | creation | `mstore` | 1 | 0 | 1 |
 
 Removal list sha256 (last line of the tool's output):
-`4652da8bf20b80d4017b487d8b3a36cf898374dd3a726b1718d35b4b6c91bbeb`.
+`fb63a44896ee2e15ba032e535ab8c6acb92906bbc9e99c982a48b6eef827b05f`. It differs from the list first
+reviewed (`4652da8b...`) only in store positions and compiler-generated names: with the position
+numbers and the AST ids inside generated names removed, the two lists hold the same 278 removals.
 
 All 278 removals were reviewed in the Yul of both builds, including the ones the tool marks
 `superseded`. The 58 renderer removals share one shape and were checked by counting the pairs and
