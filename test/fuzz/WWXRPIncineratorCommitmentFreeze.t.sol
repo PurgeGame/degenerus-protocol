@@ -178,8 +178,12 @@ contract WWXRPIncineratorCommitmentFreezeTest is CenturyRequestFixture {
         lastActed = n;
     }
 
+    /// @dev The early return keeps the optimizer from inlining this into `_resolve`'s loop, where the
+    ///      log decoder runs the stack too deep.
     function _drain(Draw memory d) private {
-        _scan(vm.getRecordedLogs(), d);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        if (logs.length == 0) return;
+        _scan(logs, d);
     }
 
     function _between(uint256 seed, uint256 i) private returns (uint256) {
