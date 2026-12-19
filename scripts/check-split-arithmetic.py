@@ -22,7 +22,7 @@ MAX_POOL = 10**30
 # comments are stripped); the integer model is unaffected.
 SOURCE_PINS = {
     "contracts/libraries/JackpotBucketLib.sol": "79190fae62d0288fa3498249143d1a4162e2b722ff032bc16c6b3af4bdb03727",
-    "test/halmos/NewProperties.t.sol": "f411e81deab658d0f79bd245cdc95f3bb4f4dd5eb0718bd8c2bba00f920bd0cd",
+    "test/halmos/NewProperties.t.sol": "846c0d9f240b3e98f6921e4c44f0262e5be8087bbba3e95da07218a2f23be0aa",
     "test/halmos/SolvencyArithmetic.t.sol": "76a079692734ffc5a80d0aa8ee53417b06d9b66197f6c6f014517e609d64a170",
 }
 
