@@ -1,5 +1,5 @@
 Compiling 329 files with Solc 0.8.38
-Solc 0.8.38 finished in 282.55s
+Solc 0.8.38 finished in 748.03s
 Compiler run successful with warnings:
 Warning (6335): "error" will be promoted to keyword in the future and will not be allowed as an identifier anymore.
     --> lib/forge-std/src/Vm.sol:1339:9:
@@ -1613,7 +1613,7 @@ Logs:
 Logs:
   rng-fixture-end: 0
 
-Suite result: ok. 17 passed; 0 failed; 0 skipped; finished in 397.36ms (387.72ms CPU time)
+Suite result: ok. 17 passed; 0 failed; 0 skipped; finished in 915.42ms (887.07ms CPU time)
 
 Ran 8 tests for test/fuzz/DeadVrfEnding.t.sol:DeadVrfLivenessTest
 [PASS] test_backlogWordIsNeverDead() (gas: 105838)
@@ -1624,7 +1624,7 @@ Ran 8 tests for test/fuzz/DeadVrfEnding.t.sol:DeadVrfLivenessTest
 [PASS] test_onlyAPublishedWordKeepsVrfAlivePastTheWindow() (gas: 69160)
 [PASS] test_retryBitKeepsTheWindowAndTheDay() (gas: 61798)
 [PASS] test_stallAcrossDeadlineWaitsForTheVrfDeadWindow() (gas: 61887)
-Suite result: ok. 8 passed; 0 failed; 0 skipped; finished in 356.46µs (232.68µs CPU time)
+Suite result: ok. 8 passed; 0 failed; 0 skipped; finished in 1.27ms (987.72µs CPU time)
 
 Ran 8 tests for test/fuzz/DegeneretteFreezeResolution.t.sol:DegeneretteFreezeResolutionTest
 [PASS] testBatchedPayoutEqualsPerSpinExpectation_Tier1() (gas: 454027)
@@ -1669,7 +1669,7 @@ Logs:
 Logs:
   rng-fixture-end: 0
 
-Suite result: ok. 8 passed; 0 failed; 0 skipped; finished in 12.01ms (6.90ms CPU time)
+Suite result: ok. 8 passed; 0 failed; 0 skipped; finished in 29.88ms (19.26ms CPU time)
 
 Ran 15 tests for test/fuzz/DegeneretteSingleSymbol.t.sol:DegeneretteSingleSymbolTest
 [PASS] testAllAxesAllHeroesAndWildsAgainstIndependentScoreAndRig() (gas: 398732037)
@@ -1732,13 +1732,13 @@ Logs:
 Logs:
   rng-fixture-end: 0
 
-Suite result: ok. 15 passed; 0 failed; 0 skipped; finished in 562.19ms (556.92ms CPU time)
+Suite result: ok. 15 passed; 0 failed; 0 skipped; finished in 1.06s (1.05s CPU time)
 
 Ran 3 tests for test/fuzz/helpers/NonceCheck.t.sol:NonceCheck
 [PASS] test_deployerIsTestContract() (gas: 379)
 [PASS] test_nonceIncrements() (gas: 47513)
 [PASS] test_startingNonce() (gas: 2555)
-Suite result: ok. 3 passed; 0 failed; 0 skipped; finished in 76.85µs (25.66µs CPU time)
+Suite result: ok. 3 passed; 0 failed; 0 skipped; finished in 471.28µs (60.19µs CPU time)
 
 Ran 6 tests for test/fuzz/helpers/RunFloors.t.sol:RunFloorsTest
 [PASS] test_ContractsKeepSeparateTallies() (gas: 365631)
@@ -1747,14 +1747,14 @@ Ran 6 tests for test/fuzz/helpers/RunFloors.t.sol:RunFloorsTest
 [PASS] test_FloorNeverMetFailsOnceJudged() (gas: 127716)
 [PASS] test_InapplicableRunsAreNotCounted() (gas: 194188)
 [PASS] test_OneIdleRunDoesNotFail() (gas: 478336)
-Suite result: ok. 6 passed; 0 failed; 0 skipped; finished in 2.71ms (2.63ms CPU time)
+Suite result: ok. 6 passed; 0 failed; 0 skipped; finished in 5.71ms (5.56ms CPU time)
 
 Ran 1 test for test/fuzz/handlers/SolvencyActionHandler.t.sol:SolvencyActionHandlerDegenesis
 [PASS] testDegenesisBuyEarnsCreditAndSplitsAtTheDailyRequest() (gas: 6481366)
 Logs:
   rng-fixture-end: 0
 
-Suite result: ok. 1 passed; 0 failed; 0 skipped; finished in 13.16ms (7.97ms CPU time)
+Suite result: ok. 1 passed; 0 failed; 0 skipped; finished in 30.89ms (15.29ms CPU time)
 
 Ran 3 tests for test/fuzz/handlers/SolvencyActionHandler.t.sol:SolvencyActionHandlerShape
 [PASS] testActorsAreInDisjointRange() (gas: 36953)
@@ -1769,7 +1769,7 @@ Logs:
 Logs:
   rng-fixture-end: 0
 
-Suite result: ok. 3 passed; 0 failed; 0 skipped; finished in 4.97ms (86.72µs CPU time)
+Suite result: ok. 3 passed; 0 failed; 0 skipped; finished in 8.81ms (190.44µs CPU time)
 
 Ran 10 tests for test/fuzz/StethLossLiveness.t.sol:StethLossLiveness
 [PASS] testFuzz_stethLossAnyFractionAnyTime(uint256,uint8) (runs: 24, μ: 2368596672, ~: 2321463790)
@@ -1832,14 +1832,14 @@ Logs:
   redemption roll: 160
   redemption pending tokens: 0
 
-Suite result: ok. 10 passed; 0 failed; 0 skipped; finished in 70.10s (70.09s CPU time)
+Suite result: ok. 10 passed; 0 failed; 0 skipped; finished in 171.32s (171.30s CPU time)
 
 Ran 1 test for test/fuzz/TerminalLoanSettlement.t.sol:TerminalLoanPendingBatchTest
 [PASS] test_HardDeadlineBypassesUnfinishedNormalLoanBatch() (gas: 34567847)
 Logs:
   rng-fixture-end: 0
 
-Suite result: ok. 1 passed; 0 failed; 0 skipped; finished in 36.61ms (31.23ms CPU time)
+Suite result: ok. 1 passed; 0 failed; 0 skipped; finished in 129.51ms (109.35ms CPU time)
 
 Ran 7 tests for test/fuzz/TerminalLoanSettlement.t.sol:TerminalLoanSettlementTest
 [PASS] testFuzz_RandomBookSettlesOnceAtTheRepaymentPrice(uint256) (runs: 24, μ: 9227590, ~: 9285547)
@@ -1870,7 +1870,7 @@ Logs:
 Logs:
   rng-fixture-end: 0
 
-Suite result: ok. 7 passed; 0 failed; 0 skipped; finished in 360.91ms (354.90ms CPU time)
+Suite result: ok. 7 passed; 0 failed; 0 skipped; finished in 815.90ms (802.90ms CPU time)
 
 Ran 2 tests for test/repro/VrfRotationMidDayReRoll.t.sol:VrfRotationMidDayReRoll
 [PASS] test_C1_rotationAfterMidDayWordLands_doesNotReRoll(uint256) (runs: 1000, μ: 8296238, ~: 8296238)
@@ -1881,6 +1881,6 @@ Logs:
 Logs:
   rng-fixture-end: 0
 
-Suite result: ok. 2 passed; 0 failed; 0 skipped; finished in 14.92s (14.91s CPU time)
+Suite result: ok. 2 passed; 0 failed; 0 skipped; finished in 30.14s (30.13s CPU time)
 
-Ran 12 test suites in 86.41s (86.41s CPU time): 81 tests passed, 0 failed, 0 skipped (81 total tests)
+Ran 12 test suites in 204.47s (204.46s CPU time): 81 tests passed, 0 failed, 0 skipped (81 total tests)

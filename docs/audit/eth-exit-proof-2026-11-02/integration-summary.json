@@ -3,7 +3,7 @@
     "group": "focused",
     "batch": "focused-01",
     "source_files": 13,
-    "log": "20261218T005928.834498Z-70aff550/focused-01.log",
+    "log": "20261219T015032.424427Z-3df67eb1/focused-01.log",
     "command": [
       "forge",
       "test",
@@ -1665,14 +1665,14 @@
       "test/fuzz/invariant/RngWindowFreeze.inv.t.sol",
       "test/repro/MatureComposition.t.sol"
     ],
-    "input_manifest": "20261218T005928.834498Z-70aff550/focused-01-inputs.json",
-    "input_manifest_sha256": "969cc1f62edb746e0514cc8e868febe9d50edee16c47fecb6be2b56c886330b7",
+    "input_manifest": "20261219T015032.424427Z-3df67eb1/focused-01-inputs.json",
+    "input_manifest_sha256": "96bc4aeb24b7330335c7fcb81edf6be5062400cc7aed45d0f11a12ff3ad7e186",
     "forge_exit_code": 0,
     "suites": 17,
     "passed": 70,
     "failed": 0,
     "skipped": 0,
     "exit_code": 0,
-    "run_id": "20261218T005928.834498Z-70aff550"
+    "run_id": "20261219T015032.424427Z-3df67eb1"
   }
 ]

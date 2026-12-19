@@ -1667,6 +1667,6 @@
     "test/fuzz/TerminalLoanSettlement.t.sol",
     "test/repro/VrfRotationMidDayReRoll.t.sol"
   ],
-  "input_manifest": "20261218T014859.302167Z-74e67eef/focused-01-inputs.json",
-  "input_manifest_sha256": "969cc1f62edb746e0514cc8e868febe9d50edee16c47fecb6be2b56c886330b7"
+  "input_manifest": "20261219T034504.683872Z-897eef1c/focused-01-inputs.json",
+  "input_manifest_sha256": "96bc4aeb24b7330335c7fcb81edf6be5062400cc7aed45d0f11a12ff3ad7e186"
 }

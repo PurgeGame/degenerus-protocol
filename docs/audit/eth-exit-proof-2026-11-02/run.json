@@ -1,5 +1,5 @@
 {
-  "utc": "2026-12-18T00:59:28.326785+00:00",
+  "utc": "2026-12-19T01:50:30.634259+00:00",
   "configuration": "[profile.default]\nsrc = \"proofsrc\"\ntest = \"test\"\nout = \"out\"\nlibs = [\"node_modules\", \"lib\"]\nsolc_version = \"0.8.38\"\nauto_detect_solc = false\nvia_ir = true\noptimizer = true\noptimizer_runs = 1000\nevm_version = \"osaka\"\nremappings = [\"@openzeppelin/=node_modules/@openzeppelin/\", \"forge-std/=lib/forge-std/src/\"]\n\n[fuzz]\nruns = 1000\nseed = \"0xdeadbeef\"\n",
   "commands": [
     {
@@ -11,8 +11,8 @@
         "2",
         "--panic-error-codes",
         "*",
-        "--solver",
-        "yices",
+        "--solver-command",
+        "<campaign-tree>/scripts/halmos-xsolver.sh",
         "--solver-timeout-assertion",
         "60000",
         "--solver-threads",
@@ -37,5 +37,6 @@
       "exitcode": 0
     }
   ],
-  "scope": "local production helpers and whale-ticket bootstrap parity"
+  "scope": "local production helpers and whale-ticket bootstrap parity",
+  "solver": "two of yices 2.8.0, bitwuzla and cvc5 (cvc5 and cvc5-int count as one) must agree and none contradict (scripts/halmos-xsolver.sh)"
 }
