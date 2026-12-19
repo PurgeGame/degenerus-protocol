@@ -62,7 +62,6 @@ contract CrapsArithmeticSymbolicTest is Test {
     // _boonBonus: zero off the three tiers, capped by the 60k base, monotone below the cap.
     // ------------------------------------------------------------------------------------
 
-    /// @custom:halmos --solver cvc5-int
     function check_boonBonus_capAndTiers(uint256 mask, uint256 basePaid) public view {
         uint256 bonus = craps.boonBonusOf(mask, basePaid);
         if (mask != 1 && mask != 2 && mask != 4) {

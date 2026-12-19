@@ -2,8 +2,9 @@
 """Run the ETH helper proofs without compiling or modifying the active checkout.
 
 Creates a small, retained project containing copies of production contracts and
-the three audit harnesses. Requires forge, Halmos 0.3.3, and bitwuzla and cvc5 in Halmos's solver cache
-(scripts/install-halmos-solvers.py); the symbolic run uses scripts/halmos-xsolver.sh, not yices.
+the three audit harnesses. Requires forge, Halmos 0.3.3, and bitwuzla, cvc5 and Yices 2.8.0 in Halmos's solver
+cache (scripts/install-halmos-solvers.py). The symbolic run uses scripts/halmos-xsolver.sh: a query is answered only
+when two independent ones agree and none contradicts; the PyPI yices that halmos installs is never used.
 This verifies local transitions; it is not a whole-protocol verification command.
 """
 import argparse
@@ -78,6 +79,7 @@ def main():
     env = {k: v for k, v in os.environ.items() if not k.startswith("FOUNDRY_") and k != "DAPP_PROFILE"}
     env["PYTHONUNBUFFERED"] = "1"
     env.setdefault("XSOLVER_LOG", str(output / "solver-disagreements.log"))
+    env.setdefault("XSOLVER_BUDGET", "55")  # the symbolic run's --solver-timeout-assertion is 60 s
     results = []
     print(f"Evidence: {output}", flush=True)
     for command, log_name in zip(commands, ("symbolic.log", "concrete.log")):
@@ -87,7 +89,8 @@ def main():
         print(f"{log_name}: exit {run.returncode}", flush=True)
     metadata = dict(utc=datetime.now(timezone.utc).isoformat(), configuration=CONFIG,
                     commands=results, scope="local production helpers and whale-ticket bootstrap parity",
-                    solver="bitwuzla and z3 must agree; cvc5 breaks a tie (scripts/halmos-xsolver.sh)")
+                    solver="two of yices 2.8.0, bitwuzla and cvc5 (cvc5 and cvc5-int count as one) must agree and none "
+                           "contradict (scripts/halmos-xsolver.sh)")
     (output / "run.json").write_text(json.dumps(metadata, indent=2) + "\n")
     raise SystemExit(0 if all(r["exitcode"] == 0 for r in results) else 1)
 

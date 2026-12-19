@@ -506,31 +506,54 @@ jobs:
         run: pip install halmos==0.3.3
       - name: Install the pinned Halmos solvers
         env:
-          # Halmos pins and verifies checksums for its supported solver downloads; z3 comes with the halmos wheel.
+          # bitwuzla and cvc5 are Halmos's pinned, checksum-verified downloads; Yices 2.8.0 is the official release
+          # pinned to its sha256 and checked against a 64-bit regression query. z3 is an optional voter only.
           HALMOS_ALLOW_DOWNLOAD: '1'
         run: python3 scripts/install-halmos-solvers.py
       - name: Halmos solver wrapper self-test
-        # yices gives wrong answers in both directions (test/solver-queries); the Halmos steps below use
-        # scripts/halmos-xsolver.sh, which answers only when bitwuzla and z3 agree (cvc5 breaks a tie).
+        # The yices that pip installs with halmos (2.6.4/2.6.5) gives wrong answers in both directions
+        # (test/solver-queries); the Halmos steps below use scripts/halmos-xsolver.sh, which answers only when
+        # two of bitwuzla, Yices 2.8.0 and cvc5 agree and none contradicts.
         run: python3 scripts/test-halmos-xsolver.py
       - name: Exact split arithmetic proofs and gate sensitivity
         run: |
           python3 scripts/test-split-arithmetic.py
           python3 scripts/check-split-arithmetic.py --json-output .audit-test-logs/halmos/split-arithmetic.json
       - name: ETH production helper proofs and concrete replay
+        env:
+          # Address-space limit per solver process: two halmos solver threads, one solver each at a time, plus
+          # halmos itself fit the 16 GB runner.
+          XSOLVER_MEM_MB: '4500'
         run: python3 scripts/prove-eth-ledgers.py --output .audit-test-logs/eth-exit-helper
       - name: Configure deterministic Foundry deployment addresses
         run: node scripts/lib/patchForFoundry.js
       - name: Halmos symbolic proofs
         env:
           # halmos.toml sets scripts/halmos-xsolver.sh as the solver (relative to this working directory).
-          # Solver disagreements are logged here, with each disputed query kept beside the log.
+          # Solver contradictions and undecided voters are logged here, with each disputed query kept beside it.
           XSOLVER_LOG: ${{ github.workspace }}/.audit-test-logs/halmos/solver-disagreements.log
+          # Voter time budget: the 300 s assertion timeout below less a margin.
+          XSOLVER_BUDGET: '290'
+          # Address-space limit per solver process: two halmos solver threads, one solver each at a time, plus
+          # halmos itself fit the 16 GB runner.
+          XSOLVER_MEM_MB: '4500'
         run: |
           set -o pipefail
           mkdir -p .audit-test-logs/halmos
           # Only this exact harness uses the isolated production-helper configuration above.
           FOUNDRY_PROFILE=halmos halmos --forge-build-out forge-out-halmos --match-contract '^(?!EthLedgerProductionProof$).*' --loop 8 --panic-error-codes '*' --solver-timeout-assertion 300000 --solver-threads 2 --json-output .audit-test-logs/halmos/results.json --dump-smt-queries --dump-smt-directory .audit-test-logs/halmos/queries 2>&1 | tee .audit-test-logs/halmos/output.log
+      - name: Fail on solver contradictions
+        if: always()
+        # Two sound solvers never give opposite answers; the wrapper answers unknown, and a contradiction means
+        # one of them is wrong, so it must be looked at even when halmos's own result looks acceptable.
+        run: |
+          for log in .audit-test-logs/halmos/solver-disagreements.log .audit-test-logs/eth-exit-helper/solver-disagreements.log; do
+            if [ -f "$log" ] && grep -q CONTRADICTION "$log"; then
+              echo "::error::solver contradiction recorded in $log"
+              grep CONTRADICTION "$log"
+              exit 1
+            fi
+          done
       - name: Preserve symbolic evidence, including unresolved queries
         if: always()
         uses: actions/upload-artifact@v4

@@ -97,7 +97,6 @@ contract NewPropertiesTest is Test {
 
     /// @notice For quantity >= 400 (1 full ticket), cost is always non-zero
     /// @dev Uses PriceLookupLib to verify against actual protocol price table
-    /// @custom:halmos --solver cvc5-int
     function check_ticket_cost_nonzero(uint24 level, uint32 quantity) public pure {
         if (quantity < 400 || quantity > 40000) return;
 

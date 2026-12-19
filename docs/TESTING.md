@@ -460,21 +460,39 @@ python3 scripts/check-split-arithmetic.py --json-output "$AUDIT_SCRATCH/split-ar
 
 Halmos runs in this repository use `scripts/halmos-xsolver.sh`: the root `halmos.toml` selects it
 (`solver-command`, a path relative to the repository root, so run Halmos from the root), and
-`prove-eth-ledgers.py` passes it explicitly. Halmos's default solver, yices, is not used: yices 2.6.4
-and 2.6.5 answer unsat on some satisfiable queries and sat on some unsatisfiable ones, so a yices pass
-can be false and a yices counterexample spurious. The wrapper runs bitwuzla and z3 on each query and
-returns sat or unsat only when they agree; on a disagreement cvc5 settles it only by agreeing with one
-of them, otherwise the query is unknown and the check does not pass. Disagreements are written to
-`XSOLVER_LOG` with the query kept. The installer fetches Halmos's pinned, checksum-verified bitwuzla
-and cvc5 builds into `~/.halmos/solvers`; z3 comes with the halmos package.
-`scripts/test-halmos-xsolver.py` runs the wrapper on the queries in
-[test/solver-queries](../test/solver-queries/README.md), including one that yices answers wrongly in
-each direction, and fails if a solver is missing.
+`prove-eth-ledgers.py` passes it explicitly. Halmos's default solver, the yices that pip installs with
+it (2.6.4 and 2.6.5), is not used: those builds mis-solve some 64-bit bit-vector arithmetic (yices2
+issues 656 and 760, fixed in Yices 2.8.0), answering unsat on some satisfiable queries and sat on some
+unsatisfiable ones, so a pass can be false and a counterexample spurious. The wrapper asks solvers one
+after another, in the order Yices 2.8.0, bitwuzla, cvc5, cvc5 with Halmos's integer encoding of
+bit-vectors (`cvc5-int`), and stops at two equal answers. cvc5 and `cvc5-int` count as one voter, so a
+verdict never rests on a single code base. Opposite answers (CONTRADICTION) or fewer than two answers
+(NO-QUORUM) make the query unknown, which Halmos reports as a timeout, never a pass; both are logged to
+`XSOLVER_LOG` with the query kept (CONTRADICTION: query copied), and CI fails on a CONTRADICTION line.
+Voters run one at a time so a Halmos solver thread holds one solver's memory, `XSOLVER_MEM_MB` caps each
+solver's address space, and `XSOLVER_BUDGET` (290 s in CI, under the 300 s assertion timeout; 55 s in
+`prove-eth-ledgers.py`) is shared among the voters still to run in proportion 2:2:1:1, so the two
+voters whose answers are needed get most of it and a later voter gets what is left. Yices goes first
+because it is the fastest on typical queries, and bitwuzla, whose slowest queries (the deity-tier
+monotonicity check) take over a minute, then has the larger share. cvc5 is third because it decides
+those slow queries when bitwuzla does not finish; `cvc5-int` is last because it is the only other
+solver that decides the ETH-ledger yield property. A Yices binary that fails a built-in 64-bit
+regression query, or any missing solver, stops the run with an error instead of an answer. The
+installer fetches Halmos's pinned, checksum-verified bitwuzla and cvc5 builds and the official Yices
+2.8.0 release (pinned to its sha256) into `~/.halmos/solvers`. `scripts/test-halmos-xsolver.py` runs
+the wrapper on the queries in [test/solver-queries](../test/solver-queries/README.md), including one
+that the pip yices answers wrongly in each direction, and fails if a solver is missing.
 
-The 11 functions annotated `@custom:halmos --solver cvc5-int` in `test/halmos/Arithmetic.t.sol`,
-`test/halmos/CrapsArithmetic.t.sol` and `test/halmos/NewProperties.t.sol` run on cvc5 alone, not through
-the two-solver wrapper: a function annotation outranks `halmos.toml`, and the two-solver check does not
-finish on their 256-bit multiplication and division queries. Their results rest on one solver.
+Nine functions are annotated `@custom:halmos --solver cvc5-int` and run on `cvc5-int` alone, not
+through the voting wrapper (a function annotation outranks `halmos.toml`): `check_bps_split_bounded`,
+`check_bps_two_split`, `check_cost_bounded`, `check_cost_no_overflow`, `check_autorebuy_ethspent_bounded`
+and `check_takeprofit_multiple` in `test/halmos/Arithmetic.t.sol`; `check_bps_split_exact` and
+`check_affiliate_reward_bounded` in `test/halmos/NewProperties.t.sol`; and `check_stakeFor_isChipTotal`
+in `test/halmos/CrapsArithmetic.t.sol`. Without the annotation each has queries (256-bit multiplication
+and division) on which no second solver answers within the 290 s voter budget, so the wrapper reports
+NO-QUORUM and the function ends in a timeout instead of a pass. Their results rest on one solver. The other
+annotated functions, `check_boonBonus_capAndTiers` and `check_ticket_cost_nonzero`, pass through the wrapper
+with two agreeing solvers and carry no annotation.
 
 The helper-proof output directory must not already exist. The script retains a separate project with
 copied production sources, concrete harnesses, symbolic results and the solver disagreement log.

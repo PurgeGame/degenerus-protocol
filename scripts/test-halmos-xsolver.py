@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Self-test for scripts/halmos-xsolver.sh, the solver wrapper behind the repo's Halmos checks.
+"""Self-test for scripts/halmos-xsolver.sh, the voting solver wrapper behind the repo's Halmos checks.
 
-Runs the wrapper with the real solvers on the committed queries in test/solver-queries and checks the right
-answer, including one query yices answers unsat although it is satisfiable and one it answers sat although it is
-unsatisfiable. Then checks the agreement, tie-break, logging, model-filter and missing-solver rules with scripted
-stand-in solvers. Needs bitwuzla and cvc5 in Halmos's cache (scripts/install-halmos-solvers.py) and z3 on PATH.
-A missing solver is a failure, not a skip.
+Runs the wrapper with the real solvers on the committed queries in test/solver-queries, including one query the
+PyPI yices (2.6.4 and 2.6.5) answers unsat although it is satisfiable and one it answers sat although it is
+unsatisfiable; checks that Yices 2.8.0 answers both correctly and that the wrapper refuses a yices that does not.
+Then checks the voting, tie-break, cap, logging, model-filter and missing-solver rules with scripted stand-in
+solvers. Needs bitwuzla, cvc5 and Yices 2.8.0 in Halmos's cache (scripts/install-halmos-solvers.py); z3, an optional
+voter, is tested when it is on PATH. A missing default solver is a failure, not a skip.
 """
 import os
 from pathlib import Path
@@ -13,6 +14,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import time
 import tomllib
 import unittest
 
@@ -20,6 +22,10 @@ ROOT = Path(__file__).resolve().parents[1]
 WRAPPER = ROOT / "scripts/halmos-xsolver.sh"
 QUERIES = ROOT / "test/solver-queries"
 TIMEOUT = 600
+CACHE = Path(os.environ.get("HALMOS_SOLVER_CACHE") or Path.home() / ".halmos/solvers")
+YICES_280 = CACHE / "yices-2.8.0/bin/yices-smt2"
+REGRESSION = ("(set-logic QF_BV)(declare-fun x () (_ BitVec 256))\n"
+              "(assert (= ((_ extract 63 3) (bvadd (_ bv1 64) ((_ extract 63 0) x))) (_ bv0 61)))(check-sat)\n")
 
 
 def run(query, env=None, log=None):
@@ -30,23 +36,32 @@ def run(query, env=None, log=None):
     return subprocess.run([str(WRAPPER), str(query)], env=environ, capture_output=True, text=True, timeout=TIMEOUT)
 
 
-def solver_output(query, solver, *flags):
-    command = [solver, *flags, str(query)]
+def first_line(command):
     return subprocess.run(command, capture_output=True, text=True, timeout=TIMEOUT).stdout.split("\n", 1)[0]
 
 
-class RealSolvers(unittest.TestCase):
-    def check(self, name, expected):
-        with tempfile.TemporaryDirectory() as tmp:
-            result = run(QUERIES / f"{name}.smt2", log=Path(tmp) / "disagreements.log")
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(result.stdout.splitlines()[:1], [expected], result.stderr)
-            self.assertEqual(list(Path(tmp).iterdir()), [], "the three solvers disagree on a pinned query")
+class Real(unittest.TestCase):
+    """The real solvers, default voters unless a test says otherwise."""
 
-    def test_satisfiable_query_where_yices_says_unsat(self):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name)
+        self.log = self.dir / "x.log"
+
+    def answer(self, query, env=None):
+        result = run(query, env, self.log)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout.splitlines()
+
+    def check(self, name, expected):
+        self.assertEqual(self.answer(QUERIES / f"{name}.smt2")[:1], [expected])
+        self.assertFalse(self.log.exists() and self.log.read_text(), "the voters disagree on a pinned query")
+
+    def test_satisfiable_query_where_pypi_yices_says_unsat(self):
         self.check("false-unsat", "sat")
 
-    def test_unsatisfiable_query_where_yices_says_sat(self):
+    def test_unsatisfiable_query_where_pypi_yices_says_sat(self):
         self.check("false-sat", "unsat")
 
     def test_plain_sat(self):
@@ -55,12 +70,218 @@ class RealSolvers(unittest.TestCase):
     def test_plain_unsat(self):
         self.check("unsat", "unsat")
 
-    def test_yices_is_wrong_on_both_queries(self):
-        yices = os.environ.get("XSOLVER_YICES") or shutil.which("yices-smt2")
-        if not yices:
-            self.skipTest("yices-smt2 not installed; its disagreement was recorded when the queries were added")
-        self.assertEqual(solver_output(QUERIES / "false-unsat.smt2", yices), "unsat")
-        self.assertEqual(solver_output(QUERIES / "false-sat.smt2", yices), "sat")
+    def test_pypi_yices_is_wrong_on_both_queries(self):
+        yices = os.environ.get("XSOLVER_PYPI_YICES") or shutil.which("yices-smt2")
+        if not yices or first_line([yices, str(self.regression())]) == "sat":
+            self.skipTest("no affected yices-smt2 (PyPI 2.6.4 or 2.6.5) on PATH")
+        self.assertEqual(first_line([yices, str(QUERIES / "false-unsat.smt2")]), "unsat")
+        self.assertEqual(first_line([yices, str(QUERIES / "false-sat.smt2")]), "sat")
+
+    def test_yices_2_8_0_is_right_on_both_queries(self):
+        self.assertEqual(first_line([str(YICES_280), str(QUERIES / "false-unsat.smt2")]), "sat")
+        self.assertEqual(first_line([str(YICES_280), str(QUERIES / "false-sat.smt2")]), "unsat")
+        self.assertEqual(first_line([str(YICES_280), str(self.regression())]), "sat")
+
+    def regression(self):
+        path = self.dir / "regression.smt2"
+        path.write_text(REGRESSION)
+        return path
+
+    def test_an_affected_yices_on_path_is_never_used(self):
+        bad = self.dir / "bin"
+        bad.mkdir()
+        (bad / "yices-smt2").write_text("#!/bin/sh\necho unsat\n")
+        (bad / "yices-smt2").chmod(0o755)
+        env = {"PATH": f"{bad}:{os.environ['PATH']}"}
+        self.assertEqual(self.answer(QUERIES / "false-unsat.smt2", env)[:1], ["sat"])
+
+    def test_an_affected_yices_binary_is_refused(self):
+        bad = self.dir / "old-yices"
+        bad.write_text("#!/bin/sh\necho unsat\n")
+        bad.chmod(0o755)
+        result = run(QUERIES / "sat.smt2", {"XSOLVER_YICES": str(bad)}, self.log)
+        self.assertEqual((result.returncode, result.stdout), (2, ""))
+        self.assertIn("regression check", result.stderr)
+
+    def test_model_keeps_the_halmos_variable(self):
+        query = self.dir / "satm.smt2"
+        query.write_text((QUERIES / "sat.smt2").read_text() + "(get-model)\n")
+        for voters in ("bitwuzla,yices,cvc5", "yices,cvc5", "cvc5,yices"):
+            out = self.answer(query, {"XSOLVER_SOLVERS": voters})
+            self.assertEqual(out[0], "sat")
+            self.assertTrue(any("define-fun p_x_uint256_00" in line for line in out), (voters, out))
+
+    def test_abstract_f_evm_query_is_marked_and_exact_mode_decides_it(self):
+        query = self.dir / "fevm.smt2"
+        query.write_text("""(set-logic QF_AUFBV)
+(declare-fun f_evm_bvudiv_256 ((_ BitVec 256) (_ BitVec 256)) (_ BitVec 256))
+(declare-fun p_x_uint256_00 () (_ BitVec 256))
+(assert (= p_x_uint256_00 (_ bv6 256)))
+(assert (not (= (f_evm_bvudiv_256 p_x_uint256_00 (_ bv3 256)) (_ bv2 256))))
+(check-sat)
+(get-model)
+""")
+        out = self.answer(query)
+        self.assertEqual(out[0], "sat")
+        self.assertIn("; f_evm_ abstraction present", out)
+        self.assertEqual(self.answer(query, {"XSOLVER_EXACT": "1"}), ["unsat"])
+
+    def test_voter_sets(self):
+        cases = [("bitwuzla,cvc5", "false-unsat", "sat"), ("yices,cvc5", "false-unsat", "sat"),
+                 ("yices,bitwuzla", "false-sat", "unsat"), ("cvc5,yices", "false-sat", "unsat"),
+                 ("yices,cvc5-int", "false-unsat", "sat"), ("cvc5-int,bitwuzla", "false-sat", "unsat")]
+        if shutil.which("z3"):
+            cases.append(("bitwuzla,z3", "false-sat", "unsat"))
+        for voters, query, expected in cases:
+            with self.subTest(voters=voters):
+                self.assertEqual(self.answer(QUERIES / f"{query}.smt2", {"XSOLVER_SOLVERS": voters})[:1], [expected])
+        self.assertEqual(self.answer(QUERIES / "false-sat.smt2", {"XSOLVER_SOLVERS": "bitwuzla,yices",
+                                                                  "XSOLVER_PARALLEL": "1"})[:1], ["unsat"])
+
+    def test_memory_cap(self):
+        self.assertEqual(self.answer(QUERIES / "unsat.smt2", {"XSOLVER_MEM_MB": "4000"}), ["unsat"])
+        self.assertEqual(self.answer(QUERIES / "unsat.smt2", {"XSOLVER_MEM_MB": "8"}), ["unknown"])
+        self.assertIn("NO-QUORUM", self.log.read_text())
+
+
+class Policy(unittest.TestCase):
+    """Scripted solvers in the voting order bitwuzla, yices, cvc5. Each answers sat to the yices regression query."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name)
+        self.query = self.dir / "q.smt2"
+        self.query.write_text("(set-logic QF_BV)\n(check-sat)\n")
+        self.log = self.dir / "x.log"
+        self.stubs = {}
+        sat_model = ('echo sat; echo "(define-fun p_x_uint256_00 () (_ BitVec 256) #x01)"; '
+                     'echo "(define-fun |p_a[0]_uint256_00| () (_ BitVec 256) #x02)"; '
+                     'echo "(define-fun other () (_ BitVec 8) #x00)"')
+        for name, body in (("sat", sat_model), ("unsat", "echo unsat"), ("unknown", "echo unknown"),
+                           ("hang", "sleep 30; echo unsat"), ("crash", "exit 3")):
+            path = self.dir / f"say-{name}"
+            path.write_text(f'#!/bin/sh\ncase "$*" in *guard.smt2) echo sat; exit 0;; esac\n{body}\n')
+            path.chmod(path.stat().st_mode | stat.S_IXUSR)
+            self.stubs[name] = str(path)
+
+    def vote(self, first, second, third, extra=None, query=None):
+        env = {"XSOLVER_BITWUZLA": self.stubs[first], "XSOLVER_YICES": self.stubs[second],
+               "XSOLVER_CVC5": self.stubs[third], "XSOLVER_SOLVERS": "bitwuzla,yices,cvc5"}
+        env.update(extra or {})
+        result = run(query or self.query, env, self.log)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout.splitlines()
+
+    def logged(self):
+        return self.log.read_text() if self.log.exists() else ""
+
+    def test_first_two_agree_and_the_third_is_not_run(self):
+        out = self.vote("sat", "sat", "crash")
+        self.assertEqual(out[0], "sat")
+        self.assertTrue(any("p_a[0]" in line for line in out), "a |quoted| model name must be kept")
+        self.assertFalse(any("other" in line for line in out), "non-Halmos model entries must be dropped")
+        self.assertEqual(self.vote("unsat", "unsat", "crash"), ["unsat"])
+        self.assertEqual(self.logged(), "")
+
+    def test_contradiction_gives_unknown_and_keeps_the_query(self):
+        self.assertEqual(self.vote("sat", "unsat", "sat"), ["unknown"])
+        self.assertIn("CONTRADICTION bitwuzla=sat yices=unsat answer=unknown", self.logged())
+        kept = list(self.dir.glob("x-q-*.smt2"))
+        self.assertEqual([path.read_text() for path in kept], [self.query.read_text()])
+
+    def test_the_third_voter_settles_an_undecided_second(self):
+        self.assertEqual(self.vote("unsat", "unknown", "unsat"), ["unsat"])
+        self.assertEqual(self.vote("sat", "crash", "sat")[0], "sat")
+        self.assertEqual(self.vote("unknown", "unsat", "unsat"), ["unsat"])
+        self.assertIn("UNDECIDED-VOTER", self.logged())
+
+    def test_no_two_agreeing_answers_gives_unknown(self):
+        self.assertEqual(self.vote("unsat", "unknown", "sat"), ["unknown"])
+        self.assertEqual(self.vote("unsat", "unknown", "unknown"), ["unknown"])
+        self.assertEqual(self.vote("unknown", "crash", "unknown"), ["unknown"])
+        self.assertIn("NO-QUORUM", self.logged())
+
+    def test_a_voter_is_stopped_at_its_cap(self):
+        start = time.time()
+        self.assertEqual(self.vote("unsat", "hang", "unsat", {"XSOLVER_CAP": "1"}), ["unsat"])
+        self.assertLessEqual(time.time() - start, 10)
+
+    def test_the_budget_is_shared_so_a_slow_correct_second_voter_is_not_cut_short(self):
+        slow = self.dir / "say-slow"
+        slow.write_text('#!/bin/sh\ncase "$*" in *guard.smt2) echo sat; exit 0;; esac\nsleep 3; echo unsat\n')
+        slow.chmod(0o755)
+        self.stubs["slow"] = str(slow)
+        start = time.time()
+        # second voter's cap is 12 * 2/3 = 8 s, so its 3 s answer counts and the (crashing) third voter is not needed
+        self.assertEqual(self.vote("unsat", "slow", "crash", {"XSOLVER_BUDGET": "12"}), ["unsat"])
+        self.assertGreaterEqual(time.time() - start, 3)
+        self.assertEqual(self.logged(), "")
+
+    def test_a_voter_hanging_to_its_budget_share_leaves_the_rest_to_the_others(self):
+        start = time.time()
+        self.assertEqual(self.vote("hang", "unsat", "unsat", {"XSOLVER_BUDGET": "10"}), ["unsat"])   # first capped at 4 s
+        self.assertLessEqual(time.time() - start, 10)
+        start = time.time()
+        self.assertEqual(self.vote("unsat", "hang", "unsat", {"XSOLVER_BUDGET": "9"}), ["unsat"])   # second capped at 6 s
+        self.assertLessEqual(time.time() - start, 9)
+        self.assertIn("UNDECIDED-VOTER", self.logged())
+
+    def test_a_two_voter_run_gives_the_second_voter_all_that_is_left(self):
+        slow = self.dir / "say-slow"
+        slow.write_text('#!/bin/sh\ncase "$*" in *guard.smt2) echo sat; exit 0;; esac\nsleep 5; echo unsat\n')
+        slow.chmod(0o755)
+        self.stubs["slow"] = str(slow)
+        # budget 8: the first voter may use 4 s of it, the second 8 s minus what the first used; its 5 s answer counts
+        self.assertEqual(self.vote("unsat", "slow", "crash", {"XSOLVER_BUDGET": "8", "XSOLVER_SOLVERS": "bitwuzla,yices"}),
+                         ["unsat"])
+
+    def test_cvc5_and_cvc5_int_are_one_voter_family(self):
+        env = {"XSOLVER_CVC5": self.stubs["unsat"], "XSOLVER_YICES": self.stubs["unknown"],
+               "XSOLVER_BITWUZLA": self.stubs["unknown"]}
+        result = run(self.query, dict(env, XSOLVER_SOLVERS="cvc5,cvc5-int,yices"), self.log)
+        self.assertEqual(result.stdout.splitlines(), ["unknown"])     # two cvc5 answers are one vote
+        self.assertIn("NO-QUORUM", self.logged())
+        env["XSOLVER_YICES"] = self.stubs["unsat"]
+        result = run(self.query, dict(env, XSOLVER_SOLVERS="cvc5,cvc5-int,yices"), self.log)
+        self.assertEqual(result.stdout.splitlines(), ["unsat"])
+        env["XSOLVER_YICES"] = self.stubs["sat"]                      # the family and another solver disagree
+        result = run(self.query, dict(env, XSOLVER_SOLVERS="cvc5,cvc5-int,yices"), self.log)
+        self.assertEqual(result.stdout.splitlines(), ["unknown"])
+        self.assertIn("CONTRADICTION", self.logged())
+
+    def test_default_voter_order_is_yices_bitwuzla_cvc5(self):
+        env = {"XSOLVER_BITWUZLA": self.stubs["unsat"], "XSOLVER_YICES": self.stubs["sat"],
+               "XSOLVER_CVC5": self.stubs["unsat"]}
+        result = run(self.query, env, self.log)
+        self.assertEqual(result.stdout.splitlines(), ["unknown"])
+        self.assertIn("CONTRADICTION yices=sat bitwuzla=unsat answer=unknown", self.logged())
+
+    def test_zero_budget_means_no_caps(self):
+        self.assertEqual(self.vote("unsat", "unsat", "crash", {"XSOLVER_BUDGET": "0"}), ["unsat"])
+
+    def test_parallel_first_two(self):
+        self.assertEqual(self.vote("sat", "sat", "crash", {"XSOLVER_PARALLEL": "1"})[0], "sat")
+        self.assertEqual(self.vote("unsat", "sat", "sat", {"XSOLVER_PARALLEL": "1"}), ["unknown"])
+
+    def test_a_missing_solver_fails_loudly_without_an_answer(self):
+        for variable in ("XSOLVER_BITWUZLA", "XSOLVER_YICES", "XSOLVER_CVC5"):
+            env = {"XSOLVER_BITWUZLA": self.stubs["sat"], "XSOLVER_YICES": self.stubs["sat"],
+                   "XSOLVER_CVC5": self.stubs["sat"], "XSOLVER_SOLVERS": "bitwuzla,yices,cvc5",
+                   variable: str(self.dir / "absent")}
+            result = run(self.query, env, self.log)
+            self.assertEqual((result.returncode, result.stdout), (2, ""), variable)
+            self.assertIn("not found", result.stderr)
+
+    def test_a_missing_query_fails_loudly(self):
+        env = {"XSOLVER_BITWUZLA": self.stubs["sat"], "XSOLVER_YICES": self.stubs["sat"],
+               "XSOLVER_CVC5": self.stubs["sat"]}
+        result = run(self.dir / "absent.smt2", env, self.log)
+        self.assertEqual((result.returncode, result.stdout), (2, ""))
+
+    def test_a_single_voter_is_refused(self):
+        result = run(self.query, {"XSOLVER_SOLVERS": "bitwuzla", "XSOLVER_BITWUZLA": self.stubs["sat"]}, self.log)
+        self.assertEqual((result.returncode, result.stdout), (2, ""))
 
 
 class Config(unittest.TestCase):
@@ -68,92 +289,6 @@ class Config(unittest.TestCase):
         config = tomllib.loads((ROOT / "halmos.toml").read_text())
         self.assertEqual(config, {"global": {"solver-command": "scripts/halmos-xsolver.sh"}})
         self.assertTrue(os.access(ROOT / config["global"]["solver-command"], os.X_OK))
-
-
-class Policy(unittest.TestCase):
-    """Scripted solvers: each prints a fixed reply and records that it ran."""
-
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.dir = Path(self.tmp.name)
-        self.query = self.dir / "q.smt2"
-        self.query.write_text("(set-logic QF_BV)\n(check-sat)\n")
-        self.log = self.dir / "logs" / "disagreements.log"
-        self.addCleanup(self.tmp.cleanup)
-
-    def fake(self, name, reply, rc=0):
-        path = self.dir / name
-        path.write_text(f"#!/bin/sh\ntouch '{self.dir}/ran-{name}'\ncat <<'EOF'\n{reply}\nEOF\nexit {rc}\n")
-        path.chmod(path.stat().st_mode | stat.S_IXUSR)
-        return str(path)
-
-    def wrap(self, bitwuzla, z3, cvc5):
-        env = {"XSOLVER_BITWUZLA": self.fake("bitwuzla", bitwuzla), "XSOLVER_Z3": self.fake("z3", z3),
-               "XSOLVER_CVC5": self.fake("cvc5", cvc5), "TMPDIR": self.tmp.name}
-        result = run(self.query, env, self.log)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        return result.stdout.splitlines()
-
-    def ran(self, name):
-        return (self.dir / f"ran-{name}").exists()
-
-    def test_agreement_is_final_and_cvc5_is_not_consulted(self):
-        self.assertEqual(self.wrap("unsat", "unsat", "sat"), ["unsat"])
-        self.assertFalse(self.ran("cvc5"))
-        self.assertFalse(self.log.exists())
-
-    def test_disagreement_is_settled_by_cvc5_agreeing_with_one(self):
-        self.assertEqual(self.wrap("sat", "unsat", "unsat"), ["unsat"])
-        self.assertEqual(self.wrap("sat", "unsat", "sat"), ["sat"])
-
-    def test_disagreement_is_logged_with_the_query_kept(self):
-        self.wrap("sat", "unsat", "unsat")
-        line = self.log.read_text()
-        self.assertIn("bitwuzla=sat(rc=0) z3=unsat(rc=0) cvc5=unsat(rc=0)", line)
-        kept = list(self.log.parent.glob("disagreements-q-*.smt2"))
-        self.assertEqual(len(kept), 1)
-        self.assertEqual(kept[0].read_text(), self.query.read_text())
-
-    def test_no_two_solvers_agree_gives_unknown(self):
-        self.assertEqual(self.wrap("sat", "unsat", "unknown"), ["unknown"])
-        self.assertEqual(self.wrap("unknown", "unknown", "sat"), ["unknown"])
-        self.assertEqual(self.wrap("unknown", "unknown", "unknown"), ["unknown"])
-
-    def test_an_undecided_solver_needs_cvc5_to_agree_with_the_other(self):
-        self.assertEqual(self.wrap("unknown", "unsat", "unsat"), ["unsat"])
-        self.assertEqual(self.wrap("unknown", "unsat", "sat"), ["unknown"])
-
-    def test_a_crashed_solver_cannot_decide_alone(self):
-        env = {"XSOLVER_BITWUZLA": self.fake("bitwuzla", "", rc=1), "XSOLVER_Z3": self.fake("z3", "sat"),
-               "XSOLVER_CVC5": self.fake("cvc5", "unsat"), "TMPDIR": self.tmp.name}
-        result = run(self.query, env, self.log)
-        self.assertEqual(result.stdout.splitlines(), ["unknown"])
-        self.assertIn("bitwuzla=(rc=1)", self.log.read_text())
-
-    def test_model_keeps_halmos_symbols_and_marks_the_abstraction(self):
-        model = "sat\n(\n  (define-fun p_x_uint256_00 () (_ BitVec 256) #x01)\n" \
-                "  (define-fun f_evm_bvmul_256 ((x (_ BitVec 256))) (_ BitVec 256) #x00)\n" \
-                "  (define-fun other () Bool true)\n)"
-        out = self.wrap(model, "sat", "sat")
-        self.assertEqual(out[0], "sat")
-        self.assertIn("  (define-fun p_x_uint256_00 () (_ BitVec 256) #x01)", out)
-        self.assertEqual(sum("f_evm_" in line for line in out), 1)
-        self.assertFalse(any("other" in line for line in out))
-
-    def test_a_missing_solver_fails_loudly_without_an_answer(self):
-        for variable in ("XSOLVER_BITWUZLA", "XSOLVER_CVC5", "XSOLVER_Z3"):
-            env = {"XSOLVER_BITWUZLA": self.fake("bitwuzla", "sat"), "XSOLVER_Z3": self.fake("z3", "sat"),
-                   "XSOLVER_CVC5": self.fake("cvc5", "sat"), variable: str(self.dir / "absent")}
-            result = run(self.query, env, self.log)
-            self.assertEqual(result.returncode, 2)
-            self.assertEqual(result.stdout, "")
-            self.assertIn("not found", result.stderr)
-
-    def test_a_missing_query_fails_loudly(self):
-        env = {"XSOLVER_BITWUZLA": self.fake("bitwuzla", "sat"), "XSOLVER_Z3": self.fake("z3", "sat"),
-               "XSOLVER_CVC5": self.fake("cvc5", "sat")}
-        result = run(self.dir / "absent.smt2", env, self.log)
-        self.assertEqual((result.returncode, result.stdout), (2, ""))
 
 
 if __name__ == "__main__":
