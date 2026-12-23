@@ -3346,8 +3346,8 @@
   {
     "path": "contracts/DegenerusVault.sol",
     "scope": "DegenerusVault.sweepToken",
-    "kind": "external",
-    "expression": "IERC20Sweep(token).transfer(to, send)",
+    "kind": "opcode-or-value",
+    "expression": "token.call(abi.encodeWithSelector(IERC20Sweep.transfer.selector, to, send))",
     "count": 1,
     "review": "OFF_CHAIN: owner-gated arbitrary-token sweep."
   },

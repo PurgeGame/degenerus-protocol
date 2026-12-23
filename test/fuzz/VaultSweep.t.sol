@@ -35,6 +35,39 @@ contract StrayToken {
     }
 }
 
+/// @dev Foreign ERC20 whose transfer returns no value, like mainnet USDT and BNB.
+contract StrayNoReturnToken {
+    mapping(address => uint256) public balanceOf;
+
+    function mint(address to, uint256 amount) external {
+        balanceOf[to] += amount;
+    }
+
+    function transfer(address to, uint256 amount) external {
+        balanceOf[msg.sender] -= amount;
+        balanceOf[to] += amount;
+    }
+}
+
+/// @dev Foreign ERC20 whose transfer refuses, either by returning false or by reverting.
+contract StrayRefusingToken {
+    bool private immutable reverts;
+    mapping(address => uint256) public balanceOf;
+
+    constructor(bool reverts_) {
+        reverts = reverts_;
+    }
+
+    function mint(address to, uint256 amount) external {
+        balanceOf[to] += amount;
+    }
+
+    function transfer(address, uint256) external view returns (bool) {
+        require(!reverts, "refused");
+        return false;
+    }
+}
+
 /// @title VaultSweep — foreign-asset rescue out of DegenerusVault.
 /// @notice The vault can receive assets it has no other handling for: any ERC20 or NFT an
 ///         outside party sends it. Both would be stranded without a sweep. What must NOT be sweepable is anything backing holder
@@ -141,6 +174,36 @@ contract VaultSweepTest is DeployProtocol {
         vm.prank(vaultOwner);
         vm.expectRevert(bytes4(keccak256("Insufficient()")));
         OwnerTargetCall.call(address(vault), abi.encodeCall(vault.sweepToken, (address(token), vaultOwner, PARKED + 1)), 0);
+    }
+
+    /// @notice A token whose transfer returns nothing (USDT, BNB) can be swept, in full and in part.
+    function test_sweepToken_noReturnValueToken() public {
+        StrayNoReturnToken usdt = new StrayNoReturnToken();
+        usdt.mint(address(vault), PARKED);
+
+        vm.expectEmit(true, true, false, true, address(vault));
+        emit TokenSwept(address(usdt), vaultOwner, 200 ether);
+        vm.prank(vaultOwner);
+        OwnerTargetCall.call(address(vault), abi.encodeCall(vault.sweepToken, (address(usdt), vaultOwner, 200 ether)), 0);
+        assertEq(usdt.balanceOf(vaultOwner), 200 ether, "partial sweep did not arrive");
+
+        vm.prank(vaultOwner);
+        OwnerTargetCall.call(address(vault), abi.encodeCall(vault.sweepToken, (address(usdt), vaultOwner, 0)), 0);
+        assertEq(usdt.balanceOf(address(vault)), 0, "token left in the vault");
+        assertEq(usdt.balanceOf(vaultOwner), PARKED, "token did not reach the recipient");
+    }
+
+    /// @notice A refused transfer never reports a sweep, whether the token returns false or reverts.
+    function test_sweepToken_refusedTransferReverts() public {
+        for (uint256 i; i < 2; ++i) {
+            StrayRefusingToken refusing = new StrayRefusingToken(i == 1);
+            refusing.mint(address(vault), PARKED);
+
+            vm.prank(vaultOwner);
+            vm.expectRevert(bytes4(keccak256("TransferFailed()")));
+            OwnerTargetCall.call(address(vault), abi.encodeCall(vault.sweepToken, (address(refusing), vaultOwner, 0)), 0);
+            assertEq(refusing.balanceOf(address(vault)), PARKED, "balance moved");
+        }
     }
 
     // ──────────────────────────────────────────────────────────────────────

@@ -681,7 +681,7 @@ contract DegenerusVault {
     /// @custom:reverts ZeroAddress If `to` is the zero address.
     /// @custom:reverts ProtectedToken If `token` backs vault accounting.
     /// @custom:reverts Insufficient If the vault holds less than `amount`, or holds nothing.
-    /// @custom:reverts TransferFailed If the token transfer returns false.
+    /// @custom:reverts TransferFailed If the token transfer reverts or returns false.
     function sweepToken(address token, address to, uint256 amount) external onlyVaultOwner {
         if (to == address(0)) revert ZeroAddress();
         if (token == ContractAddresses.STETH_TOKEN) revert ProtectedToken();
@@ -689,7 +689,9 @@ contract DegenerusVault {
         uint256 bal = IERC20Sweep(token).balanceOf(address(this));
         uint256 send = amount == 0 ? bal : amount;
         if (send == 0 || send > bal) revert Insufficient();
-        if (!IERC20Sweep(token).transfer(to, send)) revert TransferFailed();
+        // Some tokens (USDT, BNB) return nothing from transfer; check the bool only when one is returned.
+        (bool ok, bytes memory ret) = token.call(abi.encodeWithSelector(IERC20Sweep.transfer.selector, to, send));
+        if (!ok || (ret.length != 0 && !abi.decode(ret, (bool)))) revert TransferFailed();
         emit TokenSwept(token, to, send);
     }
 
