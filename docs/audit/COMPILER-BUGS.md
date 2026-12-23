@@ -53,9 +53,11 @@ aligning two sequences, so the store it names can be the surviving neighbour of 
 | creation | `mstore` | 1 | 0 | 1 |
 
 Removal list sha256 (last line of the tool's output):
-`fb63a44896ee2e15ba032e535ab8c6acb92906bbc9e99c982a48b6eef827b05f`. It differs from the list first
-reviewed (`4652da8b...`) only in store positions and compiler-generated names: with the position
-numbers and the AST ids inside generated names removed, the two lists hold the same 278 removals.
+`d5b26c8984edc582375a0aeb3a48a640a39da5540c5421876365ae38f8ea02a8`. It differs from the lists reviewed
+before it (`4652da8b...`, then `fb63a448...`) only in store positions and compiler-generated names:
+all three hold the same 278 removals. Between the last two, the compiler exchanged the generated names
+of two pairs of functions (`registerWallet` in Eip170Actions, `runTicketWork` in Eip170Jackpot); their
+Yul bodies are otherwise equal.
 
 All 278 removals were reviewed in the Yul of both builds, including the ones the tool marks
 `superseded`. The 58 renderer removals share one shape and were checked by counting the pairs and

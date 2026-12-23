@@ -210,7 +210,7 @@ Precision refinements (each keeps soundness; each has a self-test):
 - Calling contexts built while a caller's fixpoint was still moving stay in the analysis memo but are not
   in any entry's call graph; every query (`closure`, `why`, the table) walks only the final call graph.
 
-## Results (contracts digest `4ad3c937e045...`, as `SOURCE-DIGEST` records)
+## Results (contracts digest `b28ed53a871b...`, as `SOURCE-DIGEST` records)
 
 | | eip170 | glamsterdam |
 |---|---|---|
@@ -219,7 +219,7 @@ Precision refinements (each keeps soundness; each has a self-test):
 | (entry, location) write rows | 8,557 | 7,422 |
 | entries with a TOP write | **0** | **0** |
 | entries with a TOP read | 10 | 10 |
-| calling contexts analysed | 23,397 | 19,086 |
+| calling contexts analysed | 23,397 | 19,087 |
 
 TOP reads: the CRAPS `extsload` / `extsload_g2807007` view entries (any slot, by design), five WWXRP views
 whose `bucket` argument reaches the header slot arithmetic unchecked (`_drawHeaderSlot`, WWXRP.sol:1285;
@@ -265,7 +265,7 @@ trait-bucket helpers (`ticketQueue`, `lvlTraitEntry`). The other 5 are not stora
 constant, an amount, a pure function
 of the seed, the WWXRP entrant hash).
 
-**rng_flow writer facts** (`facts-diff.tsv`, over the 538 facts input variables, entry by entry): 2,369
+**rng_flow writer facts** (`facts-diff.tsv`, over the 537 facts input variables, entry by entry): 2,369
 (entry, variable) pairs agree. Facts only (48), four classes:
 - 21: `CRAPS._boostBudget` / `_dayStaked` for donate, enterBattle, throwCraps, ...: rng_flow merges the
   storage-pointer argument of `_storeDayWord(book, ...)` across callers; those entries only pass
