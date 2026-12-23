@@ -627,7 +627,7 @@ abstract contract DegenerusGameLootboxModule is GameBoxInternals, GamePurchaseBo
     /// @param amount Total lootbox value to resolve, drawn from the redemption reserve
     /// @param rngWord RNG entropy for lootbox resolution
     /// @param activityScore Snapshotted activity score (whole points) from burn submission
-    /// @param batchId The redemption batch the claim belongs to (seed and event tag)
+    /// @param batchId The redemption batch the claim belongs to (event tag only)
     function resolveRedemptionLootbox(
         uint32 id, uint256 amount, uint256 rngWord, uint16 activityScore, uint32 batchId
     ) external {

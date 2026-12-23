@@ -406,13 +406,13 @@ contract DegenerusVault {
     DGNRS internal constant dgnrsToken = DGNRS(payable(ContractAddresses.DGNRS));
 
     // ---------------------------------------------------------------------
-    // LIQUIDATION-BUYER FALLBACK CONFIG (owner-settable; packed into one slot)
+    // FALLBACK-LENDER CONFIG (owner-settable; packed into one slot)
     // ---------------------------------------------------------------------
-    /// @dev True when the vault buys liquidated accounts that sDGNRS cannot fund. Owner-gated.
+    /// @dev True when the vault funds account loans that sDGNRS cannot. Owner-gated.
     bool private _liquidationBuyEnabled;
-    /// @dev ETH (wei) reserve the vault keeps untouched when acting as liquidation buyer-of-last-resort.
-    ///      The game buys for the vault only while its game-side ETH (claimable + prepaid afking) >
-    ///      totalBudget + this floor.
+    /// @dev ETH (wei) reserve the vault keeps untouched when lending as the fallback.
+    ///      The game lends for the vault only while its game-side ETH (claimable + prepaid afking) >
+    ///      the principal + this floor.
     uint96 private _liquidationVaultFloorWei;
 
     /// @notice whole FLIP of craps comps an address other than the vault owner may still assign
@@ -487,8 +487,8 @@ contract DegenerusVault {
     /// @notice Perform a protocol player action using the Vault's identity and balances.
     /// @dev Only fixed protocol target/selector pairs are allowed. This is a CALL, never a
     ///      delegatecall. Calldata and return/revert data pass through unchanged. Self-account
-    ///      shorthand ID 0 resolves to the Vault where supported; funding deposits name ID 1.
-    ///      Explicit IDs must satisfy the destination's account rules.
+    ///      shorthand ID 0 resolves to the Vault where supported; funding deposits need an explicit
+    ///      ID (the Vault is 1). Explicit IDs must satisfy the destination's account rules.
     ///      All game locks, prices, eligibility and protocol-account exclusions still apply.
     ///      Ordinary gameplay has this single entry point. Vault-specific budgets, mints,
     ///      delegation and share redemption keep their dedicated functions.
@@ -528,16 +528,16 @@ contract DegenerusVault {
         gamePlayer.spendDegenesis(recipientId, whalePass, quantity, boxOrder, maxCost);
     }
 
-    /// @notice Enable/disable the liquidation-buyer fallback and set the protected ETH reserve floor.
-    /// @dev When enabled, the game routes an account liquidation to the vault as buyer when sDGNRS
-    ///      cannot fund it, spending the vault's game-side ETH — claimable first, then prepaid afking
-    ///      (staged via playerAction calling Game.depositAfkingFunding) — down to `floorWei`. The vault
-    ///      owns the purchased account and receives its later proceeds. This commits
-    ///      DGVE backing at the same quote sDGNRS pays, so it is
+    /// @notice Enable/disable fallback lending by the vault and set the protected ETH reserve floor.
+    /// @dev When enabled, the game funds an account loan from the vault when sDGNRS cannot, spending
+    ///      the vault's game-side ETH — claimable first, then prepaid afking (staged via
+    ///      playerAction calling Game.depositAfkingFunding) — down to `floorWei`. The vault is
+    ///      repaid the principal with interest, or takes the account if the loan defaults. This
+    ///      commits DGVE backing at the same quote sDGNRS lends on, so it is
     ///      vault-owner gated.
-    /// @param enabled Whether the vault acts as liquidation buyer-of-last-resort.
-    /// @param floorWei ETH (wei) reserve kept untouched; the vault buys only while its claimable + afking
-    ///        exceeds totalBudget + floorWei.
+    /// @param enabled Whether the vault lends when sDGNRS cannot fund a loan.
+    /// @param floorWei ETH (wei) reserve kept untouched; the vault lends only while its claimable + afking
+    ///        exceeds the principal + floorWei.
     /// @custom:reverts NotVaultOwner If caller is not the DGVE governance executor.
     /// @custom:reverts Insufficient If floorWei exceeds the uint96 reserve-floor width.
     function setLiquidationBuyFallback(bool enabled, uint256 floorWei) external onlyVaultOwner {
@@ -546,9 +546,9 @@ contract DegenerusVault {
         _liquidationVaultFloorWei = uint96(floorWei);
     }
 
-    /// @notice The liquidation-buyer fallback config the game reads when sDGNRS cannot fund a liquidation.
-    /// @return enabled Whether the vault buys liquidated accounts as last resort.
-    /// @return floorWei ETH (wei) reserve the vault keeps untouched as buyer.
+    /// @notice The fallback-lender config the game reads when sDGNRS cannot fund an account loan.
+    /// @return enabled Whether the vault lends as the fallback.
+    /// @return floorWei ETH (wei) reserve the vault keeps untouched as lender.
     function liquidationBuyConfig() external view returns (bool enabled, uint256 floorWei) {
         return (_liquidationBuyEnabled, _liquidationVaultFloorWei);
     }

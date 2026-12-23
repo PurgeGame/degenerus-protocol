@@ -64,7 +64,7 @@ vault.playerAction(
 Ordinary gameplay uses `playerAction`; the Vault has no per-action gameplay wrappers. Callers encode
 the destination ABI and decode returned `bytes` where needed. Dedicated Vault controls cover
 restricted Degenesis spending, capped DGNRS unwrapping, WWXRP and AFKing seat minting, Craps comp
-batches/donations and delegate budgets, foreign-token/NFT sweeps, liquidation fallback settings, and
+batches/donations and delegate budgets, foreign-token/NFT sweeps, loan fallback settings, and
 share redemption. Their privileged destination selectors are excluded from `playerAction`, so each
 budgeted operation has one route. Approved Game operators can use explicit account ID 1; that
 approval does not grant access to `playerAction` or ETH held directly by the Vault. Such approvals

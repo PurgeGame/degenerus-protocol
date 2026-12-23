@@ -26,16 +26,23 @@ tables and reward curves.
   to 175** (mean 98, so on average 2% stays with the remaining holders), limited to the backing
   available. Half is credited as claimable ETH and half opens a redemption lootbox; a lootbox half
   below **0.01 ETH** is not paid and stays in the backing. A live redemption needs at least 0.01 ETH
-  of backing value. After game over a burn pays its proportional backing directly, with no roll. A
-  burn made before the terminal payout completes is priced on the backing at that moment, without
-  terminal winnings sDGNRS has not yet been credited. sDGNRS cannot be bought or transferred, only
-  earned, so when a holder burns relative to changes in the backing is the holder's choice.
+  of backing value and a registered wallet ID. The batch also takes its proportional share of
+  sDGNRS's coinflip FLIP backing and stakes it on one synthetic flip: a win (even odds) credits that
+  share plus the flip's reward percentage as a coinflip stake; a loss, or a batch the ending
+  settles, pays no FLIP. Burns are refused from the moment the ending triggers until game over is
+  recorded. After game over a burn pays its proportional ETH and stETH backing directly, with no
+  roll and no FLIP. A burn made before the terminal payout completes is priced on the backing at
+  that moment, without terminal winnings sDGNRS has not yet been credited. Holders cannot buy or
+  transfer native sDGNRS; DGNRS is transferable and carries the same redemption right through
+  `burnWrapped`. When a holder of either burns relative to changes in the backing is the holder's
+  choice.
 - At the final transition close after levels **100, 200, 300, etc.**, a random **25–75%** (a whole
   percentage from the committed transition word; mean 50%) of the sDGNRS holder-base reduction since
   the previous such close (the first interval starts at deployment) is minted back into the ongoing
   pools, split **Whale : Affiliate : Lootbox : Reward = 1 : 3 : 2 : 1**, rounding down with dust to
-  Lootbox. Burns counted include live and wrapped redemptions once their batches close, and
-  automatic self-award burns. Vault and Degenesis allocations receive no refill.
+  Lootbox. Burns counted include live and wrapped redemptions once their batches close, automatic
+  self-award burns, the unsold Degenesis inventory and sDGNRS burned when a loan default seizes an
+  account. Vault and Degenesis allocations receive no refill.
 - Recycling adds no ETH/stETH/FLIP backing and dilutes existing tokens at the refill: with fraction
   `b` of the previous checkpoint's holder base removed and refill fraction `r`, each surviving token
   loses `r*b / (1-b+r*b)` of its backing (with 50% burned, a 25/50/75% refill costs 20%, 33.3% or
@@ -46,8 +53,9 @@ tables and reward curves.
 - Degenesis is a seven-day launch sale (day indices 2 through 8; the main game starts on day 9) with
   no cap on aggregate ETH. It is not a return guarantee, and every reward below is random.
   - **Eligibility.** A buyer first spends on normal assets (tickets, lootboxes, passes and foil
-    packs). While the window is open each such ETH, claimable or prepaid spend earns Degenesis
-    credit equal to **25%** of the price paid; FLIP-paid spend, reward grants and Degenesis
+    packs). While the window is open each such direct purchase paid in ETH, claimable or prepaid
+    funds earns Degenesis credit equal to **25%** of the price paid. AFKing subscription deliveries,
+    purchases from the restricted Vault budget, FLIP-paid spend, reward grants and Degenesis
     purchases earn none, and the Vault and sDGNRS earn none. Credit is permission to spend, not
     payment, and expires unused when the window closes. Buying a Degenesis box consumes credit 1:1
     and is paid separately. The Vault cannot buy.
@@ -68,10 +76,13 @@ tables and reward curves.
     claimable. Unspent Vault budget and the sDGNRS AFKing balance remaining at game over
     join the final prize distribution.
   - **Outcomes.** Each order rolls one exclusive category: **50%** FLIP-valued reward, **40%**
-    sDGNRS, **10%** WWXRP, with an independent size roll for FLIP and sDGNRS. A FLIP result below
-    one whole FLIP, a lost fractional pass, or a zero sDGNRS award pays the WWXRP consolation (1
-    WWXRP before the vault owner's `gameMintScale`) instead; every order selects a primary reward or
-    consolation before that scale applies.
+    sDGNRS, **10%** WWXRP, with an independent size roll for FLIP and sDGNRS. The FLIP-valued reward
+    is paid, on even odds, as FLIP credit or as Craps day passes of about the same average value
+    (normal passes, or high-roller passes for a large result, at most 12 with the rest as FLIP
+    credit); a fraction of a pass is rolled for. A FLIP result below one whole FLIP, a lost
+    fractional pass, or a zero sDGNRS award pays the WWXRP consolation (1 WWXRP before the vault
+    owner's `gameMintScale`) instead; every order selects a primary reward or consolation before
+    that scale applies.
   - **Additional boons.** Every primary outcome, including consolation, also draws from the ordinary
     boon table with a probability budget of **20% of the raw ETH order, capped at 1 ETH**,
     normalized at one boon's full-use value at launch level 1 (about 0.315 ETH), up to the
@@ -91,7 +102,8 @@ tables and reward curves.
     Cohorts price strictly in order. Expected payout is about 20, 20, 16, 10, 9.1, 6.7 and 4.9B on
     days 1-7 (86.6B in total with many small orders); it is not guaranteed, varies with
     concentration, and a quiet day pays more per ETH. Whatever remains after the seventh cohort
-    closes is burned, which raises every holder's share of the backing.
+    closes is burned, which raises every holder's share of the backing until the level-100 refill
+    mints 25–75% of that burn back into the pools.
   - **FLIP ceiling.** The FLIP-valued reward keeps its random ladder, scaled by a day schedule
     (nominal mean 2.5x purchase value on day 1, falling 0.125x per day to 1.75x on day 7), an early
     bonus (up to +5%, falling to zero after six hours of the day), and a daily volume factor `46 ETH
@@ -131,10 +143,11 @@ tables and reward curves.
     credits; a pending BAF consolation uses the scale when its claim credits the account.
   - **Draws.** Discretionary minting also applies to the daily draw (up to about 606 FLIP a day in
     expectation with populated winning buckets and timely claims) and century incinerator when BAF
-    is skipped (10% of the armed day's lost FLIP). Winners are weighted by WWXRP burned, so the
-    vault owner can mint enough to take nearly all of those FLIP awards. Supply, price and balances
-    are unprotected; the [audit boundaries](SECURITY.md#audit-boundaries) distinguish these rules
-    from a path that pays assets beyond the prescribed awards.
+    is skipped (10% of the FLIP deposited directly for the armed day, if that day's coinflip loses).
+    Winners are weighted by WWXRP burned, so the vault owner can mint enough to take nearly all of
+    those FLIP awards. Supply, price and balances are unprotected; the [audit
+    boundaries](SECURITY.md#audit-boundaries) distinguish these rules from a path that pays assets
+    beyond the prescribed awards.
 - AFKing subscription seats: no seat is minted at deployment; the Vault's and sDGNRS's exempt
   subscriptions hold none. Once all **5,000** free-tranche seats are minted, the vault owner can
   mint further seats to chosen recipients while live seats plus the subscriber set stay at or below
@@ -212,14 +225,17 @@ score is 100 or more, down to a quarter of the rate at 255 (recycled lootbox fun
 a purchase of five or more whale passes pays half the fresh rate; and on the day before a level's
 final jackpot draw a ticket's fresh basis is raised by 7/5 at ticket levels up to 3 and by 3/2
 after. Prepaid AFKing funds count as fresh funding on every
-purchase, the same as ETH sent with it; only spend funded from claimable winnings is recycled. A
-purchase's commission, less the kickback the code returns to the buyer (0–25%), goes whole to one
-recipient: the code's owner on 15 of 20 outcomes, the owner's referrer on 4 and that referrer's
-referrer on 1, chosen by a public hash of the calendar day, buyer and code, so every purchase by one
-buyer under one code on one day lands on the same position in that chain, and nothing is paid when
-that recipient is the buyer. A buyer without a referrer pays the Vault or sDGNRS on even odds, and a
-buyer whose first affiliate-routed purchase carries no valid code keeps that route, since a stored
-referral never changes.
+direct purchase, the same as ETH sent with it; only spend funded from claimable winnings is
+recycled. A purchase's commission, less the kickback the code returns to the buyer (0–25%), goes
+whole to one recipient: the code's owner on 15 of 20 outcomes, the owner's referrer on 4 and that
+referrer's referrer on 1, chosen by a public hash of the calendar day, buyer and code, so every
+purchase by one buyer under one code on one day lands on the same position in that chain, and
+nothing is paid when that recipient is the buyer. A buyer without a referrer pays the Vault or
+sDGNRS on even odds, and a buyer whose first affiliate-routed purchase carries no valid code keeps
+that route, since a stored referral never changes. AFKing subscription deliveries are the exception
+to these rates: they accrue a flat 70 FLIP per unit per day at every level, with no fresh or
+recycled rate, taper or kickback, split 75/20/5 between the referrer and its two uplines, or evenly
+between the Vault and sDGNRS when the subscriber has no referrer or was referred by the Vault.
 
 Game EV depends on the product, activity, timing, prices and other participants. Do not extend a
 claim about ticket-ETH routing into a claim of zero house edge for every side-game. Craps uses

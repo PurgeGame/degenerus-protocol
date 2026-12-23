@@ -253,7 +253,7 @@ contract DegenerusGameDegenesisModule is DegenerusGameStorage {
     }
 
     /// @notice Spend the Vault's Degenesis budget on a recipient's tickets
-    ///         and lootboxes, or whale passes, at their normal price.
+    ///         and lootboxes, or whale passes, at the recipient's price (its whale discount applies).
     /// @dev Vault-only, reached through the facade's delegatecall so msg.sender stays the Vault.
     ///      Moves `maxCost` from the budget into Vault claimable (a reclassification inside
     ///      claimablePool), runs the ordinary claimable-funded purchase in this frame, then moves

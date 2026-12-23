@@ -79,9 +79,9 @@ contract DegenerusParimutuel is IDegenerusParimutuel {
     uint256 public constant STAKE = 1_000;
 
     /// @dev Participation-quest reward while the jackpot counter is 0 or 1; from counter 2
-    ///      it is a quarter (37 FLIP). Parimutuel pays the last mover best, since the final
-    ///      bettor sees the book before committing; the lower late reward prices that
-    ///      advantage back out without a hard cutoff.
+    ///      it is a quarter (37 FLIP). The last bettor sees the book and the next pool's growth
+    ///      so far before committing; the lower late reward trims that advantage without
+    ///      removing it, and there is no earlier cutoff than the third draw.
     uint256 public constant QUEST_BASE = 150;
 
     uint8 private constant SIDE_OVER = 1;

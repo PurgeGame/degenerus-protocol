@@ -3654,8 +3654,8 @@ abstract contract DegenerusGameStorage {
     // =========================================================================
 
     /// @dev Per-player lootbox EV-multiplier benefit used, two level-stamped windows in
-    ///      one slot. All box routes draw at settlement against their live opening level;
-    ///      deposits leave the allowance untouched. Each window: used (72 bits) + level
+    ///      one slot. Every box route except the daily AFKing box draws at settlement against
+    ///      its live opening level; deposits leave it untouched. Each window: used (72 bits) + level
     ///      stamp (24 bits). `used` is the cumulative bonus spend, clamped to
     ///      LOOTBOX_EV_ZERO_ETH = 4e19 < 2^72 at every write. A non-matching stamp reads as 0
     ///      (a fresh allowance).

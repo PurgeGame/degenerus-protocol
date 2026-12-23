@@ -41,7 +41,8 @@ in the Game itself (no delegatecall) and does three things: it requires the coor
 `msg.sender`; it compares the low 64 bits of the request ID with the stored `vrfRequestId`, which is
 packed above the coordinator address in one storage slot (slot 21); and it stores the raw word in
 `rngWordCurrent`. ID 0 and superseded IDs return without reverting. Raw words 0 and 1 are ignored,
-which leaves the request pending for its retry. A request whose returned ID has zero low 64 bits is
+which leaves the request pending for its retry; a terminal request has no retry, so it waits for a
+coordinator swap or the 14-day ending. A request whose returned ID has zero low 64 bits is
 treated as refused at request time (`_boundedVrfRequest`). A consumed session keeps its answered ID,
 and `LootboxRngApplied(index, word, requestId)` reports the low 64 bits. Publication, nudge
 application and the automatic consumer drains run later in `mineRun`; timed claims use separate

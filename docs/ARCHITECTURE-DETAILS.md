@@ -432,7 +432,7 @@ the owner-set basefee ceiling (default 5 gwei, 0 disables; the ceiling is 4x for
 window), in the last minute before the day reset, before the day's daily word is recorded, and,
 outside a craps window, below 1.5 times the subscription's minimum fulfillment balance. A pending
 craps window waives the pending-work, threshold and balance gates. Raw values 0 and 1 are refused
-and remain retryable; 1 is the nonzero waiting sentinel. Mandatory miner publication emits the
+and answer nothing; 1 is the nonzero waiting sentinel. Mandatory miner publication emits the
 applied word and performs request cleanup outside the callback. The request timestamp keeps a
 nonzero idle value. A consumed session keeps its answered nonzero request ID; the ID is 0 before
 the first request, and terminal paths that close or abandon a request reset it to 0, which accepts

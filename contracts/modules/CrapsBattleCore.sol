@@ -1513,9 +1513,9 @@ abstract contract CrapsBattleCore is CrapsBattleStorage {
     ///
     ///      Each body pays with a banked pass first and a fail-soft FLIP burn second. When
     ///      neither covers it, the two part ways: the vault sits the day out, and the HOUSE is
-    ///      seated anyway — one unfunded seat that still counts in `entrants`, so the field pays
-    ///      one bounty nobody burned. That is the price of every window having a field, bounded
-    ///      to a single seat per day and visible as a `CrapsSlipPlaced` with no burn beside it.
+    ///      seated anyway — one unfunded seat that plays and wins as a paid one, its bankrolls,
+    ///      bounties and jackpot fee burned by nobody. That is the price of every window having a
+    ///      field: one seat per day at most, visible as a `CrapsSlipPlaced` with no burn beside it.
     function _seatDayLane(uint256 daySlot, uint256 cost) private {
         // Keep one shared seating body in the deployed code, in the same house-then-vault order.
         for (uint256 i; i < 2; ++i) {
@@ -1573,9 +1573,9 @@ abstract contract CrapsBattleCore is CrapsBattleStorage {
             } catch (bytes memory reason) { MineFlipGas.rethrowGasFailure(reason); }
         }
         if (!funded) {
-            // THE HOUSE SITS ANYWAY, bounty included. A bonus that waits on the reserve is a bonus
+            // THE HOUSE SITS ANYWAY, whole bill unpaid. A bonus that waits on the reserve is a bonus
             // that silently stops happening, and the day still has to have somebody in it. The
-            // seat costs the field one bounty it never burned, which is the price of the day
+            // seat's bankrolls, bounties and jackpot fee were never burned: the price of the day
             // running at all — bounded to a single seat, and visible without a log of its own:
             // the seat's `CrapsSlipPlaced` lands with no matching burn beside it.
             //

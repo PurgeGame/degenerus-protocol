@@ -1318,8 +1318,8 @@ abstract contract CoinflipCore {
     /// @dev The advance path arms exactly one day per BAF bracket: when an x0
     ///      purchase level enters its last purchase day, it arms day + 1 — the flip
     ///      day the sealed window's direct deposits stake, and the day the bracket's
-    ///      transition word resolves. Entries close structurally at the day
-    ///      boundary, before that word can be requested.
+    ///      transition word resolves. Entries close when that day's request moves
+    ///      the flip day on, before its word exists.
     function armBafDraw(uint24 day) external coinflipContext onlyDegenerusGameContract {
         bafDrawDay = day;
         emit BafDrawArmed(day);

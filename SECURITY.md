@@ -25,7 +25,7 @@ blocks. Proposals expire after seven days. See [DGVE owner approval](docs/OWNER_
 
 - Spend/manage vault positions through its game, coinflip, subscription and redemption interfaces,
   including deposits and gifts that credit any account; set operator approvals and the
-  liquidation-buyer fallback (on/off and its ETH floor).
+  account-loan fallback lending (on/off and its ETH floor).
 - Grant comps, donate comp budget to open battle pools and set delegate limits. Create custom
   battles, authorize creators, choose the vault's default craps board and amend its open slips.
 - Mint WWXRP for free to any nonzero recipient up to the uint256 supply ceiling; set the
@@ -45,11 +45,12 @@ blocks. Proposals expire after seven days. See [DGVE owner approval](docs/OWNER_
 - Retry an unanswered live RNG request once through Admin, 20 hours after the later of the
   request and its coordinator-swap re-issue. This replaces the transport request ID while
   preserving its logical day, kind, committed cohort and original timeout. It cannot replace a
-  word already accepted by the Game. This recovery power does not prove that a privileged actor
-  with advance knowledge of an undelivered VRF result cannot prefer a replacement request. A
-  coordinator swap that re-issues a request gives it one fresh retry, usable 20 hours after the
-  swap, so a request the new coordinator answers within that time cannot be replaced; the swap
-  does not move the 14-day VRF-dead deadline.
+  word already accepted by the Game, and it is unavailable once the ending has triggered, so only a
+  coordinator swap can re-issue a terminal request. This recovery power does not prove that a
+  privileged actor with advance knowledge of an undelivered VRF result cannot prefer a replacement
+  request. A coordinator swap that re-issues a request gives it one fresh retry, usable 20 hours
+  after the swap, so a request the new coordinator answers within that time cannot be replaced; the
+  swap does not move the 14-day VRF-dead deadline.
 - Propose a VRF coordinator swap after 44 hours of stall. The community proposal path opens only
   after a seven-day stall and requires the proposer to hold at least 0.5% of sDGNRS voting supply;
   there is no post-proposal delay. Execution still needs the decaying vote threshold; recovery

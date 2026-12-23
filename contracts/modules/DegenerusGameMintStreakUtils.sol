@@ -29,11 +29,11 @@ import {ContractAddresses} from "../ContractAddresses.sol";
 import {BitPackingLib} from "../libraries/BitPackingLib.sol";
 import {PriceLookupLib} from "../libraries/PriceLookupLib.sol";
 
-/// @dev Vault interface for owner controls and the liquidation-buyer configuration.
+/// @dev Vault interface for owner controls and the fallback-lender configuration.
 interface IDegenerusVaultOwner {
     /// @notice Whether `account` is the pinned DGVE governance executor.
     function isVaultOwner(address account) external view returns (bool);
-    /// @notice Whether the vault buys liquidated accounts when sDGNRS cannot fund the price,
+    /// @notice Whether the vault lends when sDGNRS cannot fund an account loan,
     ///         and the ETH (wei) reserve it keeps untouched.
     function liquidationBuyConfig() external view returns (bool enabled, uint256 floorWei);
 }
