@@ -74,7 +74,8 @@ contract EthSolvencyInvariant is DeployProtocol {
     /// @notice Every deposited wei remains in protocol custody or has been paid to an actor.
     /// @dev These handlers introduce no donations, rebases, or externally funded stETH. Purchases
     ///      can move backing between the Game, Vault, sDGNRS and GNRUS, and auto-staking replaces
-    ///      ETH with mock stETH 1:1. Track all four sinks rather than only the Game. The claim
+    ///      ETH with mock stETH 1:1. The Game also pays its VRF subscription from surplus or sDGNRS
+    ///      claimable, so the coordinator counts too. Track every sink rather than only the Game. The claim
     ///      handler records native ETH payouts; its actors' stETH holdings cover the other leg.
     function invariant_balanceReconciliation() public view {
         (uint256 accounted, uint256 expected) = _reconciliation();
@@ -86,6 +87,7 @@ contract EthSolvencyInvariant is DeployProtocol {
         for (uint256 i; i < sinks.length; ++i) {
             total += sinks[i].balance + mockStETH.balanceOf(sinks[i]);
         }
+        total += address(mockVRF).balance;
     }
 
     function _reconciliation() private view returns (uint256 accounted, uint256 expected) {
