@@ -15,7 +15,7 @@ import {PriceLookupLib} from "../../contracts/libraries/PriceLookupLib.sol";
 import {BafDrawSeed} from "../helpers/BafDrawSeed.sol";
 import {BafBoardSeed} from "../helpers/BafBoardSeed.sol";
 import {BucketSeed} from "../helpers/BucketSeed.sol";
-import {CenturyConsolidationSeeder} from "../helpers/CenturyConsolidationSeeder.sol";
+import {CenturyConsolidationSeeder, centuryMove} from "../helpers/CenturyConsolidationSeeder.sol";
 import {WalletSeed} from "../helpers/WalletSeed.sol";
 import {CrapsSlots} from "../helpers/GameSlots.sol";
 
@@ -1277,7 +1277,8 @@ abstract contract CenturyBafTranscript is BafTranscriptFixture {
         CenturyTraitRoundSeeder(payable(address(game))).seed(WORD, _rounds());
         vm.etch(address(game), original);
         _syncCoinflipFixtureDay(game.currentDayView_g542950());
-        vm.deal(address(game), uint256(nextPool) + futurePool + 84.75 ether + uint256(nextPool) / 400 + uint256(nextPool) / 200);
+        vm.deal(address(game), uint256(nextPool) + futurePool + 84.75 ether + uint256(nextPool) / 400 + uint256(nextPool) / 200
+            - centuryMove(nextPool));
         mockStETH.mint(address(game), 50 ether);
         _armWord(WORD);
         assertEq(game.currentLvl(), 100, "the request pre-increments the level");

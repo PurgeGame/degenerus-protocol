@@ -522,9 +522,20 @@ abstract contract DegenerusGameAdvanceModule is GameDailyInternals, DegenerusGam
                 }
             }
 
-            // Decimator window: open at x4/x99, close at x5/x00
             uint24 mod100 = lvl % 100;
             uint24 mod10 = lvl % 10;
+
+            // Entering x00 moves 40% of the yield accumulator into the future pool here, before
+            // the pool freezes and the word is requested, so the century draws include it. The
+            // accumulator is a stored total; the yield split that reads the live balance runs
+            // after the word is public and only feeds what is left for the next century.
+            if (mod100 == 0) {
+                uint256 moved = (yieldAccumulator * 40) / 100;
+                yieldAccumulator -= moved;
+                _addPrizeContribution(0, uint128(moved));
+            }
+
+            // Decimator window: open at x4/x99, close at x5/x00
             if ((mod10 == 4 && mod100 != 94) || mod100 == 99) {
                 _setDecWindowOpen(true);
                 decBattleRounds[lvl + 1].openedDay = day;
@@ -718,17 +729,6 @@ abstract contract DegenerusGameAdvanceModule is GameDailyInternals, DegenerusGam
             // still live — the pools they move keep mutating through the reward jackpots
             // below, so a later emit would have to carry them out by hand.
             emit PoolSkimApplied(lvl, take, insuranceSkim);
-        }
-
-        // --- x00 yield accumulator dump: 40% into the pending future pool ---
-        // The pool is frozen from the daily request, so the move lands in the pending buffer and
-        // joins the future pool when the day's lock clears. The yield split above reads the live
-        // balance once the word is public; nothing from the accumulator sizes this
-        // transition's draws.
-        if ((lvl % 100) == 0) {
-            uint256 dump = (p.yield * 40) / 100;
-            p.yield -= dump;
-            _addPrizeContribution(0, uint128(dump));
         }
 
         // --- BAF + Decimator x00: draw from futurePool BEFORE keep roll ---

@@ -23,7 +23,7 @@ import {VaultHistorySeeder} from "./AdvanceNestedSettlementGas.t.sol";
 import {BafDrawSeed} from "../helpers/BafDrawSeed.sol";
 import {BafViews} from "../helpers/BafViews.sol";
 import {BafBoardSeed} from "../helpers/BafBoardSeed.sol";
-import {CenturyConsolidationSeeder} from "../helpers/CenturyConsolidationSeeder.sol";
+import {CenturyConsolidationSeeder, centuryMove} from "../helpers/CenturyConsolidationSeeder.sol";
 import {WalletSeed} from "../helpers/WalletSeed.sol";
 import {CrapsSlots} from "../helpers/GameSlots.sol";
 import {PeripheralSlots} from "../helpers/PeripheralSlots.sol";
@@ -419,8 +419,9 @@ abstract contract CenturyConsolidationFixture is FreshWordLeg, GlamsterdamFrameP
     bytes32 internal constant TICKET_SIG = BafSchedule.TICKET_SIG;
     bytes32 internal constant WHALE_SIG = BafSchedule.WHALE_SIG;
 
-    /// @dev `futurePool` is the seeded pool before the seeder adds what the x00 accumulator move
-    ///      contributed under the earlier rule (16.5 ETH + nextPool / 200). Where the future pool is
+    /// @dev `futurePool` is the seeded pool before the seeder adds the 16.5 ETH + nextPool / 200 the
+    ///      BAF pools were tuned with; the x00 accumulator move supplies part of it at the request
+    ///      and the seeder the rest. Where the future pool is
     ///      under six times the next pool that addition also moves the skim's ratio term, and the
     ///      constant carries the difference (0.7, 0.17 or 0.6 ETH) so each pinned BAF pool is exact.
     struct Shape {
@@ -511,7 +512,8 @@ abstract contract CenturyConsolidationFixture is FreshWordLeg, GlamsterdamFrameP
         _syncCoinflipFixtureDay(game.currentDayView_g542950());
         // Total obligations + 100 ETH of actual surplus. Nonzero stETH forces the
         // mock's full shares-based balanceOf path rather than its empty fast path.
-        vm.deal(address(game), uint256(s.nextPool) + s.futurePool + 84.75 ether + uint256(s.nextPool) / 400 + uint256(s.nextPool) / 200);
+        vm.deal(address(game), uint256(s.nextPool) + s.futurePool + 84.75 ether + uint256(s.nextPool) / 400 + uint256(s.nextPool) / 200
+            - centuryMove(s.nextPool));
         mockStETH.mint(address(game), 50 ether);
         // A subscription above target keeps VRF funding out of the pool arithmetic;
         // PoolConsolidationGas measures the funded consolidation.

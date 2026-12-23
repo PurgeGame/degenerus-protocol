@@ -7,8 +7,8 @@ an original-only battle. The burn window opens at the daily request that promote
 x4 (not x94) or x99 and closes at the request that promotes it to x5 or x00, before that request's
 word exists; burns while level L is current enter the round for L+1. At x5 a nonempty round
 reserves 10% of the future pool after that transition's skim; at x00, 30% of the future pool after
-the skim, before the BAF draw. The x00 move of 40% of the yield accumulator waits in the pending
-future pool and is not part of it.
+the skim, before the BAF draw. That pool includes the 40% of the yield accumulator the daily request
+entering x00 moves into it.
 
 ## Entry and automatic burn
 

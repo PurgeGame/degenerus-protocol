@@ -5,6 +5,16 @@ import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
 import {BucketSeed} from "./BucketSeed.sol";
 import {BafBoardSeed} from "./BafBoardSeed.sol";
 
+/// @dev The accumulator the seeder leaves for the request that enters level 100.
+function centuryAccumulator(uint256 nextPool) pure returns (uint256) {
+    return 18.25 ether + nextPool / 400;
+}
+
+/// @dev What that request moves out of it into the future pool.
+function centuryMove(uint256 nextPool) pure returns (uint256) {
+    return (centuryAccumulator(nextPool) * 40) / 100;
+}
+
 /// @dev Controlled, committed resolver state, not a replay of the first 99 levels.
 ///      Production bytecode is restored before the real request and measured advance.
 contract CenturyConsolidationSeeder is DegenerusGame, BucketSeed {
@@ -34,14 +44,16 @@ contract CenturyConsolidationSeeder is DegenerusGame, BucketSeed {
         _afkingResetDay = day;
         _setDecWindowOpen(true);
         currentPrizePool = 0;
-        // The x00 move goes through the pending buffer, so the pinned BAF pools take the
-        // 16.5 ETH + nextPool / 200 they were tuned with from the seeded future pool instead.
-        _setPrizePools(nextPool, uint128(uint256(futurePool) + 16.5 ether + uint256(nextPool) / 200));
+        // The daily request that enters level 100 moves 40% of the accumulator into the future pool.
+        // The pinned BAF pools were tuned with futurePool + 16.5 ETH + nextPool / 200 at the
+        // consolidation, so the seeded future pool is that total less the coming move.
+        yieldAccumulator = centuryAccumulator(nextPool);
+        _setPrizePools(
+            nextPool,
+            uint128(uint256(futurePool) + 16.5 ether + uint256(nextPool) / 200 - centuryMove(nextPool))
+        );
         _setLevelPrizePool(98, (uint256(nextPool) * 8) / 10);
         _setLevelPrizePool(99, (uint256(nextPool) * 9) / 10);
-        // Seed + 23 ETH surplus share + the 1% insurance skim of nextPool reaches the x00
-        // dump, whose 40% (16.5 ETH + nextPool / 200) lands in the pending future pool.
-        yieldAccumulator = 18.25 ether + uint256(nextPool) / 400;
 
         // The synthetic jump skips the bootstrap cohorts at levels 2..100.
         // Retire only their physical queue headers before binding the century's

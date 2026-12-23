@@ -106,8 +106,9 @@ MUTATOR-DEF	prizePoolsPacked	_setPrizePools	storage/DegenerusGameStorage.sol	WRI
 POOL-TO-POOL	prizePoolsPacked	_unfreezePool	modules/DegenerusGameAdvanceModule.sol	WRITE	pending accumulators fold into the live pools at unlock: each half adds into its own, saturating independently, one RMW
 POOL-TO-POOL	prizePoolPendingPacked	_unfreezePool	modules/DegenerusGameAdvanceModule.sol	WRITE	the folded buffer is emptied to the bit-255 sentinel (no value), paired with the live-pool fold above
 DECL	yieldAccumulator	<file-scope>	storage/DegenerusGameStorage.sol	DECL	counted-term state variable declaration
-POOL-TO-POOL	yieldAccumulator	_consolidatePoolsAndRewardJackpots	modules/DegenerusGameAdvanceModule.sol	WRITE	insurance skim in (from next), x00 dump of 40% out (to future) - both intra-set
-POOL-TO-POOL	_addPrizeContribution	_consolidatePoolsAndRewardJackpots	modules/DegenerusGameAdvanceModule.sol	READ	x00 dump of 40% of the yield accumulator into the future pool; the pool is frozen there, so the helper credits the pending future half
+POOL-TO-POOL	yieldAccumulator	_consolidatePoolsAndRewardJackpots	modules/DegenerusGameAdvanceModule.sol	WRITE	insurance skim in (from next) - intra-set
+POOL-TO-POOL	yieldAccumulator	prepareRequestBoundary	modules/DegenerusGameAdvanceModule.sol	WRITE	the request entering x00 moves 40% out (to future), before the pools freeze and the word is requested - intra-set
+POOL-TO-POOL	_addPrizeContribution	prepareRequestBoundary	modules/DegenerusGameAdvanceModule.sol	READ	the request entering x00 credits 40% of the yield accumulator to the future pool; the pools are not frozen yet, so the helper credits the live future half
 DRAIN-ZERO	yieldAccumulator	_handleGameOverDrain	modules/DegenerusGameGameOverModule.sol	WRITE	yield accumulator folded into the drained total and zeroed
 POOL-TO-POOL	yieldAccumulator	_startDailyEth	modules/DegenerusGameJackpotModule.sol	WRITE	purchase-phase drip insurance skim (2% of the 4% slice, the 75/23/2 split): credited here and debited from future in the same packed write above — intra-set, obligation sum preserved
 VALUE-IN	yieldAccumulator	_distributeYieldSurplus	modules/DegenerusGameJackpotModule.sol	WRITE	23% surplus share retained as the yield buffer

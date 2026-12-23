@@ -8,7 +8,7 @@ import {EntropyLib} from "../../contracts/libraries/EntropyLib.sol";
 import {RngTags} from "../../contracts/libraries/RngTags.sol";
 import {FreshWordLeg} from "./PurchaseDailyWorstCase.t.sol";
 import {ProtocolBoonDrawSeeder} from "./helpers/ProtocolBoonDrawSeeder.sol";
-import {CenturyConsolidationSeeder} from "../helpers/CenturyConsolidationSeeder.sol";
+import {CenturyConsolidationSeeder, centuryMove} from "../helpers/CenturyConsolidationSeeder.sol";
 import {BafSchedule, CenturyBafScores} from "./AdvanceCenturyConsolidationGas.t.sol";
 
 /// @dev Read-only probe of the Game's storage, etched over the Game only for the duration of one read.
@@ -42,10 +42,11 @@ contract CenturyYieldProbe is DegenerusGame {
 }
 
 /// @dev A balance sent to the Game between the fulfilment of the level-100 word and the mining call
-///      that consolidates the pools changes no draw. The yield split reads the live balance, and
-///      the x00 move of 40% of the accumulator goes to the pending future pool, which joins the
-///      future pool when the day's lock clears. The BAF pool is a fifth of the future pool as the
-///      consolidation finds it, and its size sets the scatter round count (48, doubled at 500 ETH).
+///      that consolidates the pools changes no draw. The x00 move of 40% of the accumulator joins
+///      the future pool in the daily request that enters the level, before the word exists. The
+///      yield split reads the live balance after the word and only feeds what stays in the
+///      accumulator. The BAF pool is a fifth of the future pool as the consolidation finds it, and
+///      its size sets the scatter round count (48, doubled at 500 ETH).
 ///      Level 99 -> 100 transition, word 4 (BAF gate wins). The next pool, the future pool, the
 ///      trait buckets, far-future queues, bracket scores and the head board are seeded by storage
 ///      writes (the fixture of AdvanceCenturyConsolidationGas); the request, the fulfilment, the word
@@ -69,6 +70,8 @@ contract CenturyYieldAfterWord is FreshWordLeg {
         uint256 yieldPost; // yieldAccumulator after the consolidation
         uint256 quarter; // YieldSurplusDistributed share (23% of the surplus)
         uint256 futureAfter; // future pool right after the consolidation
+        uint256 take; // next-pool skim into the future pool, before the draws
+        uint256 insurance; // 1% insurance skim into the accumulator
         uint256 calls;
         bool shapeOk;
         uint32[] winners; // winner wallet ID of each award position
@@ -83,6 +86,7 @@ contract CenturyYieldAfterWord is FreshWordLeg {
 
     uint256 internal snap;
     bytes internal gameCode;
+    Step internal beforeRequest;
 
     function seedBafScores(uint256 nRounds, uint24 day) external {
         require(msg.sender == address(this), "fixture self-call");
@@ -99,9 +103,12 @@ contract CenturyYieldAfterWord is FreshWordLeg {
         vm.etch(address(game), original);
         _syncCoinflipFixtureDay(game.currentDayView_g542950());
         // Obligations + 100 ETH of actual surplus (50 ETH of it stETH), as in the consolidation fixture.
-        vm.deal(address(game), uint256(NEXT_POOL) + FUTURE_POOL + 84.75 ether + uint256(NEXT_POOL) / 400 + uint256(NEXT_POOL) / 200);
+        vm.deal(address(game), uint256(NEXT_POOL) + FUTURE_POOL + 84.75 ether + uint256(NEXT_POOL) / 400 + uint256(NEXT_POOL) / 200
+            - centuryMove(NEXT_POOL));
         mockStETH.mint(address(game), 50 ether);
         mockVRF.fundSubscription(1, 1 ether);
+        gameCode = original;
+        beforeRequest = _step();
         _armCenturyWord(WORD, DAY);
         assertEq(game.currentLvl(), 100, "real request pre-increments the level");
         assertEq(game.rngWordForDay(DAY), 0, "the word is fulfilled but not applied");
@@ -184,6 +191,8 @@ contract CenturyYieldAfterWord is FreshWordLeg {
                     seq = string.concat(seq, " ", vm.toString(uint256(st)));
                 } else if (t0 == YIELD && logs[i].emitter == address(game)) {
                     w.quarter = abi.decode(logs[i].data, (uint256));
+                } else if (t0 == SKIM && logs[i].emitter == address(game)) {
+                    (w.take, w.insurance) = abi.decode(logs[i].data, (uint256, uint256));
                 } else if (t0 == CANDIDATES) {
                     ++w.candidateEvents;
                     sawBaf = true;
@@ -311,10 +320,10 @@ contract CenturyYieldAfterWord is FreshWordLeg {
         assertEq(w.futureAfter, a.futureAfter, string.concat(tag, ": future pool after the consolidation"));
         assertTrue(_equalWinners(a, w), string.concat(tag, ": winners, position by position"));
         assertTrue(_equalAmounts(a, w), string.concat(tag, ": award amounts"));
-        // The split did see the balance: the accumulator keeps 60% of its larger share.
+        // The split did see the balance: the accumulator keeps all of its larger share.
         assertGt(w.quarter, a.quarter, string.concat(tag, ": the yield split read the sent balance"));
-        assertApproxEqAbs(w.yieldPost - a.yieldPost, (w.quarter - a.quarter) * 60 / 100, 1,
-            string.concat(tag, ": 60% of the split's larger share stays in the accumulator"));
+        assertEq(w.yieldPost - a.yieldPost, w.quarter - a.quarter,
+            string.concat(tag, ": the split's larger share stays in the accumulator"));
     }
 
     function test_BalanceSentAfterTheWordLeavesTheCenturyDrawUnchanged() public {
@@ -328,7 +337,7 @@ contract CenturyYieldAfterWord is FreshWordLeg {
         assertLt(a.pool, STEP, "setup: the pool lands under the first step");
         assertGt(a.quarter, 0, "setup: the level has a yield split");
         // A share of 0.23 * 0.40 * 0.20 = 0.0184 of each wei would lift the pool over the step if
-        // the x00 move reached the future pool before the draws.
+        // the x00 move read the accumulator after the yield split.
         uint256 delta = ((STEP - a.pool) * 10_000 / 184) * 105 / 100 + 1;
         emit log_named_uint("sent (gap / 0.0184 + 5%)", delta);
         _restore();
@@ -374,57 +383,26 @@ contract CenturyYieldAfterWord is FreshWordLeg {
         vm.etch(address(game), gameCode);
     }
 
-    /// @notice The x00 move leaves the accumulator for the pending future pool while the pools are
-    ///         frozen, and the future pool takes it when the day's lock clears.
-    function test_TheCenturyMoveWaitsInThePendingPoolUntilTheUnlock() public {
+    /// @notice The request that enters level 100 moves 40% of the accumulator into the live future
+    ///         pool before the pools freeze; the BAF pool is a fifth of the future pool with the move
+    ///         in it; the consolidation takes nothing out of the accumulator.
+    function test_TheCenturyMoveJoinsTheFuturePoolAtTheRequest() public {
         Step memory start = _step();
-        assertTrue(start.frozen, "setup: the pools are frozen from the daily request");
-        Step memory prev = start;
-        bool settled;
-        bool unlocked;
-        uint256 moved;
-        for (uint256 calls; calls < 400 && !unlocked; ++calls) {
-            vm.recordLogs();
-            (bool ok, bytes memory why) =
-                address(game).call{gas: 10_000_000}(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
-            Vm.Log[] memory logs = vm.getRecordedLogs();
-            if (!ok) {
-                emit log_named_uint("mineRun reverted at call", calls);
-                emit log_named_bytes("revert data", why);
-                revert("mineRun reverted");
-            }
-            uint256 quarter;
-            uint256 skim;
-            bool settledNow;
-            for (uint256 i; i < logs.length; ++i) {
-                if (logs[i].topics.length == 0 || logs[i].emitter != address(game)) continue;
-                if (logs[i].topics[0] == YIELD) quarter = abi.decode(logs[i].data, (uint256));
-                else if (logs[i].topics[0] == SKIM) (, skim) = abi.decode(logs[i].data, (uint256, uint256));
-                else if (logs[i].topics[0] == SETTLED) settledNow = true;
-            }
-            Step memory now_ = _step();
-            if (settledNow && !settled) {
-                settled = true;
-                // The accumulator the move reads: its balance, the yield split's share and the
-                // transition's insurance skim of the next pool.
-                uint256 beforeMove = start.yieldAcc + quarter + skim;
-                moved = beforeMove * 40 / 100;
-                emit log_named_uint("moved (40% of the accumulator)", moved);
-                assertGt(quarter, 0, "setup: the level has a yield split");
-                assertGt(skim, 0, "setup: the transition skims the next pool");
-                assertTrue(now_.frozen, "the pools stay frozen through the consolidation");
-                assertEq(now_.yieldAcc, beforeMove - moved, "the accumulator gives up exactly the move");
-                assertEq(now_.pendingFuture, start.pendingFuture + moved, "the pending future pool takes exactly the move");
-            } else if (settled && !now_.frozen) {
-                unlocked = true;
-                emit log_named_uint("pending future pool before the unlock", prev.pendingFuture);
-                assertGe(prev.pendingFuture, moved, "the move is still pending before the unlock");
-                assertEq(now_.pendingFuture, 0, "the pending pool is empty after the unlock");
-                assertEq(now_.future, prev.future + prev.pendingFuture, "the future pool takes the pending amount at the unlock");
-            }
-            prev = now_;
-        }
-        assertTrue(settled, "the consolidation ran");
-        assertTrue(unlocked, "the day's lock cleared");
+        uint256 moved = beforeRequest.yieldAcc * 40 / 100;
+        emit log_named_uint("moved (40% of the accumulator)", moved);
+        assertFalse(beforeRequest.frozen, "setup: the pools are live before the request");
+        assertGt(moved, 0, "setup: the accumulator holds a balance");
+        assertTrue(start.frozen, "the pools are frozen from the daily request");
+        assertEq(start.yieldAcc, beforeRequest.yieldAcc - moved, "the accumulator gives up exactly the move");
+        assertEq(start.future, beforeRequest.future + moved, "the live future pool takes exactly the move");
+        assertEq(start.pendingFuture, 0, "nothing waits in the pending pool");
+
+        World memory w = _run();
+        _log("LEVEL 100", w);
+        assertGt(w.quarter, 0, "setup: the level has a yield split");
+        assertGt(w.insurance, 0, "setup: the transition skims the next pool");
+        assertApproxEqAbs(w.pool, (start.future + w.take) / 5, 20, "the BAF pool includes a fifth of the move");
+        assertEq(w.yieldPost, start.yieldAcc + w.quarter + w.insurance, "the consolidation only adds to the accumulator");
+        assertEq(_step().pendingFuture, 0, "the consolidation credits no pending future pool");
     }
 }

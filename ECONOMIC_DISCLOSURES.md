@@ -373,10 +373,10 @@ The phase accounting is in [Accounting](docs/ACCOUNTING.md); owner authority is 
 
 At level entry, yield surplus (custody beyond obligations) is distributed **23% each** to the Vault,
 sDGNRS and GNRUS as claimable balances and **23%** to the insurance accumulator; the remaining 8%
-stays unallocated. An x00 transition moves 40% of the accumulator to the pending future pool, which
-joins the future pool when that day's RNG lock clears. Everything sized from the future pool before
-then is sized without it: that transition's BAF, Decimator and keep roll, that day's early-bird
-budget, a golden ticket resolved that day and, in a turbo x00, the level-100 prize pool reset.
+stays unallocated. The daily request that enters an x00 level moves 40% of the accumulator into the
+future pool before that day's randomness is requested, so everything sized from the future pool from
+then on includes it: that transition's BAF, Decimator and keep roll among them. The yield
+distributed at that same level entry comes after the move and stays in the accumulator.
 
 VRF requests are paid in ETH. Funding takes untracked yield first, then sDGNRS ordinary claimable,
 then its prepaid AFKing balance: at level entry (before the 23% stakeholder distributions, and only

@@ -791,11 +791,13 @@ daily request that promotes the level to x00 until that level's jackpots have en
 
 At century transitions the BAF reservation (when its gate wins) and the Decimator seal precede the
 tagged 5d4 future-pool keep roll; the BAF awards themselves pay from the staged reservation
-afterwards. The keep range is 50–80%, with mean 65%. The x00 consolidation also moves 40% of the
-insurance accumulator (`yieldAccumulator`) to the future pool through the pending buffer, so it
-joins the pool when the day's lock clears and does not size that transition's BAF, Decimator or
-keep roll: the yield split that feeds the accumulator reads the live ETH and stETH balance after the
-word is public. The x00 transition leaves the next pool empty. When the x00 jackpot phase ends, the
+afterwards. The keep range is 50–80%, with mean 65%. The daily request that enters x00 moves 40% of
+the insurance accumulator (`yieldAccumulator`) into the live future pool (`prepareRequestBoundary`),
+before the pools freeze and before the word is requested, so that transition's BAF, Decimator and
+keep roll include it. The amount is a stored total. The yield split and the insurance skim of the
+transition itself run after the word is public, and the split reads the live ETH and stETH balance;
+both only add to what stays in the accumulator for the next century, so neither sizes a draw of this
+one. The x00 transition leaves the next pool empty. When the x00 jackpot phase ends, the
 level's recorded prize pool is reset to 40% of the future pool; that value is the x01 purchase
 target. Consult the Advance module for the exact pool
 snapshots and ordering; altering a pool size must not reroll winners.
