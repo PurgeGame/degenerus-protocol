@@ -130,8 +130,24 @@ recorded), and it refuses to start within `DEPLOY_DAY_MARGIN_SECONDS` (default 1
 UTC boundary, checked before patching and again after compiling. It requires `STETH_TOKEN` and
 `VRF_COORDINATOR` to hold code and to match the pinned set on known chains, and every build-info to
 hold the patched `ContractAddresses.sol` it archives. When the `initProtocolDeity` gas estimate
-fails, the genesis call is sent with the 16,777,216 per-transaction cap and a warning; the call uses
-about 5.8M gas.
+keeps failing, the genesis call is sent with a warning and 32,000,000 gas where the network prices
+state creation by EIP-8037 and so accepts a transaction above the 16,777,216 cap, and with the cap
+where it does not. The call uses about 26.8M gas under the first rules and about 5.8M under the second.
+
+The first run on such a chain prints every setting, the expected gas and the ETH needed on one
+screen, sends nothing and ends with a code made from the settings, the starting nonce and the day.
+The same command with `CONFIRM_SETTINGS=<code>` launches. The deployer must hold the VRF deposit plus
+twice the expected gas at the current fee. Unknown fields in the affiliate and referral lists and an
+`ICONS32_FINALIZE` other than unset, `0` or `1` are refused; a missing affiliate list or ENS
+registrar and a VRF deposit above twice the default are warnings on the screen.
+
+Before the first transaction the script writes `progress-<chain id>-<deployer>.json` next to the
+records and updates it after every confirmed step. While that file exists a plain start is refused. `RESUME=1`
+with the same command and settings waits for a transaction still unmined, takes the next step from
+the deployer's nonce, checks that every contract already created carries this build's creation code
+and arguments, and finishes the remaining steps. It stops when a nonce of the launch was used by
+anything else, since no later address can then match. Moving the file away discards the launch. It
+stays after a finished launch, so the same deployer does not launch twice by accident.
 
 The margin protects the span from the Game's creation to sDGNRS's. Once the Game exists, a daily
 request is due from the next boundary on (`_dailyRequestDue` in

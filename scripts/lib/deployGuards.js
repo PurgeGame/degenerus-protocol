@@ -1,3 +1,4 @@
+import { formatEther, formatUnits } from "ethers";
 import { computeDeployDayBoundary, JACKPOT_RESET_TIME } from "./predictAddresses.js";
 import { gitState, isLocalNetwork, sanitize } from "./buildProvenance.js";
 import { comparePinnedExternals } from "./knownExternals.js";
@@ -32,11 +33,11 @@ export function assertDeployTree({ root, networkName, chainId, env }) {
 }
 
 /**
- * STETH_TOKEN and VRF_COORDINATOR must hold code; on a chain with pinned addresses they must
- * equal them (and the key hash must be a pinned lane). Unknown chains are reported, not blocked.
+ * STETH_TOKEN, VRF_COORDINATOR and a configured ENS_REVERSE_REGISTRAR must hold code; on a chain with pinned addresses they must
+ * equal the first two (and the key hash must be a pinned lane). Unknown chains are reported, not blocked.
  */
 export async function assertExternals({ provider, chainId, external, vrfKeyHash }) {
-  for (const key of ["STETH_TOKEN", "VRF_COORDINATOR"]) {
+  for (const key of ["STETH_TOKEN", "VRF_COORDINATOR", ...(external.ENS_REVERSE_REGISTRAR ? ["ENS_REVERSE_REGISTRAR"] : [])]) {
     const code = await provider.getCode(external[key]);
     if (code === "0x") throw new Error(`${key} ${external[key]} has no code on chain ${chainId}`);
   }
@@ -66,6 +67,12 @@ export function secondsToNextBoundary(timestamp) {
  * is 150 slots of 12 s: three blocks for each transaction, with room to spare.
  */
 export const DEFAULT_BOUNDARY_MARGIN_SECONDS = 1800;
+
+/**
+ * Margin before the creation of the Game, for the 8 CREATEs a crossing may not interrupt: 50 slots.
+ * A launch that stops there has lost nothing and resumes after the boundary.
+ */
+export const GAME_MARGIN_SECONDS = 600;
 
 /** DEPLOY_DAY_MARGIN_SECONDS: unset means the default; anything but whole seconds is refused. */
 export function boundaryMarginSeconds(value) {
@@ -105,26 +112,75 @@ export function deployDayOffset(constant, blockTimestamp) {
   return computeDeployDayBoundary(blockTimestamp) - constant;
 }
 
+/**
+ * A launch whose Game does not exist yet resumes on the day it was compiled for or, with contracts
+ * on chain, the next one: the verifier accepts one crossing. Later, a new launch is due.
+ */
+export function assertResumeDay(constant, timestamp, landed) {
+  if (deployDayOffset(constant, timestamp) <= (landed === 0 ? 0 : 1)) return;
+  throw new Error("The day this launch was compiled for is over and the Game is not created. Discard it by moving its progress file away, and start a new one.");
+}
+
 /** EIP-7825 per-transaction gas cap. */
 export const TX_GAS_CAP = 16_777_216n;
 
 /**
+ * Gas of the whole launch, the sum of its transactions' gas limits, measured on forks of Ethereum
+ * mainnet: `large` where state creation is priced by EIP-8037, `capped` where it is not.
+ */
+export const LAUNCH_GAS = { large: 1_053_721_502n, capped: 158_200_898n };
+
+/** Genesis gas limit without an estimate, where a transaction may exceed TX_GAS_CAP. */
+export const GENESIS_FALLBACK_GAS = 32_000_000n;
+
+/**
+ * Whether the network runs EIP-8037, whose state gas lets a transaction exceed TX_GAS_CAP. The
+ * price of creating an empty contract tells: about 53,000 gas without it, over 100,000 with it.
+ */
+export async function acceptsLargeTransactions(provider, from) {
+  return await provider.estimateGas({ from, data: "0x00" }) > 100_000n;
+}
+
+/**
+ * ETH the deployer must hold: the deposit still due plus twice the launch gas at the current fee.
+ * `left` of `total` steps scales the gas of a resumed launch.
+ */
+export function launchCost({ largeTransactions, gasPrice, deposit, left = 1, total = 1 }) {
+  const gas = (LAUNCH_GAS[largeTransactions ? "large" : "capped"] * BigInt(left)) / BigInt(total);
+  return { largeTransactions, gas, gasPrice, deposit, needed: deposit + 2n * gas * gasPrice };
+}
+
+export function assertLaunchBalance(balance, { gas, gasPrice, deposit, needed }) {
+  if (balance >= needed) return;
+  throw new Error(
+    `The deployer holds ${formatEther(balance)} ETH and needs ${formatEther(needed)}: the VRF deposit ${formatEther(deposit)} plus ` +
+      `twice ${gas} gas at ${formatUnits(gasPrice, "gwei")} gwei. Send it ${formatEther(needed - balance)} ETH more.`
+  );
+}
+
+/**
  * Gas limit of the genesis initProtocolDeity call: the estimate plus 20%, kept at or below the
  * EIP-7825 per-transaction cap (2^24) when the estimate fits under it, above it only where the
- * network returns a larger estimate (Glamsterdam's state-gas reservoir). An estimate that fails
- * (an estimator that probes above the cap rejects itself) falls back to the cap with a warning:
- * the call uses about 5.8M gas (test/gas/DeityGenesisBatchGas.t.sol), the test fixture sends it
- * with the cap, and unused gas is refunded.
+ * network returns a larger estimate (Glamsterdam's state-gas reservoir). The call uses about 5.8M
+ * gas under the capped rules (test/gas/DeityGenesisBatchGas.t.sol) and about 26.8M where state
+ * creation is priced by EIP-8037. An estimate that keeps failing falls back, with a warning, to
+ * GENESIS_FALLBACK_GAS where the network takes it and to the cap where it does not; unused gas is
+ * refunded.
  */
-export async function genesisGasLimit(game, log = console.log) {
-  let estimate;
-  try {
-    estimate = await game.initProtocolDeity.estimateGas();
-  } catch (error) {
-    log(`WARNING: initProtocolDeity gas estimate failed (${sanitize(error.shortMessage ?? error.message)}); ` +
-      `sending it with the per-transaction cap ${TX_GAS_CAP}.`);
-    return TX_GAS_CAP;
+export async function genesisGasLimit(game, { log = console.log, largeTransactions = false, attempts = 3, delayMs = 2_000 } = {}) {
+  let failure;
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    if (attempt > 0) await new Promise((done) => setTimeout(done, delayMs));
+    try {
+      const estimate = await game.initProtocolDeity.estimateGas();
+      const limit = (estimate * 12n) / 10n;
+      return estimate <= TX_GAS_CAP && limit > TX_GAS_CAP ? TX_GAS_CAP : limit;
+    } catch (error) {
+      failure = error;
+    }
   }
-  const limit = (estimate * 12n) / 10n;
-  return estimate <= TX_GAS_CAP && limit > TX_GAS_CAP ? TX_GAS_CAP : limit;
+  const fallback = largeTransactions ? GENESIS_FALLBACK_GAS : TX_GAS_CAP;
+  log(`WARNING: initProtocolDeity gas estimate failed ${attempts} times (${sanitize(failure.shortMessage ?? failure.message)}); ` +
+    `sending it with ${largeTransactions ? "the fallback" : "the per-transaction cap"} ${fallback}.`);
+  return fallback;
 }

@@ -9,6 +9,7 @@ import { restoreAddresses } from "../helpers/deployFixture.js";
 import { DEPLOY_ORDER, JACKPOT_RESET_TIME, computeDeployDayBoundary } from "../../scripts/lib/predictAddresses.js";
 import { ETHEREUM_VRF_KEY } from "../../scripts/lib/vrfNativeConfig.js";
 import { TX_GAS_CAP } from "../../scripts/lib/deployGuards.js";
+import { progressFile } from "../../scripts/lib/deployProgress.js";
 import { verifyDeployment } from "../../scripts/lib/verifyDeployment.js";
 import { main as deploy } from "../../scripts/deploy.js";
 
@@ -30,10 +31,69 @@ function restoreAddressesFile() {
 }
 process.once("exit", restoreAddressesFile);
 
+/**
+ * Run the script with the stubs above. `onSend(forward, n)` handles the run's n-th transaction and
+ * may throw instead of, or after, forwarding it; `mayFail` returns the script's error.
+ */
+async function runScript({ coordinator, seen, deploymentsDir, onSend = (forward) => forward(), mayFail = false }) {
+  const lane = new Interface(["function s_provingKeys(bytes32) view returns (bool, uint64)"]);
+  const genesis = new Interface(["function initProtocolDeity()"]);
+  const laneSelector = lane.getFunction("s_provingKeys").selector;
+  const genesisSelector = genesis.getFunction("initProtocolDeity").selector;
+  const provider = hre.network.provider;
+  const send = provider.send;
+  let sent = 0;
+  provider.send = async function (method, params) {
+    const call = params?.[0];
+    const data = call?.data ?? call?.input ?? "";
+    if (method === "eth_call" && call?.to?.toLowerCase() === coordinator && data.startsWith(laneSelector)) {
+      seen.lane++;
+      return AbiCoder.defaultAbiCoder().encode(["bool", "uint64"], [true, 200_000_000_000n]);
+    }
+    if (method === "eth_estimateGas" && data === genesisSelector) {
+      try {
+        const estimate = await send.call(this, method, params);
+        seen.estimate = `answered ${BigInt(estimate)}`;
+      } catch (error) {
+        seen.estimate = `threw: ${error.message.split("\n")[0]}`;
+        throw error;
+      }
+      throw new Error("Transaction gas limit is greater than the cap (replaced by the test)");
+    }
+    if (method === "eth_sendTransaction") return onSend(() => send.call(this, method, params), ++sent);
+    return send.call(this, method, params);
+  };
+
+  const lines = [];
+  const log = console.log;
+  const write = process.stdout.write;
+  console.log = (...args) => lines.push(args.join(" "));
+  process.stdout.write = (chunk, ...rest) => {
+    lines.push(String(chunk));
+    return typeof rest.at(-1) === "function" ? (rest.at(-1)(), true) : true;
+  };
+  let result;
+  let patched;
+  try {
+    result = await deploy({ deploymentsDir }).catch((error) => {
+      if (!mayFail) throw error;
+      return { error };
+    });
+    patched = readFileSync(addressesFile, "utf8");
+  } finally {
+    console.log = log;
+    process.stdout.write = write;
+    provider.send = send;
+    restoreAddressesFile();
+    if (process.env.DEPLOY_E2E_VERBOSE) console.log(lines.join("\n"));
+  }
+  return { result, patched, genesisSelector, text: lines.join("\n") };
+}
+
 const ENV_KEYS = [
   "VRF_KEY_HASH", "STETH_TOKEN", "VRF_COORDINATOR", "ENS_REVERSE_REGISTRAR", "ICONS32_FINALIZE",
   "VRF_NATIVE_SEED", "AFFILIATE_BOOTSTRAP_JSON", "AFFILIATE_PREFERRALS_JSON", "ALLOW_DIRTY_DEPLOY",
-  "DEPLOY_DAY_MARGIN_SECONDS",
+  "DEPLOY_DAY_MARGIN_SECONDS", "RESUME", "CONFIRM_SETTINGS",
 ];
 
 describe("scripts/deploy.js end to end", function () {
@@ -78,55 +138,9 @@ describe("scripts/deploy.js end to end", function () {
     process.env.STETH_TOKEN = await mockStETH.getAddress();
     process.env.VRF_COORDINATOR = await mockVRF.getAddress();
 
-    const lane = new Interface(["function s_provingKeys(bytes32) view returns (bool, uint64)"]);
-    const genesis = new Interface(["function initProtocolDeity()"]);
-    const laneSelector = lane.getFunction("s_provingKeys").selector;
-    const genesisSelector = genesis.getFunction("initProtocolDeity").selector;
     const seen = { lane: 0, estimate: null };
-    const provider = hre.network.provider;
-    const send = provider.send;
-    provider.send = async function (method, params) {
-      const call = params?.[0];
-      const data = call?.data ?? call?.input ?? "";
-      if (method === "eth_call" && call?.to?.toLowerCase() === coordinator && data.startsWith(laneSelector)) {
-        seen.lane++;
-        return AbiCoder.defaultAbiCoder().encode(["bool", "uint64"], [true, 200_000_000_000n]);
-      }
-      if (method === "eth_estimateGas" && data === genesisSelector) {
-        try {
-          const estimate = await send.call(this, method, params);
-          seen.estimate = `answered ${BigInt(estimate)}`;
-        } catch (error) {
-          seen.estimate = `threw: ${error.message.split("\n")[0]}`;
-          throw error;
-        }
-        throw new Error("Transaction gas limit is greater than the cap (replaced by the test)");
-      }
-      return send.call(this, method, params);
-    };
-
-    const lines = [];
-    const log = console.log;
-    const write = process.stdout.write;
-    console.log = (...args) => lines.push(args.join(" "));
-    process.stdout.write = (chunk, ...rest) => {
-      lines.push(String(chunk));
-      return typeof rest.at(-1) === "function" ? (rest.at(-1)(), true) : true;
-    };
-    let result;
-    let patched;
-    try {
-      result = await deploy({ deploymentsDir: scratch });
-      patched = readFileSync(addressesFile, "utf8");
-    } finally {
-      console.log = log;
-      process.stdout.write = write;
-      provider.send = send;
-      restoreAddressesFile();
-      if (process.env.DEPLOY_E2E_VERBOSE) console.log(lines.join("\n"));
-    }
+    const { result, text, patched, genesisSelector } = await runScript({ coordinator, seen, deploymentsDir: scratch });
     const deploySeconds = Math.round((Date.now() - started) / 1000);
-    const text = lines.join("\n");
 
     // pre-flight on the local chain: no margin refusal, unpinned externals with code
     expect(text).to.contain("Network:  hardhat (chain 31337)");
@@ -198,5 +212,104 @@ describe("scripts/deploy.js end to end", function () {
     expect(verified.results.filter((r) => r.id.startsWith("4c.") && r.status === "PASS")).to.have.length(DEPLOY_ORDER.length);
     console.log(`      deploy.js ${deploySeconds}s (forced compile included), verifier ` +
       `${Math.round((Date.now() - started) / 1000) - deploySeconds}s; genesis estimate ${seen.estimate}`);
+  });
+
+  it("finishes a launch that stopped four times, at the same addresses", async function () {
+    const [deployer, mockOwner, promoter, player] = await hre.ethers.getSigners();
+    const mockVRF = await (await hre.ethers.getContractFactory("MockVRFCoordinator", mockOwner)).deploy();
+    const mockStETH = await (await hre.ethers.getContractFactory("MockStETH", mockOwner)).deploy();
+    await Promise.all([mockVRF.waitForDeployment(), mockStETH.waitForDeployment()]);
+    const coordinator = (await mockVRF.getAddress()).toLowerCase();
+    const latest = await hre.ethers.provider.getBlock("latest");
+    const start = (BigInt(computeDeployDayBoundary(latest.timestamp)) + 1n) * 86400n + JACKPOT_RESET_TIME + 3600n;
+    await hre.network.provider.send("evm_setNextBlockTimestamp", [Number(start)]);
+    await hre.network.provider.send("evm_mine");
+    for (const key of ENV_KEYS) delete process.env[key];
+    process.env.VRF_KEY_HASH = ETHEREUM_VRF_KEY;
+    process.env.STETH_TOKEN = await mockStETH.getAddress();
+    process.env.VRF_COORDINATOR = await mockVRF.getAddress();
+    process.env.AFFILIATE_BOOTSTRAP_JSON = JSON.stringify([{ owner: promoter.address, code: "ALICE", kickbackPct: 10 }]);
+    process.env.AFFILIATE_PREFERRALS_JSON = JSON.stringify([{ player: player.address, code: "ALICE" }]);
+
+    const deploymentsDir = join(scratch, "resumed");
+    const startingNonce = await deployer.getNonce();
+    const progressPath = progressFile(deploymentsDir, 31337n, deployer.address);
+    const recorded = () => JSON.parse(readFileSync(progressPath, "utf8"));
+    const run = (onSend) => runScript({ coordinator, seen: { lane: 0 }, deploymentsDir, onSend, mayFail: true });
+    const refuse = (at) => (forward, n) => {
+      if (n === at) throw new Error("stopped by the test");
+      return forward();
+    };
+
+    // the 22nd transaction is refused
+    let step = await run(refuse(22));
+    expect(step.result.error.message).to.contain("stopped by the test");
+    expect(step.text).to.contain("RESUME=1");
+    expect(Object.keys(recorded().contracts)).to.deep.equal(DEPLOY_ORDER.slice(0, 21));
+    expect(readdirSync(deploymentsDir)).to.have.length(1);
+
+    // neither a plain start nor other settings send anything
+    step = await run();
+    expect(step.result.error.message).to.contain("unfinished launch");
+    process.env.RESUME = "1";
+    process.env.ICONS32_FINALIZE = "1";
+    step = await run();
+    expect(step.result.error.message).to.contain("icons32Finalize: started with false, now true");
+    delete process.env.ICONS32_FINALIZE;
+    expect(await deployer.getNonce()).to.equal(startingNonce + 21);
+
+    // the fourth transaction, the Vault's creation, is sent but answered with an error
+    step = await run(async (forward, n) => {
+      const hash = await forward();
+      if (n === 4) throw new Error("request timed out");
+      return hash;
+    });
+    expect(step.result.error.message).to.contain("request timed out");
+    expect(DEPLOY_ORDER[24]).to.equal("VAULT");
+    expect(recorded().contracts.VAULT).to.equal(undefined);
+    expect(await deployer.getNonce()).to.equal(startingNonce + 25);
+
+    // with the Game and the Vault but no sDGNRS on chain, a passed boundary ends the launch
+    const provider = hre.network.provider;
+    const snapshot = await provider.send("evm_snapshot");
+    await provider.send("evm_increaseTime", [86400]);
+    await provider.send("evm_mine");
+    step = await run();
+    expect(step.result.error.message).to.contain("The 22:57 UTC boundary passed between the Game and sDGNRS");
+    await provider.send("evm_revert", [snapshot]);
+    expect(await deployer.getNonce()).to.equal(startingNonce + 25);
+
+    // 12 creations and the funding land, the genesis call is refused
+    step = await run(refuse(14));
+    expect(step.text).to.contain("25 of 37 contracts are on chain");
+    expect(recorded().contracts.VAULT.txHash).to.match(/^0x[0-9a-f]{64}$/);
+    expect(recorded().steps.funding).to.match(/^0x[0-9a-f]{64}$/);
+    expect(recorded().steps.genesis).to.equal(undefined);
+
+    // the genesis call and one icon upload land
+    step = await run(refuse(3));
+    expect(recorded().steps.genesis).to.match(/^0x[0-9a-f]{64}$/);
+    expect(recorded().steps.icons).to.equal(undefined);
+
+    step = await run();
+    expect(step.result.error).to.equal(undefined);
+    expect(step.text).to.contain("Protocol deities are initialized.");
+    const { manifest, archiveDir } = step.result;
+    expect(manifest.startingNonce).to.equal(startingNonce);
+    expect(Object.keys(manifest.deploymentBlocks)).to.deep.equal(DEPLOY_ORDER);
+    // 37 creations, one funding, one genesis call, 7 icon uploads: nothing was sent twice
+    expect(await deployer.getNonce()).to.equal(startingNonce + 46);
+    const affiliate = await hre.ethers.getContractAt("DegenerusAffiliate", manifest.contracts.AFFILIATE);
+    expect(await affiliate.getReferrer(player.address)).to.equal(promoter.address);
+
+    const verified = await verifyDeployment({
+      provider: hre.ethers.provider, artifacts: hre.artifacts, config: hre.config, root, recordPath: archiveDir,
+      expectedChainId: 31337, allowDirty: true, allowMocks: true, checkedInSource: startSource, all: true, log: () => {},
+    });
+    expect(verified.results.filter((r) => r.status === "FAIL").map((r) => `${r.id}: ${r.detail}`)).to.deep.equal([]);
+
+    step = await run();
+    expect(step.result.error.message).to.contain("has finished a launch");
+    expect(await deployer.getNonce()).to.equal(startingNonce + 46);
   });
 });

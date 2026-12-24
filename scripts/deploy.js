@@ -25,19 +25,35 @@ import {
   cleanupBackup,
 } from "./lib/patchContractAddresses.js";
 import {
-  deployContract,
+  settledNonce,
   verifyAddresses,
+  waitMined,
   wireIcons32,
 } from "./lib/deployHelpers.js";
 import { PROFILE } from "./lib/deploymentProfiles.js";
 import {
+  acceptsLargeTransactions,
   assertDeployTree,
   assertExternals,
   assertBoundaryMargin,
+  assertLaunchBalance,
+  assertResumeDay,
   boundaryMarginSeconds,
   deployDayOffset,
+  GAME_MARGIN_SECONDS,
   genesisGasLimit,
+  launchCost,
+  secondsToNextBoundary,
 } from "./lib/deployGuards.js";
+import {
+  assertConfirmed,
+  assertKnownFields,
+  assertSameSettings,
+  iconsFinalizeOption,
+  settingsCode,
+  settingsScreen,
+} from "./lib/deploySettings.js";
+import { assertCreated, countLanded, openProgress, progressFile, saveProgress } from "./lib/deployProgress.js";
 import { sha256Hex, describeBuild, loadBuild, PATCHED_FILE } from "./lib/buildProvenance.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -45,16 +61,27 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 /**
  * The whole deployment. `npx hardhat run scripts/deploy.js` runs it with the default directory;
  * test/deploy/DeployEndToEnd.test.js imports it and passes a temporary one.
+ *
+ * On a real network a first run prints the settings and stops; CONFIRM_SETTINGS=<their code> sends.
+ * From then on a progress file in the same directory describes the launch, and RESUME=1 finishes
+ * one that stopped anywhere.
  * @param {{deploymentsDir?: string}} [options] where the record and its archive are written
  * @returns {Promise<{manifestPath: string, archiveDir: string, manifest: object}>}
  */
 export async function main({ deploymentsDir = resolve(__dirname, "../deployments") } = {}) {
   const [deployer] = await hre.ethers.getSigners();
-  const startingNonce = await deployer.getNonce();
+  const provider = hre.ethers.provider;
   const network = hre.network.name;
 
-  const chainId = (await hre.ethers.provider.getNetwork()).chainId;
+  const chainId = (await provider.getNetwork()).chainId;
   const tree = assertDeployTree({ root: resolve(__dirname, ".."), networkName: network, chainId, env: process.env });
+
+  const progressPath = progressFile(deploymentsDir, chainId, deployer.address);
+  const saved = openProgress(progressPath, process.env.RESUME === "1");
+  const startingNonce = saved ? saved.startingNonce : await deployer.getNonce();
+  if (!saved && await deployer.getNonce("pending") !== startingNonce) {
+    throw new Error("The deployer has a transaction that is not mined yet; nothing was sent. Start when it is mined.");
+  }
 
   console.log(`Deployer: ${deployer.address}`);
   console.log(`Network:  ${network} (chain ${chainId})`);
@@ -67,10 +94,10 @@ export async function main({ deploymentsDir = resolve(__dirname, "../deployments
   const predicted = predictAddresses(deployer.address, startingNonce);
 
   // 2. Compute deploy day boundary
-  const block = await hre.ethers.provider.getBlock("latest");
-  const deployDayBoundary = computeDeployDayBoundary(block.timestamp);
+  const block = await provider.getBlock("latest");
+  const deployDayBoundary = saved ? saved.deployDayBoundary : computeDeployDayBoundary(block.timestamp);
   const margin = boundaryMarginSeconds(process.env.DEPLOY_DAY_MARGIN_SECONDS);
-  if (!tree.local) {
+  if (!tree.local && !saved) {
     console.log(`Day boundary margin: ${assertBoundaryMargin(block.timestamp, margin)}s to the next 22:57 UTC.`);
   }
 
@@ -95,13 +122,10 @@ export async function main({ deploymentsDir = resolve(__dirname, "../deployments
     external.ENS_REVERSE_REGISTRAR = process.env.ENS_REVERSE_REGISTRAR;
   }
 
-  await assertExternals({ provider: hre.ethers.provider, chainId, external, vrfKeyHash });
+  await assertExternals({ provider, chainId, external, vrfKeyHash });
 
   const vrfConfig = vrfNativeConfig(vrfKeyHash, true);
   const nativeVrfSeed = nativeSeed(vrfConfig, process.env.VRF_NATIVE_SEED);
-  if (await hre.ethers.provider.getBalance(deployer.address) < nativeVrfSeed) {
-    throw new Error("Deployer cannot cover the native VRF seed");
-  }
   const coordinator = new hre.ethers.Contract(external.VRF_COORDINATOR, [
     "function s_provingKeys(bytes32) view returns (bool exists,uint64 maxGas)",
     "function fundSubscriptionWithNative(uint256) payable",
@@ -110,13 +134,72 @@ export async function main({ deploymentsDir = resolve(__dirname, "../deployments
   const lane = await coordinator.s_provingKeys(vrfKeyHash);
   if (!lane.exists || lane.maxGas !== vrfConfig.laneMaxGasPrice) throw new Error("VRF key hash / lane mismatch");
 
+  const affiliateBootstrap = parseAffiliateBootstrap();
+  const affiliatePreReferrals = parseAffiliatePreReferrals();
+  checkAffiliateBootstrap(affiliateBootstrap, affiliatePreReferrals, predicted);
+  const finalizeIcons = iconsFinalizeOption(process.env.ICONS32_FINALIZE);
+  const settings = {
+    network,
+    chainId: chainId.toString(),
+    deployer: deployer.address,
+    profile: PROFILE,
+    commit: tree.git.available ? tree.git.commit : null,
+    external,
+    vrfKeyHash,
+    nativeVrfSeed: nativeVrfSeed.toString(),
+    affiliates: affiliateBootstrap,
+    referrals: affiliatePreReferrals,
+    icons32Finalize: finalizeIcons,
+  };
+
+  // Where an unfinished launch stands: the deployer's nonce counts its creations.
+  let landed = 0;
+  if (saved) {
+    assertSameSettings(saved.settings, settings);
+    const nonce = await settledNonce({ provider, from: deployer.address, waiting: saved.waiting });
+    landed = await countLanded(provider, predicted, startingNonce, nonce);
+    console.log(`${landed} of ${DEPLOY_ORDER.length} contracts are on chain; next nonce ${nonce}.`);
+  }
+  const gameLanded = landed > DEPLOY_ORDER.indexOf("GAME");
+  if (saved && !gameLanded) {
+    const now = (await provider.getBlock("latest")).timestamp;
+    assertResumeDay(deployDayBoundary, now, landed);
+    if (!tree.local) assertBoundaryMargin(now, margin);
+  }
+
+  // The settings on one screen, with what the launch costs at the current fee
+  const { gasPrice } = await provider.getFeeData();
+  const largeTransactions = await acceptsLargeTransactions(provider, deployer.address);
+  const cost = launchCost({
+    largeTransactions,
+    gasPrice,
+    deposit: saved?.steps.funding ? 0n : nativeVrfSeed,
+    // The steps after the creations take about as much gas as 8 of them, or less.
+    left: DEPLOY_ORDER.length + 8 - landed,
+    total: DEPLOY_ORDER.length + 8,
+  });
+  const balance = await provider.getBalance(deployer.address);
+  console.log(`\n${settingsScreen({
+    settings,
+    startingNonce,
+    deployDayBoundary,
+    dirty: !tree.local && (!tree.git.available || tree.git.dirty.length > 0),
+    secondsLeft: secondsToNextBoundary(block.timestamp),
+    defaultDeposit: nativeSeed(vrfConfig),
+    cost,
+    balance,
+    resuming: saved !== null,
+  })}`);
+  assertLaunchBalance(balance, cost);
+  if (!tree.local && !saved) assertConfirmed(settingsCode(settings, startingNonce, deployDayBoundary), process.env.CONFIRM_SETTINGS);
+
   // 4. Patch ContractAddresses.sol
   console.log("Patching ContractAddresses.sol...");
-  patchContractAddresses(predicted, external, deployDayBoundary, vrfKeyHash);
+  patchContractAddresses(predicted, saved ? saved.settings.external : external, deployDayBoundary, saved ? saved.settings.vrfKeyHash : vrfKeyHash);
 
-  // 5. Recompile
+  // 5. Recompile. A resumed launch keeps the build that is still there.
   console.log("Recompiling...");
-  await hre.run("compile", { force: true, quiet: true });
+  await hre.run("compile", { force: !saved, quiet: true });
   // Every build-info of a deployed contract must hold the patched ContractAddresses.sol as it is
   // on disk now; that copy, the one solc compiled, is what gets archived.
   const contractAddressesSource = readFileSync(resolve(__dirname, "../contracts/ContractAddresses.sol"), "utf8");
@@ -132,25 +215,55 @@ export async function main({ deploymentsDir = resolve(__dirname, "../deployments
   }
   if (compilers.size !== 1) throw new Error("The deployed contracts were not built with one compiler configuration");
   const contractAddressesSha256 = sha256Hex(contractAddressesSource);
+  if (saved && saved.contractAddressesSha256 !== contractAddressesSha256) {
+    throw new Error("The patched ContractAddresses.sol differs from the one this launch was compiled from");
+  }
   const compiler = [...compilers.values()][0];
   console.log(`Compiler: solc ${compiler.solcLongVersion}, viaIR ${compiler.viaIR}, optimizer ${JSON.stringify(compiler.optimizer)}, evm ${compiler.evmVersion}`);
 
   // Again after compiling, before the first transaction: a crossing between the Game's and
   // sDGNRS's creation ends the deployment (see deployDayOffset in scripts/lib/deployGuards.js).
-  if (!tree.local) {
-    const now = await hre.ethers.provider.getBlock("latest");
+  if (!tree.local && !saved) {
+    const now = await provider.getBlock("latest");
     if (computeDeployDayBoundary(now.timestamp) !== deployDayBoundary) {
       throw new Error("The 22:57 UTC boundary passed while compiling; nothing was sent. Run the deployment again.");
     }
     console.log(`Day boundary margin after compiling: ${assertBoundaryMargin(now.timestamp, margin)}s.`);
   }
 
+  // From here on the launch can be resumed.
+  const progress = saved ?? {
+    settings,
+    startingNonce,
+    deployDayBoundary,
+    timestamp: block.timestamp,
+    startBlock: block.number,
+    contractAddressesSha256,
+    contracts: {},
+    steps: {},
+    waiting: null,
+  };
+  const save = () => saveProgress(progressPath, progress);
+  save();
+
+  /** Send one transaction, record its hash at once, and wait until it is mined. */
+  const sendStep = async (label, { to, data, value = 0n, gasLimit }, nonce) => {
+    nonce ??= await deployer.getNonce("pending");
+    gasLimit ??= await provider.estimateGas({ from: deployer.address, to, data, value });
+    process.stdout.write(`  ${label}...`);
+    const hash = await provider.send("eth_sendTransaction", [{
+      from: deployer.address, to, data,
+      value: hre.ethers.toQuantity(value), gas: hre.ethers.toQuantity(gasLimit), nonce: hre.ethers.toQuantity(nonce),
+    }]);
+    progress.waiting = { step: label, nonce, txHash: hash };
+    save();
+    process.stdout.write(` sent ${hash}...`);
+    return waitMined({ provider, from: deployer.address, nonce, hash, label });
+  };
+
   // 6. Deploy in order
   const deployed = new Map();
   const deploymentBlocks = {};
-  const affiliateBootstrap = parseAffiliateBootstrap();
-  const affiliatePreReferrals = parseAffiliatePreReferrals();
-  checkAffiliateBootstrap(affiliateBootstrap, affiliatePreReferrals, predicted);
   if (affiliateBootstrap.owners.length != 0) {
     console.log(
       `Bootstrapping ${affiliateBootstrap.owners.length} affiliate code(s) from AFFILIATE_BOOTSTRAP_JSON...`
@@ -162,24 +275,39 @@ export async function main({ deploymentsDir = resolve(__dirname, "../deployments
     );
   }
   try {
-    for (const key of DEPLOY_ORDER) {
-      await reserveDeploymentNonces(deployer,key,startingNonce);
+    for (const [index, key] of DEPLOY_ORDER.entries()) {
       const contractName = KEY_TO_CONTRACT[key];
       const args = getConstructorArgs(
         key,
         predicted,
         affiliateBootstrap,
-        affiliatePreReferrals
+        affiliatePreReferrals,
+        finalizeIcons
       );
+      const { data } = await (await hre.ethers.getContractFactory(contractName)).getDeployTransaction(...args);
+      const nonce = startingNonce + index;
 
-      process.stdout.write(`  [${key}] ${contractName}...`);
-      const contract = await deployContract(hre, contractName, args);
-      const addr = await contract.getAddress();
+      let txHash, addr;
+      if (index < landed) {
+        const hash = progress.contracts[key]?.txHash ?? (progress.waiting?.nonce === nonce ? progress.waiting.txHash : null);
+        txHash = await assertCreated({ provider, address: deployer.address, nonce, hash, data, fromBlock: progress.startBlock, key });
+        addr = predicted.get(key);
+        console.log(`  [${key}] ${contractName}... on chain ${addr}`);
+      } else {
+        if (index === landed && gameLanded) await assertNoDailyRequestDue(deployer, predicted, key);
+        if (key === "GAME" && !tree.local) {
+          assertBoundaryMargin((await provider.getBlock("latest")).timestamp, Math.min(margin, GAME_MARGIN_SECONDS));
+        }
+        await reserveDeploymentNonces(deployer, key, startingNonce);
+        const receipt = await sendStep(`[${key}] ${contractName}`, { data }, nonce);
+        ({ hash: txHash, contractAddress: addr } = receipt);
+        console.log(` ${addr}`);
+      }
       deployed.set(key, addr);
-      console.log(` ${addr}`);
-
-      // The transaction hash needs no RPC call; its block is looked up after the last CREATE.
-      deploymentBlocks[key] = { txHash: contract.deploymentTransaction().hash };
+      // The block of the transaction is looked up after the last CREATE.
+      deploymentBlocks[key] = { txHash };
+      progress.contracts[key] = { txHash };
+      save();
 
       // Fail at the FIRST divergence, not after the full deployment. Every address is baked
       // into ContractAddresses.sol as a compile-time constant, so once one lands
@@ -221,22 +349,46 @@ export async function main({ deploymentsDir = resolve(__dirname, "../deployments
       console.log(
         `  NOTE: ${crossed.join(", ")} landed after the 22:57 UTC boundary following DEPLOY_DAY_BOUNDARY ` +
           `${deployDayBoundary}. The deployment completed, so the crossing came before the Game or ` +
-          `after sDGNRS; it plays like one that did not cross${crossed.includes("GAME") ? ", one calendar day later" : ""}.\n`
+          `after sDGNRS; it plays like one that did not cross${crossed.includes("GAME") ? ", starting on the calendar day the Game was created" : ""}.\n`
       );
     }
 
     // Seed directly: deployment funding earns no donor credit. Keep every CREATE nonce fixed.
     const admin = await hre.ethers.getContractAt("DegenerusAdmin", deployed.get("ADMIN"), deployer);
     const subscriptionId = await admin.subscriptionId();
-    await (await coordinator.fundSubscriptionWithNative(subscriptionId, { value: nativeVrfSeed })).wait();
-    if ((await coordinator.getSubscription(subscriptionId))[1] < nativeVrfSeed) {
-      throw new Error("Native VRF seed verification failed");
+    if (!progress.steps.funding) {
+      // Short of the seed by all of it, except after a transaction this file does not record.
+      const due = nativeVrfSeed - (await coordinator.getSubscription(subscriptionId))[1];
+      if (due > 0n) {
+        await sendStep("VRF subscription funding", {
+          to: external.VRF_COORDINATOR,
+          data: coordinator.interface.encodeFunctionData("fundSubscriptionWithNative", [subscriptionId]),
+          value: due,
+        });
+        console.log(` ${hre.ethers.formatEther(due)} ETH`);
+      }
+      if ((await coordinator.getSubscription(subscriptionId))[1] < nativeVrfSeed) {
+        throw new Error("Native VRF seed verification failed");
+      }
+      progress.steps.funding = due > 0n ? progress.waiting.txHash : "found funded";
+      save();
     }
 
     // Keep this transaction after all CREATEs so predicted addresses do not shift.
     const game = await hre.ethers.getContractAt("DegenerusGame", deployed.get("GAME"), deployer);
-    const genesisReceipt = await (await game.initProtocolDeity({ gasLimit: await genesisGasLimit(game) })).wait();
-    console.log(`Protocol deities initialized together (${genesisReceipt.gasUsed} gas).\n`);
+    const deityPass = await hre.ethers.getContractAt("DegenerusDeityPass", deployed.get("DEITY_PASS"), deployer);
+    if (await deityPass.balanceOf(deployed.get("VAULT")) === 0n) {
+      const genesisReceipt = await sendStep("initProtocolDeity", {
+        to: deployed.get("GAME"),
+        data: game.interface.encodeFunctionData("initProtocolDeity"),
+        gasLimit: await genesisGasLimit(game, { largeTransactions }),
+      });
+      console.log(`\nProtocol deities initialized together (${genesisReceipt.gasUsed} gas).\n`);
+      progress.steps.genesis = genesisReceipt.hash;
+      save();
+    } else {
+      console.log("Protocol deities are initialized.\n");
+    }
 
     // 7b. Record the vault's constructor-deployed share tokens (DGVF/DGVE) so
     // downstream tooling (ens-register.js forward records) can reach them.
@@ -267,7 +419,6 @@ export async function main({ deploymentsDir = resolve(__dirname, "../deployments
     //    ordered and mismaps the whole cards quadrant. finalize() is an
     //    IRREVERSIBLE lock, selected before deployment by ICONS32_FINALIZE=1.
     //    The final initial upload then finalizes atomically.
-    const finalizeIcons = process.env.ICONS32_FINALIZE === "1";
     console.log(
       `Wiring Icons32Data (33 paths, 3 name quadrants, finalize=${finalizeIcons})...`
     );
@@ -279,7 +430,16 @@ export async function main({ deploymentsDir = resolve(__dirname, "../deployments
       deployed.get("ICONS_32"),
       deployer
     );
-    await wireIcons32(icons32, iconsData, { finalize: finalizeIcons });
+    await wireIcons32(icons32, iconsData, {
+      finalize: finalizeIcons,
+      send: async (label, tx) => {
+        await sendStep(label, tx);
+        console.log(" done");
+      },
+    });
+    progress.steps.icons = "wired";
+    progress.waiting = null;
+    save();
     console.log(
       finalizeIcons
         ? "Icons32Data wired and FINALIZED (permanently immutable).\n"
@@ -295,7 +455,7 @@ export async function main({ deploymentsDir = resolve(__dirname, "../deployments
       startingNonce,
       nativeVrfSeed: nativeVrfSeed.toString(),
       deployDayBoundary,
-      timestamp: block.timestamp,
+      timestamp: progress.timestamp,
       icons32Finalize: finalizeIcons,
       build: {
         gitCommit: tree.git.available ? tree.git.commit : null,
@@ -378,11 +538,32 @@ export async function main({ deploymentsDir = resolve(__dirname, "../deployments
           "from the archived ContractAddresses.sol."
       );
     }
+    progress.finished = archiveDir;
+    save();
     return { manifestPath, archiveDir, manifest };
+  } catch (error) {
+    console.log(
+      `\nStopped. ${Object.keys(progress.contracts).length} of ${DEPLOY_ORDER.length} contracts are recorded in ${progressPath}. ` +
+        "Run the same command with RESUME=1: it checks the chain and finishes the launch, or says why it cannot."
+    );
+    throw error;
   } finally {
     // ContractAddresses.sol is generated on demand — leave it as-patched and
     // just purge any stale backup so it can't resurrect a removed constant.
     cleanupBackup();
+  }
+}
+
+/**
+ * Between the Game's creation and sDGNRS's a due daily request makes the Vault and sDGNRS
+ * constructors revert (see deployDayOffset in scripts/lib/deployGuards.js), and nothing can serve
+ * it before the Admin exists.
+ */
+async function assertNoDailyRequestDue(deployer, predicted, key) {
+  if (DEPLOY_ORDER.indexOf(key) > DEPLOY_ORDER.indexOf("SDGNRS")) return;
+  const game = await hre.ethers.getContractAt("DegenerusGame", predicted.get("GAME"), deployer);
+  if (await game.currentWallDayView() > (await game.dailySessionState())[1]) {
+    throw new Error("The 22:57 UTC boundary passed between the Game and sDGNRS. This launch cannot be finished: discard it and start a new one.");
   }
 }
 
@@ -394,9 +575,10 @@ function getConstructorArgs(
   key,
   predicted,
   affiliateBootstrap,
-  affiliatePreReferrals
+  affiliatePreReferrals,
+  finalizeIcons
 ) {
-  if (key === "ICONS_32") return [process.env.ICONS32_FINALIZE === "1"];
+  if (key === "ICONS_32") return [finalizeIcons];
   if (usesAffiliateBootstrap(key)) {
     return [
       affiliateBootstrap.owners,
@@ -414,7 +596,7 @@ function getConstructorArgs(
  * AFFILIATE_BOOTSTRAP_JSON='[{"owner":"0x...","code":"ALICE","kickbackPct":10}]'
  * `code` may be either a 0x-prefixed bytes32 hex or a short ASCII label.
  */
-function parseAffiliateBootstrap() {
+export function parseAffiliateBootstrap() {
   const raw = process.env.AFFILIATE_BOOTSTRAP_JSON;
   if (!raw || raw.trim() === "") {
     return { owners: [], codes: [], kickbacks: [] };
@@ -440,6 +622,7 @@ function parseAffiliateBootstrap() {
       throw new Error(`Affiliate bootstrap entry ${i} must be an object`);
     }
 
+    assertKnownFields(entry, ["owner", "code", "kickbackPct"], `Affiliate bootstrap entry ${i}`);
     const owner = entry.owner;
     if (!hre.ethers.isAddress(owner)) {
       throw new Error(`Affiliate bootstrap entry ${i} has invalid owner`);
@@ -487,7 +670,7 @@ function parseAffiliateBootstrap() {
  * AFFILIATE_PREFERRALS_JSON='[{"player":"0x...","code":"ALICE"}]'
  * `code` may be either a 0x-prefixed bytes32 hex or a short ASCII label.
  */
-function parseAffiliatePreReferrals() {
+export function parseAffiliatePreReferrals() {
   const raw = process.env.AFFILIATE_PREFERRALS_JSON;
   if (!raw || raw.trim() === "") {
     return { players: [], codes: [] };
@@ -512,6 +695,7 @@ function parseAffiliatePreReferrals() {
       throw new Error(`Affiliate pre-referral entry ${i} must be an object`);
     }
 
+    assertKnownFields(entry, ["player", "code"], `Affiliate pre-referral entry ${i}`);
     const player = entry.player;
     if (!hre.ethers.isAddress(player)) {
       throw new Error(`Affiliate pre-referral entry ${i} has invalid player`);

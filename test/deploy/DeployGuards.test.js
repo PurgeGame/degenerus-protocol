@@ -5,22 +5,38 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PROFILE, PROFILES } from "../../scripts/lib/deploymentProfiles.js";
-import { predictAddresses, computeDeployDayBoundary, JACKPOT_RESET_TIME } from "../../scripts/lib/predictAddresses.js";
+import { DEPLOY_ORDER, predictAddresses, computeDeployDayBoundary, JACKPOT_RESET_TIME } from "../../scripts/lib/predictAddresses.js";
 import { patchContractAddresses } from "../../scripts/lib/patchContractAddresses.js";
 import { ETHEREUM_VRF_KEY } from "../../scripts/lib/vrfNativeConfig.js";
 import { diffContractAddresses, patchableConstants } from "../../scripts/lib/contractAddressesDiff.js";
 import { KNOWN_EXTERNALS, comparePinnedExternals } from "../../scripts/lib/knownExternals.js";
 import { dirtyEntries, gitState, parsePorcelain, PATCHED_FILE } from "../../scripts/lib/buildProvenance.js";
 import {
+  acceptsLargeTransactions,
   assertBoundaryMargin,
   assertDeployTree,
   assertExternals,
+  assertLaunchBalance,
+  assertResumeDay,
   boundaryMarginSeconds,
   deployDayOffset,
+  GENESIS_FALLBACK_GAS,
   genesisGasLimit,
+  LAUNCH_GAS,
+  launchCost,
   secondsToNextBoundary,
   TX_GAS_CAP,
 } from "../../scripts/lib/deployGuards.js";
+import {
+  assertConfirmed,
+  assertSameSettings,
+  iconsFinalizeOption,
+  settingsCode,
+  settingsScreen,
+} from "../../scripts/lib/deploySettings.js";
+import { assertCreated, countLanded, findSentTransaction, openProgress, progressFile, saveProgress } from "../../scripts/lib/deployProgress.js";
+import { settledNonce, waitMined } from "../../scripts/lib/deployHelpers.js";
+import { parseAffiliateBootstrap, parseAffiliatePreReferrals } from "../../scripts/deploy.js";
 import { parseHashManifest, verdict } from "../../scripts/lib/verifyDeployment.js";
 
 const rows = PROFILES[PROFILE];
@@ -147,6 +163,8 @@ describe("Deployment guards and verifier helpers", function () {
       expect(error.message).to.match(/VRF_COORDINATOR .* has no code/);
       error = await assertExternals({ provider, chainId: 1n, external: { STETH_TOKEN: addr(1), VRF_COORDINATOR: addr(2) }, vrfKeyHash: ETHEREUM_VRF_KEY }).catch((e) => e);
       expect(error.message).to.contain("pinned Ethereum mainnet");
+      error = await assertExternals({ provider, chainId: 1n, external: { ...KNOWN_EXTERNALS[1], ENS_REVERSE_REGISTRAR: addr(9) }, vrfKeyHash: ETHEREUM_VRF_KEY }).catch((e) => e);
+      expect(error.message).to.match(/ENS_REVERSE_REGISTRAR .* has no code/);
     });
   });
 
@@ -177,6 +195,14 @@ describe("Deployment guards and verifier helpers", function () {
       expect(deployDayOffset(day, ts + 86400 - 6)).to.equal(0);
       expect(deployDayOffset(day, ts + 86400 - 5)).to.equal(1);
       expect(deployDayOffset(day, ts - 10)).to.equal(-1);
+    });
+
+    it("resumes a launch without a Game on its day, or the next once a contract exists", function () {
+      const ts = 20000 * 86400 + Number(JACKPOT_RESET_TIME) + 5;
+      assertResumeDay(20000, ts, 0);
+      assertResumeDay(20000, ts + 86400, 1);
+      expect(() => assertResumeDay(20000, ts + 86400, 0)).to.throw("start a new one");
+      expect(() => assertResumeDay(20000, ts + 2 * 86400, 18)).to.throw("start a new one");
     });
   });
 
@@ -255,7 +281,7 @@ describe("Deployment guards and verifier helpers", function () {
       const failing = game(async () => {
         throw new Error("gas limit 17,302,455 is greater than the cap 16,777,216 (https://rpc.example/v3/secret)");
       });
-      expect(await genesisGasLimit(failing, (line) => lines.push(line))).to.equal(TX_GAS_CAP);
+      expect(await genesisGasLimit(failing, { log: (line) => lines.push(line), delayMs: 0 })).to.equal(TX_GAS_CAP);
       expect(lines).to.have.length(1);
       expect(lines[0]).to.contain("WARNING");
       expect(lines[0]).to.not.contain("secret");
@@ -264,8 +290,222 @@ describe("Deployment guards and verifier helpers", function () {
     it("falls back to the cap on an estimate error from the in-process network", async function () {
       const failing = game(() => hre.ethers.provider.estimateGas({ data: "0xfe" })); // INVALID opcode
       const lines = [];
-      expect(await genesisGasLimit(failing, (line) => lines.push(line))).to.equal(TX_GAS_CAP);
+      expect(await genesisGasLimit(failing, { log: (line) => lines.push(line), delayMs: 0 })).to.equal(TX_GAS_CAP);
       expect(lines[0]).to.contain("WARNING: initProtocolDeity gas estimate failed");
+    });
+
+    it("tries a failed estimate again, and falls back above the cap only where that is accepted", async function () {
+      let calls = 0;
+      const flaky = game(async () => {
+        if (++calls < 3) throw new Error("busy");
+        return 26_800_000n;
+      });
+      expect(await genesisGasLimit(flaky, { delayMs: 0, largeTransactions: true })).to.equal(32_160_000n);
+      expect(calls).to.equal(3);
+      const failing = game(async () => {
+        throw new Error("busy");
+      });
+      const lines = [];
+      const log = (line) => lines.push(line);
+      expect(await genesisGasLimit(failing, { log, delayMs: 0, largeTransactions: true })).to.equal(GENESIS_FALLBACK_GAS);
+      expect(lines[0]).to.contain("32000000");
+      expect(GENESIS_FALLBACK_GAS).to.equal(32_000_000n);
+    });
+
+    it("tells the two rule sets apart by the price of an empty contract", async function () {
+      expect(await acceptsLargeTransactions({ estimateGas: async () => 53_006n }, addr(1))).to.equal(false);
+      expect(await acceptsLargeTransactions({ estimateGas: async () => 184_494n }, addr(1))).to.equal(true);
+      const [signer] = await hre.ethers.getSigners();
+      expect(await acceptsLargeTransactions(hre.ethers.provider, signer.address)).to.equal(false);
+    });
+  });
+
+  describe("launch cost", function () {
+    const gwei = 10n ** 9n;
+    const deposit = 493_520_000_000_000_000n;
+
+    it("is the deposit plus twice the gas of the rule set at the current fee", function () {
+      expect(launchCost({ largeTransactions: true, gasPrice: gwei, deposit }).needed).to.equal(deposit + 2n * LAUNCH_GAS.large * gwei);
+      expect(launchCost({ largeTransactions: false, gasPrice: gwei, deposit }).needed).to.equal(deposit + 2n * LAUNCH_GAS.capped * gwei);
+      expect(launchCost({ largeTransactions: false, gasPrice: gwei, deposit: 0n, left: 1, total: 38 }).gas).to.equal(LAUNCH_GAS.capped / 38n);
+    });
+
+    it("refuses a wallet that covers only the deposit, with the numbers", function () {
+      const cost = launchCost({ largeTransactions: true, gasPrice: gwei, deposit });
+      assertLaunchBalance(cost.needed, cost);
+      expect(() => assertLaunchBalance(cost.needed - 1n, cost)).to.throw("Send it 0.000000000000000001 ETH more");
+      expect(() => assertLaunchBalance(deposit, cost)).to.throw(/holds 0\.49352 ETH and needs \d+\.\d+: the VRF deposit 0\.49352 plus twice \d+ gas at 1\.0 gwei/);
+    });
+  });
+
+  describe("settings screen", function () {
+    const settings = () => ({
+      network: "mainnet", chainId: "1", deployer: addr(0xabc), profile: "eip170", commit: "c".repeat(40),
+      external: { STETH_TOKEN: addr(0x111), VRF_COORDINATOR: addr(0x222), CREATOR: addr(0xabc), ENS_REVERSE_REGISTRAR: addr(0x333) },
+      vrfKeyHash: ETHEREUM_VRF_KEY,
+      nativeVrfSeed: "493520000000000000",
+      affiliates: { owners: [addr(0xa1)], codes: [hre.ethers.encodeBytes32String("ALICE")], kickbacks: [10] },
+      referrals: { players: [addr(0xb1)], codes: [hre.ethers.encodeBytes32String("ALICE")] },
+      icons32Finalize: false,
+    });
+    const screen = (changes = {}, extra = {}) => settingsScreen({
+      settings: { ...settings(), ...changes }, startingNonce: 7, deployDayBoundary: 20810, dirty: false, secondsLeft: 85_501,
+      defaultDeposit: 493_520_000_000_000_000n, balance: 10n ** 18n,
+      cost: launchCost({ largeTransactions: true, gasPrice: 10n ** 8n, deposit: 493_520_000_000_000_000n }), ...extra,
+    });
+
+    it("shows every setting, without a warning when nothing is missing", function () {
+      const text = screen();
+      for (const part of [
+        "mainnet (chain 1)", addr(0xabc), "starting nonce 7", "eip170", "c".repeat(40), "began 2026-12-23 22:57 UTC", "23 h 45 min",
+        addr(0x111), addr(0x222), ETHEREUM_VRF_KEY, "0.49352 ETH", `ALICE: owner ${addr(0xa1)}, kickback 10%`,
+        `${addr(0xb1)} referred by ALICE`, "Icons locked      no", addr(0x333), "ETH needed", "about 1053 million",
+      ]) expect(text, part).to.contain(part);
+      expect(text).to.not.contain("WARNING");
+    });
+
+    it("warns of a missing list or registrar, a large deposit and an uncommitted tree", function () {
+      const { ENS_REVERSE_REGISTRAR: _, ...external } = settings().external;
+      expect(screen({ external })).to.contain("WARNING: no ENS registrar");
+      expect(screen({ affiliates: { owners: [], codes: [], kickbacks: [] } })).to.contain("WARNING: no affiliate list");
+      expect(screen({ nativeVrfSeed: "987040000000000000" })).to.not.contain("WARNING");
+      expect(screen({ nativeVrfSeed: "4935200000000000000" })).to.contain("WARNING: the Chainlink deposit is 4.9352 ETH, more than twice the default");
+      expect(screen({ profile: "glamsterdam" })).to.contain("WARNING: glamsterdam is not the audited profile");
+      expect(screen({ profile: "eip170" })).to.not.contain("WARNING");
+      expect(screen({}, { dirty: true })).to.contain("WARNING: the tree is not a clean commit");
+      expect(screen({ icons32Finalize: true })).to.contain("Icons locked      YES, for good");
+    });
+
+    it("gives every setting a part in the code, and accepts only that code", function () {
+      const code = settingsCode(settings(), 7, 20810);
+      expect(code).to.match(/^[0-9a-f]{8}$/);
+      const codes = new Set([code, settingsCode(settings(), 8, 20810), settingsCode(settings(), 7, 20811)]);
+      const changes = {
+        network: "sepolia", chainId: "2", deployer: addr(1), profile: "other", commit: "d".repeat(40), vrfKeyHash: "0x12",
+        external: { ...settings().external, STETH_TOKEN: addr(1) }, nativeVrfSeed: "1", icons32Finalize: true,
+        affiliates: { ...settings().affiliates, kickbacks: [11] }, referrals: { players: [], codes: [] },
+      };
+      expect(Object.keys(changes).sort()).to.deep.equal(Object.keys(settings()).sort());
+      for (const [key, value] of Object.entries(changes)) codes.add(settingsCode({ ...settings(), [key]: value }, 7, 20810));
+      expect(codes.size).to.equal(3 + Object.keys(changes).length);
+      assertConfirmed(code, ` ${code.toUpperCase()} `);
+      expect(() => assertConfirmed(code, undefined)).to.throw(`CONFIRM_SETTINGS=${code}`);
+      expect(() => assertConfirmed(code, "1")).to.throw("Nothing was sent");
+    });
+
+    it("names the settings that differ on a resume", function () {
+      assertSameSettings(JSON.parse(JSON.stringify(settings())), settings());
+      expect(() => assertSameSettings(settings(), { ...settings(), commit: "d".repeat(40) })).to.throw("commit: started with");
+    });
+
+    it("reads ICONS32_FINALIZE as unset, 0 or 1 only", function () {
+      expect([undefined, "", "0", "1"].map(iconsFinalizeOption)).to.deep.equal([false, false, false, true]);
+      for (const value of ["true", "yes", "01", " 1"]) expect(() => iconsFinalizeOption(value), value).to.throw("must be unset, 0 or 1");
+    });
+
+    it("refuses an unknown field in the affiliate and referral lists", function () {
+      const { AFFILIATE_BOOTSTRAP_JSON, AFFILIATE_PREFERRALS_JSON } = process.env;
+      try {
+        process.env.AFFILIATE_BOOTSTRAP_JSON = JSON.stringify([{ owner: addr(1), code: "ALICE", kickback: 25 }]);
+        expect(() => parseAffiliateBootstrap()).to.throw("Affiliate bootstrap entry 0 has unknown field(s) kickback");
+        process.env.AFFILIATE_BOOTSTRAP_JSON = JSON.stringify([{ owner: addr(1), code: "ALICE", kickbackPct: 25 }]);
+        expect(parseAffiliateBootstrap().kickbacks).to.deep.equal([25]);
+        process.env.AFFILIATE_PREFERRALS_JSON = JSON.stringify([{ player: addr(1), code: "ALICE", owner: addr(2) }]);
+        expect(() => parseAffiliatePreReferrals()).to.throw("Affiliate pre-referral entry 0 has unknown field(s) owner");
+      } finally {
+        for (const [key, value] of Object.entries({ AFFILIATE_BOOTSTRAP_JSON, AFFILIATE_PREFERRALS_JSON })) {
+          if (value === undefined) delete process.env[key];
+          else process.env[key] = value;
+        }
+      }
+    });
+  });
+
+  describe("progress of an unfinished launch", function () {
+    it("refuses a plain start over a file, a resume without one, and a finished launch", function () {
+      const path = progressFile(scratch, 1n, addr(0xABC));
+      expect(openProgress(path, false)).to.equal(null);
+      expect(() => openProgress(path, true)).to.throw("no unfinished launch");
+      saveProgress(path, { startingNonce: 3 });
+      expect(() => openProgress(path, false)).to.throw(/RESUME=1 to finish it, or move .* away to discard it/);
+      expect(openProgress(path, true)).to.deep.equal({ startingNonce: 3 });
+      saveProgress(path, { startingNonce: 3, finished: "deployments/mainnet-1" });
+      for (const resume of [false, true]) expect(() => openProgress(path, resume)).to.throw("has finished a launch");
+      expect(progressFile(scratch, 2n, addr(0xABC))).to.not.equal(path);
+      expect(progressFile(scratch, 1n, addr(1))).to.not.equal(path);
+    });
+
+    it("counts creations by nonce and stops at a broken address chain", async function () {
+      const predicted = predictAddresses(addr(0xabc), 5);
+      const missing = new Set();
+      const provider = { getCode: async (address) => (missing.has(address) ? "0x" : "0x60") };
+      expect(await countLanded(provider, predicted, 5, 5)).to.equal(0);
+      expect(await countLanded(provider, predicted, 5, 26)).to.equal(21);
+      expect(await countLanded(provider, predicted, 5, 60)).to.equal(DEPLOY_ORDER.length);
+      missing.add(predicted.get("GAME"));
+      expect(await countLanded(provider, predicted, 5, 5 + DEPLOY_ORDER.indexOf("GAME"))).to.equal(DEPLOY_ORDER.indexOf("GAME"));
+      await expect(countLanded(provider, predicted, 5, 60)).to.be.rejectedWith("The address chain is broken at [GAME]");
+      await expect(countLanded(provider, predicted, 5, 4)).to.be.rejectedWith("below the starting nonce");
+    });
+
+    it("finds an unrecorded creation by its nonce and checks what it created", async function () {
+      const provider = hre.ethers.provider;
+      const [signer] = await hre.ethers.getSigners();
+      const fromBlock = await provider.getBlockNumber();
+      const nonce = await signer.getNonce();
+      const hashes = [];
+      for (const data of ["0x6001600c60003960016000f300", "0x6002600c60003960026000f30000"]) hashes.push((await signer.sendTransaction({ data })).hash);
+      await signer.sendTransaction({ to: signer.address });
+      expect((await findSentTransaction(provider, signer.address, nonce + 1, fromBlock)).hash).to.equal(hashes[1]);
+      const creation = { provider, address: signer.address, nonce, data: "0x6001600c60003960016000f300", fromBlock, key: "ICONS_32" };
+      expect(await assertCreated(creation)).to.equal(hashes[0]);
+      expect(await assertCreated({ ...creation, hash: `0x${"12".repeat(32)}` })).to.equal(hashes[0]);
+      await expect(assertCreated({ ...creation, data: "0x00" })).to.be.rejectedWith("[ICONS_32] on chain was not created from this build");
+      await expect(assertCreated({ ...creation, hash: hashes[1] })).to.be.rejectedWith("was not created");
+      await expect(findSentTransaction(provider, signer.address, nonce + 9, fromBlock)).to.be.rejectedWith("No mined transaction");
+    });
+  });
+
+  describe("waiting for a transaction", function () {
+    const sent = { from: addr(1), nonce: 4, hash: "0xfeed", label: "[GAME]", pollMs: 1 };
+
+    it("prints the hash and what to do while it is not mined, and outlasts a failed look", async function () {
+      const lines = [];
+      let looks = 0;
+      const provider = {
+        getTransactionReceipt: async () => {
+          if (++looks === 2) throw new Error("bad gateway at https://rpc.example/v3/secret");
+          return looks > 4 ? { status: 1 } : null;
+        },
+        getTransactionCount: async () => 4,
+      };
+      expect(await waitMined({ ...sent, provider, noteMs: 0, log: (line) => lines.push(line) })).to.deep.equal({ status: 1 });
+      expect(lines).to.have.length(4);
+      expect(lines[0]).to.contain("transaction 0xfeed, nonce 4").and.to.contain("RESUME=1");
+      expect(lines[1]).to.contain("bad gateway").and.to.not.contain("secret");
+    });
+
+    it("stops when the transaction reverted or another one took its nonce", async function () {
+      const provider = { getTransactionReceipt: async () => ({ status: 0 }), getTransactionCount: async () => 5 };
+      await expect(waitMined({ ...sent, provider })).to.be.rejectedWith("mined but reverted");
+      provider.getTransactionReceipt = async () => null;
+      await expect(waitMined({ ...sent, provider })).to.be.rejectedWith("nonce 4 was used by another transaction than 0xfeed");
+    });
+
+    it("waits on a resume until nothing sent is left unmined", async function () {
+      let looks = 0;
+      const provider = {
+        getTransactionCount: async (_from, tag) => (tag === "pending" || ++looks > 3 ? 5 : 4),
+        send: async () => null,
+      };
+      expect(await settledNonce({ provider, from: addr(1), pollMs: 1 })).to.equal(5);
+      expect(looks).to.equal(4);
+      // a node whose pending count ignores the recorded transaction still knows it
+      let known = 3;
+      provider.getTransactionCount = async () => 4;
+      provider.send = async () => (known-- > 0 ? { hash: "0xfeed" } : null);
+      expect(await settledNonce({ provider, from: addr(1), waiting: { nonce: 4, txHash: "0xfeed" }, pollMs: 1 })).to.equal(4);
+      expect(known).to.equal(-1);
     });
   });
 
