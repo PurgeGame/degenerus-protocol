@@ -12,8 +12,6 @@ import {ChainPinFundHarness} from "./ChainPinRedemptionLedger.t.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
 import {TicketQueueStorage} from "../fuzz/helpers/TicketQueueStorage.sol";
-import {EntropyLib} from "../../contracts/libraries/EntropyLib.sol";
-import {RngTags} from "../../contracts/libraries/RngTags.sol";
 
 /// @notice A-F2 / I2: the inline redemption box leg (`Game.resolveRedemptionLootbox`, reached from
 ///         `sDGNRS.runRedemptionWork`) must never revert, in particular never with the shared ticket-queue
@@ -71,7 +69,7 @@ contract ChainPinRedemptionBoxLeg is DeployProtocol {
     uint256 internal lastCapAct;
     uint256 internal lastFailAct;
     bytes4 internal lastFailSel;
-    /// @dev Organic BAF scenario: words that pass the BAF gate, FLIP deposits each day, and a tally of the
+    /// @dev Organic BAF scenario: words that win the daily flip, FLIP deposits each day, and a tally of the
     ///      award stage's candidate rounds seen in the crank's own logs.
     bool internal bafMode;
     uint256 internal nBafRounds;
@@ -150,7 +148,7 @@ contract ChainPinRedemptionBoxLeg is DeployProtocol {
     }
 
     /// @notice Organic level-x0 BAF award: real play from level 0 (no level teleport) reaches level 10 on words
-    ///         that pass the BAF gate, with cast members holding near-level tickets (purchases, boxes, ticket
+    ///         that win the daily flip, with cast members holding near-level tickets (purchases, boxes, ticket
     ///         AFKing) and far-future lanes (whale, lazy and deity passes), daily FLIP stakes and claims. The
     ///         award stage runs candidate rounds and the drain behind it completes with the ticket-queue
     ///         collision guard, or any other `E()` site, never reverting a crank on any action `_drive` selects.
@@ -264,11 +262,7 @@ contract ChainPinRedemptionBoxLeg is DeployProtocol {
         (,, bool done) = mockVRF.pendingRequests(req);
         if (done) return false;
         uint256 word = uint256(keccak256(abi.encode(r, req))) | 2;
-        if (bafMode) {
-            for (uint256 i; i < 32 && (EntropyLib.hash2(RngTags.BAF_GATE, word) & 1) == 0; ++i) {
-                word = uint256(keccak256(abi.encode(r, req, i))) | 2;
-            }
-        }
+        if (bafMode) word |= 1;
         mockVRF.fulfillRandomWords(req, word);
         return true;
     }

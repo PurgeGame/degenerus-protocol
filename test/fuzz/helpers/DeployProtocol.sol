@@ -2,6 +2,7 @@
 pragma solidity 0.8.38;
 import {OwnerTargetCall} from "../../helpers/OwnerTargetCall.sol";
 import {RecyclingState} from "../../helpers/RecyclingState.sol";
+import {PeripheralSlots} from "../../helpers/PeripheralSlots.sol";
 
 import "forge-std/Test.sol";
 import {GamePurchaseEntries} from "../../../contracts/modules/GamePurchaseEntries.sol";
@@ -56,6 +57,7 @@ import {MockStETH} from "../../../contracts/mocks/MockStETH.sol";
 import {GameSlots, GameSlotKeys} from "../../helpers/GameSlots.sol";
 import {BitPackingLib} from "../../../contracts/libraries/BitPackingLib.sol";
 import {GameTimeLib} from "../../../contracts/libraries/GameTimeLib.sol";
+import {FlipRoundLib} from "../../../contracts/libraries/FlipRoundLib.sol";
 
 /// @title DeployProtocol -- Abstract base for Foundry invariant tests
 /// @notice Deploys the 2 mocks and every protocol contract in setUp().
@@ -429,6 +431,17 @@ abstract contract DeployProtocol is Test {
         uint256 mask = uint256(0xffffff) | (uint256(0xffffff) << 64);
         pair = (pair & ~mask) | day | (uint256(day) << 64);
         vm.store(address(quests), root, bytes32(pair));
+    }
+
+    /// @dev The coinflip result the daily apply stores for `day` when its coin word is `coinWord`
+    ///      (the day's word plus its queued reverse flips). A fixture that starts a session past the
+    ///      apply needs it: the x0 consolidation reads this result to pay or skip the BAF.
+    function _storeCoinflipResult(uint24 day, uint256 coinWord) internal {
+        bytes32 slot = keccak256(abi.encode(uint256(day >> 5), PeripheralSlots.CF_DAY_RESULTS));
+        uint256 shift = uint256(day & 31) * 8;
+        uint256 lane = coinWord & 1 == 1 ? uint256(FlipRoundLib.coinflipRewardPercent(0, coinWord)) : 1;
+        uint256 results = uint256(vm.load(address(coinflip), slot)) & ~(uint256(0xff) << shift);
+        vm.store(address(coinflip), slot, bytes32(results | (lane << shift)));
     }
 
     /// @dev Reach the real post-daily subscription window after a test advances time.

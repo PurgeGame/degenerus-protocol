@@ -143,7 +143,7 @@ tables and reward curves.
     credits; a pending BAF consolation uses the scale when its claim credits the account.
   - **Draws.** Discretionary minting also applies to the daily draw (up to about 606 FLIP a day in
     expectation with populated winning buckets and timely claims) and century incinerator when BAF
-    is skipped (10% of the FLIP deposited directly for the armed day, if that day's coinflip loses).
+    is skipped (10% of the FLIP deposited directly for the armed day, whose lost coinflip skipped it).
     Winners are weighted by WWXRP burned, so the vault owner can mint enough to take nearly all of
     those FLIP awards. Supply, price and balances are unprotected; the [audit
     boundaries](SECURITY.md#audit-boundaries) distinguish these rules from a path that pays assets

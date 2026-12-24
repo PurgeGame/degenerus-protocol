@@ -736,17 +736,22 @@ abstract contract DegenerusGameAdvanceModule is GameDailyInternals, DegenerusGam
         uint24 prevMod10 = lvl % 10;
         uint24 prevMod100 = lvl % 100;
 
-        // BAF Jackpot (every 10 levels) — only if the independent tagged BAF gate wins.
+        // BAF Jackpot (every 10 levels) — only if the day's coinflip won. The BAF has no roll
+        // of its own: it reads the result every flip on `day` settles on, reverse flips
+        // included. The daily apply stored that result before this phase could run, and
+        // `day` is the armed BAF day: the seal that latched this level armed the next
+        // request's day.
         // Arming returns the ETH term of the award schedule, a function
         // of the pool alone; that sum leaves futurePool and is reserved in claimablePool
         // here, so every later step reads the settled values. The award stage then
         // draws and pays from the reservation and returns what no candidate took to
-        // futurePool. When the gate loses the bracket is marked skipped, the pool
+        // futurePool. When the flip lost the bracket is marked skipped, the pool
         // stays whole in futurePool (the x00 incinerator pays FLIP, not ETH), and
         // pre-skip winning-flip credit is filtered out of future claims via the
         // lastBafResolvedDay bump.
         if (prevMod10 == 0) {
-            if ((EntropyLib.hash2(RngTags.BAF_GATE, rngWord) & 1) == 1) {
+            (, bool coinWon) = coinflip.getCoinflipDayResult(day);
+            if (coinWon) {
                 uint256 bafPct = prevMod100 == 0 ? 20 : (lvl == 50 ? 20 : 10);
                 uint256 bafPoolWei = (baseMemFuture * bafPct) / 100;
 
@@ -759,10 +764,9 @@ abstract contract DegenerusGameAdvanceModule is GameDailyInternals, DegenerusGam
                 // Century BAF incinerator: level-x99 WWXRP burners bet on this
                 // exact skip. WWXRP draws one burn-weighted winner and credits
                 // it a share of the FLIP the armed BAF day's direct depositors
-                // burned (flip credit, from the coinflip's draw book) when that
-                // day's own coinflip lost; the gate is independent of it, so a
-                // day that won pays nothing. The would-be BAF pool rolls forward
-                // whole in futurePool, as on any skip.
+                // burned and lost on the flip that skipped this BAF (flip credit,
+                // from the coinflip's draw book). The would-be BAF pool rolls
+                // forward whole in futurePool, as on any skip.
                 if (prevMod100 == 0) wwxrpIncinerator.resolveIncinerator(lvl, rngWord);
             }
         }

@@ -154,8 +154,9 @@ outside the callback; read-session consumers run after publication in `mineRun`.
 Daily nudges (`reverseFlip`, count 0..255, stored in slot 0 bits 240..247) move only the coinflip
 word: the daily apply adds the frozen count to the raw word for Coinflip, while the recorded daily
 word and every other consumer (lootbox and session words, jackpots, quests, craps, WWXRP, the
-terminal word) use the raw word. `DailyRngApplied(day, word, nudges)` records the apply. Mid-day
-requests apply no nudge.
+terminal word) use the raw word. The x0 BAF has no roll of its own: it pays or skips on that day's
+stored coinflip result, so a nudge that turns the coin turns the BAF. `DailyRngApplied(day, word,
+nudges)` records the apply. Mid-day requests apply no nudge.
 
 ### Retry and re-issue
 

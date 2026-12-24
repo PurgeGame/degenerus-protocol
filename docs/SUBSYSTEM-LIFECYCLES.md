@@ -90,7 +90,8 @@ Midday requests seal their own consumer cohort and perform only the eligible tic
 The callback authenticates the stored coordinator and the request's low 64-bit ID, then stores the
 raw word. Publication and expensive work happen in subsequent mining calls. Raw words 0 and 1 are
 reserved and leave the session waiting. Numeric hash domains separate the uses of a shared word.
-Daily FLIP nudges modify the Coinflip word only; other consumers use the raw word.
+Daily FLIP nudges modify the Coinflip word only; other consumers use the raw word. The x0 BAF follows
+the day's stored coinflip result, nudges included.
 
 **Why it is protected.** Entrants cannot append to the already committed read cohort after seeing
 its result. Settlement uses that cohort's word until completion. A retry replaces transport state
@@ -286,10 +287,11 @@ bonuses and record credits do not buy weighted tickets. GNRUS settles at the pha
 before the new level and word. Bracket routing and the resolution-day stamp keep later winning-flip
 credits out of the closing score book.
 
-**Gate and funding.** At the ten-level consolidation, the independent `BAF_GATE` roll chooses payout
-or skip. On payout, `runBafJackpot` creates a schedule and reserves its **cash liability**, debiting
-future funds and increasing `claimablePool` once. It does not transfer the entire nominal BAF pool
-into player cash. `jackpotWork.paid` then means reserved cash still uncredited.
+**Gate and funding.** At the ten-level consolidation, the armed day's coinflip result, reverse flips
+included, chooses payout or skip: the BAF has no roll of its own. On payout, `runBafJackpot` creates
+a schedule and reserves its **cash liability**, debiting future funds and increasing `claimablePool`
+once. It does not transfer the entire nominal BAF pool into player cash. `jackpotWork.paid` then
+means reserved cash still uncredited.
 
 **Awards.** Scatter allocates 50% of the nominal pool to each round's best score and 30% to its
 second, divided across the rounds. The remaining head awards are 10% top bettor, 5% weighted
@@ -814,10 +816,10 @@ into a daily draw, recording an activity/boon-weighted cumulative interval befor
 day's word. A permissionless claim checks the actual winning interval and credits its stored owner
 through Coinflip. Typed WWXRP boons are consumed by their authorized application paths.
 
-At x99, qualifying burns also enter the x00 incinerator. When the century BAF gate skips, its
-Game-only resolver chooses a winner weighted by each entry's burn, activity multiplier and boon. Its
-FLIP award requires the armed depositor day's recorded flip to have lost; a missing result or
-winning day does not fund it. This does not consume the skipped BAF ETH pool.
+At x99, qualifying burns also enter the x00 incinerator. When the armed day's coinflip loses, the
+century BAF skips and the Game-only resolver chooses a winner weighted by each entry's burn, activity
+multiplier and boon. The award is 10% of the FLIP deposited directly for that lost day. This does not
+consume the skipped BAF ETH pool.
 
 **Why it is protected.** Entry intervals fix ownership/weight before the draw. Claimed markers
 prevent repeats and pay the stored account rather than the caller. Absolute day/bracket tags reject

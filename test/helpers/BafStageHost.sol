@@ -293,8 +293,15 @@ abstract contract BafBracketFixture is DeployProtocol {
         TQ.retireCompleted(address(game), lvl + 1);
         vm.etch(address(game), type(BafStageHost).runtimeCode);
         host = BafStageHost(payable(address(game)));
-        host.seedSession(lvl, word, jackpot);
+        _seedSession(lvl, word, jackpot);
         _syncCoinflipFixtureDay(game.currentDayView_g542950());
+    }
+
+    /// @dev The host's published session plus the day's coinflip result, which the daily apply has
+    ///      stored by then. An odd word wins the flip, so the bracket's BAF pays; an even one skips it.
+    function _seedSession(uint24 lvl, uint256 word, bool jackpot) internal {
+        host.seedSession(lvl, word, jackpot);
+        _storeCoinflipResult(game.currentDayView_g542950(), word);
     }
 
     /// @dev Candidates and scores for bracket `lvl` (the game level of the stage).

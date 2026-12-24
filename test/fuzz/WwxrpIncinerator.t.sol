@@ -9,7 +9,7 @@ import {TicketQueueStorage} from "./helpers/TicketQueueStorage.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
-import {RngTags} from "../../contracts/libraries/RngTags.sol";
+import {RecyclingState} from "../helpers/RecyclingState.sol";
 
 /// @title WwxrpIncineratorTest -- Century BAF-incinerator draw.
 ///
@@ -277,12 +277,15 @@ contract WwxrpIncineratorTest is DeployProtocol {
 
     // ==================== Driven e2e across the century transition ====================
 
+    /// @dev When set, one reverse flip is queued for every driven day and its word takes the other
+    ///      parity: the coin, and with it the century BAF, comes out the same.
+    bool private reversed;
+
     /// @dev Drive the real game from a forced level 98 across the 99 -> 100
-    ///      transition with every VRF word steered. oddWords=false
-    ///      forces the BAF fire gate to fail with a losing flip (skip -> incinerator payout);
-    ///      oddWords=true forces it to pass (BAF fires, entries die).
+    ///      transition with every VRF word steered. wins=false loses every flip, so the BAF
+    ///      skips (incinerator payout); wins=true wins it (BAF fires, entries die).
     /// @return entered True once the level-99 burns were made.
-    function _driveCentury(bool oddWords) internal returns (bool entered) {
+    function _driveCentury(bool wins) internal returns (bool entered) {
         uint256 simTime = block.timestamp;
 
         // Organic bootstrap to a live daily cadence before forcing the level:
@@ -291,13 +294,14 @@ contract WwxrpIncineratorTest is DeployProtocol {
         for (uint256 day = 0; day < 100; day++) {
             if (game.currentLvl() >= 2) break;
             _finishReadConsumers();
+            if (reversed) RecyclingState.seedNudges(address(game), 1);
             simTime += 1 days + 1;
             vm.warp(simTime);
             _seedNextPrizePool(49.9 ether);
             _seedFuturePrizePool(100 ether);
             _buyTickets(buyer, 4000);
             for (uint256 j = 0; j < 80; j++) {
-                _fulfillVrf(oddWords);
+                _fulfillVrf(wins);
                 (bool ok, ) = address(game).call(
                     abi.encodeWithSignature("mineRun(uint32)", uint32(0))
                 );
@@ -331,6 +335,7 @@ contract WwxrpIncineratorTest is DeployProtocol {
             if (currentLevel >= 99) _selfDeposit(depositor, 1_000);
 
             _finishReadConsumers();
+            if (reversed) RecyclingState.seedNudges(address(game), 1);
             simTime += 1 days + 1;
             vm.warp(simTime);
 
@@ -341,7 +346,7 @@ contract WwxrpIncineratorTest is DeployProtocol {
             _buyTickets(buyer, 4000);
 
             for (uint256 j = 0; j < 80; j++) {
-                _fulfillVrf(oddWords);
+                _fulfillVrf(wins);
                 (bool ok, ) = address(game).call(
                     abi.encodeWithSignature("mineRun(uint32)", uint32(0))
                 );
@@ -351,6 +356,15 @@ contract WwxrpIncineratorTest is DeployProtocol {
     }
 
     function testDrivenCenturySkipPaysIncineratorWinner() public {
+        _checkSkipPays();
+    }
+
+    function testDrivenCenturyReverseFlipIntoSkipPaysIncineratorWinner() public {
+        reversed = true;
+        _checkSkipPays();
+    }
+
+    function _checkSkipPays() private {
         vm.recordLogs();
         bool entered = _driveCentury(false);
 
@@ -401,6 +415,15 @@ contract WwxrpIncineratorTest is DeployProtocol {
     }
 
     function testDrivenCenturyFireLeavesIncineratorUnresolved() public {
+        _checkFireLeavesUnresolved();
+    }
+
+    function testDrivenCenturyReverseFlipIntoFireLeavesIncineratorUnresolved() public {
+        reversed = true;
+        _checkFireLeavesUnresolved();
+    }
+
+    function _checkFireLeavesUnresolved() private {
         vm.recordLogs();
         bool entered = _driveCentury(true);
 
@@ -465,29 +488,22 @@ contract WwxrpIncineratorTest is DeployProtocol {
         try game.purchaseOrderFor{value: cost}(0, qty, 0, bytes32(0), MintPaymentKind.DirectEth, false) {} catch {}
     }
 
-    /// @dev Fulfill any pending VRF request with a parity-forced word: even
-    ///      words fail the BAF fire gate (rngWord & 1 == 1), odd words pass
-    ///      it. No reverseFlip nudges run here, so parity survives
-    ///      _applyDailyRng.
-    function _fulfillVrf(bool odd) internal {
+    /// @dev Fulfill any pending VRF request with a parity-forced word: an odd coin word (the raw
+    ///      word plus its reverse flips) wins the day's coinflip and its BAF, an even one loses both.
+    function _fulfillVrf(bool wins) internal {
         uint256 reqId = mockVRF.lastRequestId();
         if (reqId == 0) return;
 
         (, , bool fulfilled) = mockVRF.pendingRequests(reqId);
         if (fulfilled) return;
 
-        // The BAF fire gate is the tagged hash of the word (independent of the coinflip's bit 0).
-        // A fired BAF uses a winning flip; a skip uses a losing flip, so the armed day's draw book
-        // is lost and funds the incinerator award.
-        uint256 randomWord;
-        for (uint256 k; k < 256; ++k) {
-            randomWord = uint256(
-                keccak256(abi.encode("incin_word", block.timestamp, game.currentLvl(), reqId, k))
-            );
-            bool fires = (uint256(keccak256(abi.encode(RngTags.BAF_GATE, randomWord))) & 1) == 1;
-            bool wins = (randomWord & 1) == 1;
-            if (fires == odd && wins == odd) break;
-        }
+        // One coin: a losing flip skips the BAF and loses the armed day's draw book, which funds
+        // the incinerator award.
+        uint256 randomWord = uint256(
+            keccak256(abi.encode("incin_word", block.timestamp, game.currentLvl(), reqId))
+        );
+        randomWord = wins != reversed ? (randomWord | 1) : (randomWord & ~uint256(1));
+        if (randomWord < 2) randomWord += 2; // the callback refuses raw words 0 and 1
         try mockVRF.fulfillRandomWords(reqId, randomWord) {} catch {}
     }
 }

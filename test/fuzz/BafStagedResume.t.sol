@@ -294,7 +294,9 @@ abstract contract BafStagedResumeFixture is BafBracketFixture {
     ///      resolution day, the record is armed at cursor 0 with the schedule's ETH term reserved,
     ///      no award is paid in that transaction, and the stage then pays out every slot.
     function test_RealConsolidationArmsTheScheduleReserve() public {
-        host.seedSession(LVL, WORD, false);
+        _seedSession(LVL, WORD, false);
+        // WORD is even: one reverse flip turns its losing coin, and with it this BAF.
+        _storeCoinflipResult(game.currentDayView_g542950(), WORD + 1);
         host.seedPools(40 ether, 200 ether, 0, LVL - 1, 35 ether);
         uint256 claimable0 = host.liabilities();
         vm.recordLogs();

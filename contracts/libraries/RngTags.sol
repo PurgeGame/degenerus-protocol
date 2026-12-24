@@ -63,7 +63,6 @@ library RngTags {
     uint256 internal constant DEITY_MENU = 57;
     uint256 internal constant FLIP_LEVEL = 59;
     uint256 internal constant FLIP_REWARD = 60;
-    uint256 internal constant BAF_GATE = 61;
     uint256 internal constant FOIL_CURRENCY = 62;
     uint256 internal constant FOIL_LINES = 63;
     uint256 internal constant FOIL_PAYOUT = 64;

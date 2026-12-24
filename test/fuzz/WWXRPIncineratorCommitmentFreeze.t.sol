@@ -9,8 +9,8 @@ import {RngTags} from "../../contracts/libraries/RngTags.sol";
 /// @title WWXRPIncineratorCommitmentFreeze
 /// @notice A WWXRP draw burn made during a level x99 also enters the century incinerator for the
 ///         x00 bracket. The daily request that ends level x99 promotes the level in the same
-///         transaction, and its word decides both the BAF gate and, when the gate loses, the
-///         incinerator's burn-weighted winner. These tests enter a cohort at level 99, drive
+///         transaction, and its word decides both the coinflip the BAF rides on and, when that
+///         flip loses, the incinerator's burn-weighted winner. These tests enter a cohort at level 99, drive
 ///         that real request and its delivery, act in the window, and show that an entry made
 ///         after the request does not join the bracket and that nothing done in the window
 ///         moves the resolved draw.
@@ -78,7 +78,7 @@ contract WWXRPIncineratorCommitmentFreezeTest is CenturyRequestFixture {
         assertEq(_bracketState(), sealedBracket, "settlement left the bracket untouched");
     }
 
-    /// @notice Twin runs from the same request for three words whose gate loses. One delivers the
+    /// @notice Twin runs from the same request for three words whose coinflip loses. One delivers the
     ///         word with no action. The other acts before delivery, after delivery and between
     ///         mining calls: late entries, repeat entries by the cohort, WWXRP transfers and
     ///         ticket purchases that move activity scores. The resolved record (winner, FLIP
@@ -149,17 +149,15 @@ contract WWXRPIncineratorCommitmentFreezeTest is CenturyRequestFixture {
         return false;
     }
 
-    /// @dev A word whose BAF gate loses (the x00 consolidation fires the BAF on an odd
-    ///      hash2(BAF_GATE, word)) and whose incinerator roll lands in the interval of bracket
-    ///      entry `pick`.
+    /// @dev An even word (no reverse flip is queued, so its coinflip loses and the x00 BAF skips)
+    ///      whose incinerator roll lands in the interval of bracket entry `pick`.
     function _skipWord(uint256 pick) private view returns (uint256 w) {
         (uint256 total, uint32 count) = wwxrp.incineratorInfo(BRACKET);
         uint32 index = uint32(pick % count);
         (, uint256 hi) = wwxrp.incineratorEntryAt(BRACKET, index);
         uint256 lo;
         if (index != 0) (, lo) = wwxrp.incineratorEntryAt(BRACKET, index - 1);
-        for (w = uint256(keccak256(abi.encode("incinerator", pick))) | 1;; ++w) {
-            if (EntropyLib.hash2(RngTags.BAF_GATE, w) & 1 == 1) continue;
+        for (w = uint256(keccak256(abi.encode("incinerator", pick))) & ~uint256(1);; w += 2) {
             uint256 roll = EntropyLib.hash2(RngTags.WWXRP_INCINERATOR, w) % total;
             if (roll >= lo && roll < hi) return w;
         }

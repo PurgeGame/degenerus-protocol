@@ -7,8 +7,6 @@ import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {BafViews} from "../helpers/BafViews.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
-import {EntropyLib} from "../../contracts/libraries/EntropyLib.sol";
-import {RngTags} from "../../contracts/libraries/RngTags.sol";
 
 /// @title BafConsolationClaimTest -- Skipped-BAF WWXRP consolation claims.
 ///
@@ -239,10 +237,10 @@ contract BafConsolationClaimTest is DeployProtocol {
         assertEq(wwxrp.claimable(game.walletIdOf_g3120(alice)), 10, "bracket 20 minted on top");
     }
 
-    // ==================== Driven e2e (VRF words whose BAF gate loses) ====================
+    // ==================== Driven e2e (VRF words that lose the daily flip) ====================
 
-    /// @notice Drive the real game past level 10 with every VRF word chosen so its BAF gate loses,
-    ///         so the level-10 BAF skips via mineFlip, then claim consolation.
+    /// @notice Drive the real game past level 10 with every VRF word even, so every daily flip
+    ///         loses and the level-10 BAF skips via mineFlip, then claim consolation.
     function testDrivenSkipThenClaim() public {
         address[5] memory players;
         for (uint256 i = 0; i < players.length; i++) {
@@ -287,7 +285,7 @@ contract BafConsolationClaimTest is DeployProtocol {
         assertTrue(injected, "BAF scores were injected");
         assertGt(game.currentLvl(), 10, "game advanced past level 10");
 
-        // Every word's BAF gate lost => the level-10 BAF skipped through mineFlip.
+        // Every daily flip lost => the level-10 BAF skipped through mineFlip.
         for (uint256 i = 0; i < players.length; i++) {
             uint256 score = (1000 + i * 500) * 1;
             assertEq(
@@ -338,8 +336,8 @@ contract BafConsolationClaimTest is DeployProtocol {
     }
 
     /// @dev Fulfill any pending VRF request with an even word (bit 0 = 0), so
-    ///      the BAF fire gate (rngWord & 1 == 1) never passes. No reverseFlip
-    ///      nudges run in this test, so parity survives _applyDailyRng.
+    ///      the daily flip that decides the BAF never wins. No reverseFlip
+    ///      nudges run in this test, so the coin word keeps the parity.
     function _fulfillVrfEven() internal {
         uint256 reqId = mockVRF.lastRequestId();
         if (reqId == 0) return;
@@ -350,11 +348,7 @@ contract BafConsolationClaimTest is DeployProtocol {
         uint256 randomWord = uint256(
             keccak256(abi.encode("baf_skip_word", block.timestamp, game.currentLvl(), reqId))
         ) & ~uint256(1);
-        // The BAF gate is H(BAF_GATE, word) & 1, not the raw parity: re-draw until it loses, so
-        // every level-transition word skips its BAF. Raw words stay even, as before.
-        while (randomWord == 0 || (EntropyLib.hash2(RngTags.BAF_GATE, randomWord) & 1) == 1) {
-            randomWord = uint256(keccak256(abi.encode(randomWord))) & ~uint256(1);
-        }
+        if (randomWord == 0) randomWord = 2; // the callback refuses raw words 0 and 1
         try mockVRF.fulfillRandomWords(reqId, randomWord) {} catch {}
     }
 }

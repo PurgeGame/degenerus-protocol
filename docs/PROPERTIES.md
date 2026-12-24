@@ -169,7 +169,9 @@ daily words.
 
 - **Implementation.** `_applyDailyRng` returns `coinWord = word + nudges` for
   `Coinflip.processCoinflipPayouts` and records the raw word; `_clearAppliedNudges`; `RNG_NUDGE_CAP
-  = 255`; `reverseFlip` reverts while `rngLockedFlag` is set. The mid-day path applies no nudge.
+  = 255`; `reverseFlip` reverts while `rngLockedFlag` is set. The mid-day path applies no nudge. The
+  x0 consolidation reads `Coinflip.getCoinflipDayResult(day)` to pay or skip the BAF, so the BAF and
+  that day's coinflip are one coin.
 - **Tests.**
   - `test/fuzz/RngCurrentSentinel.t.sol::testFuzz_FinalWordPreservesEntropyOrRemainsPending` ("coin
     word adds the nudges", "recorded day word stays raw")

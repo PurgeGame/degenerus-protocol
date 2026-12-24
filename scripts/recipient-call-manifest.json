@@ -6523,6 +6523,14 @@
     "path": "contracts/modules/DegenerusGameAdvanceModule.sol",
     "scope": "DegenerusGameAdvanceModule._consolidatePoolsAndRewardJackpots",
     "kind": "external",
+    "expression": "coinflip.getCoinflipDayResult(day)",
+    "count": 1,
+    "review": "View on the pinned Coinflip: one storage read of the armed day's stored result, reverse flips included, deciding whether the x0 BAF pays. No value, hook or callback."
+  },
+  {
+    "path": "contracts/modules/DegenerusGameAdvanceModule.sol",
+    "scope": "DegenerusGameAdvanceModule._consolidatePoolsAndRewardJackpots",
+    "kind": "external",
     "expression": "wwxrpIncinerator.resolveIncinerator(lvl, rngWord)",
     "count": 1,
     "review": "BASELINE: typed protocol/external call retained from the reviewed call census; any expression/count change requires reachability review."

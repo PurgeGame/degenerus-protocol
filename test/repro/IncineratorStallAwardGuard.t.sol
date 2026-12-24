@@ -136,7 +136,7 @@ contract IncineratorStallAwardGuard is DeployProtocol {
     function _grindWord(uint24 armedDay) internal pure returns (uint256 word) {
         for (uint256 i = 1; i < 4096; ++i) {
             uint256 w = uint256(keccak256(abi.encode("incin_stall", i))) & ~uint256(1);
-            if (w < 2 || uint256(keccak256(abi.encode(uint256(61), w))) & 1 != 0) continue;
+            if (w < 2) continue;
             if (uint256(keccak256(abi.encode(uint256(68), w, uint256(armedDay)))) & 1 == 1) return w;
         }
         revert("no word found");
@@ -389,9 +389,8 @@ contract IncineratorStallAwardGuard is DeployProtocol {
     }
 
     /// @dev Fulfill any pending VRF request with a parity-forced word: even
-    ///      words fail the BAF fire gate (rngWord & 1 == 1), odd words pass
-    ///      it. No reverseFlip nudges run here, so parity survives
-    ///      _applyDailyRng.
+    ///      words lose the day's coinflip and skip its BAF, odd words win both.
+    ///      No reverseFlip nudges run here, so the coin word keeps the parity.
     function _fulfillVrf(bool odd) internal {
         uint256 reqId = mockVRF.lastRequestId();
         if (reqId == 0) return;
@@ -404,7 +403,6 @@ contract IncineratorStallAwardGuard is DeployProtocol {
         );
         randomWord = odd ? (randomWord | 1) : (randomWord & ~uint256(1));
         if (randomWord < 2) randomWord = 2;
-        while ((uint256(keccak256(abi.encode(uint256(61), randomWord))) & 1 == 1) != odd) randomWord += 2;
         try mockVRF.fulfillRandomWords(reqId, randomWord) {} catch {}
     }
 }

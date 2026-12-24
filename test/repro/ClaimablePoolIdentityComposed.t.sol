@@ -13,7 +13,7 @@ import {GameSlots} from "../helpers/GameSlots.sol";
 /// @notice One real game from the Degenesis deploy day: Degenesis sale days (unsplit volume and the
 ///         Vault budget live), then the main game through level 10 with daily ticket and box
 ///         purchases, sDGNRS redemption burns every few days (redemption reserve live), Decimator
-///         burns whenever the window is open (sealed Decimator rounds live) and the BAF gate won at
+///         burns whenever the window is open (sealed Decimator rounds live) and the daily flip won at
 ///         every x0 consolidation (staged BAF reservation live). After every player action and every
 ///         mineRun call the identity is asserted exactly:
 ///
@@ -27,14 +27,13 @@ import {GameSlots} from "../helpers/GameSlots.sol";
 ///         staged payout. The run must observe every reservation nonzero at least once.
 /// @dev Fixture-only writes: the sDGNRS holder allocation, a backed sDGNRS claimable credit
 ///      (GameFunding.credit moves the word, claimablePool and Game ETH together), FLIP for the
-///      Decimator burners, and VRF answers chosen so the independently tagged BAF gate wins.
+///      Decimator burners, and odd VRF answers, which win every daily flip and its BAF.
 contract ClaimablePoolIdentityComposedTest is DegenesisDeployProtocol {
     address private constant DRIVER = address(0xC011D);
     address private constant HOLDER = address(0xC011C);
     address private constant SAVER = address(0xC011E);
     address private constant MINER = address(0x3141);
     uint256 private constant MAX_DAYS = 240;
-    uint256 private constant BAF_GATE_TAG = 61; // RngTags.BAF_GATE
     bytes4 private constant NO_WORK = bytes4(keccak256("NoWork()"));
     bytes4 private constant RNG_NOT_READY = bytes4(keccak256("RngNotReady()"));
 
@@ -102,9 +101,7 @@ contract ClaimablePoolIdentityComposedTest is DegenesisDeployProtocol {
         if (id == 0) return false;
         (,, bool done) = mockVRF.pendingRequests(id);
         if (done) return false;
-        uint256 word = uint256(keccak256(abi.encode("identity", id))) | 2;
-        while (uint256(keccak256(abi.encode(BAF_GATE_TAG, word))) & 1 != 1) word += 4;
-        mockVRF.fulfillRandomWords(id, word);
+        mockVRF.fulfillRandomWords(id, uint256(keccak256(abi.encode("identity", id))) | 3);
         return true;
     }
 

@@ -1,9 +1,9 @@
 # Randomness inputs and domain separation
 
 Every hash that derives a value from VRF entropy is `EntropyLib.hashN(RngTags.X, ...)`: Keccak-256
-over 32-byte ABI words (`hash2`..`hash4`), with the numeric domain constant first. The 112 domains
+over 32-byte ABI words (`hash2`..`hash4`), with the numeric domain constant first. The 111 domains
 are defined once in [`contracts/libraries/RngTags.sol`](../../contracts/libraries/RngTags.sol)
-(values 1–115; 58, 68 and 106 are unassigned). A tagged hash takes either the raw word or a seed
+(values 1–115; 58, 61, 68 and 106 are unassigned). A tagged hash takes either the raw word or a seed
 already derived from it: the payout seed stored with each [foil draw](#foil-packs) and the
 direct-award round seed feed later tagged hashes, and the uint64 LCG inside each sixteen-entry
 [ticket group](#ticket-generation) expands a tagged seed without further hashing. The only use of a
@@ -78,9 +78,11 @@ The coin word goes only to `Coinflip.processCoinflipPayouts(bonus, coinWord, day
 twice: `win = (coinWord & 1) == 1`, and the reward percent
 `FlipRoundLib.coinflipRewardPercent(bonus, coinWord)`, whose seed is `H(FLIP_REWARD, coinWord)`
 (`seed % 20`: 0 → 50, 1 → 150, otherwise `78 + seed % 38`, plus the bonus). No other derivation sees
-nudges. The recorded daily word, the session word, jackpots, quests, WWXRP, Craps, Degenesis and the
-terminal word are all the raw word. The terminal path calls `_applyDailyRng` and discards the coin
-word, because no daily coinflip resolves after liveness.
+nudges. The x0 consolidation reads the stored result (`Coinflip.getCoinflipDayResult(day)`) to pay or
+skip that level's BAF, so the BAF and the day's coinflip are one coin and a nudge turns both. The
+recorded daily word, the session word, jackpots, quests, WWXRP, Craps, Degenesis and the terminal
+word are all the raw word. The terminal path calls `_applyDailyRng` and discards the coin word,
+because no daily coinflip resolves after liveness.
 
 ## Words and their consumers
 
@@ -340,7 +342,8 @@ word.
 | BAF ticket award | `H(BAF_TICKET, word, winnerOrdinal)` | Previous awards cannot move this root |
 | Daily quests | `H(QUEST_DAILY, word)` | Prior applied day word; [timing](#quest-roll-timing) |
 | Level quest | `H(QUEST_LEVEL, word)` | Prior applied day word; [timing](#quest-roll-timing) |
-| Pool skim / variance / keep / BAF gate | `H(POOL_SKIM, word)`; `H(POOL_VARIANCE_A, word)`, `H(POOL_VARIANCE_B, word)`; x00 keep `H(POOL_FUTURE_KEEP, word)`; `H(BAF_GATE, word) & 1` | Independent tags on the level-transition word |
+| Pool skim / variance / keep | `H(POOL_SKIM, word)`; `H(POOL_VARIANCE_A, word)`, `H(POOL_VARIANCE_B, word)`; x00 keep `H(POOL_FUTURE_KEEP, word)` | Independent tags on the level-transition word |
+| BAF gate | the day's stored coinflip result, win pays and loss skips | No draw of its own; the armed day's coin, nudges included |
 | sDGNRS century refill | `25 + H(CENTURY_REFILL, word) % 51` | No caller, amount, timestamp or pool balance |
 | Coinflip day | win `coinWord & 1`; reward `H(FLIP_REWARD, coinWord)` | The only consumers of the coin word ([Coin word and nudges](#coin-word-and-nudges)) |
 | Foil packs | lines `H(FOIL_LINES, word, buyerWalletId << 24 \| level, line)`; seed `uint128(H(FOIL_PAYOUT, word))`; claims `H(FOIL_CURRENCY, seed, ticketIndex)` / `H(FOIL_SPIN, seed, ticketIndex)` | See [Foil packs](#foil-packs) |

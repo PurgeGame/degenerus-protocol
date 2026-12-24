@@ -49,7 +49,7 @@ import {RngTags} from "./libraries/RngTags.sol";
  *        address may mint or burn.
  *      - enterDraw()/claim(): daily burn draw for a fixed FLIP prize
  *      - Century BAF incinerator: a level-x99 enterDraw() burn also bets on the
- *        upcoming x00 BAF skipping — when the BAF gate skips, one
+ *        upcoming x00 BAF skipping — when that BAF day's coinflip loses, one
  *        burn-weighted winner is credited a share of the FLIP the armed BAF
  *        day's direct depositors staked and lost (flip credit, not ETH)
  *
@@ -96,7 +96,7 @@ import {RngTags} from "./libraries/RngTags.sol";
  *      day d+1 while entry is open is structurally impossible — the same
  *      settlement-blindness model as coinflip deposits, which also stay open
  *      through the daily lock and settle on the next word. reverseFlip
- *      nudges move only the coinflip; this draw reads the raw recorded
+ *      nudges move only the coinflip and the BAF it decides; this draw reads the raw recorded
  *      word. No fallback word exists: a game whose VRF dies ends
  *      deterministically without any word, so entry carries no stall
  *      gate; burns into a dead game's days simply never settle. The terminal
@@ -1102,9 +1102,9 @@ contract WWXRP {
     /*+======================================================================+
       |                       CENTURY BAF INCINERATOR                        |
       +======================================================================+
-      |  A hedge on the century BAF's 50/50 fire gate: daily-draw burns made |
-      |  during a level x99 (via enterDraw()) also arm the x00 bracket and   |
-      |  pay one burn-weighted winner iff that level's BAF skips. The        |
+      |  A hedge on the coinflip that decides the century BAF: daily-draw    |
+      |  burns made during a level x99 (via enterDraw()) also arm the x00    |
+      |  bracket and pay one burn-weighted winner iff that BAF skips. The    |
       |  award is FLIP, not ETH: INCINERATOR_FLIP_BPS of the armed day's     |
       |  BAF draw book, credited as coinflip stake by this contract. The     |
       |  would-be BAF pool rolls forward whole in futurePool.                |
@@ -1115,7 +1115,7 @@ contract WWXRP {
     ///      the bracket-keyed interval entry with the same floored activity/boon
     ///      weight as the daily entry. The level increments to
     ///      x00 in the same transaction that requests the VRF word whose
-    ///      tagged hash decides the BAF fire gate, so enterDraw()'s level check alone
+    ///      coinflip decides the BAF, so enterDraw()'s level check alone
     ///      closes entries before the deciding word can exist — no separate
     ///      rng-lock gate is needed. On a fired (won) BAF the bracket's
     ///      entries are simply never resolved: the burn was the losing side
@@ -1200,9 +1200,9 @@ contract WWXRP {
         }
         winnerId = _incinEntry[lo].id;
 
-        // Pay only against a book that actually lost. The skip gate is a tagged hash of the
-        // transition's word, independent of the armed day's coinflip, so the armed day's stored
-        // result decides the award: a day that won, or one that never resolved, funds nothing.
+        // Pay only against a book that actually lost. The armed day's coinflip is what skipped
+        // this BAF, so its stored result is a loss here; a day that won, or one that never
+        // resolved, would fund nothing.
         (uint24 armedDay, uint96 lostFlip, ) = coinflip.bafDrawInfo();
         (uint16 rewardPercent, bool armedWin) = coinflip.getCoinflipDayResult(armedDay);
         uint256 flipAward = (!armedWin && rewardPercent != 0)

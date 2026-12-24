@@ -4,11 +4,10 @@ pragma solidity 0.8.38;
 import {Vm} from "forge-std/Vm.sol";
 import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
-import {EntropyLib} from "../../contracts/libraries/EntropyLib.sol";
-import {RngTags} from "../../contracts/libraries/RngTags.sol";
 import {FreshWordLeg} from "./PurchaseDailyWorstCase.t.sol";
 import {ProtocolBoonDrawSeeder} from "./helpers/ProtocolBoonDrawSeeder.sol";
 import {CenturyConsolidationSeeder, centuryMove} from "../helpers/CenturyConsolidationSeeder.sol";
+import {RecyclingState} from "../helpers/RecyclingState.sol";
 import {BafSchedule, CenturyBafScores} from "./AdvanceCenturyConsolidationGas.t.sol";
 
 /// @dev Read-only probe of the Game's storage, etched over the Game only for the duration of one read.
@@ -47,7 +46,7 @@ contract CenturyYieldProbe is DegenerusGame {
 ///      yield split reads the live balance after the word and only feeds what stays in the
 ///      accumulator. The BAF pool is a fifth of the future pool as the consolidation finds it, and
 ///      its size sets the scatter round count (48, doubled at 500 ETH).
-///      Level 99 -> 100 transition, word 4 (BAF gate wins). The next pool, the future pool, the
+///      Level 99 -> 100 transition, word 4 with one reverse flip queued (the coin and its BAF win). The next pool, the future pool, the
 ///      trait buckets, far-future queues, bracket scores and the head board are seeded by storage
 ///      writes (the fixture of AdvanceCenturyConsolidationGas); the request, the fulfilment, the word
 ///      application, the jackpot battle, the yield distribution, the pool consolidation and the BAF
@@ -126,6 +125,7 @@ contract CenturyYieldAfterWord is FreshWordLeg {
         }
         vm.prank(address(game));
         coinflip.processCoinflipPayouts(0, uint256(keccak256("yesterday")) | 1, day - 1);
+        RecyclingState.seedNudges(address(game), 1);
         uint256 beforeRequest = mockVRF.lastRequestId();
         for (uint256 calls; mockVRF.lastRequestId() == beforeRequest; ++calls) {
             assertLt(calls, 512, "century request preparation stalled");
@@ -327,7 +327,7 @@ contract CenturyYieldAfterWord is FreshWordLeg {
     }
 
     function test_BalanceSentAfterTheWordLeavesTheCenturyDrawUnchanged() public {
-        assertEq(EntropyLib.hash2(RngTags.BAF_GATE, WORD) & 1, 1, "the BAF gate wins for the word");
+        assertEq(RecyclingState.nudgeCount(address(game)), 1, "one reverse flip turns the even word's coin");
         snap = vm.snapshotState();
 
         // World A: nothing is sent.

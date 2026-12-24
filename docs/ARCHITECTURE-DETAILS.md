@@ -220,7 +220,7 @@ so day 30 reaches the exact endpoint. A closure latches at the latest at the sea
 adjustment, overshoot surcharge, randomness, 1% insurance skim, and 80% cap on the actual
 future-pool take apply on top. The skimmed next pool then merges into the current pool. At every
 transition except x00, 15% of the future pool left after the BAF and Decimator draws becomes the new
-next pool. When its gate wins, the BAF pool is 10% of the future pool at an x0 transition and 20% at
+next pool. When the day's coinflip won, the BAF pool is 10% of the future pool at an x0 transition and 20% at
 level 50 and at x00; the Decimator pool is sized in [Decimator battle](DECIMATOR-BATTLE.md).
 
 The level-0 transition (`purchaseLevel == 1`) uses its own curve by funding age: 30% through day 8,
@@ -492,7 +492,7 @@ at the BAF level, level + 1, level + 2..5 and level + 6..99, century brackets in
 samples completed levels. The two unminted ranges sample one queue lane per wallet. Empty rounds
 refund their allocation, so realized payouts depend on populated candidates and their BAF scores.
 
-BAF payout is staged. When the tagged `BAF_GATE` roll wins, the x0 consolidation records the
+BAF payout is staged. When the day's coinflip won (reverse flips included), the x0 consolidation records the
 bracket's resolution day, arms the award stage and reserves in `claimablePool` (debiting
 `futurePool`) the ETH term of the whole award schedule: R scatter rounds paying (P/2)/R to the
 round's best BAF score and ((P*30)/100)/R to its second, then three head awards (P/10 top bettor,
@@ -789,7 +789,7 @@ At level x99 a whale-pass purchase without an active whale boon needs at least t
 a lazy pass needs an active lazy-pass boon. At level x00 a lazy pass also needs the boon from the
 daily request that promotes the level to x00 until that level's jackpots have ended.
 
-At century transitions the BAF reservation (when its gate wins) and the Decimator seal precede the
+At century transitions the BAF reservation (when the day's coinflip won) and the Decimator seal precede the
 tagged 5d4 future-pool keep roll; the BAF awards themselves pay from the staged reservation
 afterwards. The keep range is 50–80%, with mean 65%. The daily request that enters x00 moves 40% of
 the insurance accumulator (`yieldAccumulator`) into the live future pool (`prepareRequestBoundary`),

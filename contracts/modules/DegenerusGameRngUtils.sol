@@ -50,9 +50,9 @@ abstract contract DegenerusGameRngUtils is DegenerusGameStorage {
     }
 
     /// @dev Record the raw word and clear its frozen nudge receipt. Nudges move only the
-    ///      coinflip: the returned coin word is the raw word plus the frozen count, so each
-    ///      nudge reverses the coin's win bit. A recorded day word is never 0 ("no word") or
-    ///      1 (RNG_WORD_WAITING); the callback refuses both.
+    ///      coinflip and the BAF it decides: the returned coin word is the raw word plus the
+    ///      frozen count, so each nudge reverses the coin's win bit. A recorded day word is
+    ///      never 0 ("no word") or 1 (RNG_WORD_WAITING); the callback refuses both.
     function _applyDailyRng(uint24 day, uint256 word) internal returns (uint256 coinWord) {
         uint256 nudges = _nudgeCount();
         unchecked { coinWord = word + nudges; }

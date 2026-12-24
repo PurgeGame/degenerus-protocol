@@ -1119,7 +1119,8 @@ abstract contract GameFacade is GameEntryInternals, GameActionInternals, GameRng
       |  • RNG lock prevents state manipulation during VRF window            |
       |  • One 20h retry (vault owner via Admin) per request or re-issue     |
       |  • Governance-gated coordinator rotation via Admin                   |
-      |  • Nudges flip the daily coinflip (blind); other draws use raw words |
+      |  • Nudges flip the daily coinflip and any BAF it decides (blind);    |
+      |    other draws use raw words                                         |
       +======================================================================+*/
 
     /// @notice Emergency VRF coordinator rotation (governance-gated).
@@ -1179,7 +1180,8 @@ abstract contract GameFacade is GameEntryInternals, GameActionInternals, GameRng
     ///      Only available while the daily RNG lock is clear: refused from the daily request until
     ///      that day's daily-phase work unlocks it; a mid-day request in flight does not block it.
     ///      MECHANISM: Adds 1 to the daily coinflip word for each nudge, reversing its win
-    ///      bit. Every other daily consumer uses the raw word.
+    ///      bit, and with it the BAF on a day that decides one. Every other daily consumer
+    ///      uses the raw word.
     ///      SECURITY: Players cannot predict the base word, only influence it.
     /// @custom:reverts RngLocked If the daily RNG lock is held.
     /// @custom:reverts NudgeCostChanged If the live quote differs from expectedCost.

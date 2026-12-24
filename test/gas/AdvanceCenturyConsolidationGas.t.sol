@@ -15,6 +15,7 @@ import {IDegenerusGame} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {IDegenerusJackpots} from "../../contracts/interfaces/IDegenerusJackpots.sol";
 import {EntropyLib} from "../../contracts/libraries/EntropyLib.sol";
 import {BucketSeed} from "../helpers/BucketSeed.sol";
+import {RecyclingState} from "../helpers/RecyclingState.sol";
 import {GlamsterdamReprice} from "../helpers/GlamsterdamReprice.sol";
 import {GlamsterdamFrameProbe} from "../helpers/GlamsterdamFrameProbe.sol";
 import {FreshWordLeg} from "./PurchaseDailyWorstCase.t.sol";
@@ -604,6 +605,8 @@ abstract contract CenturyConsolidationFixture is FreshWordLeg, GlamsterdamFrameP
         }
         vm.prank(address(game));
         coinflip.processCoinflipPayouts(0, uint256(keccak256("yesterday")) | 1, day - 1);
+        // The BAF pays only on a winning coin: one reverse flip turns an even word's.
+        if (word & 1 == 0) RecyclingState.seedNudges(address(game), 1);
         uint256 beforeRequest = mockVRF.lastRequestId();
         // A synthetic day-400 jump leaves real day-2 table housekeeping ahead
         // of a fresh request. Drive that ordered work instead of assuming the

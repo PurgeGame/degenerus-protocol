@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 import {PeripheralSlots} from "../helpers/PeripheralSlots.sol";
+import {RecyclingState} from "../helpers/RecyclingState.sol";
 
 import {Vm, VmSafe} from "forge-std/Vm.sol";
 import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
@@ -86,6 +87,7 @@ abstract contract PoolConsolidationFixture is FreshWordLeg, GlamsterdamFrameProb
     uint24 internal constant DAY = 400;
     uint128 internal constant NEXT_POOL = 3500 ether;
     uint128 internal constant FUTURE_POOL = 100 ether;
+    /// @dev Both words are even; the winning cases queue one reverse flip, which turns the coin.
     uint256 internal constant WIN_WORD = 4;
     uint256 internal constant SKIP_WORD = 2;
     // WWXRP incinerator storage: `_incinHeader` slot 6, `_incinEntry` slot 7 (cum, player).
@@ -113,6 +115,10 @@ abstract contract PoolConsolidationFixture is FreshWordLeg, GlamsterdamFrameProb
 
     function _label() internal pure virtual returns (string memory);
 
+    function _wins() internal pure returns (bool) {
+        return _word() == WIN_WORD;
+    }
+
     function _decEntrants() internal pure virtual returns (uint40) {
         return 0;
     }
@@ -133,6 +139,7 @@ abstract contract PoolConsolidationFixture is FreshWordLeg, GlamsterdamFrameProb
         // Total obligations plus real surplus; nonzero stETH takes the mock's shares path.
         vm.deal(address(game), uint256(NEXT_POOL) + FUTURE_POOL + 68.25 ether + uint256(NEXT_POOL) / 400);
         mockStETH.mint(address(game), 50 ether);
+        if (_wins()) RecyclingState.seedNudges(address(game), 1);
         _armFreshWord(_word(), DAY);
         assertEq(game.currentLvl(), lvl, "the real request pre-increments the level");
         if (lvl % 100 == 0) CenturyBafScores.seedHead(address(jackpots), address(coinflip), address(game), DAY);
@@ -248,7 +255,9 @@ abstract contract PoolConsolidationFixture is FreshWordLeg, GlamsterdamFrameProb
     function test_ConsolidationCold() public {
         uint24 lvl = _level();
         bool x0 = lvl % 10 == 0;
-        bool win = uint256(keccak256(abi.encode(uint256(61), _word()))) & 1 == 1;
+        bool win = _wins();
+        (, bool coinWon) = coinflip.getCoinflipDayResult(DAY);
+        assertEq(coinWon, win, "the reverse flip decides the day's coin");
         assertEq(_emptyRecipientSlots(), 0, "protocol recipients keep their claimable sentinel");
         uint256 seeded = vm.snapshotState();
         _coolAll();

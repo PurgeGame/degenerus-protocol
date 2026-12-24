@@ -2,6 +2,7 @@
 pragma solidity 0.8.38;
 import {PeripheralSlots} from "../helpers/PeripheralSlots.sol";
 
+import {Vm} from "forge-std/Vm.sol";
 import {GamePoolSlots} from "../helpers/GamePoolSlots.sol";
 
 import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
@@ -23,11 +24,16 @@ import {GameSlots} from "../helpers/GameSlots.sol";
 ///           the turbo collapse, and is the winner the transition word selects.
 ///         - The x0 evening latch keeps a real last-purchase window even under a
 ///           one-day turbo collapse (flag 2), so the armed day is depositable.
+///         - The level-10 BAF and the armed day's coinflip are one coin, reverse
+///           flips included: the BAF pays when that flip wins and skips when it loses.
 contract BafDrawArming is DeployProtocol {
     address private buyer = address(0xB4A1);
     address private minnow = address(0x314A);
 
     uint256 private simTime;
+
+    /// @dev When set, answers every request instead of the winning default.
+    uint256 private forcedWord;
 
     /// @dev Calls per driven day. Each call takes the smallest admitting allowance, and a single
     ///      call runs only the units its bounds admit (calibrated for Glamsterdam state gas), so a day needs many calls.
@@ -86,6 +92,51 @@ contract BafDrawArming is DeployProtocol {
             game.walletIdOf_g3120(minnow),
             "the sole sealed-window entrant wins Slice A2's draw"
         );
+    }
+
+    /// @notice Either parity of the word, with none to three reverse flips bought before its
+    ///         request: the BAF pays exactly when the armed day's coinflip wins.
+    function testLevelTenBafFollowsTheArmedDaysCoin() public {
+        vm.pauseGasMetering();
+        _driveToLevelTenLatchDay();
+        (uint24 armedDay, , ) = coinflip.bafDrawInfo();
+        uint256 latched = vm.snapshotState();
+
+        uint256 paid;
+        for (uint256 c; c < 8; ++c) {
+            uint256 flips = c >> 1;
+            uint256 word = (uint256(keccak256(abi.encode("one coin", c))) & ~uint256(1)) | (c & 1);
+            forcedWord = word;
+            for (uint256 i; i < flips; ++i) {
+                (, uint256 cost) = game.rngNudgeQuote();
+                vm.prank(buyer);
+                game.reverseFlip(cost);
+            }
+
+            vm.recordLogs();
+            _runFullDay();
+            assertEq(game.rngWordForDay(armedDay), word, "the armed day records the raw word");
+
+            bool wins = (word + flips) & 1 == 1;
+            (, bool coinWon) = coinflip.getCoinflipDayResult(armedDay);
+            assertEq(coinWon, wins, "every reverse flip turns the coin once");
+            assertEq(_bafEpoch(10), wins ? 1 : 0, "the BAF pays exactly when the coin wins");
+            assertEq(_skips(vm.getRecordedLogs(), armedDay), wins ? 0 : 1, "and skips exactly when it loses");
+            if (wins) ++paid;
+            assertTrue(vm.revertToState(latched), "back to the sealed window");
+        }
+        assertEq(paid, 4, "half of the cases pay");
+    }
+
+    /// @dev Level-10 BafSkipped records in `logs`, each stamped with the armed day.
+    function _skips(Vm.Log[] memory logs, uint24 armedDay) internal view returns (uint256 n) {
+        for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].emitter != address(jackpots)) continue;
+            if (logs[i].topics[0] != keccak256("BafSkipped(uint24,uint24)")) continue;
+            assertEq(uint256(logs[i].topics[1]), 10, "the level-10 bracket");
+            assertEq(abi.decode(logs[i].data, (uint24)), armedDay, "skipped on the armed day");
+            ++n;
+        }
     }
 
     // ---------------------------------------------------------------------
@@ -159,11 +210,8 @@ contract BafDrawArming is DeployProtocol {
         if (reqId == 0) return;
         (, , bool fulfilled) = mockVRF.pendingRequests(reqId);
         if (fulfilled) return;
-        // Exercise both the daily flip win and the independently tagged BAF gate.
-        uint256 word = uint256(keccak256(abi.encode(simTime, reqId))) | 1;
-        while (uint256(keccak256(abi.encode(uint256(61), word))) & 1 == 0) {
-            unchecked { word += 2; }
-        }
+        // An odd word wins the daily flip, and with it the level-10 BAF.
+        uint256 word = forcedWord != 0 ? forcedWord : uint256(keccak256(abi.encode(simTime, reqId))) | 1;
         try mockVRF.fulfillRandomWords(reqId, word) {} catch {}
     }
 

@@ -36,13 +36,13 @@ class RngShapeGateTests(unittest.TestCase):
         self.assertTrue(any('protocol-unique' in e for e in self.errors()))
 
     def test_runtime_tag_fails_even_if_registry_is_changed(self):
-        self.change('modules/DegenerusGameAdvanceModule.sol', 'EntropyLib.hash2(RngTags.BAF_GATE, rngWord)', 'EntropyLib.hash2(epoch, rngWord)')
+        self.change('modules/DegenerusGameAdvanceModule.sol', 'EntropyLib.hash2(RngTags.POOL_SKIM, rngWord)', 'EntropyLib.hash2(epoch, rngWord)')
         self.manifest['sites'] = SHAPE.scan(self.contracts)
         self.assertTrue(any('Nonconstant' in e for e in self.errors()))
 
     def test_contract_address_fails_even_if_registry_is_changed(self):
-        self.change('modules/DegenerusGameAdvanceModule.sol', 'EntropyLib.hash2(RngTags.BAF_GATE, rngWord)',
-                    'EntropyLib.hash3(RngTags.BAF_GATE, rngWord, uint160(address(this)))')
+        self.change('modules/DegenerusGameAdvanceModule.sol', 'EntropyLib.hash2(RngTags.POOL_SKIM, rngWord)',
+                    'EntropyLib.hash3(RngTags.POOL_SKIM, rngWord, uint160(address(this)))')
         self.manifest['sites'] = SHAPE.scan(self.contracts)
         self.assertTrue(any('Forbidden' in e for e in self.errors()))
 
@@ -60,7 +60,7 @@ class RngShapeGateTests(unittest.TestCase):
         self.assertTrue(any('Forbidden' in e for e in self.errors()))
 
     def test_new_raw_hash_fails(self):
-        self.change('modules/DegenerusGameAdvanceModule.sol', 'EntropyLib.hash2(RngTags.BAF_GATE, rngWord)',
+        self.change('modules/DegenerusGameAdvanceModule.sol', 'EntropyLib.hash2(RngTags.POOL_SKIM, rngWord)',
                     'uint256(keccak256(abi.encode(rngWord)))')
         self.assertTrue(any('Unreviewed' in e for e in self.errors()))
 
@@ -75,7 +75,7 @@ class RngShapeGateTests(unittest.TestCase):
 
     def test_other_consumer_cannot_use_raw_coin_bit(self):
         self.change('modules/DegenerusGameAdvanceModule.sol',
-                    'EntropyLib.hash2(RngTags.BAF_GATE, rngWord)', 'rngWord')
+                    'EntropyLib.hash2(RngTags.POOL_SKIM, rngWord)', 'rngWord')
         self.assertTrue(any('Stale reviewed hash' in e for e in self.errors()))
 
 

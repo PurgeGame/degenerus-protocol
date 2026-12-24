@@ -5,8 +5,6 @@ import {Vm} from "forge-std/Vm.sol";
 import {BafBracketFixture, BafStageHost} from "../helpers/BafStageHost.sol";
 import {CoinflipStakeSetter} from "../helpers/CoinflipStakeSetter.sol";
 import {TicketQueueStorage as TQ} from "./helpers/TicketQueueStorage.sol";
-import {EntropyLib} from "../../contracts/libraries/EntropyLib.sol";
-import {RngTags} from "../../contracts/libraries/RngTags.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {MineFlipGasBounds as GasBounds} from "../../contracts/libraries/MineFlipGasBounds.sol";
 import {PurchaseDailySeeder} from "../gas/PurchaseDailyWorstCase.t.sol";
@@ -76,16 +74,15 @@ contract FarFutureBafLockFreeze is BafBracketFixture {
     }
 
     function setUp() public {
-        // A word the independent BAF gate admits.
+        // An odd word wins the day's coinflip, so the BAF pays.
         word = uint256(keccak256("far-future-baf-freeze")) | 1;
-        while ((EntropyLib.hash2(RngTags.BAF_GATE, word) & 1) == 0) word += 2;
         _deployProtocol();
         vm.warp(block.timestamp + 40 days);
         TQ.retireCompleted(address(game), LVL + 1);
         vm.etch(address(game), type(FarWriteHost).runtimeCode);
         host = BafStageHost(payable(address(game)));
         fhost = FarWriteHost(payable(address(game)));
-        host.seedSession(LVL, word, false);
+        _seedSession(LVL, word, false);
         _syncCoinflipFixtureDay(game.currentDayView_g542950());
         host.seedPools(40 ether, 200 ether, 0, LVL - 1, 35 ether);
         _seedBracket(LVL);
@@ -106,7 +103,7 @@ contract FarFutureBafLockFreeze is BafBracketFixture {
         // A whale pass queues every second level from its start, so the probe is an odd offset.
         probe = LVL + 31;
         assertGt(fhost.farLane(topperId, probe) & 0x80000000, 0, "fixture: the topper holds far lanes");
-        host.seedSession(LVL, word, false);
+        _seedSession(LVL, word, false);
         host.daily(9_500_000);
         assertEq(host.workView().kind, 7, "the BAF award stage is armed");
         uint256 armed = vm.snapshotState();
@@ -444,13 +441,12 @@ contract F2DoorsAfterBafRequest is BafBracketFixture {
 
     function setUp() public {
         word = uint256(keccak256("f2-baf-doors")) | 1;
-        while ((EntropyLib.hash2(RngTags.BAF_GATE, word) & 1) == 0) word += 2;
         _deployProtocol();
         vm.warp(block.timestamp + 40 days);
         TQ.retireCompleted(address(game), LVL + 1);
         vm.etch(address(game), type(F2BafHost).runtimeCode);
         host = BafStageHost(payable(address(game)));
-        host.seedSession(LVL, word, false);
+        _seedSession(LVL, word, false);
         _syncCoinflipFixtureDay(game.currentDayView_g542950());
         host.seedPools(40 ether, 200 ether, 0, LVL - 1, 35 ether);
         host.seedFrozen(true, 0, 2 ether);
@@ -497,7 +493,7 @@ contract F2DoorsAfterBafRequest is BafBracketFixture {
     }
 
     function testF2DoorsAfterBafRequest() public {
-        host.seedSession(LVL, word, false);
+        _seedSession(LVL, word, false);
         uint256 armed = vm.snapshotState();
 
         Run memory base = _run(false);
@@ -706,13 +702,12 @@ contract BafAwardIgnoresMidStageClaims is BafBracketFixture {
 
     function setUp() public {
         word = uint256(keccak256("r3j-mid-stage-claims")) | 1;
-        while ((EntropyLib.hash2(RngTags.BAF_GATE, word) & 1) == 0) word += 2;
         _deployProtocol();
         vm.warp(block.timestamp + 40 days);
         TQ.retireCompleted(address(game), LVL + 1);
         vm.etch(address(game), type(BafStageHost).runtimeCode);
         host = BafStageHost(payable(address(game)));
-        host.seedSession(LVL, word, false);
+        _seedSession(LVL, word, false);
         _syncCoinflipFixtureDay(game.currentDayView_g542950());
         host.seedPools(40 ether, 200 ether, 0, LVL - 1, 35 ether);
         host.seedFrozen(true, 0, 2 ether);
@@ -775,7 +770,7 @@ contract BafAwardIgnoresMidStageClaims is BafBracketFixture {
     }
 
     function testBafAwardIgnoresMidStageClaims() public {
-        host.seedSession(LVL, word, false);
+        _seedSession(LVL, word, false);
         uint256 challenger = _score(actorId, LVL);
         assertGt(challenger, 0, "fixture: the challenger holds a closing-bracket score");
         assertEq(_score(bystanderId, LVL), 0, "fixture: the bystander holds no closing-bracket score");

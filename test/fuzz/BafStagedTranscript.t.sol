@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 import {QaSlots} from "../helpers/QaSlots.sol";
+import {RecyclingState} from "../helpers/RecyclingState.sol";
 import {PeripheralSlots} from "../helpers/PeripheralSlots.sol";
 
 import {BafViews} from "../helpers/BafViews.sol";
@@ -431,7 +432,8 @@ abstract contract BafTranscriptFixture is DeployProtocol {
         word = host.btDailyWord();
         lvl = game.currentLvl();
         assertTrue(word != 0, "the day's word is recorded");
-        assertEq(uint256(keccak256(abi.encode(uint256(61), word))) & 1, _expectBaf() ? 1 : 0, "the tagged BAF gate selects the fixture's branch");
+        (, bool coinWon) = coinflip.getCoinflipDayResult(DAY);
+        assertEq(coinWon, _expectBaf(), "the day's coinflip selects the fixture's branch");
         _score();
 
         // The bracket slots read here are the ones the digests and closure checks use.
@@ -1218,8 +1220,10 @@ abstract contract BafTranscriptFixture is DeployProtocol {
     // ---------------------------------------------------------------------
 
     /// @dev Booked craps days, yesterday's flip resolved, then the real miner up to the daily
-    ///      request and its VRF answer (the century fixture's arming without its gas seeding).
+    ///      request and its VRF answer (the century fixture's arming without its gas seeding). One
+    ///      reverse flip is queued when the word's own parity would take the other BAF branch.
     function _armWord(uint256 w) internal {
+        if ((w & 1 == 1) != _expectBaf()) RecyclingState.seedNudges(address(game), 1);
         for (uint24 i = 1; i <= 7; ++i) {
             vm.store(address(crapsBattle), bytes32(CRAPS_DAY_STAKED_SLOT + uint256((DAY - i) & 63)),
                 bytes32((uint256(DAY - i) << 232) | (uint256(500_000) << 112) | uint256(1_000_000)));
@@ -1255,7 +1259,7 @@ abstract contract BafTranscriptFixture is DeployProtocol {
 ///      buckets each round's draw reads hold 2048 distinct wallets), with every far-future lane
 ///      owner scored, so every award slot fills whatever lanes earlier awards add.
 abstract contract CenturyBafTranscript is BafTranscriptFixture {
-    /// @dev The century fixture's word (bit 0 set: winning flip).
+    /// @dev The century fixture's word (even: the queued reverse flip makes it a winning flip).
     uint256 internal constant WORD = 4;
 
     function _pools() internal pure virtual returns (uint128 nextPool, uint128 futurePool);

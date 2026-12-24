@@ -121,8 +121,8 @@ abstract contract ChainPinBase is DeployProtocol {
     uint256 internal simTime;
     uint256 internal constant MAX_MINE_CALLS = 20_000;
     uint256 internal maxDayCalls;
-    /// @dev Nudges the initial simulated time; fulfillment witnesses keep both
-    ///      the daily coinflip and the independently tagged BAF gate winning.
+    /// @dev Nudges the initial simulated time; every fulfillment word is odd, so each daily
+    ///      coinflip and the BAF it decides win.
     uint256 internal constant WORD_NUDGE = 1;
 
     bytes4 private constant NO_WORK = bytes4(keccak256("NoWork()"));
@@ -248,9 +248,6 @@ abstract contract ChainPinBase is DeployProtocol {
         (,, bool fulfilled) = mockVRF.pendingRequests(reqId);
         if (fulfilled) return;
         uint256 word = uint256(keccak256(abi.encode(simTime, reqId))) | 1;
-        while (uint256(keccak256(abi.encode(uint256(61), word))) & 1 == 0) {
-            unchecked { word += 2; }
-        }
         try mockVRF.fulfillRandomWords(reqId, word) {} catch {}
     }
 

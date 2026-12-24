@@ -318,9 +318,8 @@ contract TurboBafTicketFloor is DeployProtocol {
         if (reqId == 0) return;
         (, , bool fulfilled) = mockVRF.pendingRequests(reqId);
         if (fulfilled) return;
-        // Independently select the winning BAF domain so the floor path cannot be skipped.
-        uint256 word = uint256(keccak256(abi.encode(simTime, reqId)));
-        while (word < 2 || uint256(keccak256(abi.encode(uint256(61), word))) & 1 == 0) ++word;
+        // An odd word wins the daily flip, so the BAF floor path cannot be skipped.
+        uint256 word = uint256(keccak256(abi.encode(simTime, reqId))) | 3;
         try mockVRF.fulfillRandomWords(reqId, word) {} catch {}
     }
 

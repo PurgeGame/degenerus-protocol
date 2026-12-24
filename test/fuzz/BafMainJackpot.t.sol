@@ -52,7 +52,7 @@ contract BafMainJackpotTest is BafBracketFixture {
     }
 
     function _sharedBoard(uint256 word, bool hero, bool banned) private {
-        host.seedSession(LVL, word, false);
+        _seedSession(LVL, word, false);
         uint256 context = BafBoardSeed.context(LVL, word, 48);
         uint8 heroQuadrant = uint8(context >> 120) == 0 ? 1 : 0;
         uint8 baseTrait = uint8(context >> (uint256(heroQuadrant) * 8));
@@ -129,7 +129,7 @@ contract BafMainJackpotTest is BafBracketFixture {
     }
 
     function test_CandidateEventsRetainAllZeroScoreSpots() public {
-        host.seedSession(LVL, WORD, true);
+        _seedSession(LVL, WORD, true);
         _armBaf(LVL, 100 ether, 0);
         vm.store(address(jackpots), keccak256(abi.encode(uint256(LVL), PeripheralSlots.JP_BAF_LEVEL)), bytes32(uint256(1)));
         vm.recordLogs();
