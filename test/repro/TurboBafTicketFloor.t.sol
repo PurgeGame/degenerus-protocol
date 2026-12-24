@@ -75,7 +75,8 @@ contract TurboBafTicketFloor is DeployProtocol {
         vm.deal(lateBuyer, 100 ether);
         mockVRF.fundSubscription(1, 1_000 ether);
         // FLIP stake for daily coinflip deposits (BAF score accrues on claimed wins).
-        deal(address(coin), buyer, 5_000_000 ether, true);
+        vm.prank(address(game));
+        coin.mintForGame_g152734(buyer, 5_000_000 ether);
     }
 
     function testTurboBafFloorAwardsDoNotStrandAtTheCollapsedLevel() public {

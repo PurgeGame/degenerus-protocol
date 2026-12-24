@@ -425,16 +425,17 @@ AnyInputSafety campaign and twin its VRF requests. From one snapshot, a world wi
 and a world with them each run under the delivered word and a second word, on one seeded clock and
 gas schedule; actions land before the fulfilment, between the fulfilment and the first mining call,
 and between the gas-bounded mining calls that consume the word. The word's effect must be the same
-in both worlds. The identity tier (a winner, trait, bucket, entry, roll, tier or win flag lost or
-gained), the integrity checks (a window rolled back, a window at the 400-call mining cap, an
-unfulfilled request) and the non-vacuity floors fail. The amount tier, which compares the remaining
-events after projecting the fields that follow live reads, is counted and listed; it fails only
-under `RNGTWIN_STRICT=true`. Payouts that read live balances at settlement, and requests whose
-timing moves with the crank's work, are part of the game, and a campaign can meet such an amount
-that no projection names yet. A failure prints, for each world, the clock, the miner's action before
-every mining call, the call that sent the next request and the state at the closing check. A large
-campaign runs the three files with `FOUNDRY_INVARIANT_SHRINK_RUN_LIMIT=0` under
-`FOUNDRY_PROFILE=deep`.
+in both worlds. The next pool decides at a level's purchase deadline whether the level goes on, so a
+window in which only the actions' purchases met the target is compared up to that reset and counted.
+The identity tier (a winner, trait, bucket, entry, roll, tier or win flag lost or gained), the
+integrity checks (a window rolled back, a window at the 400-call mining cap, an unfulfilled request)
+and the non-vacuity floors fail. The amount tier, which compares the remaining events after
+projecting the fields that follow live reads, is counted and listed; it fails only under
+`RNGTWIN_STRICT=true`. Payouts that read live balances at settlement, and requests whose timing
+moves with the crank's work, are part of the game, and a campaign can meet such an amount that no
+projection names yet. A failure prints, for each world, the clock, the miner's action before every
+mining call, the call that sent the next request and the state at the closing check. A large campaign
+runs the three files with `FOUNDRY_INVARIANT_SHRINK_RUN_LIMIT=0` under `FOUNDRY_PROFILE=deep`.
 
 AdvanceLiveness allows 500 mining calls per cycle; a cycle restarts when the logical day advances.
 Past that budget, with an active ticket queue of 1–4,096 holders, it requires a ranking function

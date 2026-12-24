@@ -11,6 +11,7 @@ import {RngTags} from "../../../contracts/libraries/RngTags.sol";
 import {GameSlots, GameSlotKeys} from "../../helpers/GameSlots.sol";
 import {PeripheralSlots} from "../../helpers/PeripheralSlots.sol";
 import {AnyInputHandler} from "./AnyInputHandler.sol";
+import {EndingWitness} from "../helpers/EndingWitness.sol";
 
 interface ITwinGame {
     function minerAction() external returns (uint8);
@@ -94,6 +95,13 @@ interface ITwinFlip {
 ///                     reported apart. A window whose
 ///                     next request found another state with doors than without, or was sent
 ///                     under one word only, is not evaluated in this tier (_cut, _requestSplit).
+///         A window can hold a level's purchase deadline. The money in the next pool at that reset
+///         decides whether the level goes on (Storage._endingReason), so orders among the doors
+///         decide it: without them the level times out and the ending starts, with them the target
+///         is met and the game goes on. From that mining phase on the two worlds do different work
+///         by rule, and the window is compared on the phases before it, without its claim record
+///         (_deadlinePhase). Only that direction is taken out: a level that goes on without doors
+///         and times out with them stays in the comparison.
 ///         A campaign cannot be replayed from its seed: in another forge process the fuzzer
 ///         calls the same doors with other arguments. The first differing window of each tier
 ///         therefore carries its facts in the failure reason (_noteWorlds): the plan's clocks and,
@@ -139,6 +147,8 @@ contract RngTwinHandler is AnyInputHandler {
         bytes acts;
         uint32[] doors;
         uint256 end;
+        uint8 timedOut;
+        uint8 deadlineMet;
     }
 
     struct Plan {
@@ -406,6 +416,7 @@ contract RngTwinHandler is AnyInputHandler {
     bytes[] internal _script1;
     bytes[] internal _script2;
     bool internal _scripted;
+    uint256 internal _scriptDelay;
 
     // ------------------------------------------------------------------ word-dependent kinds
     mapping(bytes32 => uint8) internal _wdState;
@@ -430,6 +441,8 @@ contract RngTwinHandler is AnyInputHandler {
     uint256 public unfulfilled;
     uint256 public cappedWindows;
     uint256 public truncatedWindows;
+    /// @dev Windows cut at a purchase deadline that the doors' orders met (see _deadlinePhase).
+    uint256 public deadlineWindows;
     uint256 public terminalWindows;
     uint256 public doorRequests;
     uint256 public lateWindows;
@@ -588,9 +601,15 @@ contract RngTwinHandler is AnyInputHandler {
         _commit();
     }
 
+    /// @notice Self-test hook (not a fuzz target): the word of the next scripted window arrives
+    ///         `delay` seconds after its first doors.
+    function scriptDelay(uint256 delay) external {
+        _scriptDelay = delay;
+    }
+
     /// @notice Self-test hook (not a fuzz target): the next window runs these door calls (handler
     ///         calldata) before the fulfilment and between fulfilment and first consuming mining
-    ///         call, with no clock move and one mining phase.
+    ///         call, with no clock move but `scriptDelay` and one mining phase.
     function scriptWindow(bytes[] calldata d1, bytes[] calldata d2) external {
         delete _script1;
         delete _script2;
@@ -1002,6 +1021,7 @@ contract RngTwinHandler is AnyInputHandler {
         if (capped) ++cappedWindows;
         if (_scripted) {
             _scripted = false;
+            _scriptDelay = 0;
             delete _script1;
             delete _script2;
         }
@@ -1044,7 +1064,11 @@ contract RngTwinHandler is AnyInputHandler {
         p.tF = block.timestamp;
         p.tP[0] = block.timestamp;
         p.phases = 1;
-        if (_scripted) return p;
+        if (_scripted) {
+            p.tF += _scriptDelay;
+            p.tP[0] = p.tF;
+            return p;
+        }
         p.nD1 = uint8(_r(s, 1) % 4 == 0 ? 0 : 1 + _r(s, 2) % 6);
         p.nD2 = uint8(_r(s, 3) % 4 == 0 ? 0 : 1 + _r(s, 4) % 6);
         p.late = _r(s, 5) % 2 == 0;
@@ -1130,12 +1154,14 @@ contract RngTwinHandler is AnyInputHandler {
         w.acts = _newActs();
         vm.getRecordedLogs();
         vm.warp(p.tF);
+        _noteDeadline(w, 1);
         try vrf.fulfillRandomWords(id, word) {
             w.fulfilled = true;
         } catch {}
         _push(r, vm.getRecordedLogs(), 0);
         for (uint8 ph = 1; ph <= p.phases && !w.requested; ++ph) {
             vm.warp(p.tP[ph - 1]);
+            _noteDeadline(w, ph);
             w.last = ph;
             _minePhaseA(w, r, p, id, ph);
         }
@@ -1169,6 +1195,28 @@ contract RngTwinHandler is AnyInputHandler {
                 _act(w, ACT_REQ);
             }
             if (m + 1 == MINE_CAP) w.capped = true;
+        }
+    }
+
+    /// @dev What the running level's purchase deadline says after a clock move, before any door or
+    ///      mining call at the new time, read by the ending witness from raw storage: the first
+    ///      mining phase that meets the level timed out, and the first that meets the deadline passed
+    ///      with the target met. The move to the fulfilment counts for the first phase.
+    function _noteDeadline(World memory w, uint8 ph) internal view {
+        if (EndingWitness.purchaseTimeoutDue(address(game))) {
+            if (w.timedOut == 0) w.timedOut = ph;
+        } else if (w.deadlineMet == 0 && EndingWitness.purchaseDeadlinePassed(address(game))) {
+            w.deadlineMet = ph;
+        }
+    }
+
+    /// @dev The first mining phase that finds a level timed out without doors and paid with them,
+    ///      under either word; zero when the window holds none.
+    function _deadlinePhase(Win memory x) internal pure returns (uint8 ph) {
+        if (x.p.terminal) return 0;
+        if (x.a1.timedOut != 0 && x.a1.timedOut == x.b1.deadlineMet) ph = x.a1.timedOut;
+        if (x.a2.timedOut != 0 && x.a2.timedOut == x.b2.deadlineMet && (ph == 0 || x.a2.timedOut < ph)) {
+            ph = x.a2.timedOut;
         }
     }
 
@@ -1255,6 +1303,7 @@ contract RngTwinHandler is AnyInputHandler {
         uint256 half = _scripted ? _script1.length : p.nD1 / 2;
         w.requested = _doors(p, 10, 0, half, id, 1);
         vm.warp(p.tF);
+        _noteDeadline(w, 1);
         if (!w.requested) w.requested = _doors(p, 11, half, _scripted ? 0 : p.nD1 - half, id, 1);
         _flush();
         try vrf.fulfillRandomWords(id, word) {
@@ -1265,6 +1314,7 @@ contract RngTwinHandler is AnyInputHandler {
         if (!w.requested) w.requested = _doors(p, 20, 0, half, id, 2);
         for (uint8 ph = 1; ph <= p.phases && !w.requested; ++ph) {
             vm.warp(p.tP[ph - 1]);
+            _noteDeadline(w, ph);
             w.last = ph;
             if (ph == 1) {
                 if (!_scripted) w.requested = _doors(p, 21, half, p.nD2 - half, id, 2);
@@ -1519,6 +1569,11 @@ contract RngTwinHandler is AnyInputHandler {
             ++truncatedWindows;
             _notePhases(x);
         }
+        uint8 deadline = _deadlinePhase(x);
+        if (deadline != 0) {
+            ++deadlineWindows;
+            if (deadline <= c.cut) c.cut = deadline - 1;
+        }
         x.donated = x.b1.donated || x.b2.donated;
         // A request that found another level or phase, or came in another phase of the plan, rolls
         // its quests under other forced slots (AdvanceModule.prepareRequestBoundary); see _isLive.
@@ -1567,8 +1622,9 @@ contract RngTwinHandler is AnyInputHandler {
         _metaAll(x.a2);
         _metaAll(x.b1);
         _metaAll(x.b2);
-        // The claim record is compared only when every world ran its closing probe.
-        bool probed = x.a1.probed && x.a2.probed && x.b1.probed && x.b2.probed;
+        // The claim record is compared only when every world ran its closing probe and no purchase
+        // deadline parted them: the probe claims at the end of a world.
+        bool probed = deadline == 0 && x.a1.probed && x.a2.probed && x.b1.probed && x.b2.probed;
         if (probed) ++probedWindows;
         if (!x.questLive && _requestSplit(x)) ++reqLiveWindows;
         c.a1 = _cut(x.a1.evs, x.a1.raw, c.cut, x.donated, x.questLive || _requestSplit(x));
@@ -3556,6 +3612,7 @@ library RngTwinReport {
         _add(p, "TW_UNFULFILLED", t.unfulfilled());
         _add(p, "TW_CAPPED", t.cappedWindows());
         _add(p, "TW_TRUNCATED", t.truncatedWindows());
+        _add(p, "TW_DEADLINE", t.deadlineWindows());
         _add(p, "TW_TERMINAL", t.terminalWindows());
         _add(p, "TW_DOOR_REQ", t.doorRequests());
         _add(p, "TW_LATE", t.lateWindows());
@@ -3654,6 +3711,10 @@ library RngTwinReport {
         console.log("TWIN_REPORT requests whose fulfilment failed", _get(p, "TW_UNFULFILLED"));
         console.log("TWIN_REPORT windows hitting the mining call cap", _get(p, "TW_CAPPED"));
         console.log("TWIN_REPORT windows compared on fewer phases than planned", _get(p, "TW_TRUNCATED"));
+        console.log(
+            "TWIN_REPORT windows compared up to a purchase deadline that the doors' orders met",
+            _get(p, "TW_DEADLINE")
+        );
         console.log("TWIN_REPORT terminal windows", _get(p, "TW_TERMINAL"));
         console.log("TWIN_REPORT requests sent by a door inside a window", _get(p, "TW_DOOR_REQ"));
         console.log("TWIN_REPORT windows with a door landed before the fulfilment", _get(p, "TW_WINS_D1"));

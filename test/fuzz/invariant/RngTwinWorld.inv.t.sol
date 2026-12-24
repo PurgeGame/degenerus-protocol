@@ -6,6 +6,7 @@ import {AnyInputHandler} from "../handlers/AnyInputHandler.sol";
 import {RngTwinHandler, RngTwinReport} from "../handlers/RngTwinHandler.sol";
 import {sDGNRS} from "../../../contracts/sDGNRS.sol";
 import {GameSlots} from "../../helpers/GameSlots.sol";
+import {EndingWitness} from "../helpers/EndingWitness.sol";
 import {MintPaymentKind} from "../../../contracts/interfaces/IDegenerusGame.sol";
 
 /// @title RngTwinWorld -- the any-input campaign with clock-matched twin worlds for VRF requests
@@ -215,6 +216,57 @@ contract RngTwinWorld is AnyInputSafety {
         assertGt(moved, 0, "an sDGNRS pool the rows rely on moved in the window");
         assertGt(t.wdEventsCompared(), 0, "word-dependent events were compared");
         RngTwinReport.checkStrict(t);
+    }
+
+    /// @notice A purchase deadline inside a window. A mid-day request goes out on the last of the
+    ///         level's 30 purchase days with the next pool under its target, and its word arrives
+    ///         after the next reset. Without doors the level times out there and the ending starts;
+    ///         an order that meets the target before that reset keeps the game going. The worlds part
+    ///         at the first mining phase: the window is compared on the phases before it and counted.
+    function test_TwinWindowDeadlineMetByDoors() public virtual {
+        if (!_genesisFixture()) vm.skip(true);
+        RngTwinHandler t = _deadlineNight(20 ether);
+        assertEq(t.deadlineWindows(), 1, "the worlds parted at the purchase deadline");
+        assertFalse(game.livenessTriggered() || game.gameOver(), "the paid level goes on");
+        RngTwinReport.checkStrict(t);
+    }
+
+    /// @notice The same night with an order that leaves the target unmet: every world times out, and
+    ///         the window is compared whole.
+    function test_TwinWindowDeadlineMissedByDoors() public virtual {
+        if (!_genesisFixture()) vm.skip(true);
+        RngTwinHandler t = _deadlineNight(1 ether);
+        assertEq(t.deadlineWindows(), 0, "no world met the target");
+        assertTrue(game.livenessTriggered() || game.gameOver(), "the unpaid level ends");
+        RngTwinReport.checkStrict(t);
+    }
+
+    /// @dev Drive the genesis fixture to its level's last purchase day, send a mid-day request for
+    ///      two box orders, order `eth` of tickets while it is out and deliver its word a day later.
+    function _deadlineNight(uint256 eth) internal returns (RngTwinHandler t) {
+        t = RngTwinHandler(address(handler));
+        for (uint256 d; d < 40 && !_timesOutAtNextReset(); ++d) _driveDay(9_000 + d);
+        assertTrue(_timesOutAtNextReset(), "the level's last purchase day is complete and unpaid");
+        handler.prog_buy(1, 400, 1 ether);
+        handler.prog_buy(3, 400, 1 ether);
+        uint256 id = mockVRF.lastRequestId();
+        handler.prog_mineFlip(0);
+        assertEq(mockVRF.lastRequestId(), id + 1, "the mid-day request went out");
+        assertTrue(_timesOutAtNextReset(), "the box orders left the target unmet");
+        bytes[] memory d1 = new bytes[](1);
+        d1[0] = abi.encodeCall(handler.prog_bigBuy, (2, eth));
+        t.scriptWindow(d1, new bytes[](0));
+        t.scriptDelay(1 days);
+        t.settle();
+        assertEq(t.compared(), t.windows(), "every window was compared");
+        assertGe(t.landedD1(78), 1, "the ticket order landed between request and fulfilment");
+    }
+
+    function _timesOutAtNextReset() internal returns (bool due) {
+        uint256 at = vm.getBlockTimestamp();
+        vm.warp(at + 1 days);
+        due = EndingWitness.purchaseTimeoutDue(address(game));
+        vm.warp(at);
     }
 
     /// @notice The same doors on a matured game. Real play takes the game to level 3 with daily FLIP
