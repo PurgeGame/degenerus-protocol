@@ -186,7 +186,7 @@ abstract contract DegenerusGameJackpotModule is GameJackpotEvents, GameDailyInte
 
     /// @notice Terminal (game-over) jackpot: Final-day bucket distribution.
     /// @dev Called via IDegenerusGame(address(this)) from GameOverModule.
-    ///      Uses FINAL_DAY_SHARES_PACKED (60/13/13/13) with trait-based bucket distribution.
+    ///      Uses FINAL_DAY_SHARES_PACKED (60/13/13/13) over real entries; deities add no virtual ones.
     ///      Updates claimablePool internally — callers must NOT double-count.
     /// @param poolWei Total ETH to distribute.
     /// @param targetLvl Level to sample winners from (typically lvl+1).
@@ -1127,7 +1127,7 @@ abstract contract DegenerusGameJackpotModule is GameJackpotEvents, GameDailyInte
         // a deity, and its share stays in the pool like any empty quadrant's.
         if (_ticketLevelRetired(c.lvl)) return (c.count, 0, 0);
         uint256 len = _bucketLengthUnchecked(c.lvl, c.trait);
-        uint32 deity = _traitDeity(c.trait);
+        uint32 deity = jackpotWork.kind == 3 ? 0 : _traitDeity(c.trait); // terminal: real entries only
         uint256 effectiveLen = len + _deityVirtualCount(c.trait, len, deity);
         PackedTicketSampleLib.Cursor memory cursor;
         while (c.pos < c.count) {

@@ -30,9 +30,10 @@ contract OrangeKingSharesProbe is DegenerusGameJackpotModule, BucketSeed {
     }
 }
 
-/// @dev Game-storage host for one ETH draw. Each quadrant's winning trait is held only by a
-///      deity wallet (0xa100 + q), so every award in quadrant q lands on that wallet.
-contract OrangeKingHarness is DecimatorJackpotHarness {
+/// @dev Game-storage host for one ETH draw. Each quadrant's winning trait is held only by one
+///      wallet (0xa100 + q), so every award in quadrant q lands on that wallet. It holds the
+///      symbol's deity pass, or a real entry in a terminal draw, which has no virtual ones.
+contract OrangeKingHarness is DecimatorJackpotHarness, BucketSeed {
     function prepareDraw(uint24 lvl, uint8 kind, uint128 budget, uint8[4] calldata traits, bool finalDay, uint8 emptyMask)
         external
     {
@@ -55,7 +56,8 @@ contract OrangeKingHarness is DecimatorJackpotHarness {
         for (uint8 q; q < 4; ++q) {
             if ((emptyMask >> q) & 1 != 0) continue;
             uint8 t = traits[q];
-            deityBySymbol[(t >> 6) * 8 + (t & 7)] = _seedWallet(address(uint160(0xa100 + q)));
+            if (kind == 3) _seedBucket(lvl, t, address(uint160(0xa100 + q)), 1);
+            else deityBySymbol[(t >> 6) * 8 + (t & 7)] = _seedWallet(address(uint160(0xa100 + q)));
         }
     }
 

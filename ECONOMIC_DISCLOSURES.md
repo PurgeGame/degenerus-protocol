@@ -344,9 +344,10 @@ refunds them, and FLIP and Craps passes have no value after game over.
   requests its own terminal word after liveness freezes purchases and latches the terminal cohort.
   After existing claims are reserved, the whole distributable pool goes to the terminal level's
   ticket jackpot. This ending refunds no deity pass; a deity holder can still win terminal ticket
-  prizes through its tickets. The terminal request leaves the RNG cycle unfinished for good, so the
-  Vault's DGNRS unwrap stays refused after this ending; no ETH or stETH exit reads that state, and
-  the Vault's DGNRS still redeems its backing through the wrapper's burn until the year sweep.
+  prizes through its tickets, but has no virtual entries in that draw. The terminal request leaves
+  the RNG cycle unfinished for good, so the Vault's DGNRS unwrap stays refused after this ending; no
+  ETH or stETH exit reads that state, and the Vault's DGNRS still redeems its backing through the
+  wrapper's burn until the year sweep.
 - **Deterministic dead-VRF ending.** Fourteen days without a completed daily session, or a request
   whose word is still not in use 14 days after it was sent (including a terminal request), takes
   this path even if the coordinator would still answer. No daily session completes after terminal

@@ -6,6 +6,7 @@ import {DegenerusGameWhaleModule} from "../../contracts/modules/DegenerusGameWha
 import {DegenerusGameJackpotModule} from "../../contracts/modules/DegenerusGameJackpotModule.sol";
 import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
+import {BucketSeed} from "../helpers/BucketSeed.sol";
 import {WalletSeed} from "../helpers/WalletSeed.sol";
 
 contract RetiredWhaleHarness is DegenerusGameWhaleModule, WalletSeed {
@@ -15,10 +16,10 @@ contract RetiredWhaleHarness is DegenerusGameWhaleModule, WalletSeed {
     }
     function awarded(address player) external view returns (uint256) { return _halfPassesOf(player); }
 }
-contract RetiredJackpotHarness is DegenerusGameJackpotModule, WalletSeed {
-    function seed(address deity, bool retired) external {
-        for (uint8 i; i < 32; ++i) deityBySymbol[i] = _seedWallet(deity);
-        _setTicketBufferLevel(retired ? 3 : 1);
+contract RetiredJackpotHarness is DegenerusGameJackpotModule, BucketSeed {
+    /// @dev One entry of every trait in the odd buffer: level 1's, or level 3's once it took over.
+    function seed(address holder, bool retired) external {
+        for (uint256 trait; trait < 256; ++trait) _seedBucket(retired ? 3 : 1, uint8(trait), holder, 1);
     }
     /// @dev Backed credit only: the registration sentinel (1 wei) is not a payout.
     function credited(address player) external view returns (uint256) {
@@ -29,6 +30,7 @@ contract RetiredJackpotHarness is DegenerusGameJackpotModule, WalletSeed {
 
 contract RetiredTicketReadersTest is Test {
     address constant DEITY = address(0xDE17);
+    address constant HOLDER = address(0xB0B);
     function test_RetiredWhaleTicketLegRejectsEmptyDeityBuckets() public {
         RetiredWhaleHarness h = new RetiredWhaleHarness();
         h.seed(DEITY, true);
@@ -39,16 +41,19 @@ contract RetiredTicketReadersTest is Test {
         h.awardWhalePass_g201599(1, 0, 2, 11);
         assertEq(h.awarded(DEITY), 2, "retirement guard must preserve a valid empty-deity draw");
     }
-    function test_RetiredJackpotTerminalPaysNobodyBeforeCachedLengthDeityDraw() public {
+    function _terminalDraw(bool retired) private returns (uint256 paid, uint256 credited) {
         RetiredJackpotHarness h = new RetiredJackpotHarness();
-        h.seed(DEITY, true);
+        h.seed(HOLDER, retired);
         vm.prank(ContractAddresses.GAME);
-        (, uint256 paid) = h.runTerminalJackpotWork(10 ether, 1, 11, gasleft());
+        (, paid) = h.runTerminalJackpotWork(10 ether, 1, 11, gasleft());
+        credited = h.credited(HOLDER);
+    }
+    function test_RetiredJackpotTerminalPaysNoEntryOfTheLevelThatTookOver() public {
+        (uint256 paid, uint256 credited) = _terminalDraw(true);
         assertEq(paid, 0, "retired level: every quadrant settles unpaid");
-        assertEq(h.credited(DEITY), 0, "no empty-bucket deity draw on a retired level");
-        h.seed(DEITY, false);
-        vm.prank(ContractAddresses.GAME);
-        h.runTerminalJackpotWork(10 ether, 1, 11, gasleft());
-        assertGt(h.credited(DEITY), 0, "valid deity draw reaches the cached-length sampler");
+        assertEq(credited, 0, "level 3's entries win nothing in level 1's draw");
+        (paid, credited) = _terminalDraw(false);
+        assertGt(paid, 0, "level 1's own entries win");
+        assertEq(credited, paid);
     }
 }

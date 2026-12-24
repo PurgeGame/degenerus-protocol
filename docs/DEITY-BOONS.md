@@ -62,6 +62,9 @@ reverting.
 | Gold Dice 6 | 0 |
 | No deity owns the symbol | 0 |
 
+The terminal draw after a purchase timeout samples real entries only: a deity takes part in it
+through its tickets, without virtual entries.
+
 ## ETH hero wagers
 
 An ordinary ETH Degenerette bet on **symbol 0 (WWXRP)** enters the Vault deity's pool; a bet on

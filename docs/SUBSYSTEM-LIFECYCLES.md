@@ -265,8 +265,9 @@ and sub-pass remainder have distinct accounting, avoiding double credit or lost 
 completion follows completed work rather than just the first payout attempt.
 
 **Ending.** Terminal entry retires unfinished normal jackpot work without repeating paid groups.
-Its special BAF reservation release is described separately. An unfilled bucket is not a promise
-to pay its allocation to an arbitrary caller.
+Its special BAF reservation release is described separately. The terminal draw samples real entries
+only, without deity virtual weight. An unfilled bucket is not a promise to pay its allocation to an
+arbitrary caller.
 
 Sources: [jackpot work](../contracts/modules/DegenerusGameJackpotModule.sol),
 [draw and award work](../contracts/modules/DegenerusGameJackpotDrawModule.sol).
