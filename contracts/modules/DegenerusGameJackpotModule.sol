@@ -20,9 +20,9 @@ import {MineFlipGas} from "../libraries/MineFlipGas.sol";
  * commit funds you are not prepared to lose entirely.
  *
  * The deployed bytecode is the entire agreement and the exclusive source of truth; any
- * comment, name, document or statement that disagrees with it is in error. It has been
- * audited but is not proven correct: it may contain defects the author did not find, and
- * by interacting with it you accept that risk in full.
+ * comment, name, document or statement that disagrees with it is in error. It may
+ * contain defects the author did not find, and by interacting with it you accept that
+ * risk in full.
  *
  * Any state transition the code permits is authorised — including one that exploits a
  * defect, and including sequences the author did not intend or foresee. A bug is not a
@@ -944,8 +944,8 @@ abstract contract DegenerusGameJackpotModule is GameJackpotEvents, GameDailyInte
     /// @dev Orange King as the official Cards trait moves budget toward the solo quadrant:
     ///      half of Cards' allocation to the solo quadrant when Cards is not solo, or half of
     ///      every other quadrant's allocation to Cards when it is. Each transfer floors, so an
-    ///      odd wei stays with its donor and the total is unchanged. `_resumeEth` applies it to
-    ///      shares recomputed from the frozen budget on every call, so it never compounds.
+    ///      odd wei stays with its donor and the total is unchanged. `_resumeEth` applies it, except on a
+    ///      Decimator plan day, to shares recomputed from the frozen budget on every call: no compounding.
     function _orangeKingShares(EthDraw memory d) internal pure {
         if (d.traits[CARDS_QUADRANT] != ORANGE_KING_TRAIT) return;
         uint256[4] memory shares = d.shares;

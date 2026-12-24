@@ -17,9 +17,9 @@ import {MineFlipGas} from "../libraries/MineFlipGas.sol";
  * commit funds you are not prepared to lose entirely.
  *
  * The deployed bytecode is the entire agreement and the exclusive source of truth; any
- * comment, name, document or statement that disagrees with it is in error. It has been
- * audited but is not proven correct: it may contain defects the author did not find, and
- * by interacting with it you accept that risk in full.
+ * comment, name, document or statement that disagrees with it is in error. It may
+ * contain defects the author did not find, and by interacting with it you accept that
+ * risk in full.
  *
  * Any state transition the code permits is authorised — including one that exploits a
  * defect, and including sequences the author did not intend or foresee. A bug is not a
@@ -1480,9 +1480,9 @@ abstract contract GameFacade is GameEntryInternals, GameActionInternals, GameRng
     ///
     ///      bettingOpen deliberately ignores the RNG lock: the market consumes no
     ///      randomness and its terms are write-once, so a bet is placeable the whole
-    ///      jackpot phase — including while a day's word is in flight. The stake burn is
-    ///      ungated too: its FLIP top-up reaches only settled claimable winnings, which the
-    ///      pending word cannot reprice.
+    ///      jackpot phase — including while a day's word is in flight. The stake burn is ungated
+    ///      too: its FLIP top-up reaches settled winnings, and a player's auto-rebuy carry only
+    ///      once today's flip is applied, so the pending word cannot reprice what it spends.
     /// @param round The round to report ratchet terms for; 0 skips those reads (the
     ///        placement path only needs the phase half, and has no round to name yet).
     /// @return ratchetPrev The ratchet entry for round - 1.

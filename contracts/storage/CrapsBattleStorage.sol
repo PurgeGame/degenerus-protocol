@@ -132,9 +132,9 @@ abstract contract CrapsBattleStorage is LootboxCraps, CrapsCustomTerms {
 
     /// @notice THE LINEAR RATE A DAY'S BUDGET IS DRAWN AT, in basis points of ACTION.
     ///
-    ///         Twelve percent of the bankroll the table's seats put up: what the two lanes draw
-    ///         between them is exactly this rate on the action they booked. It is a rate on the
-    ///         handle, not an estimate of burn; the table does not measure what it kept.
+    ///         Twelve percent of the bankroll the table's seats put up, a seventh in each of the next
+    ///         seven days' draws. Action booked after the next day has opened, as a jackpot battle's
+    ///         is, misses that draw. A rate on the handle; the table does not measure what it kept.
     ///
     ///         WHY TWELVE. Measured post-boost on 30 confirmed boards at five million paired runs a
     ///         board, the weakest scheduled board leaves the table 16.1% of the bankroll it
@@ -825,7 +825,7 @@ abstract contract CrapsBattleStorage is LootboxCraps, CrapsCustomTerms {
     /// @param winningPeak The winner's HIGH POINT in whole FLIP: the largest bankroll it held at
     ///        a completed-shooter boundary. What a scheduled field ranks on.
     /// @dev THE SHOOTER COUNT IS NOT RESTATED HERE. A bust's primary leads with its shooter
-    ///      count, and `Battle.winningHands` decodes it from the composite the scoreboard holds; a Goal's
+    ///      count, and the composite the scoreboard holds carries it; a Goal's
     ///      primary is its high point in every product, custom included, so a Goal's hand count
     ///      is not recoverable and reads zero. The log carries the figures the two stops differ
     ///      on and leaves the derivable one in the word it came from.

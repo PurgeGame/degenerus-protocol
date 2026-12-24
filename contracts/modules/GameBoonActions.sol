@@ -369,8 +369,8 @@ abstract contract GameBoonActions is GamePurchaseBoon {
     error SlotAlreadyUsed();
 
     /// @dev The expiry rule of `checkAndClearExpiredBoon` for a held lane: a deity-stamped lane
-    ///      lives only on its day, a rolled one until `expiryDays` after its stamp. The deity gift
-    ///      path applies without that sweep, so `_applyBoon` re-checks liveness before comparing tiers.
+    ///      lives only on its day, a rolled one until `expiryDays` after its stamp. The deity gift path
+    ///      runs without that sweep, so `_applyBoon` re-checks liveness for every type a gift can be.
     function _heldBoonLive(uint24 stampDay, uint24 deityDay, uint24 expiryDays, uint24 currentDay)
         private
         pure

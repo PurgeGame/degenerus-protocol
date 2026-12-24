@@ -9,9 +9,9 @@ pragma solidity 0.8.38;
  * commit funds you are not prepared to lose entirely.
  *
  * The deployed bytecode is the entire agreement and the exclusive source of truth; any
- * comment, name, document or statement that disagrees with it is in error. It has been
- * audited but is not proven correct: it may contain defects the author did not find, and
- * by interacting with it you accept that risk in full.
+ * comment, name, document or statement that disagrees with it is in error. It may
+ * contain defects the author did not find, and by interacting with it you accept that
+ * risk in full.
  *
  * Any state transition the code permits is authorised — including one that exploits a
  * defect, and including sequences the author did not intend or foresee. A bug is not a
@@ -28,7 +28,7 @@ pragma solidity 0.8.38;
 /// @notice Game integration surface of the FLIP token.
 interface IDegenerusCoin {
     /// @notice Burns FLIP from a target address (GAME, PARIMUTUEL or CRAPS only).
-    /// @dev Settled coinflip winnings cover any wallet shortfall before the burn.
+    /// @dev Settled coinflip winnings, then a player's applied auto-rebuy carry, cover a wallet shortfall.
     /// @param target The address to burn coins from
     /// @param amount The amount of coins to burn
     function burnCoin_g27673(address target, uint256 amount) external;
@@ -53,8 +53,8 @@ interface IDegenerusCoin {
     /// @dev Authorized: `id == 0` is the caller (no Game resolution call; on a first burn the
     ///      caller registers through Game `registerWallet_g9539(msg.sender, true)`, a paying action). A
     ///      nonzero `id` needs Game `resolveAccount_g7029(id, msg.sender).authorized` (the account's
-    ///      payee or an approved operator). The FLIP burns from the account's PAYEE
-    ///      (wallet balance, then the payee's settled coinflip winnings for a shortfall); the
+    ///      payee or an approved operator). The FLIP burns from the account's PAYEE (wallet balance, then
+    ///      settled coinflip winnings, then the auto-rebuy carry once today's flip is applied); the
     ///      quest, boon, activity multiplier and the Decimator entry (`recordDecBurn_g1271(id, ...)`)
     ///      belong to the account.
     /// @param id Account the entry belongs to (0 = caller).

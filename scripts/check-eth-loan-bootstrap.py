@@ -72,11 +72,13 @@ SOURCES = (
 # Reviewed 2026-12-24: Storage's purchase timeout counts the pending credit of a frozen pool, like
 # `_distressNeed` (shared helper `_nextPoolWithPending`); loan quote, rates, prices and whale-pass
 # awards are unchanged, so the loan model is unaffected.
+# Reviewed 2026-12-24 (second edit): comment text only in all four sources (token-identical once
+# comments are stripped); the loan model is unaffected.
 SOURCE_SHA256 = {
-    "contracts/storage/DegenerusGameStorage.sol": "d473ef3190d372b2ef0f9b89c195d7f97d92d81d788be99f7f8c446488e49c44",
-    "contracts/modules/DegenerusGameMintStreakUtils.sol": "e836d5b58d3b56abe434f039a4b253b99f45270cc06c481cd053008fdf1fdd22",
-    "contracts/modules/DegenerusGameWhaleModule.sol": "cc3546ffaacf14fcd7614c85393a8712e8e2a0f37147fba2208ef55f43fbc3d3",
-    "contracts/libraries/PriceLookupLib.sol": "cbec28472ed02519f3bce1e3ffc809eb9a4cab87311c37a016dc7390c92d9a46",
+    "contracts/storage/DegenerusGameStorage.sol": "cec8fe52c61950b410e4b91abf39d55d08de762318fe92274bf6ecf69cbfcf59",
+    "contracts/modules/DegenerusGameMintStreakUtils.sol": "f5ba1d5ea08a1e8264bf23c1bc4db391bbb94227a9b6316b9151aefbf402521f",
+    "contracts/modules/DegenerusGameWhaleModule.sol": "44c48473204d081ec69d7bfd909f3573d09760b71e3bac438a7e0159f514207c",
+    "contracts/libraries/PriceLookupLib.sol": "0bb11a64614fa8ed30a40a5847b7fb10e795de4e01ec1dc550fbd7f8ef460836",
 }
 
 

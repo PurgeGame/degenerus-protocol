@@ -12,9 +12,9 @@ import {RngTags} from "./libraries/RngTags.sol";
  * commit funds you are not prepared to lose entirely.
  *
  * The deployed bytecode is the entire agreement and the exclusive source of truth; any
- * comment, name, document or statement that disagrees with it is in error. It has been
- * audited but is not proven correct: it may contain defects the author did not find, and
- * by interacting with it you accept that risk in full.
+ * comment, name, document or statement that disagrees with it is in error. It may
+ * contain defects the author did not find, and by interacting with it you accept that
+ * risk in full.
  *
  * Any state transition the code permits is authorised — including one that exploits a
  * defect, and including sequences the author did not intend or foresee. A bug is not a
@@ -735,8 +735,8 @@ contract WWXRP {
         _mint(to, amount);
     }
 
-    /// @notice Burn WWXRP for game bets
-    /// @dev Callable by the game contract or a trusted minter. Silently returns if amount is zero.
+    /// @notice Burn WWXRP from a holder for a trusted app action.
+    /// @dev Callable by a trusted minter or the game, which never calls it. Silently returns if amount is zero.
     /// @param from Address to burn from
     /// @param amount Amount to burn (0 decimals)
     /// @custom:reverts OnlyMinter When caller is neither the game contract nor a trusted minter

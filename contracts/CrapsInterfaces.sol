@@ -22,8 +22,8 @@ interface ICrapsEngine {
 ///      FLIP back, because nothing here is ever given back. Every payment — a run's winnings, a
 ///      pot, a lane — ships as coinflip credit.
 interface IFlipCoin {
-    /// @notice FLIP.sol's burn of `amount` from `target`'s FLIP balance, consuming settled
-    ///         coinflip winnings only for the shortfall.
+    /// @notice FLIP.sol's burn of `amount` from `target`'s FLIP balance. Settled coinflip winnings,
+    ///         then a player's applied auto-rebuy carry, cover only the shortfall.
     function burnCoin_g27673(address target, uint256 amount) external;
     /// @dev The paid-craps twin. Takes the price with action flags in its low byte and hands back
     ///      the one-hot craps-boon tier consumed by this burn (0 on every burn that consumed none).

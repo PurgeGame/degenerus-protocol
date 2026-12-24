@@ -389,8 +389,8 @@ abstract contract DegenerusGameJackpotDrawModule is GameJackpotEvents, Degenerus
     ///      wallets keep separate seats. Cursor: next visit ordinal [0:31], eligible-level bitset
     ///      [32:130], active level offset [131:137], next queue position [138:169], positions left
     ///      in the visit [170:201]. A chunk boundary never starts a new visit or changes its draw.
-    ///      Registries and queues are frozen under the daily lock, including across midnight and
-    ///      retries; the CREATOR's level-0 `initProtocolDeity` is the one writer without that test.
+    ///      Registries and queues are frozen under the daily lock, including across midnight and retries, but
+    ///      for the CREATOR's level-0 `initProtocolDeity` and the transition's deity tickets after the draws.
     ///      Packed queue words are loaded once per group of up to eight.
     function _collectJackpotChunkWithLevels(
         uint24 lvl, uint256 word, uint256 cursor, uint256 remaining, JackpotDrawLevels memory snapshot

@@ -9,9 +9,9 @@ pragma solidity 0.8.38;
  * commit funds you are not prepared to lose entirely.
  *
  * The deployed bytecode is the entire agreement and the exclusive source of truth; any
- * comment, name, document or statement that disagrees with it is in error. It has been
- * audited but is not proven correct: it may contain defects the author did not find, and
- * by interacting with it you accept that risk in full.
+ * comment, name, document or statement that disagrees with it is in error. It may
+ * contain defects the author did not find, and by interacting with it you accept that
+ * risk in full.
  *
  * Any state transition the code permits is authorised — including one that exploits a
  * defect, and including sequences the author did not intend or foresee. A bug is not a

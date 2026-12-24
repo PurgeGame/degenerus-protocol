@@ -14,9 +14,9 @@ import {GoldSixLib} from "../libraries/GoldSixLib.sol";
  * commit funds you are not prepared to lose entirely.
  *
  * The deployed bytecode is the entire agreement and the exclusive source of truth; any
- * comment, name, document or statement that disagrees with it is in error. It has been
- * audited but is not proven correct: it may contain defects the author did not find, and
- * by interacting with it you accept that risk in full.
+ * comment, name, document or statement that disagrees with it is in error. It may
+ * contain defects the author did not find, and by interacting with it you accept that
+ * risk in full.
  *
  * Any state transition the code permits is authorised — including one that exploits a
  * defect, and including sequences the author did not intend or foresee. A bug is not a
@@ -2639,9 +2639,9 @@ abstract contract DegenerusGameStorage {
     ///      This is the only afking credit that raises claimablePool: the per-wallet half, the
     ///      claimablePool half and the log move together or not at all. No bare credit primitive
     ///      exists — an unpaired credit would raise obligations without the pool backing them. The
-    ///      two Degenesis writes to sDGNRS's afking half (topUpSdgnrsAfking_g318 from its
-    ///      claimable, _splitDegenesisCohorts from cohort volume) reclassify value already counted
-    ///      in claimablePool. Afking debits leave the pool
+    ///      three Degenesis writes to sDGNRS's afking half (topUpSdgnrsAfking_g318 from its claimable,
+    ///      _splitDegenesisCohorts from cohort volume, _closeDegenesisCohort back to its claimable)
+    ///      reclassify value already counted in claimablePool. Afking debits leave the pool
     ///      move to their callers (the combined afking + claimable debits pair it at the call
     ///      site); credit always pairs in place here.
     ///
@@ -2805,8 +2805,8 @@ abstract contract DegenerusGameStorage {
     ///      misprice tickets in a level that has ended. Two states mark that sealed window: the final
     ///      jackpot day's RNG request (rngLocked, jackpot counter about to reach the cap), and the span
     ///      after _endPhase runs (phaseTransitionActive, jackpotCounter already zeroed, level not yet
-    ///      incremented) while the transition drains. (Salvage/settlement callers are rngLock-gated,
-    ///      so this branch is a no-op for them.)
+    ///      incremented) while the transition drains. Loans and their quotes read it under the daily
+    ///      lock as well.
     function _activeTicketLevel() internal view returns (uint24) {
         if (!jackpotPhaseFlag) {
             if (lastPurchaseDay && rngLockedFlag && !_isFinalJackpotDay(jackpotCounter, jackpotFlags)) {

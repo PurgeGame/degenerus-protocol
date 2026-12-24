@@ -9,9 +9,9 @@ pragma solidity 0.8.38;
  * commit funds you are not prepared to lose entirely.
  *
  * The deployed bytecode is the entire agreement and the exclusive source of truth; any
- * comment, name, document or statement that disagrees with it is in error. It has been
- * audited but is not proven correct: it may contain defects the author did not find, and
- * by interacting with it you accept that risk in full.
+ * comment, name, document or statement that disagrees with it is in error. It may
+ * contain defects the author did not find, and by interacting with it you accept that
+ * risk in full.
  *
  * Any state transition the code permits is authorised — including one that exploits a
  * defect, and including sequences the author did not intend or foresee. A bug is not a
@@ -760,9 +760,9 @@ contract FLIP {
     ///         account `id`.
     /// @dev SECURITY: Burns BEFORE downstream calls (CEI pattern).
     ///      `id == 0` is the caller; any other ID needs Game `resolveAccount` to authorize the
-    ///      caller (the account's payee or an approved operator). The FLIP burns
-    ///      from the account's payee (wallet balance, then the payee's settled coinflip winnings);
-    ///      the quest, boon, activity multiplier and entry are the account's.
+    ///      caller (the account's payee or an approved operator). The FLIP burns from the account's payee
+    ///      (wallet balance, then settled coinflip winnings, then the auto-rebuy carry once today's flip
+    ///      is applied); the quest, boon, activity multiplier and entry are the account's.
     ///      Quest and boon bonuses add chips before the degen and entry-day multipliers.
     /// @param id Account the entry belongs to (0 = caller).
     /// @param amount Amount (0 decimals) to burn; at least DECIMATOR_MIN (2,000 FLIP).

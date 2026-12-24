@@ -9,9 +9,9 @@ pragma solidity 0.8.38;
  * commit funds you are not prepared to lose entirely.
  *
  * The deployed bytecode is the entire agreement and the exclusive source of truth; any
- * comment, name, document or statement that disagrees with it is in error. It has been
- * audited but is not proven correct: it may contain defects the author did not find, and
- * by interacting with it you accept that risk in full.
+ * comment, name, document or statement that disagrees with it is in error. It may
+ * contain defects the author did not find, and by interacting with it you accept that
+ * risk in full.
  *
  * Any state transition the code permits is authorised — including one that exploits a
  * defect, and including sequences the author did not intend or foresee. A bug is not a
@@ -424,8 +424,8 @@ abstract contract GamePurchase is
 
     /// @notice Borrow against the account's far-future tickets (levels `dueLevel + 2` and up),
     ///         due when the game enters `dueLevel`. Only the owner. Unrepaid by then, the lender
-    ///         takes the account as a sale does, burning the borrower
-    ///         wallet's native sDGNRS. A game that ends first with VRF alive settles the loan the
+    ///         takes the account and the borrower wallet's native sDGNRS
+    ///         burns. A game that ends first with VRF alive settles the loan the
     ///         same way before the ending's draw, repaying at the price `clearDebtNow` would charge then.
     ///         Only an ordinary account can borrow. Credits the non-ticket
     ///         principal to the account's prepaid AFKing balance; no ETH or stETH leaves the Game.

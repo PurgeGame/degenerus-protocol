@@ -11,9 +11,9 @@ import {MineFlipGas} from "../libraries/MineFlipGas.sol";
  * commit funds you are not prepared to lose entirely.
  *
  * The deployed bytecode is the entire agreement and the exclusive source of truth; any
- * comment, name, document or statement that disagrees with it is in error. It has been
- * audited but is not proven correct: it may contain defects the author did not find, and
- * by interacting with it you accept that risk in full.
+ * comment, name, document or statement that disagrees with it is in error. It may
+ * contain defects the author did not find, and by interacting with it you accept that
+ * risk in full.
  *
  * Any state transition the code permits is authorised — including one that exploits a
  * defect, and including sequences the author did not intend or foresee. A bug is not a
@@ -549,8 +549,8 @@ interface IDegenerusGame {
 
     /// @notice Purchase tickets with FLIP for account `id`.
     /// @dev Entry point for FLIP ticket purchases. Authorized (account rule). The tickets are the
-    ///      account's; the FLIP is burned from the account's payee (wallet balance, then the
-    ///      payee's settled coinflip winnings for a shortfall).
+    ///      account's; the FLIP burns from the account's payee (wallet balance, then settled coinflip
+    ///      winnings, then the auto-rebuy carry once today's flip is applied).
     /// @param id Account receiving the tickets (0 = caller).
     /// @param entryQuantityScaled Nonzero scaled entry quantity (400 units = 1 whole ticket).
     /// @custom:reverts NotApproved If the caller may not act for `id`.
