@@ -223,7 +223,8 @@ through the ordinary payout path.
   the live Reward pool per spin at a 1-ETH stake per spin, pro rata below it; stake above 1 ETH adds
   nothing.
 - **Affiliate** (paid ETH bets): the referrer receives **4.26%** of the summed lootbox share of the
-  bet's score ≥5 spins, as FLIP priced at the live level, including cash redirected by the pool cap.
+  bet's score ≥5 spins, as FLIP priced at the open level (`level + 1`) when the bet settles,
+  including cash redirected by the pool cap.
 - Quests and records sit outside the spin multiplier.
 
 ## Other rewards and automatic spins

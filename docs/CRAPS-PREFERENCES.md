@@ -9,7 +9,7 @@ Future day tickets and window reservations can cover tomorrow through 30 days ah
 paid or pass-funded batch must fit; an invalid day reverts the whole purchase. Automatic awards bank
 unused pass credits when they cannot reserve a day. Unspent pass credits do not expire.
 
-Scheduled day D can settle, or receive its unopened-day pass refund, through D+30. Starting D+31,
+Scheduled day D can settle, or receive its unopened-day refund, through D+30. Starting D+31,
 remaining work is skipped without payment or refund, including unfinished jackpot fields. Payments
 already made stand. The deadline uses the logical game day. An RNG outage does not advance that day
 and adds no lag. Each RNG request settles at most one non-empty ordinary window (the daily request
@@ -22,8 +22,10 @@ A scheduled day opens when its daily word is applied. A word applied after some 
 have passed still opens all six: a window whose period has passed takes no new entry and plays the
 seats committed before the word (day tickets, the house and Vault day seats and prepaid
 reservations), each window settling on its own later word. A word applied only after the next
-wall-clock reset opens nothing: the day stays unopened and its day tickets and reservations take the
-unopened-day refund above. A craps boon spent on a future-day purchase is not restored.
+wall-clock reset opens nothing: the day stays unopened. Each of its day tickets comes back as one
+pass of its kind, and each prepaid window reservation returns its price to the shared comp
+allowance, with nothing credited to the seated wallet. A craps boon spent on a future-day purchase
+is not restored.
 
 Windows are timed from the 22:57 UTC wall-clock reset, not from the day's opening: the first five
 stop taking entries 20 minutes, 6h03m, 12h03m, 18h03m and 23h40m after it, and the sixth (the
@@ -126,7 +128,9 @@ with two kinds of seat:
 - **Paid seats.** The public daily base fee is 6,000 / 8,000 / 10,000 FLIP with 25% / 50% / 25%
   odds. A direct entry or the jackpot component of a day ticket burns this fee, subject to newcomer
   pricing. The seat plays its chosen board; high extras use the same fee times the day's high
-  multiple. Future commitments use the 8,000-FLIP expected fee.
+  multiple. Future commitments use the 8,000-FLIP expected fee. Direct entries, upgrades and board
+  changes for this window open once the daily RNG lock that opened the day is released; a day ticket
+  can be bought before that.
 - **Awarded seats.** The Game draws these from the far-future ticket queues of the 99 levels
   immediately above the current mint ceiling.
   Each award plays the wallet's saved preference, and a wallet drawn twice gets two separate seats.

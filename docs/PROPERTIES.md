@@ -109,10 +109,12 @@ when to claim.
     sound as the analysis (`docs/audit/RNG-GATE-STATUS.md` lists its known limits); other rows rest
     on a review with a run witness test, a machine check or an owner ruling).
     `make check-rng-witness-tests` runs the named witness tests. `--mutants` plants the seeded bugs
-    of `scripts/lib/rng_mutants.py` one at a time and requires each to fail both gates
-    attributably, also after the manifests are regenerated; the latest campaign on this tree is
-    reported in `docs/audit/RNG-GATE-STATUS.md`. An UNSURE row, or a word decision whose slice reads nothing
-    and no fresh word, fails the gate.
+    of `scripts/lib/rng_mutants.py` one at a time and requires each to fail at least one of the two
+    gates attributably, both with the manifests as they stand and after they are regenerated; the
+    campaign reported in `docs/audit/RNG-GATE-STATUS.md` is judged by the CI verdict. An UNSURE row,
+    or a word decision whose slice reads nothing and no fresh word, fails the gate. CI compares the
+    gate's failures with a recorded baseline and fails only on new ones; the recorded rows are
+    unsettled.
 
 ### Callback authority
 
@@ -258,8 +260,11 @@ same. Mining rewards depend on gas spent per call.
   - Gas routes swept at sampled points: `test/fuzz/GasRouteSweepVrf.t.sol`, `GasRouteSweepAfking.t.sol`,
     `GasRouteSweepMidday.t.sol`, `GasRouteSweepPayout.t.sol`, `GasRouteSweepFoil.t.sol` and
     `GasRouteSweepTerminal.t.sol` (e.g. `GasRouteSweepAfking.t.sol::testFuzz_afking_pull_any_gas_any_multiplier`):
-    no admitted gas point commits a failure policy; a positive control with a costlier dependency
-    does fail. The grid is sampled (see "Crank gas routes" in `docs/audit/RNG-GATE-STATUS.md`)
+    no admitted gas point commits a failure policy. With a costlier dependency the control fails for
+    the VRF top-up, the yield read, the AFKing pull and the GNRUS redemption; it raises the permitted
+    deferrals for the mid-day read and moves the success edge for payouts and foil claims; for the
+    terminal stages it still commits no failure. The grid is sampled (see "Crank gas routes" in
+    `docs/audit/RNG-GATE-STATUS.md`)
   - Mining reward: `test/fuzz/MinerRewardMinimum.t.sol::testFuzz_RewardIsTheNormalizedRawPay`
     ("reward == normalize(raw)")
   - Whole days:

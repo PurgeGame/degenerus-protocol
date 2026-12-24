@@ -221,9 +221,10 @@ Level tags and guarded retirement prevent later levels from inheriting old owner
 Far-future sampling is sometimes **one lane per registered wallet**, rather than weighted by that
 wallet's owed tickets. Under the daily lock, a new player lane is forbidden where it would change
 such a draw; an allowed top-up does not create another lane. Protocol jackpot awards can add lanes
-in a prescribed order. The creator's one-time level-0 `initProtocolDeity` bootstrap is the one lane
-writer without the lock test; the deployment script runs it at deployment. This is why “every
-ticket input is globally immutable” would be inaccurate.
+in a prescribed order. Two protocol steps write lanes without the lock test: the creator's one-time
+level-0 `initProtocolDeity` bootstrap, which the deployment script runs at deployment, and the level
+transition's perpetual deity tickets at `level + 100`, which run after that day's draws. This is why
+“every ticket input is globally immutable” would be inaccurate.
 
 **Thanos scaling.** The owner-governance route declares a target at least three levels ahead, with
 a shift no greater than eight and a projected-entry floor based on settled history. Once the target's
@@ -698,8 +699,9 @@ engine has bounded roll/hand limits, and fixed settlement ordering preserves sha
 across chunks. A 64-day bank is read only with a matching day tag; stale payload is not a new seat.
 Comps are a separately controlled allowance, not circulating FLIP or Vault share backing.
 
-**Expiry and ending.** Scheduled day D can settle or receive the prescribed unopened-day pass
-refund through D+30; D+31 skips remaining work without refund. Custom battles do not use this
+**Expiry and ending.** Scheduled day D can settle or receive the prescribed unopened-day refund (a
+pass for a day ticket, the price back to the shared comp allowance for a prepaid window reservation)
+through D+30; D+31 skips remaining work without refund. Custom battles do not use this
 scheduled deadline. Midday request refusals can leave ordinary windows waiting toward it. A word
 applied after the next wall reset leaves that day unopened. Terminal priority does not guarantee
 completion of pending Craps FLIP payouts. This system is not an escrow guarantee to return every
@@ -854,8 +856,9 @@ a qualifying mark. Trophy updates make no recipient callback and are not financi
 inputs; renderer failures cannot change the record pool's accounting.
 
 **Boundary.** Bounties depend on the remaining pool and record rules, not an uncapped promise.
-Winning a trophy does not give control over protocol funds. Pending generated record rewards follow
-the lifecycle of the spin/box that carries them.
+Winning a trophy does not give control over protocol funds. A Biggest Degenerette record's FLIP waits
+beside its bet and is staked on a FLIP spin chain when that bet resolves, so it can pay nothing. The
+other record rewards are credited as Coinflip stakes when the record is set.
 
 Sources: [record engine](../contracts/modules/CoinflipCore.sol),
 [trophy](../contracts/DegenerusRecordBounty.sol).
@@ -1050,7 +1053,7 @@ The following source checks were run successfully during this documentation revi
 | `make check-raw-selectors` | Passed with 18 documented exceptions; no unjustified raw selector/encoder sites |
 | `make check-array-delete` | Passed: ticket queue codec checks and no forbidden unbounded dynamic-array deletion |
 | `make check-rng-window` | Passed: 142 live word-access sites registered and the freeze-set enumeration present |
-| `make check-pool-writes` | Passed: 104 scoped obligation-mutation sites registered and classified |
+| `make check-pool-writes` | Passed: 105 scoped obligation-mutation sites registered and classified |
 
 These checks establish structural consistency, not correctness of every classification. No fresh
 Foundry, Hardhat, fork or symbolic campaign was run for this documentation change. Prior evidence

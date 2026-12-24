@@ -25,7 +25,7 @@ modules and the Game, not deployments; the Lens inherits `DegenerusGameMintStrea
 **Shared storage.** Shared game/module storage; every delegatecall executes in the Game's storage
 context. Modules also delegatecall sibling modules from inside a delegatecall, including Advance to
 GameOver, Jackpot, JackpotDraw, Afking, Boon, Degenesis and Ticket; Jackpot to JackpotDraw, to Whale
-for early-bird and quadrant pass awards, and to Decimator and Ticket; the foil entries to
+for the ticket legs' pass awards, and to Decimator and Ticket; the foil entries to
 Degenerette, Jackpot and Mint; Degenesis to Boon, Mint and Whale; Afking to Degenesis and Whale;
 Degenerette and Whale to Lootbox; GameOver to Afking, Ticket and Degenesis; the miner engine to its
 workers. `make check-delegatecall` pins each selector/target pair
@@ -55,7 +55,7 @@ Except for daily AFKing boxes, boxes with an activity-score bonus draw one share
 level) allowance. The first 10 ETH of bonus spend takes the full bonus; the bonus then tapers
 linearly to half at 20 ETH and to neutral at 40 ETH. An allowance-limited box earns the integral of
 that weight over the spend it covers. Allowance draws occur at settlement against the live opening
-level. Ordinary and pass/cover orders freeze their score, per-box value and modifiers at purchase;
+level. Ordinary and pass orders freeze their score, per-box value and modifiers at purchase;
 opening draws once for the entire order before any reward roll or nested ETH spin. Purchases made
 after a cohort's word is published consume no allowance until their later cohort opens. The engine
 settles redemption boxes, then daily AFKing boxes, then queued human boxes. Direct reward and ETH
@@ -65,9 +65,9 @@ read nor draw the allowance: their whole amount takes the frozen multiplier, bou
 daily quantity.
 
 Queued and redemption orders use a basis-point eligible fraction shared across their boxes; direct
-and recirculated boxes use an exact-wei calculation. Pass/cover grants draw against count times the
+and recirculated boxes use an exact-wei calculation. Pass grants draw against count times the
 stored per-box value (whole 0.001 ETH units), with discarded dust remaining in the funded pools.
-Dust can move the rounded fraction by one basis point: a 1 ETH + 1 wei cover at 9 ETH used
+Dust can move the rounded fraction by one basis point: a 1 ETH + 1 wei pass box at 9 ETH used
 represents 1 ETH and gets a 10,000-bps fraction rather than 9,999 bps. Its bonus budget at 145% EV
 increases by 0.000045 ETH, not merely one wei.
 
@@ -80,8 +80,8 @@ down), quantity and the distress flag (set only on a direct buy order that fits 
 level's remaining distress need, `_boxDistressShares`). Logical position `p`
 lives in word `p / 3` at bit `(p % 3) * 85`; write counts, `boxCursor`, event tags and seeds stay in
 logical positions, so the worker admits, settles and resumes one order at a time at any lane. A
-lane-0 append overwrites the whole word; lanes 1 and 2 OR into it. System grants (whale, lazy,
-deity, subscription cover) floor per box to whole units and stay inside the 2,000 ETH cap by their
+lane-0 append overwrites the whole word; lanes 1 and 2 OR into it. System grants (whale, lazy and
+deity passes) floor per box to whole units and stay inside the 2,000 ETH cap by their
 formulas; a whale purchase of up to 1,000 paid passes folds its 10% box leg to `min(quantity, 100)`
 boxes of at most 4 ETH. Redemption, daily AFKing, direct and recirculated boxes never enter the
 queue and carry full-width wei amounts. The activity multiplier runs from 90% to 145%: below 100% it
@@ -448,8 +448,9 @@ Purchases queue owed entries; the drain assigns traits from committed entropy. T
 groups up to four entries per seat. A balance's entries take the quadrants in order (Crypto, Zodiac,
 Cards, Dice, then Crypto again), so a balance that is not a multiple of four entries holds its extra
 entries in the lower quadrants; an entry won from a fraction is a Crypto entry in the round drain and
-takes the next quadrant in order in the individual drain. Resume cursors and seated round state
-persist across chunks.
+takes the next quadrant in order in the individual drain. A Thanos fraction in a level's future pool
+joins the whole entries first and takes the next quadrant in order in both. Resume cursors and seated
+round state persist across chunks.
 
 Only levels at or below the mint ceiling (`_mintCeiling`) are ever minted: `level + 1`, or `level +
 2` from the seal that latches a level's last purchase day until the next request bumps `level`, or
@@ -653,7 +654,7 @@ identify this event. Cross-level wallet history requires enumerating level keys;
 wallet-only wildcard inside a composite topic. The named `TraitsGenerated` event covers per-entry
 and foil generation paths.
 
-`ticketGenerationStartBlock` at slot 47 holds the latest window: the level in its low24 bits, then
+`ticketGenerationStartBlock` at slot 47 holds the latest window: the level in its low 24 bits, then
 the inclusive first block above it. Read the slot directly with
 `extsload_g2807007(bytes32(uint256(47)))` and require the level tag to match.
 `TicketGenerationStarted(level, blockNumber)` preserves historical bounds. Deployment marks level 1

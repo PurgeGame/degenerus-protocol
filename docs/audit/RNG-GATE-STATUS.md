@@ -162,8 +162,10 @@ inside the open-crank write check, which needs `write_leaves` credited, so today
 row; they take effect when that field is credited.
 
 On, each sweep-tested by `test/fuzz/GasRouteSweep*.t.sol` at sampled points, a test over a sampled grid and not
-a proof (no admitted gas point commits a failure policy; a positive control with a costlier dependency does
-fail). The switch constant is named `GAS_ROUTE_PROOFS` in the gate:
+a proof (no admitted gas point commits a failure policy; with a costlier dependency the control fails for the
+VRF top-up, the yield read, the AFKing pull and the GNRUS redemption, and shows more deferrals or a moved
+success edge for the mid-day read, payouts and foil claims). The switch constant is named
+`GAS_ROUTE_PROOFS` in the gate:
 
 - `bounded:vrf-topup`, `deferral:yield-steth-read` (the yield distribution's VRF top-up and stETH read);
 - `bounded:afking-pull` (the AFKing stETH pull: deferrals only below the admission edge, no expiry);

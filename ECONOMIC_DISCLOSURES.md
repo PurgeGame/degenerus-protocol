@@ -21,6 +21,11 @@ tables and reward curves.
   sweep.
 - Other initial sDGNRS allocations: affiliate 30%, lootbox 20%, whale 10%, reward 10%, Degenesis
   10%. See `sDGNRS` and `DGNRS` for pool movements and redemption conditions.
+- **What sDGNRS spends on its own.** Once per level after level 0, sDGNRS tops up its prepaid AFKing
+  balance to 10 ETH from its claimable and spends up to a quarter of the rest on whale passes in groups
+  of five (1,000 passes at most). Both lower its live redemption backing; the passes' tickets and
+  rewards belong to sDGNRS. Its loans to players come out of the same backing until they are repaid
+  ([account loans](docs/ACCOUNT-LOANS.md)).
 - **Live sDGNRS redemption.** A burn joins the open batch and is priced when a daily or mid-day
   request closes it: its proportional share of the backing times a rolled whole percentage from **21
   to 175** (mean 98, so on average 2% stays with the remaining holders), limited to the backing
@@ -175,9 +180,10 @@ Coinflip settles only the last **90 resolved days**. Older unclaimed stakes and 
 carry forfeit; already banked claimable winnings do not expire. The Game banks the Vault's pending
 winnings every 45 resolved days as well as at the x0 purchase seal. Skipped-bracket BAF consolation
 expires when that player's score record for the bracket is reused by BAF score in a bracket 20,
-40, ... levels later. Gameplay FLIP burns spend the
+40, ... levels later. Gameplay FLIP burns other than coinflip deposits spend the
 wallet, then banked coinflip winnings, then the player's auto-rebuy carry once that day's flip is
-applied. Transfers and ordinary coinflip claims (`claimCoinflips`) never spend carry;
+applied. A coinflip deposit spends banked winnings first, then the wallet, and never carry; a gifted
+deposit spends only the giver's wallet. Transfers and ordinary coinflip claims (`claimCoinflips`) never spend carry;
 `claimCoinflipCarry` withdraws it. The Vault never spends carry through a gameplay burn; GNRUS's
 purchase-phase-end ticket buy and sDGNRS's automatic Decimator entry do spend it, after that
 account's banked coinflip winnings.
@@ -280,6 +286,13 @@ Jackpot prize shapes (mechanics in [jackpot legs](docs/ARCHITECTURE-DETAILS.md#j
   King drawn in Cards moves half of the Cards allocation to the solo quadrant, or, when Cards is
   itself solo, half of each other quadrant's allocation to Cards. It applies before pass conversion
   and rounding and does not change the draw's total.
+- **Golden ticket.** When all four quadrants of a jackpot-phase ETH draw's main board are gold and no
+  Decimator jackpot plan is active, the solo quadrant's first ETH winner holds a golden ticket. The
+  next main ETH draw on a later day settles it by the number of gold quadrants on its board: 0 pays 100
+  WWXRP; 1 pays a whole whale pass; 2 pays 2% of futurePrizePool in ETH and the same value in half
+  whale passes; 3 pays 5% and the same value in half passes; 4 pays 10%, twice that value in half
+  passes and 5% of the pool's value as FLIP; and 4 with the ticket's symbol repeated in its quadrant
+  pays the same grand as a foil pack with two all-gold lines (below).
 - **Daily ETH winner counts** scale with the budget in both phases: 32, 16 and 4 non-solo winners,
   doubling at 40, 160, 640, 2,560 and 10,240 ETH, up to 1,024, 512 and 128. Non-solo prizes are
   whole multiples of 0.1 ETH, so small budgets pay fewer winners, not smaller prizes; rounding goes
@@ -300,17 +313,19 @@ Jackpot prize shapes (mechanics in [jackpot legs](docs/ARCHITECTURE-DETAILS.md#j
   and 25% to futurePrizePool. A pack raises the buyer's quest streak to at least 12 and freezes the
   buyer's activity score at purchase; the frozen score counts a quest streak of at least 12, sets
   the pack's multiplier (2.07x at the lowest score, 7, rising to 6x), which widens its four rarest
-  colors, gold included, and is the score its reward spins use. Each day's board grades each of the
-  pack's four lines from 0 to 8; grades 4 to 8 stake 16, 48, 280, 3,200 or 80,000 faces on reward
-  spins, in ETH (40%, one face is one ticket price at the pack's level, without the Thanos factor),
-  FLIP (40%, 1,000 FLIP a face) or WWXRP (20%, no value), and grade 8 adds a half whale pass. Three
-  or more gold quadrants among the sixteen pay 20,000, 80,000, 250,000, 750,000, 2,500,000 or
-  7,500,000 FLIP for 3, 4, 5, 6, 7 and 8 or more, plus 25,000 FLIP when exactly one line is all
-  gold. A pack with two or more all-gold lines instead takes the golden-ticket grand when it
-  generates outside an ending: 25% of futurePrizePool as claimable ETH, then the current, next and
-  future pools plus the yield accumulator less that ETH, 75% of it as half whale passes at 2.25 ETH
-  and 25% as FLIP at the next level's ticket price, in whole 100-FLIP units. Match and gold awards
-  pay only when claimed (`claimFoilMatch`, `claimGoldenTicket`) inside their two-day windows ([RNG
+  colors, gold included, and is the score its reward spins use. Each day's board drawn for the
+  pack's level, from the day the pack generates until that level's last draw, grades each of the
+  pack's four lines from 0 to 8, so a pack bought just before the last draw gets one graded board at
+  most; grades 4 to 8 stake 16, 48, 280, 3,200 or 80,000 faces on reward spins, in ETH (40%, one
+  face is one ticket price at the pack's level, without the Thanos factor), FLIP (40%, 1,000 FLIP a
+  face) or WWXRP (20%, no value), and grade 8 adds a half whale pass. Three or more gold quadrants
+  among the sixteen pay 20,000, 80,000, 250,000, 750,000, 2,500,000 or 7,500,000 FLIP for 3, 4, 5,
+  6, 7 and 8 or more, plus 25,000 FLIP when exactly one line is all gold. A pack with two or more
+  all-gold lines instead takes the golden-ticket grand when it generates outside an ending: 25% of
+  futurePrizePool as claimable ETH, then the current, next and future pools plus the yield
+  accumulator less that ETH, 75% of it as half whale passes at 2.25 ETH and 25% as FLIP at the next
+  level's ticket price, in whole 100-FLIP units. Match and gold awards pay only when claimed
+  (`claimFoilMatch`, `claimGoldenTicket`) inside their two-day windows ([RNG
   domains](docs/audit/RNG-DOMAINS.md#foil-packs)) and never once liveness triggers; the grand needs
   no claim.
 
