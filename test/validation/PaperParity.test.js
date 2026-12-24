@@ -473,6 +473,25 @@ describe("Paper Parity", function () {
         "Whale L0 future = 70%"
       );
     });
+
+    it("lazy pass at level 0 splits 30/70", async function () {
+      const { game, alice } = await loadFixture(deployWithTester);
+
+      const nextBefore = await game.nextPrizePoolView();
+      const futureBefore = await game.futurePrizePoolView();
+
+      const price = ethers.parseEther("0.24");
+      await game
+        .connect(alice)
+        .purchaseLazyPass(0, hre.ethers.ZeroHash, { value: price });
+
+      const nextDelta = (await game.nextPrizePoolView()) - nextBefore;
+      const futureDelta =
+        (await game.futurePrizePoolView()) - futureBefore;
+
+      expect(nextDelta).to.equal((price * 3000n) / 10000n, "Lazy L0 next = 30%");
+      expect(futureDelta).to.equal((price * 7000n) / 10000n, "Lazy L0 future = 70%");
+    });
   });
 
   describe("Cross-cutting formula consistency", function () {

@@ -552,7 +552,8 @@ contract FrozenPassPurchasesTest is DeployProtocol {
         (, , uint256 liveRaw1) = _live();
         (uint256 pendNext1, uint256 pendFuture1,) = _pending();
         assertEq(liveRaw1, liveRaw, "lazy pass: the live pools do not move under the freeze");
-        assertGt(pendNext1 + pendFuture1, pendNext0 + pendFuture0, "lazy pass: its shares land in the pending buffer");
+        assertEq(pendNext1 - pendNext0, 0.072 ether, "lazy pass: 30% of its level-0 price is pending for the next pool");
+        assertEq(pendFuture1 - pendFuture0, 0.168 ether, "lazy pass: 70% is pending for the future pool");
 
         // Second whale pass for the whale.
         vm.prank(whale);

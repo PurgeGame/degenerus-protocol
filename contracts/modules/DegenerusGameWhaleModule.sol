@@ -136,8 +136,13 @@ contract DegenerusGameWhaleModule is DegenerusGameMintStreakUtils {
     /// @dev Lazy pass: share of purchase value awarded as lootbox (10%).
     uint16 private constant LAZY_PASS_LOOTBOX_BPS = 1000;
 
-    /// @dev Lazy pass: split to future pool (matches standard purchase split).
-    uint16 private constant LAZY_PASS_TO_FUTURE_BPS = 1000;
+    /// @dev Lazy pass: share to the future pool at level 0, while level 1 fills (70%, as on whale
+    ///      passes): 7 of the 16 tickets it grants there are level-1 tickets.
+    uint16 private constant LAZY_PASS_GENESIS_TO_FUTURE_BPS = 7000;
+
+    /// @dev Lazy pass: share to the future pool from level 1 on (90%). The pass covers ten levels,
+    ///      and only the first of them is the level the next pool is filling.
+    uint16 private constant LAZY_PASS_TO_FUTURE_BPS = 9000;
 
     /// @dev Whale pass early price (levels 0-3).
     uint256 private constant WHALE_PASS_EARLY_PRICE = 2.4 ether;
@@ -695,8 +700,9 @@ contract DegenerusGameWhaleModule is DegenerusGameMintStreakUtils {
             _queueEntries(buyerId, startLevel, bonusEntries, false);
         }
 
-        // Split actual payment into pools (future + next)
-        uint256 futureShare = (totalPrice * LAZY_PASS_TO_FUTURE_BPS) / 10_000;
+        // Split actual payment into pools: 70/30 at level 0, 90/10 after (future/next)
+        uint256 futureShare = (totalPrice *
+            (currentLevel == 0 ? LAZY_PASS_GENESIS_TO_FUTURE_BPS : LAZY_PASS_TO_FUTURE_BPS)) / 10_000;
         uint256 nextShare;
         unchecked {
             nextShare = totalPrice - futureShare;
