@@ -69,8 +69,11 @@ SOURCES = (
 # Reviewed 2026-12-23: WhaleModule changes only how a lazy pass's price is shared between the next and
 # future pools (30/70 at level 0, 10/90 later); loan quote, rates, prices and whale-pass awards are
 # unchanged, so the loan model is unaffected.
+# Reviewed 2026-12-24: Storage's purchase timeout counts the pending credit of a frozen pool, like
+# `_distressNeed` (shared helper `_nextPoolWithPending`); loan quote, rates, prices and whale-pass
+# awards are unchanged, so the loan model is unaffected.
 SOURCE_SHA256 = {
-    "contracts/storage/DegenerusGameStorage.sol": "91d3059a573cb0ce5657efb5f00aa0c57882a348032021e44968e09385ded22b",
+    "contracts/storage/DegenerusGameStorage.sol": "d473ef3190d372b2ef0f9b89c195d7f97d92d81d788be99f7f8c446488e49c44",
     "contracts/modules/DegenerusGameMintStreakUtils.sol": "e836d5b58d3b56abe434f039a4b253b99f45270cc06c481cd053008fdf1fdd22",
     "contracts/modules/DegenerusGameWhaleModule.sol": "cc3546ffaacf14fcd7614c85393a8712e8e2a0f37147fba2208ef55f43fbc3d3",
     "contracts/libraries/PriceLookupLib.sol": "cbec28472ed02519f3bce1e3ffc809eb9a4cab87311c37a016dc7390c92d9a46",

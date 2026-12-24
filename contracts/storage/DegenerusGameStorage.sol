@@ -1340,25 +1340,29 @@ abstract contract DegenerusGameStorage {
 
     /// @dev Distress: the ETH the level on sale still needs to meet its target, from the purchase
     ///      deadline day (the last day before liveness can fire) until the target is met. Met is
-    ///      liveness's own test, next pool > target; the next pool counts the pending credit of a
-    ///      frozen pool, which folds in at the unlock before liveness next reads it. Zero outside
-    ///      distress and once met: once lastPurchaseDay or jackpotPhaseFlag is set the level can no
-    ///      longer hit the purchase timeout. The flag and day checks come first, so outside
-    ///      distress this reads no more than a yes/no would. A direct lootbox order gets distress
-    ///      terms (100% next pool; an order that fits whole also the 25% ticket bonus) on its spend
-    ///      within it.
+    ///      liveness's own test, next pool > target, where the next pool counts the pending credit
+    ///      of a frozen pool (`_nextPoolWithPending`). Zero outside distress and once met: once
+    ///      lastPurchaseDay or jackpotPhaseFlag is set the level can no longer hit the purchase
+    ///      timeout. The flag and day checks come first, so outside distress this reads no more
+    ///      than a yes/no would. A direct lootbox order gets distress terms (100% next pool; an
+    ///      order that fits whole also the 25% ticket bonus) on its spend within it.
     function _distressNeed() internal view returns (uint256 need) {
         if (gameOver || lastPurchaseDay || jackpotPhaseFlag) return 0;
         if (_gameDay() < _purchaseDeadlineDay()) return 0;
-        uint256 have = _getNextPrizePool();
-        if (prizePoolFrozen) {
-            (uint128 pendingNext, ) = _getPendingPools();
-            have += pendingNext;
-        }
+        uint256 have = _nextPoolWithPending();
         uint256 target = _prizePoolTarget(level + 1);
         if (have > target) return 0;
         unchecked {
             need = target - have + 1;
+        }
+    }
+
+    /// @dev The next pool with the pending credit of a frozen pool, which folds in at the unlock.
+    function _nextPoolWithPending() internal view returns (uint256 have) {
+        have = _getNextPrizePool();
+        if (prizePoolFrozen) {
+            (uint128 pendingNext, ) = _getPendingPools();
+            have += pendingNext;
         }
     }
 
@@ -3297,7 +3301,7 @@ abstract contract DegenerusGameStorage {
             || dailyIdx - purchaseStartDay < _PURCHASE_TIMEOUT_DAYS
             || (dailyIdx - purchaseStartDay == _PURCHASE_TIMEOUT_DAYS && !dailyComplete)
             || _wallDay() <= _wallDayAt(lastDailyCompletedAt)) return EndingReason.None;
-        if (_getNextPrizePool() > _prizePoolTarget(level + 1)) return EndingReason.None;
+        if (_nextPoolWithPending() > _prizePoolTarget(level + 1)) return EndingReason.None;
         return EndingReason.PurchaseTimeout;
     }
 

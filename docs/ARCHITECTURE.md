@@ -210,7 +210,8 @@ timer starts at `MAIN_LAUNCH_DAY`. Reaching `purchaseStartDay + 30` gives direct
 terms on their spend up to what the level still needs after the same purchase's tickets
 (`_distressNeed`),
 and game over becomes eligible once that day's session has completed and a later wall-clock reset
-day has begun, if the next-pool target is still unmet (`_endingReason`). A funded
+day has begun, if the next pool, with the credit waiting in a frozen pool, is still at or below its
+target (`_endingReason`). A funded
 last-purchase/jackpot phase can finish beyond that boundary.
 
 Two wall-clock deadlines are independent of logical days (`_VRF_DEAD_TIMEOUT` = 14 days): no daily

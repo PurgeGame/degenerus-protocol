@@ -107,8 +107,9 @@ When the game-over decision is made, the ending is classified as a purchase time
 (`_endingReason()`), in the same transaction that latches the ending:
 
 - **Purchase timeout** (in the purchase phase before its final-day seal, with 30 completed game days
-  since the level's purchase start, the wall day past the last completed day, and the next pool not
-  above the next level's target): every outstanding loan settles before the ending's terminal RNG
+  since the level's purchase start, the wall day past the last completed day, and the next pool, with
+  the credit waiting in a frozen pool, not above the next level's target): every outstanding loan
+  settles before the ending's terminal RNG
   request, by the rules above with one difference: automatic repayment charges what a manual
   repayment would cost at the current level (the formula under "Manual repayment", also
   `Lens.loanOf(...).owed`), not the full term. A loan due at the current level costs its full term,

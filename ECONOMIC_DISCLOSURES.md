@@ -322,9 +322,10 @@ the need also gets 25% more tickets from its ticket rolls. Spend beyond the need
 split; AFKing boxes and pass-bundled boxes get no distress terms. The need is read at purchase: on
 day 30, before that day's daily jackpot has moved its 3% of the future pool into the next pool, it
 does not count that transfer, so orders placed then can get distress terms on up to that much more.
-If the target is still unmet, game over becomes eligible once that day's session has completed and a
-later wall-clock reset day has begun. A stall adds no game days; 14 days without a completed daily
-session takes the hard-stall ending instead. Funded jackpot phases can extend wall-clock time.
+If the target is still unmet, counting ETH paid while a day is in flight, game over becomes eligible
+once that day's session has completed and a later wall-clock reset day has begun. A stall adds no
+game days; 14 days without a completed daily session takes the hard-stall ending instead. Funded
+jackpot phases can extend wall-clock time.
 Ordinary purchase dailies budget **4% of the future pool**, split 75/23/2 between ticket backing,
 ETH prizes and insurance; unpaid ETH prizes stay in the future pool. Level 0 runs a FLIP-only daily
 path. See [the timing and skim

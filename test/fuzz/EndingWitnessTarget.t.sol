@@ -4,6 +4,7 @@ pragma solidity 0.8.38;
 import {Test} from "forge-std/Test.sol";
 import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
 import {EndingWitness} from "./helpers/EndingWitness.sol";
+import {TransientLivenessHarness} from "./TransientLiveness.t.sol";
 
 /// @dev The engine's own `_prizePoolTarget` over the real storage layout, so the witness's raw
 ///      slot reads are compared against the compiler-resolved ones.
@@ -48,6 +49,30 @@ contract EndingWitnessTargetTest is Test {
             h.pushCentury(uint128(uint256(keccak256(abi.encode(seedPool, i))) % 3_000_000 ether));
         }
         _check(h, purchaseLvl);
+    }
+
+    /// @notice The witness calls the purchase timeout due exactly when the engine does: same ages, same completion
+    ///         rule, same reset, and the same money (the next pool plus the pending credit of a frozen pool).
+    function testFuzz_purchaseTimeoutMatchesTheEngine(
+        uint8 age,
+        bool complete,
+        uint8 daysAgo,
+        uint8 phase,
+        bool frozen,
+        uint128 next,
+        uint128 pending
+    ) public {
+        vm.warp(1_000 days + 12 hours);
+        TransientLivenessHarness h = new TransientLivenessHarness();
+        h.seed(3, uint24(bound(age, 28, 33)), complete, uint48(vm.getBlockTimestamp() - uint256(daysAgo % 3) * 1 days));
+        h.phase(phase % 3);
+        h.pool(uint128(bound(next, 8 ether, 11 ether)));
+        if (frozen) h.freeze(uint128(bound(pending, 0, 3 ether)));
+        assertEq(
+            EndingWitness.purchaseTimeoutDue(address(h)),
+            h.reason() == DegenerusGameStorage.EndingReason.PurchaseTimeout,
+            "witness timeout"
+        );
     }
 
     function test_centuryFloorOnEveryTier() public {

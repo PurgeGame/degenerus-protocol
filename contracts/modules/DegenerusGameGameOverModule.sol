@@ -521,8 +521,8 @@ contract DegenerusGameGameOverModule is DegenerusGameRngUtils {
     }
 
     /// @dev Process game over by distributing remaining funds. Runs when the game-over trigger
-    ///      fires: the purchase deadline (next prize pool still at or below its target 30 game days
-    ///      into the level's purchase window), or a hard stall (no day completed, or a VRF request unanswered, for
+    ///      fires: the purchase deadline (next prize pool, with the pending credit of a frozen pool,
+    ///      still at or below its target 30 game days into the level's purchase window), or a hard stall (no day completed, or a VRF request unanswered, for
     ///      14 days). Sets terminal gameOver flag.
     ///
     ///      Distribution logic:

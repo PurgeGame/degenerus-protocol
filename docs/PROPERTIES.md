@@ -408,6 +408,11 @@ committed prefix.
   - `test/fuzz/PurchaseDeadline.t.sol::test_day31BlocksPurchaseAndSettlesGameOver` ("unfunded level
     ends after the 30-day deadline")
   - `test/repro/PurchaseTimeoutLateCompletion.t.sol::test_endsWithNextRequestUnanswered`
+  - `test/fuzz/PurchaseDeadline.t.sol::test_TimeoutCountsThePendingCreditOfAFrozenPool`,
+    `::test_levelPaidWhileFrozenSurvivesTheNextReset` (a level paid over its target while a late day
+    is in flight goes on)
+  - `test/fuzz/EndingWitnessTarget.t.sol::testFuzz_purchaseTimeoutMatchesTheEngine` (the test suite's
+    ending judge agrees with the engine)
 - **Tests: loan settlement before the terminal request.**
   - `test/fuzz/TerminalLoanSettlement.t.sol::test_ChunkedSettlementResumesAroundManualRepayment`,
     `::test_DeadVrfAtTheDecisionLeavesLoansUntouched`,

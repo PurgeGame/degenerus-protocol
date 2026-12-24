@@ -394,7 +394,8 @@ that changes state without finishing is flagged. The drain is one transaction, w
 holds until it ends, so a ranked drain stops, accepted, once it has spent 100 billion gas or the
 test's gas runs short; AdvanceLiveness's deep replays drain the largest known backlog in full.
 `EndingWitness` re-derives the 14-day deadman, the 14-day unpublished request and the 30-day
-purchase timeout, including the next-pool target and its century floor, from raw storage:
+purchase timeout, including the next-pool target, its century floor and the pending credit of a
+frozen pool, from raw storage:
 AdvanceLiveness and AnyInputSafety fail when terminal state latches with no ending due, and
 AdvanceLiveness also requires an idle, sealed day to have requested its wall day and stamped its
 completion. AnyInputSafety's guided claim doors steer claims that random input does not reach to

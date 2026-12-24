@@ -47,6 +47,21 @@ contract PurchaseDeadlineTest is Test {
         assertEq(h.need(), 0, "jackpot phase");
     }
 
+    /// @notice The timeout and the distress need read the same money: credit waiting in a frozen pool counts for
+    ///         both, so a level paid over its target while a late day is in flight goes on.
+    function test_TimeoutCountsThePendingCreditOfAFrozenPool() public {
+        h.seed(1, 31, false, uint48(vm.getBlockTimestamp() - 1 days));
+        assertTrue(h.liveness(), "next 9, target 10");
+        h.freeze(1 ether);
+        assertEq(h.need(), 1, "exactly at the target is still short by one wei");
+        assertTrue(h.liveness());
+        h.freeze(1 ether + 1);
+        assertEq(h.need(), 0, "met through pending credit");
+        assertFalse(h.liveness());
+        h.latch();
+        assertTrue(h.liveness(), "nothing thaws an ending that has started");
+    }
+
     function test_FundedPhasesOnlyFaceFourteenDayHardDeadline() public {
         uint48 nowTs = uint48(vm.getBlockTimestamp());
         for (uint8 phase = 1; phase <= 2; ++phase) {
@@ -138,6 +153,61 @@ contract PurchaseDeadlineIntegrationTest is DeployProtocol {
             vm.warp(nextTimestamp);
         }
         fail("rescued level did not finish its jackpot");
+    }
+
+    /// @notice The deadline day and the day after it both run past a reset. Buyers meet the target in between, while
+    ///         the pools are frozen: the reset doesn't end the level, the late day folds the credit in and the next
+    ///         day's seal closes the level.
+    function test_levelPaidWhileFrozenSurvivesTheNextReset() public {
+        _seed(29);
+        uint256 nowTs = _nextReset(vm.getBlockTimestamp()) + 10 minutes;
+        vm.warp(nowTs);
+        _mineToOpenRequest();
+        nowTs = _nextReset(nowTs) + 1 hours;
+        vm.warp(nowTs);
+        _answerAndUnlock();
+        _mineToOpenRequest();
+
+        vm.prank(BUYER);
+        game.purchaseOrderFor{value: 4 ether}(0, 0, BoxOrderLib.boCustom(4 ether), bytes32(0), MintPaymentKind.DirectEth, false);
+        assertLe(game.nextPrizePoolView(), 10 ether, "the credit waits in the frozen pool");
+
+        vm.warp(_nextReset(nowTs));
+        _answerAndUnlock();
+        assertFalse(_terminalLatched(), "a level paid over its target goes on");
+        assertGt(game.nextPrizePoolView(), 10 ether, "the credit folded in");
+    }
+
+    function _nextReset(uint256 ts) private pure returns (uint256) {
+        return ((ts - 82_620) / 1 days + 1) * 1 days + 82_620;
+    }
+
+    function _openRequest() private view returns (uint256 id) {
+        id = mockVRF.lastRequestId();
+        if (id == 0) return 0;
+        (, , bool fulfilled) = mockVRF.pendingRequests(id);
+        if (fulfilled) id = 0;
+    }
+
+    function _mineToOpenRequest() private {
+        for (uint256 step; step < 1000; ++step) {
+            if (game.rngLocked() && _openRequest() != 0) return;
+            _advanceWithVrfUnlessLocked();
+        }
+        fail("no daily request went out");
+    }
+
+    function _advanceWithVrfUnlessLocked() private {
+        uint256 id = _openRequest();
+        if (id != 0 && !game.rngLocked()) mockVRF.fulfillRandomWords(id, uint256(keccak256(abi.encode(id))));
+        game.mineRun(0);
+    }
+
+    function _answerAndUnlock() private {
+        uint256 id = _openRequest();
+        if (id != 0) mockVRF.fulfillRandomWords(id, uint256(keccak256(abi.encode(id))));
+        for (uint256 step; step < 1000 && game.rngLocked() && !game.gameOver(); ++step) game.mineRun(0);
+        assertFalse(game.rngLocked(), "the day did not finish");
     }
 
     /// @dev Bit 13 of rngFlagsAndNudges: the terminal latch set on the ending's first step.

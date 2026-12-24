@@ -11,9 +11,10 @@ import {GameTimeLib} from "../../../contracts/libraries/GameTimeLib.sol";
 ///         and re-derive from this file's own arithmetic whether a documented ending could
 ///         fire: the deadman (14 days after the last certified daily completion), a VRF
 ///         request left unpublished for 14 days, or the purchase timeout (30 logical days
-///         into a purchase phase whose next pool is still at or below its target). If the
-///         engine latches terminal state (`gameOver` or the terminal entry bit) across a
-///         call for which `due` was false, the ending was premature.
+///         into a purchase phase whose next pool, with the pending credit of a frozen pool, is
+///         still at or below its target). If the engine latches terminal state (`gameOver`
+///         or the terminal entry bit) across a call for which `due` was false, the ending was
+///         premature.
 /// @dev Mirrors `DegenerusGameStorage._endingReason`, including `_prizePoolTarget`: the
 ///      previous level's recorded pool (zero once its recycled slot holds another level, as
 ///      the engine reads it), raised at century levels to the curved multiple of the newest
@@ -69,6 +70,19 @@ library EndingWitness {
     }
 
     function purchaseTimeoutDue(address game) internal view returns (bool) {
+        if (!purchaseDeadlinePassed(game)) return false;
+        uint256 s0 = _slot0(game);
+        uint24 lvl = uint24(s0 >> (GameSlots.LEVEL_OFFSET * 8));
+        uint256 next = uint128(uint256(VM.load(game, bytes32(GameSlots.PRIZE_POOLS_PACKED))));
+        if (uint8(s0 >> (GameSlots.PRIZE_POOL_FROZEN_OFFSET * 8)) != 0) {
+            next += uint128(uint256(VM.load(game, bytes32(GameSlots.PRIZE_POOL_PENDING_PACKED))));
+        }
+        return next <= prizePoolTarget(game, lvl + 1);
+    }
+
+    /// @notice The clock half of the purchase timeout: a purchase phase at the first reset after the
+    ///         completion that ends its 30 logical days, whatever its next pool holds.
+    function purchaseDeadlinePassed(address game) internal view returns (bool) {
         uint256 s0 = _slot0(game);
         uint256 startDay = uint24(s0);
         uint256 day = uint24(s0 >> (GameSlots.DAILY_IDX_OFFSET * 8));
@@ -76,12 +90,10 @@ library EndingWitness {
         bool lastPurchaseDay = uint8(s0 >> (GameSlots.LAST_PURCHASE_DAY_OFFSET * 8)) != 0;
         if (lastPurchaseDay || jackpot || day < startDay || day - startDay < PURCHASE_TIMEOUT_DAYS) return false;
         if (day - startDay == PURCHASE_TIMEOUT_DAYS && !dailyComplete(game)) return false;
-        if (GameTimeLib.currentDayIndexAt(block.timestamp) <= GameTimeLib.currentDayIndexAt(lastCompletedAt(game))) {
-            return false;
-        }
-        uint24 lvl = uint24(s0 >> (GameSlots.LEVEL_OFFSET * 8));
-        uint256 next = uint128(uint256(VM.load(game, bytes32(GameSlots.PRIZE_POOLS_PACKED))));
-        return next <= prizePoolTarget(game, lvl + 1);
+        // Read through the cheatcode: a caller that moves the clock more than once in one function
+        // would otherwise see the compiler reuse the first `block.timestamp`.
+        return GameTimeLib.currentDayIndexAt(VM.getBlockTimestamp())
+            > GameTimeLib.currentDayIndexAt(lastCompletedAt(game));
     }
 
     /// @notice The next-pool target `nextPrizePool` must exceed for `purchaseLvl` (>= 1).
