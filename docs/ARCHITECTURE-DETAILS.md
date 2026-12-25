@@ -372,8 +372,8 @@ caller who waits for a higher multiplier leaves the work open to every other cal
 Admission bounds live in `MineFlipGasBounds` (cold-path, including new-state gas, with no reservoir
 assumed unless a constant says so). Among the largest: `LEVEL_ONE_DRAW` 7.7M, `DAILY_APPLY` 7.2M,
 `TRANSITION_CLOSE` 6.2M, `TICKET_ROUND_MAX` 5.1M, `JACKPOT_BATTLE_DRAW` 4.7M,
-`TICKET_DIRECT_ROUND_GAS_MAX` 4.5M (each further 32-winner direct ticket award round; at
-Glamsterdam a round that creates up to 80 new slots can cost 9.823M and needs a reservoir, a higher
+`TICKET_DIRECT_ROUND_GAS_MAX` 4.4M (each further 32-winner direct ticket award round; at
+Glamsterdam a round that creates up to 80 new slots can cost 9.742M and needs a reservoir, a higher
 multiplier or a call in which it is the call's first unit of work),
 `RNG_DAILY_REQUEST` 4.4M (plus `GNRUS_TICKET_PURCHASE` 2.125M on a request that can end the
 purchase phase), `BAF_AWARD_GROUP` 3.6M, `BAF_VAULT_SETTLE` 3.5M, `HUMAN_ENTRY_GAS` 3.2M,

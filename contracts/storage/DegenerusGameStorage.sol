@@ -2283,6 +2283,25 @@ abstract contract DegenerusGameStorage {
         }
     }
 
+    /// @dev _bucketAppendLanes for a trait whose live bit the caller has already seen at this
+    ///      level: the header belongs to the current generation, so neither the bitmap nor its
+    ///      stale flag is read again. Writes the same header and data words.
+    function _bucketAppendLive(uint256 levelSlot, uint256 traitId, uint256 lanesWord, uint256 count) internal {
+        assembly ("memory-safe") {
+            let elem := add(levelSlot, traitId)
+            let header := sload(elem)
+            let len := and(header, 0xffffffff)
+            let fill := and(len, 7)
+            let tail := or(shr(32, header), shl(shl(5, fill), lanesWord))
+            if gt(add(fill, count), 7) {
+                mstore(0, elem)
+                sstore(add(keccak256(0, 32), shr(3, len)), tail)
+                tail := shr(shl(5, sub(8, fill)), lanesWord)
+            }
+            sstore(elem, or(add(len, count), shl(32, tail)))
+        }
+    }
+
     // =========================================================================
     // Ticket Queue Key Encoding
     // =========================================================================

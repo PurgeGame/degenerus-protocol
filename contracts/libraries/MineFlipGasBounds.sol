@@ -9,12 +9,12 @@ pragma solidity 0.8.38;
 ///      reserves are identified beside their constants.
 ///      Continuations use caller calibration; first mandatory progress bypasses estimates.
 library MineFlipGasBounds {
-    // Fixed 32-winner direct round. Osaka cold worst 2.320M. Glamsterdam: at most 1.989M execution
+    // Fixed 32-winner direct round. Osaka cold worst 2.239M. Glamsterdam: at most 1.908M execution
     // plus 97,920 per new slot. Past a buffer's high-water mark a round writes at most 24 new
-    // words: at most 4.34M, measured worst 3.58M. A common round over a never-used buffer writes
-    // 32 new headers and words, measured 3.627M. Rounds with more new slots (at most 80, 9.823M)
-    // need a reservoir, a multiplier or a smaller call.
-    uint256 internal constant TICKET_DIRECT_ROUND_GAS_MAX = 4_500_000;
+    // words: at most 4.26M. A common round over a never-used buffer writes 32 new headers and
+    // words, measured 3.643M. Rounds with more new slots (at most 80, 9.742M) need a reservoir, a
+    // multiplier or a smaller call.
+    uint256 internal constant TICKET_DIRECT_ROUND_GAS_MAX = 4_400_000;
     // Eight packed winner draws, padding redraws, deity cache and batch event.
     uint256 internal constant TICKET_DIRECT_GROUP_GAS = 65_000;
     // Dispatch, decoding and checkpoint normalization; selection is admitted separately.

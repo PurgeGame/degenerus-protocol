@@ -76,8 +76,10 @@ SOURCES = (
 # comments are stripped); the loan model is unaffected.
 # Reviewed 2026-12-25: Storage changes comments and the `costWei` that ClaimableSpent reports for a
 #   shortfall; no balance, price or queue changes, so the loan model is unaffected.
+# Reviewed 2026-12-25 (second edit): Storage gains `_bucketAppendLive`, a trait-list append that only
+#   the ticket worker calls; no loan, price or queue function changes.
 SOURCE_SHA256 = {
-    "contracts/storage/DegenerusGameStorage.sol": "2cca8dfdb702a46495e4f6e8599a55ecad642f9cc6d8687d5a49d298477df9f1",
+    "contracts/storage/DegenerusGameStorage.sol": "1216abcaf9f5ac493eab9fb430b9ffc47581add79834c503e110083d1db87c61",
     "contracts/modules/DegenerusGameMintStreakUtils.sol": "f5ba1d5ea08a1e8264bf23c1bc4db391bbb94227a9b6316b9151aefbf402521f",
     "contracts/modules/DegenerusGameWhaleModule.sol": "44c48473204d081ec69d7bfd909f3573d09760b71e3bac438a7e0159f514207c",
     "contracts/libraries/PriceLookupLib.sol": "0bb11a64614fa8ed30a40a5847b7fb10e795de4e01ec1dc550fbd7f8ef460836",

@@ -63,7 +63,7 @@
 // reports `measured X vs ref Y` so the source of drift is immediately visible.
 // Re-pin only after an explicit code change explains the delta.
 
-const WEIGHTED_COLOR_BUCKET_GAS_REF       = 21636;
+const WEIGHTED_COLOR_BUCKET_GAS_REF       = 21510;
 const WEIGHTED_COLOR_BUCKET_TOLERANCE     = 100;  // ±100 gas
 
 // PICK_SOLO_QUADRANT_HARD_BOUND — measured-realistic ceiling on the

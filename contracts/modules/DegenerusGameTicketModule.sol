@@ -282,6 +282,7 @@ contract DegenerusGameTicketModule is GameJackpotEvents, DegenerusGameJackpotDra
         for (uint256 j; j < count; ++j) order |= j << (8 * j);
         uint256[4] memory reveals;
         uint256 levelSlot = _traitBufferBase(lvl);
+        uint256 live = _traitBitmap(lvl);
         for (uint256 q; q < 4; ++q) {
             if (q != 0) {
                 uint256 entropy = EntropyLib.hash3(RngTags.TICKET_SHUFFLE, seed, q);
@@ -305,7 +306,8 @@ contract DegenerusGameTicketModule is GameJackpotEvents, DegenerusGameJackpotDra
             for (uint256 base; base < count; base += 8) {
                 uint256 n = count - base;
                 if (n > 8) n = 8;
-                uint256 traits = _directQuadrant(lvl, levelSlot, mixed[base >> 3], n,
+                uint256 traits;
+                (traits, live) = _directQuadrant(lvl, levelSlot, live, mixed[base >> 3], n,
                     EntropyLib.hash3(RngTags.TICKET_GROUP, seed, base / 8), q);
                 for (uint256 j; j < n; ++j) {
                     uint256 pos = uint8(order >> (8 * (base + j)));
@@ -316,24 +318,11 @@ contract DegenerusGameTicketModule is GameJackpotEvents, DegenerusGameJackpotDra
         emit JackpotTicketBatchTraits(lvl, uint8(count), lanes, reveals);
     }
 
-    function _directQuadrant(uint24 lvl, uint256 levelSlot, uint256 lanes, uint256 count, uint256 seed, uint256 q)
-        private returns (uint256 traits)
+    function _directQuadrant(uint24 lvl, uint256 levelSlot, uint256 live, uint256 lanes, uint256 count, uint256 seed, uint256 q)
+        private returns (uint256 traits, uint256 nextLive)
     {
-        uint8 trait = DegenerusTraitUtils.traitFromWord(uint64(seed >> (64 * q))) | uint8(q << 6);
-        if (((trait >> 3) & 7) < ROUND_SPLIT_COLOR) {
-            _bucketAppendLanes(levelSlot, trait, lanes, count, lvl);
-            return (uint256(trait) << (8 * q)) *
-                0x0000000100000001000000010000000100000001000000010000000100000001;
-        }
-        // Rare colors retain the ordinary generator's symbol splitting and cap.
-        RoundSeats memory st;
-        st.lvl = lvl;
-        st.seated = count;
-        for (uint256 j; j < count; ++j) {
-            st.ownerIdx[j] = uint32(lanes >> (32 * j));
-            st.owed[j] = 4;
-        }
-        (traits,) = _runQuadrant(st, levelSlot, seed, q);
+        (traits, nextLive) = _runQuadrant(levelSlot, lvl, live, seed, q, lanes, count);
+        traits <<= 8 * q;
     }
 
     function runTicketWork_g1150(uint24 anchor, uint256 allowance) external returns (MineFlipGas.Result memory) {
@@ -553,8 +542,7 @@ contract DegenerusGameTicketModule is GameJackpotEvents, DegenerusGameJackpotDra
             bool goldSixTaken = _goldSixTaken(lvl);
             uint256 replayFlag = goldSixTaken ? TicketEntropy.GOLD_SIX_TAKEN : 0;
             // The generator retains no memory references and makes no external calls.
-            // Reclaim its arrays and hash preimages after their complete storage flush;
-            // Solidity zero-initializes the scratch arrays again on the next run.
+            // Reclaim its hash preimages after the complete storage flush.
             uint256 free;
             assembly ("memory-safe") { free := mload(0x40) }
             _generateTraitRun(c.stream, c.offset, uint32(emitted), entropy, ownerPos, goldSixTaken);
@@ -605,16 +593,19 @@ contract DegenerusGameTicketModule is GameJackpotEvents, DegenerusGameJackpotDra
     /// @dev Seats of the round drain, kept in queue order so a vacated seat is refilled by
     ///      the next entry and the seated set is always the first unexhausted entries from
     ///      the cursor — the property a budget-split resume rebuilds from storage alone.
+    ///      The four seat words carry one uint32 lane per seat, seat j in bits 32j..32j+31;
+    ///      lanes past `seated` are zero.
     struct RoundSeats {
         uint80 snapDone;
-        uint256 levelSlot;
         uint32 round;
-        uint32[8] queueIdx;
-        uint32[8] owed;
-        uint8[8] rem;
-        uint256[8] ownerIdx;
+        uint256 queueIdx;
+        uint256 owed;
+        uint256 rem;
+        uint256 owners;
         uint256 seated;
         uint256 cur;
+        // Traits whose buckets already belong to this level; this call's appends keep it current.
+        uint256 live;
         uint24 lvl;
         uint24 rk;
         // Queue lanes are read-only during the call; adjacent seats share this cached word.
@@ -625,22 +616,20 @@ contract DegenerusGameTicketModule is GameJackpotEvents, DegenerusGameJackpotDra
         uint256 queueTotal;
     }
 
+    /// @dev The value 1 in each of the eight uint32 lanes.
+    uint256 private constant LANE_ONES = 0x0000000100000001000000010000000100000001000000010000000100000001;
+
     uint64 private constant TICKET_LCG_MULT = 6364136223846793005;
 
-    struct TraitRunWork {
-        uint32[256] counts;
-        uint8[256] touchedTraits;
-        uint16 touchedLen;
-        uint256 endIndex;
-        uint256 i;
-        uint24 lvl;
-        bool goldSixTaken;
-    }
+    /// @dev The value 1, and the high bit, in each of a word's 32 bytes.
+    uint256 private constant BYTE_ONES = 0x0101010101010101010101010101010101010101010101010101010101010101;
+    uint256 private constant BYTE_HIGH = 0x8080808080808080808080808080808080808080808080808080808080808080;
 
     /// @dev Per-entry trait generation in the Game's storage context, called by the ticket worker.
     ///      The entry's immutable stream identity seeds each aligned group of sixteen. The caller
     ///      reserves generation plus the complete bucket flush, prepares the full level and
-    ///      validates ownerIdx. This writer makes no external calls.
+    ///      validates ownerIdx. A run is at most 32 entries (TICKET_SOLO_MAX_ENTRIES), so its
+    ///      traits fit one word. This writer makes no external calls.
     function _generateTraitRun(
         uint256 baseKey,
         uint32 startIndex,
@@ -649,63 +638,60 @@ contract DegenerusGameTicketModule is GameJackpotEvents, DegenerusGameJackpotDra
         uint256 ownerIdx,
         bool goldSixTaken
     ) private {
-        TraitRunWork memory c;
-        c.goldSixTaken = goldSixTaken;
+        unchecked {
+            if (startIndex & 15 != 0) revert E();
+            if (uint256(startIndex) + count > uint256(type(uint32).max) + 1) revert E();
+            uint256 traits = _rollTraits(baseKey, startIndex, count, entropyWord, goldSixTaken);
 
-        if (startIndex & 15 != 0) revert E();
-        c.endIndex = uint256(startIndex) + count;
-        if (c.endIndex > uint256(type(uint32).max) + 1) revert E();
-        c.i = startIndex;
-        c.lvl = uint24(baseKey >> 224);
-
-        // Generate traits in groups of 16, using LCG for deterministic randomness.
-        while (c.i < c.endIndex) {
-            uint256 groupIdx = c.i >> 4;
-
-            // The tag, committed word, wallet-free batch key and group index fix the traits.
-            // Mask the wallet ID out of baseKey; LCG iteration expands the same group seed
-            // regardless of the wallet that receives the tickets.
-            uint256 seed = uint256(
-                EntropyLib.hash4(RngTags.TICKET_TRAITS, entropyWord, baseKey & ~(uint256(type(uint32).max) << TicketEntropy.ID_SHIFT), groupIdx)
-            );
-            uint64 s = uint64(seed) | 1;
-            uint8 offset = uint8(c.i & 15);
-            unchecked {
-                s = s * (TICKET_LCG_MULT + uint64(offset)) + uint64(offset);
-            }
-
-            for (uint8 j = offset; j < 16 && c.i < c.endIndex; ) {
-                unchecked {
-                    s = s * TICKET_LCG_MULT + 1; // LCG step
-
-                    // Generate trait using weighted distribution, add quadrant offset.
-                    uint8 traitId = DegenerusTraitUtils.traitFromWord(s) +
-                        (uint8(c.i & 3) << 6);
-
-                    if (traitId == GoldSixLib.TRAIT) {
-                        if (c.goldSixTaken) traitId = GoldSixLib.replacement(s);
-                        else c.goldSixTaken = true;
-                    }
-
-                    // Track first occurrence of each trait for batch writing.
-                    if (c.counts[traitId]++ == 0) {
-                        c.touchedTraits[c.touchedLen++] = traitId;
-                    }
-                    ++c.i;
-                    ++j;
+            // One append per distinct trait, in first-occurrence order. `pending` holds the high
+            // bit of every entry's byte that no append has covered yet.
+            uint24 lvl = uint24(baseKey >> 224);
+            uint256 levelSlot = _traitBufferBase(lvl);
+            uint256 live = _traitBitmap(lvl);
+            uint256 pending = BYTE_HIGH & (type(uint256).max >> (256 - 8 * uint256(count)));
+            for (uint256 shift; pending != 0; shift += 8) {
+                if ((pending >> shift) & 0x80 == 0) continue;
+                uint256 traitId = uint8(traits >> shift);
+                // A byte of `diff` is zero where the entry has this trait; adding 0x7f to its low
+                // seven bits sets the high bit of every other byte and carries into no neighbor.
+                uint256 diff = traits ^ (traitId * BYTE_ONES);
+                uint256 same = pending & ~(((diff & ~BYTE_HIGH) + ~BYTE_HIGH) | diff);
+                pending ^= same;
+                uint256 occurrences = ((same >> 7) * BYTE_ONES) >> 248;
+                if (occurrences <= 8 && (live >> traitId) & 1 != 0) {
+                    _bucketAppendLive(levelSlot, traitId, ownerIdx * (LANE_ONES >> (256 - 32 * occurrences)), occurrences);
+                } else {
+                    _bucketAppendRun(levelSlot, uint8(traitId), ownerIdx, occurrences, lvl);
                 }
             }
         }
+    }
 
-        // Trait headers are contiguous inside the selected parity buffer.
-        uint256 levelSlot = _traitBufferBase(c.lvl);
-
-        // Batch-write the packed lanes, one run per distinct trait.
-        for (uint16 u; u < c.touchedLen; ) {
-            uint8 traitId = c.touchedTraits[u];
-            _bucketAppendRun(levelSlot, traitId, ownerIdx, c.counts[traitId], c.lvl);
-            unchecked {
-                ++u;
+    /// @dev Roll up to 32 entries from an aligned start: entry j's trait in byte j, low first.
+    function _rollTraits(uint256 baseKey, uint256 startIndex, uint256 count, uint256 entropyWord, bool goldSixTaken)
+        private pure returns (uint256 traits)
+    {
+        unchecked {
+            // Mask the wallet ID out of baseKey: the tag, committed word, wallet-free batch key
+            // and group index fix the traits, whichever wallet receives the tickets.
+            uint256 stream = baseKey & ~(uint256(type(uint32).max) << TicketEntropy.ID_SHIFT);
+            uint256 j;
+            while (j < count) {
+                // The generator is modulo 2^64: only the low 64 bits of s are ever read.
+                uint256 s = uint256(EntropyLib.hash4(RngTags.TICKET_TRAITS, entropyWord, stream, (startIndex + j) >> 4)) | 1;
+                s *= TICKET_LCG_MULT;
+                uint256 stop = j + 16;
+                if (stop > count) stop = count;
+                for (; j < stop; ++j) {
+                    s = s * TICKET_LCG_MULT + 1; // LCG step
+                    // Weighted color and uniform symbol; the quadrant is the entry's index mod 4.
+                    uint256 traitId = DegenerusTraitUtils.traitFromWord(uint64(s)) | ((j & 3) << 6);
+                    if (traitId == GoldSixLib.TRAIT) {
+                        if (goldSixTaken) traitId = GoldSixLib.replacement(uint64(s));
+                        else goldSixTaken = true;
+                    }
+                    traits |= traitId << (8 * j);
+                }
             }
         }
     }
@@ -730,7 +716,8 @@ contract DegenerusGameTicketModule is GameJackpotEvents, DegenerusGameJackpotDra
         st.queueBase = queueBase;
         st.queueWordIndex = type(uint256).max;
         st.snapDone = shift == 0 ? 0 : SNAP_DONE_BIT;
-        st.levelSlot = _traitBufferBase(lvl);
+        st.live = _traitBitmap(lvl);
+        uint256 levelSlot = _traitBufferBase(lvl);
         st.round = ticketRound;
         uint256 seats = ticketSeats;
         while (seats != 0) {
@@ -749,8 +736,7 @@ contract DegenerusGameTicketModule is GameJackpotEvents, DegenerusGameJackpotDra
             // neither roll with four seats nor fall through to later solo owners.
             if (st.cur < total && st.seated < ROUND_SEATS) break;
             if (st.seated < ROUND_MIN_SEATS || !MineFlipGas.canRun(meter, ROUND_MAX, TAIL)) break;
-            for (uint256 j; j < st.seated; ++j) emitted += st.owed[j] > 4 ? 4 : st.owed[j];
-            _runRound(st, lvl, st.levelSlot, st.round, entropy);
+            emitted += _runRound(st, lvl, levelSlot, st.round, entropy);
             unchecked { ++st.round; }
             progressed = true;
             MineFlipGas.markProgress(meter);
@@ -758,10 +744,11 @@ contract DegenerusGameTicketModule is GameJackpotEvents, DegenerusGameJackpotDra
         if (ticketRound != st.round) ticketRound = st.round;
         uint256 word;
         for (uint256 j; j < st.seated; ++j) {
-            _setEntryOwed(rk, uint32(st.ownerIdx[j]),
-                uint80(st.ownerIdx[j] << OWNER_IDX_SHIFT) |
-                (uint80(st.owed[j]) << 8) | uint80(st.rem[j]) | st.snapDone);
-            word |= (uint256(st.queueIdx[j]) + 1) << (32 * j);
+            uint256 lane = 32 * j;
+            uint32 owner = uint32(st.owners >> lane);
+            _setEntryOwed(rk, owner, (uint80(owner) << uint80(OWNER_IDX_SHIFT)) |
+                (uint80(uint32(st.owed >> lane)) << 8) | uint80(uint8(st.rem >> lane)) | st.snapDone);
+            word |= (uint256(uint32(st.queueIdx >> lane)) + 1) << lane;
         }
         if (word != ticketSeats) ticketSeats = word;
         return (st.cur, progressed, emitted);
@@ -804,136 +791,205 @@ contract DegenerusGameTicketModule is GameJackpotEvents, DegenerusGameJackpotDra
             rem = 0;
             _setEntryOwed(st.rk, ownerPos, (packed & OWNER_IDX_MASK) | snapDone | (uint80(1) << 8));
         }
-        uint256 j = st.seated;
-        st.queueIdx[j] = uint32(qi);
-        st.owed[j] = owed;
-        st.rem[j] = rem;
-        st.ownerIdx[j] = ownerPos;
-        st.seated = j + 1;
+        uint256 lane = 32 * st.seated;
+        st.queueIdx |= uint256(uint32(qi)) << lane;
+        st.owed |= uint256(owed) << lane;
+        st.rem |= uint256(rem) << lane;
+        st.owners |= uint256(ownerPos) << lane;
+        ++st.seated;
     }
 
-    /// @dev One quadrant of a round: roll its trait off the seed slice, write one lane word
-    ///      (or eight single lanes across the symbols for a rare color), returning
-    ///      this quadrant's contribution to the seat-trait word and mask.
+    /// @dev One quadrant for `n` packed owner lanes: roll its trait off the seed slice, write one
+    ///      lane word (or `n` single lanes across the symbols for a rare color), returning each
+    ///      owner's trait in the low byte of its lane and the updated live-trait bitmap.
     function _runQuadrant(
-        RoundSeats memory st,
         uint256 levelSlot,
+        uint24 lvl,
+        uint256 live,
         uint256 seed,
-        uint256 q
-    ) private returns (uint256 traitBits, uint32 maskBits) {
-        uint64 slice = uint64(seed >> (64 * q));
-        uint8 base = DegenerusTraitUtils.traitFromWord(slice) | uint8(q << 6);
-        bool split = ((base >> 3) & 7) >= ROUND_SPLIT_COLOR;
-        // Bits 40..42 of the slice are unused by traitFromWord: the split rotation.
-        uint256 rot = (slice >> 40) & 7;
-        uint256 lanes;
-        uint256 n;
-        uint256 seated = st.seated;
-        for (uint256 j; j < seated; ) {
-            if (st.owed[j] > q) {
-                uint8 trait = base;
-                if (split) {
-                    trait = (base & 0xF8) | uint8((n + rot) & 7);
-                    // Seated entries flush immediately: query the cap only for an
-                    // actual gold-six candidate, with no eager read on common rounds.
-                    if (trait == GoldSixLib.TRAIT && _goldSixTaken(st.lvl)) {
-                        trait = GoldSixLib.replacement(seed);
-                    }
-                    _bucketAppendRun(levelSlot, trait, st.ownerIdx[j], 1, st.lvl);
-                } else {
-                    lanes |= st.ownerIdx[j] << (32 * n);
-                }
-                traitBits |= uint256(trait) << (32 * j + 8 * q);
-                maskBits |= uint32(1) << uint32(4 * j + q);
-                unchecked {
-                    ++n;
-                }
+        uint256 q,
+        uint256 lanes,
+        uint256 n
+    ) private returns (uint256 traits, uint256 nextLive) {
+        unchecked {
+            uint64 slice = uint64(seed >> (64 * q));
+            uint256 base = DegenerusTraitUtils.traitFromWord(slice) | (q << 6);
+            if (((base >> 3) & 7) < ROUND_SPLIT_COLOR) {
+                if (n != 0) live = _appendTrait(levelSlot, lvl, live, base, lanes, n);
+                return (base * (LANE_ONES >> (256 - 32 * n)), live);
             }
-            unchecked {
-                ++j;
+            // Bits 40..42 of the slice are unused by traitFromWord: the split rotation.
+            uint256 rot = (slice >> 40) & 7;
+            for (uint256 k; k < n; ++k) {
+                uint256 trait = (base & 0xF8) | ((k + rot) & 7);
+                // Seated entries flush immediately: query the cap only for an
+                // actual gold-six candidate, with no eager read on common rounds.
+                if (trait == GoldSixLib.TRAIT && _goldSixTaken(lvl)) {
+                    trait = GoldSixLib.replacement(seed);
+                }
+                live = _appendTrait(levelSlot, lvl, live, trait, uint32(lanes >> (32 * k)), 1);
+                traits |= trait << (32 * k);
             }
+            return (traits, live);
         }
-        if (!split && n != 0) {
-            _bucketAppendLanes(levelSlot, base, lanes, n, st.lvl);
+    }
+
+    /// @dev Append up to eight owner lanes. A trait's first append at this level claims its bucket
+    ///      through the bitmap; later ones know the header is current.
+    function _appendTrait(uint256 levelSlot, uint24 lvl, uint256 live, uint256 trait, uint256 lanes, uint256 n)
+        private returns (uint256)
+    {
+        if ((live >> trait) & 1 != 0) {
+            _bucketAppendLive(levelSlot, trait, lanes, n);
+            return live;
+        }
+        _bucketAppendLanes(levelSlot, uint8(trait), lanes, n, lvl);
+        return live | (uint256(1) << trait);
+    }
+
+    /// @dev Bit 31 of every nonzero uint32 lane; no lane carries into its neighbor.
+    function _nonzeroLanes(uint256 lanes) private pure returns (uint256) {
+        unchecked {
+            uint256 low = LANE_ONES * 0x7fffffff;
+            return (((lanes & low) + low) | lanes) & (LANE_ONES << 31);
         }
     }
 
     /// @dev One round: roll, write the four quadrant words, emit, consume, compact.
+    ///      Returns the entries created: min(owed, 4) of every seat.
     function _runRound(
         RoundSeats memory st,
         uint24 lvl,
         uint256 levelSlot,
         uint32 round,
         uint256 entropy
-    ) private {
-        uint256 seed = uint256(EntropyLib.hash4(RngTags.TICKET_ROUND, entropy, lvl, round));
-        uint256 seated = st.seated;
-        uint256 seatTraits;
-        uint32 seatMask;
-
-        for (uint256 q; q < 4; ) {
-            (uint256 traitBits, uint32 maskBits) = _runQuadrant(st, levelSlot, seed, q);
-            seatTraits |= traitBits;
-            seatMask |= maskBits;
-            unchecked {
-                ++q;
-            }
-        }
-
-        _emitEntryTraits(st, lvl, seatTraits, seatMask, 0);
-        if (seated > 4) _emitEntryTraits(st, lvl, seatTraits >> 128, seatMask >> 16, 4);
-
-        // Consume one ticket per seat; exhausted seats roll their remainder, then leave.
-        uint256 k;
-        for (uint256 j; j < seated; ) {
-            uint32 owed = st.owed[j];
-            uint8 rem = st.rem[j];
-            unchecked {
-                owed -= owed > 4 ? 4 : owed;
-            }
-            if (owed == 0) {
-                if (rem != 0) {
-                    uint256 stream = TicketEntropy.identity(st.rk, lvl,
-                        TicketEntropy.queueIndex(st.queueIdx[j], st.queueStart, st.queueTotal), uint32(st.ownerIdx[j]));
-                    if (TicketEntropy.remainder(stream, entropy, rem)) owed = 1;
-                    rem = 0;
+    ) private returns (uint256 entries) {
+        unchecked {
+            uint256 seed = uint256(EntropyLib.hash4(RngTags.TICKET_ROUND, entropy, lvl, round));
+            uint256 seated = st.seated;
+            uint256 ones = LANE_ONES >> (256 - 32 * seated);
+            uint256 owed = st.owed;
+            // Every seat owes at least a whole ticket: no owed lane is below four.
+            bool whole = _nonzeroLanes(owed & (LANE_ONES * 0xfffffffc)) == ones << 31;
+            uint256 traits;
+            uint256 mask;
+            if (whole) {
+                uint256 owners = st.owners;
+                uint256 live = st.live;
+                for (uint256 q; q < 4; ++q) {
+                    uint256 quadrant;
+                    (quadrant, live) = _runQuadrant(levelSlot, lvl, live, seed, q, owners, seated);
+                    traits |= quadrant << (8 * q);
                 }
-                if (owed == 0) {
-                    _setEntryOwed(st.rk, uint32(st.ownerIdx[j]), 0);
-                    unchecked {
-                        ++j;
+                st.live = live;
+                entries = 4 * seated;
+                mask = (uint256(1) << entries) - 1;
+            } else {
+                (traits, mask, entries) = _runPartialRound(st, lvl, levelSlot, seed);
+            }
+
+            _emitEntryTraits(st, lvl, traits, mask, 0);
+            if (seated > 4) _emitEntryTraits(st, lvl, traits >> 128, mask >> 16, 4);
+
+            // Consume one ticket per seat. No lane borrows: each holds at least four.
+            if (whole) {
+                uint256 left = owed - (ones << 2);
+                if (_nonzeroLanes(left) == ones << 31) {
+                    st.owed = left;
+                    return entries;
+                }
+            }
+            _leaveSeats(st, lvl, entropy);
+        }
+    }
+
+    /// @dev The quadrants of a round in which some seat owes fewer than four entries: quadrant q
+    ///      takes only the seats owing more than q, in seat order.
+    function _runPartialRound(RoundSeats memory st, uint24 lvl, uint256 levelSlot, uint256 seed)
+        private returns (uint256 traits, uint256 mask, uint256 entries)
+    {
+        unchecked {
+            uint256 seated = st.seated;
+            uint256 owed = st.owed;
+            uint256 owners = st.owners;
+            for (uint256 q; q < 4; ++q) {
+                uint256 lanes;
+                uint256 n;
+                for (uint256 j; j < seated; ++j) {
+                    if (uint32(owed >> (32 * j)) > q) lanes |= uint256(uint32(owners >> (32 * j))) << (32 * n++);
+                }
+                uint256 quadrant;
+                (quadrant, st.live) = _runQuadrant(levelSlot, lvl, st.live, seed, q, lanes, n);
+                entries += n;
+                for (uint256 j; j < seated; ++j) {
+                    if (uint32(owed >> (32 * j)) > q) {
+                        traits |= uint256(uint8(quadrant)) << (32 * j + 8 * q);
+                        mask |= uint256(1) << (4 * j + q);
+                        quadrant >>= 32;
                     }
-                    continue;
                 }
             }
-            if (k != j) {
-                st.queueIdx[k] = st.queueIdx[j];
-                st.ownerIdx[k] = st.ownerIdx[j];
-            }
-            st.owed[k] = owed;
-            st.rem[k] = rem;
-            unchecked {
-                ++k;
-                ++j;
-            }
         }
-        st.seated = k;
+    }
+
+    /// @dev Consume one ticket per seat; exhausted seats roll their remainder, then leave.
+    function _leaveSeats(RoundSeats memory st, uint24 lvl, uint256 entropy) private {
+        unchecked {
+            uint256 end = 32 * st.seated;
+            uint256 owedLanes = st.owed;
+            uint256 remLanes = st.rem;
+            uint256 ownerLanes = st.owners;
+            uint256 queueLanes = st.queueIdx;
+            st.owed = 0;
+            st.rem = 0;
+            st.owners = 0;
+            st.queueIdx = 0;
+            uint256 k;
+            for (uint256 j; j < end; j += 32) {
+                uint32 owed = uint32(owedLanes >> j);
+                uint8 rem = uint8(remLanes >> j);
+                uint32 owner = uint32(ownerLanes >> j);
+                owed -= owed > 4 ? 4 : owed;
+                if (owed == 0) {
+                    if (rem != 0) {
+                        uint256 stream = TicketEntropy.identity(st.rk, lvl,
+                            TicketEntropy.queueIndex(uint32(queueLanes >> j), st.queueStart, st.queueTotal), owner);
+                        if (TicketEntropy.remainder(stream, entropy, rem)) owed = 1;
+                        rem = 0;
+                    }
+                    if (owed == 0) {
+                        _setEntryOwed(st.rk, owner, 0);
+                        continue;
+                    }
+                }
+                st.owed |= uint256(owed) << k;
+                st.rem |= uint256(rem) << k;
+                st.owners |= uint256(owner) << k;
+                st.queueIdx |= uint256(uint32(queueLanes >> j)) << k;
+                k += 32;
+            }
+            st.seated = k / 32;
+        }
     }
 
     /// @dev One ABI word carries sixteen trait bytes plus their sixteen presence bits.
-    ///      Unused trailing seats have zero topics even when compaction left stale memory.
+    ///      Unused trailing seats have zero topics.
     function _emitEntryTraits(
         RoundSeats memory st,
         uint24 lvl,
         uint256 traits,
-        uint32 mask,
+        uint256 mask,
         uint256 offset
     ) private {
-        uint256 prefix = uint256(lvl) << 160;
-        uint256 p0 = prefix | st.ownerIdx[offset];
-        uint256 p1 = offset + 1 < st.seated ? prefix | st.ownerIdx[offset + 1] : 0;
-        uint256 p2 = offset + 2 < st.seated ? prefix | st.ownerIdx[offset + 2] : 0;
-        uint256 p3 = offset + 3 < st.seated ? prefix | st.ownerIdx[offset + 3] : 0;
-        emit EntryTraitsRevealed(p0, p1, p2, p3, uint144(uint128(traits)) | (uint144(uint16(mask)) << 128));
+        unchecked {
+            uint256 prefix = uint256(lvl) << 160;
+            uint256 seated = st.seated;
+            uint256 owners = st.owners >> (32 * offset);
+            uint256 p0 = prefix | uint32(owners);
+            uint256 p1 = offset + 1 < seated ? prefix | uint32(owners >> 32) : 0;
+            uint256 p2 = offset + 2 < seated ? prefix | uint32(owners >> 64) : 0;
+            uint256 p3 = offset + 3 < seated ? prefix | uint32(owners >> 96) : 0;
+            emit EntryTraitsRevealed(p0, p1, p2, p3, uint144(uint128(traits)) | (uint144(uint16(mask)) << 128));
+        }
     }
 }

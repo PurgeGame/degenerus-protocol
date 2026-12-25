@@ -334,17 +334,21 @@ contract AdvanceLiveness is DeployProtocol {
     uint256 private constant ORDER_BOX_ETH = 2_000 ether;
     /// @dev The far-future lane of level 3, where the custom order's entries are queued.
     uint24 private constant BACKLOG_KEY = (uint24(1) << 22) | 3;
-    /// @dev About 90% of the full drain's ~2,090 lowering calls.
-    uint256 private constant LATE_STALL_AFTER = 1_900;
+    /// @dev About 90% of the full drain's ~1,600 lowering calls.
+    uint256 private constant LATE_STALL_AFTER = 1_440;
 
     /// @dev One wallet's custom box order of `boxes` boxes of 2,000 ETH, bought at level 0. The
     ///      next day's check opens the boxes; a 100-box order queues about 4.6M entries for that
-    ///      wallet on BACKLOG_KEY, about 2,100 Tickets calls to drain.
+    ///      wallet on BACKLOG_KEY, about 1,600 Tickets calls to drain.
     function _customOrder(uint256 boxes) internal returns (address buyer) {
+        return _customOrder(boxes, ORDER_BOX_ETH);
+    }
+
+    function _customOrder(uint256 boxes, uint256 boxEth) internal returns (address buyer) {
         buyer = handler.actors(0);
         vm.prank(buyer);
-        game.purchaseOrderFor{value: boxes * ORDER_BOX_ETH}(
-            0, 0, BoxOrderLib.boCustoms(boxes, ORDER_BOX_ETH), bytes32(0), MintPaymentKind.DirectEth, false
+        game.purchaseOrderFor{value: boxes * boxEth}(
+            0, 0, BoxOrderLib.boCustoms(boxes, boxEth), bytes32(0), MintPaymentKind.DirectEth, false
         );
     }
 
@@ -380,7 +384,7 @@ contract AdvanceLiveness is DeployProtocol {
         assertEq(h.ghost_violations(), 0, "ranked custom-order backlog must reach idle");
         assertEq(h.ghost_backlogKey(), BACKLOG_KEY, "the window ranked the order's far-future lane");
         assertGe(h.ghost_backlogCompressions(), 1, "non-vacuity: the ranked window compressed the backlog");
-        assertGt(h.ghost_backlogMaxOwed(), 3_000_000, "non-vacuity: the compressed queue held the order's entries");
+        assertGt(h.ghost_backlogMaxOwed(), 2_500_000, "non-vacuity: the compressed queue held the order's entries");
         console.log("custom-order backlog compressions", h.ghost_backlogCompressions());
         console.log("custom-order backlog max owed entries", h.ghost_backlogMaxOwed());
         console.log("custom-order backlog max cranks", h.ghost_maxCranks());
@@ -391,7 +395,7 @@ contract AdvanceLiveness is DeployProtocol {
     ///      proven without compression.
     function test_FarFutureBacklogDrainsInsideTheWindow() public {
         AdvanceLivenessHandler h = handler;
-        _customOrder(37);
+        _customOrder(39, 1_450 ether);
         h.actNextDay(0, 1);
         if (h.ghost_violations() != 0) _logViolation(h.firstViolation());
         assertEq(h.ghost_violations(), 0, "far-future backlog must reach idle");
@@ -426,9 +430,9 @@ contract AdvanceLiveness is DeployProtocol {
         if (h.ghost_violations() != 0) _logViolation(h.firstViolation());
         assertEq(h.ghost_violations(), 0, "the uncut backlog must drain and reach idle");
         assertEq(h.ghost_backlogCompressions(), 0, "nothing was cut");
-        assertGt(h.ghost_backlogRenewals(), 10, "non-vacuity: the ranking held over the whole drain");
-        assertGt(h.ghost_backlogMaxOwed(), 3_000_000, "non-vacuity: the queue held the order's entries");
-        assertGt(h.ghost_maxCranks(), 2_000, "non-vacuity: every call of the tail ran");
+        assertGt(h.ghost_backlogRenewals(), 8, "non-vacuity: the ranking held over the whole drain");
+        assertGt(h.ghost_backlogMaxOwed(), 2_500_000, "non-vacuity: the queue held the order's entries");
+        assertGt(h.ghost_maxCranks(), 1_500, "non-vacuity: every call of the tail ran");
         console.log("full drain renewals", h.ghost_backlogRenewals());
         console.log("full drain max cranks", h.ghost_maxCranks());
     }

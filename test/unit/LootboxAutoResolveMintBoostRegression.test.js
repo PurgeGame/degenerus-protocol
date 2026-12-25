@@ -65,7 +65,7 @@ describe("LootboxAutoResolveMintBoostRegression", function () {
         const next = ticket.indexOf("\n    function ", start + 1);
         return ticket.slice(start, next < 0 ? ticket.length : next);
       }
-      for (const name of ["_solo", "_seatEntry", "_runRound"]) {
+      for (const name of ["_solo", "_seatEntry", "_leaveSeats"]) {
         expect(body(name)).to.include("TicketEntropy.remainder(");
         expect(body(name)).to.include("TicketEntropy.identity(");
       }

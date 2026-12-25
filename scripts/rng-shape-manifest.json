@@ -1095,8 +1095,8 @@
     },
     {
       "file": "modules/DegenerusGameTicketModule.sol",
-      "function": "_generateTraitRun",
-      "expression": "EntropyLib.hash4(RngTags.TICKET_TRAITS,entropyWord,baseKey&~(uint256(type(uint32).max)<<TicketEntropy.ID_SHIFT),groupIdx)",
+      "function": "_rollTraits",
+      "expression": "EntropyLib.hash4(RngTags.TICKET_TRAITS,entropyWord,stream,(startIndex+j)>>4)",
       "class": "RNG",
       "reason": "Reviewed action and discriminators against docs/audit/RNG-DOMAINS.md"
     },
@@ -1250,6 +1250,13 @@
     {
       "file": "storage/DegenerusGameStorage.sol",
       "function": "_bucketAppendLanes",
+      "expression": "keccak256(0,32)",
+      "class": "NON-RNG",
+      "reason": "Storage addressing, commitment, serial/assignment identity or checkpoint fingerprint; no VRF input"
+    },
+    {
+      "file": "storage/DegenerusGameStorage.sol",
+      "function": "_bucketAppendLive",
       "expression": "keccak256(0,32)",
       "class": "NON-RNG",
       "reason": "Storage addressing, commitment, serial/assignment identity or checkpoint fingerprint; no VRF input"

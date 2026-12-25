@@ -52,7 +52,7 @@ QUESTS_HOOK = """
     }
 """
 WALK = "walk.position = (entropy >> 128) % len;"
-TRAIT = "uint8 trait = DegenerusTraitUtils.traitFromWord(uint64(seed >> (64 * q))) | uint8(q << 6);"
+TRAIT = "uint64 slice = uint64(seed >> (64 * q));"
 ROLL = "uint256 roll = uint16(seed >> 40) % 20;"
 WIN = "bool win = (rngWord & 1) == 1;"
 DEITY_GUARD = ("        if (address(this) != ContractAddresses.GAME) revert OnlyDelegatecall();\n"

@@ -138,17 +138,17 @@ library DegenerusTraitUtils {
     /// @param rnd 32-bit random input value
     /// @return Color tier 0-7 with heavy-tail distribution
     function weightedColorBucket(uint32 rnd) internal pure returns (uint8) {
-        unchecked {
-            uint32 scaled = rnd >> 24;
-            if (scaled < 64) return 0;
-            if (scaled < 128) return 1;
-            if (scaled < 192) return 2;
-            if (scaled < 224) return 3;
-            if (scaled < 240) return 4;
-            if (scaled < 248) return 5;
-            if (scaled < 254) return 6;
-            return 7;
+        uint8 color;
+        // Every threshold but the last is a multiple of eight: one byte per eight values of
+        // the scaled draw, then one more for the two gold values 254 and 255.
+        assembly ("memory-safe") {
+            let scaled := and(shr(24, rnd), 0xff)
+            color := add(
+                byte(shr(3, scaled), 0x0000000000000000010101010101010102020202020202020303030304040506),
+                gt(scaled, 253)
+            )
         }
+        return color;
     }
 
     /*+======================================================================+
