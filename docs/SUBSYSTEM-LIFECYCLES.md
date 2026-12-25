@@ -286,8 +286,9 @@ off the top-four board; sDGNRS is excluded upstream from BAF scoring.
 **Commitment.** The x0 last-purchase seal arms the next day's weighted depositor draw and settles
 Vault's relevant flips. Only direct deposits after arming contribute raw principal to that draw;
 bonuses and record credits do not buy weighted tickets. GNRUS settles at the phase-ending request
-before the new level and word. Bracket routing and the resolution-day stamp keep later winning-flip
-credits out of the closing score book.
+before the new level and word. Bracket routing keeps later winning-flip credits out of the closing
+score book, and the resolution day, stamped by the same request, keeps wins of earlier days out of
+the next one.
 
 **Gate and funding.** At the ten-level consolidation, the armed day's coinflip result, reverse flips
 included, chooses payout or skip: the BAF has no roll of its own. On payout, `runBafJackpot` creates

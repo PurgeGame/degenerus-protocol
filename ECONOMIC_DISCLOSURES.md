@@ -187,6 +187,11 @@ deposit spends only the giver's wallet. Transfers and ordinary coinflip claims (
 purchase-phase-end ticket buy and sDGNRS's automatic Decimator entry do spend it, after that
 account's banked coinflip winnings.
 
+A coinflip win counts toward a BAF when it is settled, by a claim, a deposit or a spend that draws
+on winnings. A win settled before the daily request that enters an x0 level counts for that level's
+BAF. A win from an earlier day that is still unsettled at that request counts for no BAF; wins from
+that day on count for the next one. The FLIP is paid either way.
+
 A winning coinflip day's reward percent gains 2 points on every day settled at level 0, on the
 second day of a three-day jackpot phase and on the first settlement after a turbo jackpot phase,
 and 6 points instead when that level (after a turbo phase, the turbo level) is a nonzero multiple

@@ -21,9 +21,10 @@ import {
  *   - cursor >= bafResolvedDay (INCLUSIVE by design: a flip that resolved ON
  *           the BAF day — staked the day before — seeds the NEXT bracket via
  *           claim-time routing; no flip day is score-dead)
- *   - recording keys off storage `level` and is unconditional: level is pre-bumped in
- *           prepareRequestBoundary atomically with rngLockedFlag = true, so a claim in
- *           the x10 RNG-wait window records to the next bracket and needs no lock
+ *   - the bracket keys off storage `level`, which prepareRequestBoundary raises together
+ *           with rngLockedFlag and the resolution day (beginBafOn): a claim after the x10
+ *           request needs no lock, scores only wins from that day on, and records them to
+ *           the next bracket
  *   - in the jackpot phase after a BAF draw, credit routes to the bracket of level + 1
  *           on x10 eras (day-D wins claimed during the jackpot phase do not land in the
  *           bracket that just resolved)
@@ -32,7 +33,7 @@ import {
  * STRATEGY:
  *   The routing is what stops players from
  *   writing into bafTotals[N] between the daily RNG request and the bracket's resolution (the
- *   consolidation's beginBafOn and the award stage that draws from the frozen bracket
+ *   consolidation and the award stage that draws from the frozen bracket
  *   through bafPairWinners / bafHeadWinner until finalizeBaf). We verify it
  *   directly: drive the game one day cycle organically so alice has a winning claimable
  *   flip + claimableStored, then overwrite the `level` byte in slot 0 of the game's
@@ -186,19 +187,21 @@ describe("BafCreditRouting", function () {
   // Lock predicate (the security-critical fix)
   // =========================================================================
   describe("lock predicate", function () {
-    it("[03a] claim FLOWS in the BAF window and records to the NEXT bracket", async function () {
-      // Recording is unconditional: claim-time routing off the promoted level
-      // sends in-window credit to bracket level+10 — state the pending draw
-      // never reads — so the claim needs no lock and no drop.
+    it("[03a] claim FLOWS between the x10 request and its word, and an older win scores NO bracket", async function () {
+      // The request raises the level, takes the lock and stamps its own day as the
+      // resolution day in one call. A claim in this window is paid in full, but every
+      // win it settles is from an earlier day: the closing bracket is state the pending
+      // draw reads, and the next bracket counts only from the stamped day on.
       const fixture = await loadFixture(deployFullProtocol);
       const { game, coinflip, coin, alice } = fixture;
 
-      await setupAliceWinningFlip(fixture);
+      const winningDay = await setupAliceWinningFlip(fixture);
       const gameAddr = await game.getAddress();
 
       // Simulate the era-10 RNG-wait window: level was bumped to 10 in
-      // prepareRequestBoundary atomically with rngLockedFlag and lastPurchaseDay.
-      // jackpotPhaseFlag stays false during this window.
+      // prepareRequestBoundary atomically with rngLockedFlag, and the request's day,
+      // the one after alice's win, was stamped. jackpotPhaseFlag stays false.
+      await setLastBafResolvedDay(await fixture.jackpots.getAddress(), Number(winningDay) + 1);
       await setLevel(gameAddr, 10);
       await setSlot0Bool(gameAddr, 17, true); // lastPurchaseDay
       await setSlot0Bool(gameAddr, 19, true); // rngLockedFlag
@@ -221,17 +224,39 @@ describe("BafCreditRouting", function () {
       expect(await coin.balanceOf(alice.address)).to.be.gt(balBefore);
       const events = await getEvents(tx, fixture.jackpots, "BafFlipRecorded");
       const aliceId = await fixture.game.walletIdOf_g3120(alice.address);
-      const aliceEvents = events.filter(
-        (e) => e.args.id === aliceId
-      );
+      expect(events.filter((e) => e.args.id === aliceId).length).to.equal(0);
+    });
+
+    it("[03a2] the BAF day's own win, claimed before consolidation, records to the NEXT bracket", async function () {
+      // Once the word is applied the request day's flip is claimable, still under level 10,
+      // the lock and lastPurchaseDay. It is the first day the next bracket counts.
+      const fixture = await loadFixture(deployFullProtocol);
+      const { game, coinflip, coin, alice } = fixture;
+
+      const winningDay = await setupAliceWinningFlip(fixture);
+      const gameAddr = await game.getAddress();
+      await setLastBafResolvedDay(await fixture.jackpots.getAddress(), Number(winningDay));
+      await setLevel(gameAddr, 10);
+      await setSlot0Bool(gameAddr, 17, true); // lastPurchaseDay
+      await setSlot0Bool(gameAddr, 19, true); // rngLockedFlag
+      await setSlot0Bool(gameAddr, 15, false); // jackpotPhaseFlag
+
+      const balBefore = await coin.balanceOf(alice.address);
+      const tx = await coinflip
+        .connect(alice)
+        .claimCoinflips(0, flip(10000));
+      expect(await coin.balanceOf(alice.address)).to.be.gt(balBefore);
+      const events = await getEvents(tx, fixture.jackpots, "BafFlipRecorded");
+      const aliceId = await fixture.game.walletIdOf_g3120(alice.address);
+      const aliceEvents = events.filter((e) => e.args.id === aliceId);
       expect(aliceEvents.length).to.be.gte(1);
       expect(aliceEvents[0].args.lvl).to.equal(20n); // level 10 window -> bracket 20
     });
 
     it("[03b] deposit FLOWS under the same state (no deposit-level lock)", async function () {
       // A deposit on day N writes board[N+1], read by a word not requested until
-      // day N+1 — so deposits are freeze-safe through every RNG lock. A claim
-      // carrying pending BAF credit flows too, recording to the next bracket ([03a]).
+      // day N+1 — so deposits are freeze-safe through every RNG lock. A claim flows
+      // too ([03a]).
       const fixture = await loadFixture(deployFullProtocol);
       const { game, coinflip, coin, alice, vault } = fixture;
 
