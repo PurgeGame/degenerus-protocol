@@ -1978,21 +1978,24 @@ abstract contract DegenerusGameStorage {
         }
     }
 
-    /// @dev Queue tags authenticate the cycle before reading a reused owner lane.
+    /// @dev The queue tag authenticates the cycle of a reused owner lane. A level the owner holds
+    ///      nothing on answers 0 from the lane alone, without reading its tag.
     function _farFutureLane(uint24 lvl, uint32 id) internal view returns (uint256 lane) {
         assembly ("memory-safe") {
             if lvl {
                 let position := mod(sub(lvl, 1), 100)
-                mstore(0, or(add(position, 1), 0x400000))
-                mstore(32, ticketQueue.slot)
-                let occupying := and(shr(32, sload(keccak256(0, 64))), 0xffffff)
-                if iszero(occupying) { occupying := add(position, 1) }
-                if eq(occupying, lvl) {
-                    mstore(0, id)
-                    mstore(32, farFutureOwed.slot)
-                    lane := and(shr(shl(5, and(position, 7)),
-                        sload(add(keccak256(0, 64), shr(3, position)))), 0xffffffff)
-                    if iszero(and(lane, 0x80000000)) { lane := 0 }
+                mstore(0, id)
+                mstore(32, farFutureOwed.slot)
+                lane := and(shr(shl(5, and(position, 7)),
+                    sload(add(keccak256(0, 64), shr(3, position)))), 0xffffffff)
+                switch and(lane, 0x80000000)
+                case 0 { lane := 0 }
+                default {
+                    mstore(0, or(add(position, 1), 0x400000))
+                    mstore(32, ticketQueue.slot)
+                    let occupying := and(shr(32, sload(keccak256(0, 64))), 0xffffff)
+                    if iszero(occupying) { occupying := add(position, 1) }
+                    if iszero(eq(occupying, lvl)) { lane := 0 }
                 }
             }
         }
