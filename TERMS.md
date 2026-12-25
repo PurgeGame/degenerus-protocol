@@ -28,6 +28,15 @@ AGPL-3.0 §§15–17.
 
 ---
 
+## Copying the code and using the name
+
+The AGPL covers the code. It doesn't give you permission to use the Degenerus name or artwork. If you
+launch a changed version, give it a different name and say clearly that it isn't Degenerus. You can
+call the deployed contracts from your own site, bot or contract without putting your code under the
+AGPL.
+
+---
+
 ## What these terms do not do
 
 They do not retract anything the protocol asserts about itself. The invariants published in
