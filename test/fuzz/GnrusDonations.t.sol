@@ -331,7 +331,8 @@ contract GnrusDonationsTest is DeployProtocol {
 
         Donated memory bulk = _donate(address(0xD200), 4000);
         assertEq(bulk.otherStake, 0);
-        assertEq(bulk.stake, 1_000 + 500 + 2_000 + bulk.questReward, "10 tickets, level 4+");
+        assertEq(bulk.stake, 1_000 + 500 + 1_500 + bulk.questReward, "10 tickets, level 4+: the extra 5% comes out of the 20%");
+        assertEq(affiliate.affiliateScore(4, bulk.id), 1_500);
         _unchangedFunds();
     }
 

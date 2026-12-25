@@ -231,13 +231,15 @@ purchase bonus and the whole commission as one FLIP stake, with no upline split;
 tickets, quests, records and
 activity. A GNRUS purchase without a donor code routes like any other purchase. Affiliate commission
 is paid on fresh funding at 25% of the FLIP-valued spend at affiliate levels 1–3 and 20% after, and
-on recycled funding at 5%. Lootbox commission on fresh funding tapers for a buyer whose activity
-score is 100 or more, down to a quarter of the rate at 255 (recycled lootbox funding keeps the 5%);
-a purchase of five or more whale passes pays half the fresh rate; and on the day before a level's
-final jackpot draw a ticket's fresh basis is raised by 7/5 at ticket levels up to 3 and by 3/2
-after. Prepaid AFKing funds count as fresh funding on every
-direct purchase, the same as ETH sent with it; only spend funded from claimable winnings is
-recycled. A purchase's commission, less the kickback the code returns to the buyer (0–25%), goes
+on recycled funding at 5%. An ETH ticket purchase credits its buyer 10% of its FLIP value, or 15%
+from ten tickets up; after affiliate level 3 the fresh-funded part of that extra 5% comes out of the
+commission. Lootbox commission on fresh funding tapers for a buyer whose activity score is 100 or
+more, down to a quarter of the rate at 255 (recycled lootbox funding keeps the 5%); a purchase of
+five or more whale passes pays half the fresh rate; and on the day before a level's final jackpot
+draw a ticket's fresh basis is raised by 7/5 at ticket levels up to 3 and by 3/2 after, which does
+not raise the five points a purchase of ten or more tickets takes off. Prepaid AFKing funds count
+as fresh funding on every direct purchase, the same as ETH sent with it; only spend funded from
+claimable winnings is recycled. A purchase's commission, less the kickback the code returns to the buyer (0–25%), goes
 whole to one recipient: the code's owner on 15 of 20 outcomes, the owner's referrer on 4 and that
 referrer's referrer on 1, chosen by a public hash of the calendar day, buyer and code, so every
 purchase by one buyer under one code on one day lands on the same position in that chain, and

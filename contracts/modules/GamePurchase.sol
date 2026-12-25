@@ -1076,6 +1076,12 @@ abstract contract GamePurchase is
                 ticket.bonusCredit +=
                     (quantity * PRICE_COIN_UNIT) /
                     (80 * QTY_SCALE);
+                // From affiliate level 4 the fresh ETH's part of this 5% comes out of its
+                // commission: a quarter of the unboosted basis, which pays 20%. Claimable spend
+                // keeps its whole 5% commission.
+                if (level >= 3) {
+                    ticket.ticketFreshFlip -= _ethToFlipValue(freshEth, priceWei) / 4;
+                }
             }
         }
     }

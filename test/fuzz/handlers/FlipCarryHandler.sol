@@ -1089,9 +1089,11 @@ contract FlipCarryHandler is Test {
         e.bonus = ((q * 250) / 100) / 10 + (q >= 4_000 ? (q * 1_000) / 8_000 : 0);
         uint256 fresh = (cost * 1_000) / price;
         uint256 rate = uint256(lvl) + 1 <= 3 ? 2_500 : 2_000;
-        e.scaledA = (fresh * rate) / 10_000;
-        e.scaledB = jp ? (((fresh * 7) / 5) * rate) / 10_000 : e.scaledA;
-        e.scaledC = jp ? (((fresh * 3) / 2) * rate) / 10_000 : e.scaledA;
+        // From affiliate level 4 the extra 5% on ten or more tickets comes out of the commission.
+        uint256 cut = q >= 4_000 && lvl >= 3 ? fresh / 4 : 0;
+        e.scaledA = ((fresh - cut) * rate) / 10_000;
+        e.scaledB = jp ? (((fresh * 7) / 5 - cut) * rate) / 10_000 : e.scaledA;
+        e.scaledC = jp ? (((fresh * 3) / 2 - cut) * rate) / 10_000 : e.scaledA;
         vm.deal(donor, donor.balance + cost);
         uint256 t0 = coin.totalSupply();
         _drain();
