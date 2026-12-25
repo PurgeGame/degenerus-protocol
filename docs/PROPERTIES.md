@@ -546,7 +546,8 @@ settle the remaining loans later.
 - **Implementation.** `Storage._activeTicketLevel` (from the request that ends a purchase phase,
   `lastPurchaseDay && rngLockedFlag` with no jackpot flag, buys route to the promoted `level`
   unless that request is its final jackpot request) and `DegenerusGameLens._activeTicketLevelMirror`;
-  `GamePurchase._redeemFlipFor` (a FLIP buy routed to `level + 1` needs the purchase window);
+  `GamePurchase._redeemFlipFor` (a FLIP buy routed to `level + 1` needs the purchase window; one
+  routed to a century `level` reverts, so `prepareRequestBoundary` forces no FLIP ticket quest there);
   `GamePurchase.borrow` and `DegenerusGameLens.previewBorrow` (no ticket half from that request).
 - **Tests.**
   - `test/fuzz/PromotionIntervalRouting.t.sol::test_RoutedLevelNeverStepsBackAcrossTheLevel`,
@@ -556,6 +557,8 @@ settle the remaining loans later.
     `::test_FlipRedeemOnJackpotDaysNeedsNoWindow`,
     `::test_FlipRedeemAfterTheFinalJackpotRequestWaitsForTheNextTarget`,
     `::test_FlipRedeemBeforeThePurchaseTargetReverts`,
+    `::test_CenturyFlipRedeemClosesWhenItsJackpotsBegin`,
+    `::test_CenturyTurboFlipRedeemClosesAtTheSameRequest`,
     `::test_ForcedFlipMintQuestCompletesInTheInterval`,
     `::test_ForcedFlipMintQuestCompletesAfterConsolidation`; the purchase-phase window gate:
     `test/fuzz/FlipRedeemWindow.t.sol`

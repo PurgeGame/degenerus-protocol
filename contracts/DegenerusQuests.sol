@@ -559,8 +559,9 @@ contract DegenerusQuests is IDegenerusQuests {
     ///        no prior word and takes LOOTBOX.
     /// @param forceMintFlip True on a standard level's first jackpot day: slot 1 is MINT_FLIP. FLIP
     ///        buys route to the jackpot level from that day's request until the next one, so FLIP
-    ///        minting is open for the whole quest day. MINT_FLIP is never in the random pool, so it
-    ///        lands only on such a day.
+    ///        minting is open for the whole quest day. False at a century level (x00), which takes
+    ///        no FLIP in its jackpot phase. MINT_FLIP is never in the random pool, so it lands
+    ///        only on such a day.
     /// @param forceFoil True on a level's final jackpot day: slot 1 is the buy-a-foil-pack quest.
     ///        Takes precedence over forceMintFlip.
     /// @param forceDecimator True on the day a decimator burn window arms: slot 1 is the

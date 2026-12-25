@@ -575,7 +575,8 @@ abstract contract GameFacade is GameEntryInternals, GameActionInternals, GameRng
     /// @dev Main entry point for FLIP ticket purchases. Mirrors purchaseOrderFor() but for FLIP payments.
     ///      SECURITY: FLIP buys only tickets of a level whose prize pool is full. Tickets
     ///      routed to the current level (from the request that ends its purchase phase to its
-    ///      final jackpot request) always qualify. Tickets routed to the next level need the
+    ///      final jackpot request) always qualify, except a century level's (x00), which takes
+    ///      FLIP in its purchase phase only. Tickets routed to the next level need the
     ///      redemption window, which latches open only with no daily RNG request in flight once that level's
     ///      target is met, and which the final jackpot request clears.
     ///      The FLIP is burned from the account's payee.

@@ -77,8 +77,8 @@ interface IDegenerusQuests {
     /// @param day The Game logical day to roll quests for
     /// @param entropy The last applied daily word for the slot 1 roll; 0 on day 2 (LOOTBOX)
     /// @param forceMintFlip Force slot 1 to MINT_FLIP (a standard level's first jackpot day, when
-    ///        FLIP buying is open for the whole quest day); otherwise MINT_FLIP is excluded from the
-    ///        slot 1 roll.
+    ///        FLIP buying is open for the whole quest day; never at a century level); otherwise
+    ///        MINT_FLIP is excluded from the slot 1 roll.
     /// @param forceFoil Force slot 1 to FOIL (the day the purchase phase opens); otherwise FOIL
     ///        is excluded from the slot 1 roll.
     /// @param forceDecimator Force slot 1 to DECIMATOR (the day a decimator burn window is

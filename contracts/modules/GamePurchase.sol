@@ -294,11 +294,12 @@ abstract contract GamePurchase is
     /// @notice Redeem FLIP for tickets at the active ticket level — only of a level whose prize pool
     ///         is full.
     /// @dev Tickets routed to the current level (from the request that ends its purchase phase
-    ///      to its final jackpot request) always qualify. Tickets routed to the next level need
-    ///      the FLIP purchase window: it latches open on the first redeem that lands with that
-    ///      level's prize target met and no daily RNG request in flight, and is cleared by the
-    ///      advance at the final jackpot day's RNG request. While it is closed such purchases
-    ///      revert, so bonus tickets and prize ETH accrue to real-ETH buyers.
+    ///      to its final jackpot request) always qualify, except a century level's (x00): it takes
+    ///      FLIP in its purchase phase only. Tickets routed to the next level need the FLIP
+    ///      purchase window: it latches open on the first redeem that lands with that level's
+    ///      prize target met and no daily RNG request in flight, and is cleared by the advance at
+    ///      the final jackpot day's RNG request. While it is closed such purchases revert, so
+    ///      bonus tickets and prize ETH accrue to real-ETH buyers.
     /// @param id Account receiving the purchased tickets (0 = caller; account rule); the FLIP
     ///        burns from its payee.
     /// @param entryQuantityScaled Purchase units: 100 = one entry (a quarter ticket), 400 = one whole ticket.
@@ -337,8 +338,13 @@ abstract contract GamePurchase is
         if (_livenessTriggered()) revert E();
 
         if (entryQuantityScaled != 0) {
+            // A century level takes no FLIP once its jackpots begin. The request that starts them
+            // also ends its Decimator and its BAF scoring, so FLIP has one deadline for all three.
+            // Only from that request on is box and pass FLIP priced at the next level's ticket,
+            // a sixth of this one's.
+            if (level % 100 == 0 && _activeTicketLevel() == level) revert E();
             // FLIP buys only tickets of a level whose prize pool is full. Buys routed to `level`
-            // (its jackpot phase, from the request that ends its purchase phase) always qualify.
+            // (its jackpot phase, from the request that ends its purchase phase) need no window.
             // Buys routed to level + 1 need the FLIP purchase window: it opens the first time a
             // redeem lands once the prize target is met in the purchase phase with no daily RNG
             // request in flight, latching a single warm slot-0 bit, and is cleared in the advance at the final

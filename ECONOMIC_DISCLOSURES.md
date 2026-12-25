@@ -201,12 +201,13 @@ with it, recycled stake has an expected return of about 99.16% on a normal day, 
 
 FLIP buys tickets (`redeemFlip`) only for a level whose prize pool is full. From the request that
 ends a level's purchase phase until the request for its final jackpot draw, tickets route to that
-level and FLIP buys them freely. At other times tickets route to the next level, and FLIP buys them
-only while the FLIP purchase window is open. A FLIP purchase opens it when no daily request is in
-progress and the next pool is above the next level's target. GNRUS's FLIP buy at the request that
-ends a purchase phase runs before that request takes the daily lock, so it opens the window whenever
-GNRUS has enough FLIP to buy at least the minimum ticket amount. The request for a level's final
-jackpot draw closes the window.
+level and FLIP buys them freely, except at a century level (x00), which takes no FLIP from the first
+of those requests on. At other times tickets route to the next level, and FLIP buys them only while
+the FLIP purchase window is open. A FLIP purchase opens it when no daily request is in progress and
+the next pool is above the next level's target. GNRUS's FLIP buy at the request that ends a purchase
+phase runs before that request takes the daily lock, so it opens the window whenever GNRUS has
+enough FLIP to buy at least the minimum ticket amount. The request for a level's final jackpot draw
+closes the window.
 
 Growth bets cost a fixed 1,000 FLIP, one per wallet ID per level, from a wallet with any past
 purchase, pass or activity award or with a live AFKing run, and are open in a standard (three-draw)

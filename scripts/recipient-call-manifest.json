@@ -6707,7 +6707,7 @@
     "path": "contracts/modules/DegenerusGameAdvanceModule.sol",
     "scope": "DegenerusGameAdvanceModule.prepareRequestBoundary",
     "kind": "external",
-    "expression": "quests.rollDailyQuest( day, _recordedDailyWord(dailyIdx), lastPurchaseDay && (jackpotFlags & JACKPOT_TURBO) == 0, finalJackpotRequest, _decDayOneActive() )",
+    "expression": "quests.rollDailyQuest( day, _recordedDailyWord(dailyIdx), lastPurchaseDay && (jackpotFlags & JACKPOT_TURBO) == 0 && lvl % 100 != 0, finalJackpotRequest, _decDayOneActive() )",
     "count": 1,
     "review": "QUEST_ROLL_AT_REQUEST: the pinned Quests host call moves from the word apply to every fresh daily request (one call, entropy = last applied daily word); onlyGame, idempotent per day, no recipient parameter."
   },

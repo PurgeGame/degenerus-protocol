@@ -2,6 +2,7 @@
 pragma solidity 0.8.38;
 
 import {PromotionIntervalFixture} from "./helpers/PromotionIntervalFixture.sol";
+import {TicketQueueStorage} from "./helpers/TicketQueueStorage.sol";
 import {OwnerTargetCall} from "../helpers/OwnerTargetCall.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
@@ -168,6 +169,100 @@ contract PromotionIntervalFlipTest is PromotionIntervalFixture {
         _redeemOneTicket(buyer);
         assertTrue(_windowOpen(), "the target-met redemption opens the window");
         assertEq(game.entriesOwedView(NEXT, buyer), 4, "queued at the next level");
+    }
+
+    /// @notice A century level takes FLIP while it fills and stops at the request that starts its
+    ///         jackpots. Whale-pass FLIP is priced at the century ticket until that request and at
+    ///         the next level's after it, so FLIP at the lower price never buys the century level.
+    ///         ETH still buys it, FLIP buys the next level once that level's target is met, and the
+    ///         first jackpot day does not ask for a FLIP ticket.
+    function test_CenturyFlipRedeemClosesWhenItsJackpotsBegin() public {
+        _toCenturyLastPurchaseDay(OLD_PHASE_DAYS);
+        assertEq(game.jackpotDuration(), 3, "non-vacuity: a three-day century level");
+        address referrer = _newActor("referrer");
+        _giveWalletId(referrer);
+        vm.prank(referrer);
+        affiliate.createAffiliateCode(bytes32("CENTURY"), 25);
+        assertEq(_passKickback("early"), 0.4 ether * 1000 / _price(100), "pass FLIP at the century ticket's price");
+        address holder = _newActor("centuryFlip");
+        _fundFlip(holder);
+        _redeemOneTicket(holder);
+        assertEq(game.entriesOwedView(100, holder), 4, "FLIP buys the century level on its last purchase day");
+
+        _requestNextDaily();
+        assertEq(game.currentLvl(), 100, "non-vacuity: the request promoted the century level");
+        assertEq(_routed(), 100, "non-vacuity: tickets still route to it");
+        _assertFlipRefused(holder);
+        assertNotEq(uint8(_activeQuests() >> 88), QT_MINT_FLIP, "no FLIP ticket quest without FLIP tickets");
+        _sealDay(0xC0450);
+        assertTrue(game.jackpotPhase() && _phaseDay() == 1, "non-vacuity: the first jackpot day is over");
+        assertEq(_passKickback("late"), 0.4 ether * 1000 / _price(101), "pass FLIP at the next level's price");
+        _assertFlipRefused(holder);
+        address ethBuyer = _newActor("centuryEth");
+        _buyTickets(ethBuyer, 1);
+        assertEq(game.entriesOwedView(100, ethBuyer), 4, "ETH still buys the century level");
+
+        _requestNextDaily();
+        _assertFlipRefused(holder);
+        _sealDay(0x5EC0D);
+        assertEq(_routed(), 100, "non-vacuity: the final draw is not requested yet");
+        _assertFlipRefused(holder);
+        _requestNextDaily();
+        _sealDay(0xF1A1);
+        assertFalse(game.jackpotPhase(), "non-vacuity: the century's jackpots are over");
+        _assertFlipRefused(holder);
+        _fillNextPoolPastTarget();
+        _redeemOneTicket(holder);
+        assertEq(game.entriesOwedView(101, holder), 4, "FLIP buys the next level once its target is met");
+    }
+
+    /// @notice A century level that fills in a day has one jackpot day: its request moves tickets to
+    ///         the next level, so FLIP stops buying the century level at that same request.
+    function test_CenturyTurboFlipRedeemClosesAtTheSameRequest() public {
+        _toCenturyLastPurchaseDay(0);
+        assertEq(game.jackpotDuration(), 1, "non-vacuity: a turbo century level");
+        address holder = _newActor("centuryFlip");
+        _fundFlip(holder);
+        _redeemOneTicket(holder);
+        assertEq(game.entriesOwedView(100, holder), 4, "FLIP buys the century level on its last purchase day");
+
+        _requestNextDaily();
+        assertEq(game.currentLvl(), 100, "non-vacuity: the request promoted the century level");
+        assertEq(_routed(), 101, "the only jackpot request moves tickets to the next level");
+        _assertFlipRefused(holder);
+        _sealDay(0xC0450);
+        assertFalse(game.jackpotPhase(), "non-vacuity: the century's jackpots are over");
+        _assertFlipRefused(holder);
+        _fillNextPoolPastTarget();
+        _redeemOneTicket(holder);
+        assertEq(game.entriesOwedView(101, holder), 4, "FLIP buys the next level once its target is met");
+    }
+
+    /// @dev Plays from a seeded level 99 to level 100's last purchase day.
+    function _toCenturyLastPurchaseDay(uint24 purchaseAge) private {
+        _seed(99, purchaseAge, 51 ether);
+        // Level 100's early queue drains two levels before it opens; the jump to 99 skips that.
+        TicketQueueStorage.retireCompleted(address(game), 100);
+        _buyTickets(_newActor("cohort"), 2);
+        _requestNextDaily();
+        _sealDay(0xDA113);
+        (,, bool lastPurchase,,) = game.purchaseInfo_g1027();
+        assertTrue(lastPurchase && _routed() == 100, "non-vacuity: level 100's last purchase day");
+    }
+
+    /// @dev The buyer's 25% kickback on two whale passes (8 ETH at the 20% fresh rate).
+    function _passKickback(string memory label) private returns (uint256) {
+        address buyer = _newActor(label);
+        vm.deal(buyer, 8 ether);
+        vm.prank(buyer);
+        game.purchaseWhalePass{value: 8 ether}(0, 2, bytes32("CENTURY"));
+        return coinflip.coinflipAmount(buyer);
+    }
+
+    function _assertFlipRefused(address who) private {
+        vm.prank(who);
+        vm.expectRevert(bytes4(keccak256("E()")));
+        game.redeemFlip(0, 400);
     }
 
     /// @notice In a purchase phase whose target is unmet, a FLIP purchase reverts; the same

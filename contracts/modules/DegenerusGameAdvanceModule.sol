@@ -567,11 +567,12 @@ abstract contract DegenerusGameAdvanceModule is GameDailyInternals, DegenerusGam
         // design), so a quest day is live from the moment dailyIdx moves. Day 2 has no prior
         // word and takes the fixed pair. The final jackpot request forces FOIL: from this request
         // a foil pack spends the one-per-cycle slot of the cycle whose opening day carries it.
-        // _decDayOneActive() is read after the arming block, so DECIMATOR outranks FOIL.
+        // _decDayOneActive() is read after the arming block, so DECIMATOR outranks FOIL. A century
+        // level takes no FLIP from this request on, so its first jackpot day never forces MINT_FLIP.
         quests.rollDailyQuest(
             day,
             _recordedDailyWord(dailyIdx),
-            lastPurchaseDay && (jackpotFlags & JACKPOT_TURBO) == 0,
+            lastPurchaseDay && (jackpotFlags & JACKPOT_TURBO) == 0 && lvl % 100 != 0,
             finalJackpotRequest,
             _decDayOneActive()
         );
