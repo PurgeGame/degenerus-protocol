@@ -68,7 +68,7 @@ interface IsDGNRS {
     /// @param rngWord Committed transition word; determines a whole percentage independently of burn size.
     function recycleCentury(uint24 completedLevel, uint256 rngWord) external;
 
-    /// @notice Burn all undistributed pool tokens at game over and permanently close recycling
+    /// @notice At game over, burn undistributed pool tokens and unvested DGNRS and close recycling for good
     function burnAtGameOver() external;
 
     /// @notice Burn sDGNRS. Post-gameOver: immediate proportional payout. During game: joins the

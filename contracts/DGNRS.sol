@@ -356,7 +356,7 @@ contract DGNRS {
     //                    sDGNRS BURN SUPPORT
     // =====================================================================
 
-    /// @notice Burn DGNRS from a player on behalf of sDGNRS (for wrapped gambling burns)
+    /// @notice Burn DGNRS on behalf of sDGNRS: a player's in a wrapped burn, the unvested rest at game over
     /// @dev Only callable by sDGNRS contract. Burns the wrapper token so sDGNRS can
     ///      burn the backing sDGNRS from this contract's balance.
     /// @param player Address whose DGNRS to burn

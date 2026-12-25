@@ -637,7 +637,7 @@ contract DegenerusGameGameOverModule is DegenerusGameRngUtils {
         // Latch terminal state
         gameOver = true;
 
-        // Burn unallocated tokens
+        // Burn unallocated tokens and the DGNRS that never vested
         charityGameOver.burnAtGameOver();
         dgnrs.burnAtGameOver();
         // Unresolved Degenesis orders are forfeited with the burned inventory.

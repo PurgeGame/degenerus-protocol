@@ -11,6 +11,7 @@ import {DeadVrfGasSeeder} from "./DeadVrfEndingGas.t.sol";
 import {MinerloopGasProbe} from "../helpers/MinerloopGasProbe.sol";
 import {GlamsterdamReprice} from "../helpers/GlamsterdamReprice.sol";
 import {GameSlotKeys} from "../helpers/GameSlots.sol";
+import {PeripheralSlots} from "../helpers/PeripheralSlots.sol";
 import {MineFlipGasBounds as GasBounds} from "../../contracts/libraries/MineFlipGasBounds.sol";
 
 contract TerminalSetupNativeHost is DegenerusGame {
@@ -144,6 +145,10 @@ contract TerminalSetupBoundGasTest is DeployProtocol, MinerloopGasProbe {
         for (uint256 i; i < paid.length; ++i) _neverEmpty(address(game), GameSlotKeys.balances(paid[i]));
         // The settling batch the dead ending resolves holds tokens and its id.
         _declareRedemptionBatches();
+        // Below level 30 the wrapper still holds the unvested DGNRS that burnAtGameOver burns, so the
+        // DGNRS supply and the sDGNRS balance backing it are nonzero.
+        _neverEmpty(address(dgnrs), bytes32(PeripheralSlots.DGN_TOTAL_SUPPLY));
+        _neverEmpty(address(sdgnrs), _mapSlot(uint256(uint160(address(dgnrs))), PeripheralSlots.SD_BALANCE_OF));
         (GlamsterdamReprice.Result memory r,) = _probe(address(game), address(this),
             abi.encodeCall(TerminalSetupNativeHost.nativeTerminalSetup, (uint256(3_000_000))), 10_000_000);
         assertTrue(game.gameOver(), "the setup latched the ending");

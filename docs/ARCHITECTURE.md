@@ -229,8 +229,8 @@ The ending, in order:
 2. **Drain.** Terminal setup splits every Degenesis cohort, reserves existing claims and, on the
    deterministic ending below level 10 only, paid deity refunds, releases the Vault's Degenesis
    budget and sDGNRS AFKing funding into the distributable total, sets `gameOver`, burns
-   unallocated inventory and zeroes the prize pools. Unfinished boxes and bets are abandoned;
-   Craps cannot read a session word after the terminal latch.
+   unallocated inventory and the unvested DGNRS and zeroes the prize pools. Unfinished boxes and
+   bets are abandoned; Craps cannot read a session word after the terminal latch.
 3. **Payout.** With a terminal word, the entire remaining amount budgets the terminal ticket jackpot
    (fixed 152/104/48/1 geometry); unused allocations stay in the Game until the final sweep. Before
    that draw, the terminal level's queued tickets and foil packs receive traits in metered batches; a

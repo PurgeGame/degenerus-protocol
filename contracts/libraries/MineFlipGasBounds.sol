@@ -85,7 +85,8 @@ library MineFlipGasBounds {
     uint256 internal constant FOIL_PACK = 3_000_000;
     // One full 50-entry field checkpoint, cold initialization or final seal: 3.870M.
     uint256 internal constant JACKPOT_BATTLE_DRAW = 4_700_000;
-    // Cold terminal setup 1.282M + bounded balance 60,794, including new-slot state gas.
+    // Cold deterministic ending below level 10 with 32 deity refunds, the balance read and
+    // new-slot state gas included: at most 1.590M.
     uint256 internal constant TERMINAL_SETUP = 1_700_000;
     // Terminal checkpoint and return reserve.
     uint256 internal constant TERMINAL_TAIL = 250_000;

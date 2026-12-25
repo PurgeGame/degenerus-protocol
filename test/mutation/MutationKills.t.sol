@@ -181,15 +181,18 @@ contract MutationKills is DeployProtocol {
     // ---------------------------------------------------------------------
 
     /// @notice KILLS `sDGNRS.burnAtGameOver` [RR] — burnAtGameOver zeroes the
-    ///         contract's own balance, decrements supply by it, deletes poolBalances, emits Transfer.
+    ///         contract's own balance, burns the unvested DGNRS with its backing, decrements supply by
+    ///         both, deletes poolBalances, emits Transfer.
     ///         The comprehensive oracle never calls burnAtGameOver.
     /// @dev Branch-proof: assert the contract holds undistributed tokens (the targeted branch's
     ///      precondition), call burnAtGameOver as the game, then assert balance==0, supply dropped by
-    ///      exactly the burned bal, and the pool balances were cleared.
+    ///      exactly the burned bal and the unvested DGNRS, and the pool balances were cleared.
     function test_kills_StakedStonk_burnAtGameOver_drainsLocalSupply() public {
         uint256 localBal = sdgnrs.balanceOf(address(sdgnrs));
         require(localBal > 0, "fixture: contract holds no undistributed tokens");
         uint256 supplyBefore = sdgnrs.totalSupply();
+        uint256 unvested = dgnrs.balanceOf(address(dgnrs));
+        assertGt(unvested, 0, "branch-proof: DGNRS must be unvested pre-drain");
         uint256 rewardPoolBefore = sdgnrs.poolBalance(sDGNRS.Pool.Reward);
         assertGt(rewardPoolBefore, 0, "branch-proof: pool balances must be non-zero pre-drain");
 
@@ -197,7 +200,9 @@ contract MutationKills is DeployProtocol {
         sdgnrs.burnAtGameOver();
 
         assertEq(sdgnrs.balanceOf(address(sdgnrs)), 0, "local balance not zeroed");
-        assertEq(sdgnrs.totalSupply(), supplyBefore - localBal, "supply not reduced by burned local bal");
+        assertEq(sdgnrs.totalSupply(), supplyBefore - localBal - unvested, "supply not reduced by both burns");
+        assertEq(dgnrs.balanceOf(address(dgnrs)), 0, "unvested DGNRS not burned");
+        assertEq(sdgnrs.balanceOf(address(dgnrs)), dgnrs.totalSupply(), "wrapper not exactly backed");
         // delete poolBalances cleared every pool slot.
         assertEq(sdgnrs.poolBalance(sDGNRS.Pool.Reward), 0, "Reward pool not cleared");
         assertEq(sdgnrs.poolBalance(sDGNRS.Pool.Whale), 0, "Whale pool not cleared");

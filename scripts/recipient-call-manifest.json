@@ -12350,5 +12350,21 @@
     "expression": "_scheduledAdmissionsOpen()",
     "count": 1,
     "review": "BODY_BANK_GATE: view-only gate for the house's and the vault's pass bank. Reads the Game's daily schedule flag (dailyScheduleOpen_g214, a fixed protocol contract, no value, no callback) through the table's existing _scheduledAdmissionsOpen helper and reverts BetLocked for wallet IDs 1 and 2 from the daily request until that day's word is applied. No recipient is chosen and no state is written; mining-chain credits and the day opening do not pass through it."
+  },
+  {
+    "path": "contracts/sDGNRS.sol",
+    "scope": "sDGNRS.burnAtGameOver",
+    "kind": "external",
+    "expression": "dgnrsWrapper.burnForSdgnrs(ContractAddresses.DGNRS, unvested)",
+    "count": 1,
+    "review": "PINNED: the game-over burn of unvested DGNRS, inside the Game's terminal setup. DGNRS admits sDGNRS only and makes no call. It refuses a zero amount or one above the wrapper's own balance: the amount is nonzero below level 30, and at a fixed level the wrapper still holds at least 200B minus what vests by it, because claimVested releases no more and transfers into the wrapper revert."
+  },
+  {
+    "path": "contracts/sDGNRS.sol",
+    "scope": "sDGNRS.burnAtGameOver",
+    "kind": "external",
+    "expression": "game.currentLvl()",
+    "count": 1,
+    "review": "PINNED: view of the calling Game's own level, one storage read; final once the game is over."
   }
 ]

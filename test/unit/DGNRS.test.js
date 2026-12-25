@@ -300,8 +300,8 @@ describe("DGNRS", function () {
       ).to.be.revertedWithCustomError(sdgnrs, "Unauthorized");
     });
 
-    it("game can burn remaining pool tokens", async function () {
-      const { sdgnrs, game } = await loadFixture(deployFullProtocol);
+    it("game can burn remaining pool tokens and the unvested DGNRS", async function () {
+      const { sdgnrs, dgnrs, game } = await loadFixture(deployFullProtocol);
       const gameAddr = await game.getAddress();
       await hre.network.provider.request({
         method: "hardhat_impersonateAccount",
@@ -317,10 +317,15 @@ describe("DGNRS", function () {
       const poolBal = await sdgnrs.balanceOf(sdgnrsAddr);
       expect(poolBal).to.be.gt(0n);
       const supplyBefore = await sdgnrs.totalSupply();
+      const dgnrsAddr = await dgnrs.getAddress();
+      const unvested = await dgnrs.balanceOf(dgnrsAddr);
+      expect(unvested).to.be.gt(0n);
 
       await sdgnrs.connect(gameSigner).burnAtGameOver();
       expect(await sdgnrs.balanceOf(sdgnrsAddr)).to.equal(0n);
-      expect(await sdgnrs.totalSupply()).to.equal(supplyBefore - poolBal);
+      expect(await dgnrs.balanceOf(dgnrsAddr)).to.equal(0n);
+      expect(await sdgnrs.totalSupply()).to.equal(supplyBefore - poolBal - unvested);
+      expect(await sdgnrs.balanceOf(dgnrsAddr)).to.equal(await dgnrs.totalSupply());
 
       await hre.network.provider.request({
         method: "hardhat_stopImpersonatingAccount",

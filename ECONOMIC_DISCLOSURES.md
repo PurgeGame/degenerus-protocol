@@ -16,9 +16,8 @@ tables and reward curves.
   Vault at deployment; **5B per level** vests to the Vault (anyone may trigger the release), capped
   at **200B**. DGVE owner governance decides what to do with it: redeem it under the live or
   post-game backing rules, unwrap up to **40B** over the contract's life into soulbound sDGNRS, or
-  sweep it out. If the game ends before level 30, the unvested DGNRS stays in the wrapper: its
-  sDGNRS backing keeps its share of the holder base, cannot be redeemed, and leaves with the year
-  sweep.
+  sweep it out. If the game ends before level 30, the DGNRS that has not vested can never be
+  released: the sDGNRS behind it is burned at game over and takes no share of the backing.
 - Other initial sDGNRS allocations: affiliate 30%, lootbox 20%, whale 10%, reward 10%, Degenesis
   10%. See `sDGNRS` and `DGNRS` for pool movements and redemption conditions.
 - **What sDGNRS spends on its own.** Once per level after level 0, sDGNRS tops up its prepaid AFKing

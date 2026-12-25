@@ -58,6 +58,8 @@ interface IDegenerusGamePlayer {
 
     /// @notice Current ordered RNG consumer stage (1 = redemption settlement).
     function rngConsumerStage_g379() external view returns (uint8);
+    /// @notice Current level; final once the game is over.
+    function currentLvl() external view returns (uint24);
     /// @notice Check if game is over.
     function gameOver() external view returns (bool);
     /// @notice Terminal payout completion time (`GO_TIME`); 0 until the terminal payout completes,
@@ -663,6 +665,10 @@ contract sDGNRS {
     /// @dev Vault allocation (20%), minted to the DGNRS wrapper
     uint16 private constant VAULT_BPS = 2000;
 
+    /// @dev The wrapper's release schedule (`DGNRS.claimVested`): 5B a level, complete at level 30.
+    uint256 private constant VEST_PER_LEVEL = 5_000_000_000 * 1e12;
+    uint256 private constant VEST_LEVELS = 30;
+
     /// @dev Pool distribution other than the vault allocation (BPS of total supply).
     uint16 private constant WHALE_POOL_BPS = 1000;
     uint16 private constant AFFILIATE_POOL_BPS = 3000;
@@ -997,10 +1003,24 @@ contract sDGNRS {
         }
     }
 
-    /// @notice Burn all undistributed pool tokens at game over and permanently close recycling.
-    /// @dev Only callable by game contract. Burns this contract's own balance.
+    /// @notice Burn all undistributed pool tokens and the DGNRS that never vested at game over, and
+    ///         permanently close recycling.
+    /// @dev Only callable by game contract. Burns this contract's own balance. The level is final, so
+    ///      `DGNRS.claimVested` can never release what has not vested by now: the wrapper still holds
+    ///      it, and it is burned there together with its backing here. What has vested stays
+    ///      claimable and backed.
     function burnAtGameOver() external onlyGame {
         recyclingClosed = true;
+        uint256 lvl = game.currentLvl();
+        if (lvl < VEST_LEVELS) {
+            uint256 unvested = (VEST_LEVELS - lvl) * VEST_PER_LEVEL;
+            dgnrsWrapper.burnForSdgnrs(ContractAddresses.DGNRS, unvested);
+            unchecked {
+                balanceOf[ContractAddresses.DGNRS] -= unvested;
+                _totalSupply = uint128(_totalSupply - unvested);
+            }
+            emit Transfer(ContractAddresses.DGNRS, address(0), unvested);
+        }
         uint256 bal = balanceOf[address(this)];
         if (bal == 0) return;
         unchecked {

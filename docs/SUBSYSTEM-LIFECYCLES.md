@@ -982,7 +982,8 @@ jackpot in checkpoints. The deterministic path tallies eligible weights and lets
 their references against a fixed `deadPot`. Setup splits Degenesis, applies only the eligible
 deterministic deity refunds, releases the Vault's Degenesis budget and all sDGNRS AFKing funding to
 the final prizes, burns all undistributed sDGNRS pool inventory (an unclaimed affiliate allocation
-included) and zeroes live prize pools. Existing claims and redemption reserves remain reserved.
+included) and, below level 30, the DGNRS that never vested with the sDGNRS behind it, and zeroes
+live prize pools. Existing claims and redemption reserves remain reserved.
 
 **Why it is protected.** Terminal setup and payout use separate latches/cursors, so resuming cannot
 reset the pot, refund twice or replace the eligible cohort. Consumed deterministic references cannot

@@ -434,6 +434,7 @@ contract SdgnrsCenturyRecycleTest is RedemptionCloseTools {
         assertTrue(sdgnrs.recyclingClosed());
         _recycle(100);
         assertEq(sdgnrs.lastRecycledCentury(), 0);
-        assertEq(sdgnrs.totalSupply(), INITIAL - 1e12);
+        // At level 0 the wrapper's whole vesting inventory, 150 billion, is unvested and burns.
+        assertEq(sdgnrs.totalSupply(), INITIAL - 1e12 - 150_000_000_000 * 1e12);
     }
 }

@@ -117,6 +117,60 @@ contract DgnrsWrapperPaths is DeployProtocol {
         );
     }
 
+    /// @notice The ending burns the DGNRS that never vested and its backing together, whatever part
+    ///         of the vested release was claimed before. What has vested stays claimable and backed.
+    function test_GameOverBurnsUnvestedDgnrsAndItsBacking() public {
+        uint256 b = 1_000_000_000 * 1e12;
+        uint24[8] memory levels = [uint24(0), 1, 2, 13, 29, 30, 31, 250];
+        for (uint256 i; i < levels.length; ++i) {
+            for (uint256 claimed; claimed < 2; ++claimed) {
+                uint256 snapshot = vm.snapshotState();
+                uint256 lvl = levels[i];
+                uint256 vested = (50 + 5 * (lvl < 30 ? lvl : 30)) * b;
+                vm.mockCall(ContractAddresses.GAME, abi.encodeWithSignature("currentLvl()"), abi.encode(uint24(lvl)));
+                if (claimed == 1 && lvl != 0) dgnrs.claimVested();
+                uint256 supply = sdgnrs.totalSupply();
+                uint256 pools = sdgnrs.balanceOf(address(sdgnrs));
+
+                vm.prank(ContractAddresses.GAME);
+                sdgnrs.burnAtGameOver();
+
+                assertEq(sdgnrs.balanceOf(address(dgnrs)), vested, "the wrapper keeps the vested backing only");
+                assertEq(sdgnrs.totalSupply(), supply - pools - (200 * b - vested), "pools and unvested backing left supply");
+                assertEq(dgnrs.totalSupply(), vested, "the wrapper stays exactly backed");
+
+                if (dgnrs.balanceOf(ContractAddresses.VAULT) != vested) dgnrs.claimVested();
+                assertEq(dgnrs.balanceOf(ContractAddresses.VAULT), vested, "what vested is still released after the ending");
+                vm.expectRevert(DGNRS.Insufficient.selector);
+                dgnrs.claimVested();
+                vm.clearMockedCalls();
+                assertTrue(vm.revertToState(snapshot));
+            }
+        }
+    }
+
+    /// @notice After an early ending the holders' burns take the whole backing between them, in
+    ///         proportion to what they hold: no share waits in tokens nobody can redeem.
+    function test_EarlyEndingPaysTheWholeBackingToHolders() public {
+        address holder = address(0xB0B);
+        uint256 held = 25_000_000_000 * 1e12; // half of the Vault's released 50B
+        vm.prank(ContractAddresses.GAME);
+        sdgnrs.transferFromPool_g106128(sDGNRS.Pool.Reward, holder, held);
+        _reachGameOver();
+        assertEq(game.currentLvl(), 0, "fixture: the game ends before level 1");
+        assertEq(sdgnrs.totalSupply(), 3 * held, "only the holder's and the Vault's released tokens remain");
+
+        vm.deal(address(sdgnrs), 30 ether);
+        uint256 backing = 30 ether + mockStETH.balanceOf(address(sdgnrs)) + game.claimableWinningsOf(address(sdgnrs));
+        vm.prank(holder);
+        (uint256 ethOut, uint256 stethOut,) = sdgnrs.burn(held);
+        assertApproxEqAbs(ethOut + stethOut, backing / 3, 2, "the holder gets a third");
+        vm.prank(ContractAddresses.VAULT);
+        (ethOut, stethOut,) = dgnrs.burn(2 * held);
+        assertApproxEqAbs(ethOut + stethOut, backing - backing / 3, 2, "the Vault gets the other two");
+        assertEq(sdgnrs.totalSupply(), 0, "nobody is left to share with");
+    }
+
     /// @dev Reach the terminal gameOver state via the level-0 deploy-idle timeout: warp past it,
     ///      then advance + fulfill VRF until `gameOver()` latches (pattern from V61CurseSet).
     function _reachGameOver() internal {
