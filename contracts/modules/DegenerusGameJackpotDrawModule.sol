@@ -464,7 +464,7 @@ abstract contract DegenerusGameJackpotDrawModule is GameJackpotEvents, Degenerus
     ///      the Decimator seal, the keep roll and the settled pools do not depend on who wins.
     ///      `runBafAwards` then draws and pays each award from the reservation in groups; the ETH
     ///      term of an unfilled award (no candidate) returns to the pending future pool when the
-    ///      stage completes. The bracket's resolution day is recorded here; its board and epoch close
+    ///      stage completes. The resolution day is the one the request stamped; board and epoch close
     ///      at completion so every group reads the same frozen scores. The ticket-roll floor is
     ///      latched here: turbo routes it one level out because no further swap fires for the
     ///      level inside the collapsed phase.

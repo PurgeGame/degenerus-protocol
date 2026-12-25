@@ -36,7 +36,7 @@ interface IDegenerusJackpots {
     }
 
     function bafConsolationOfId(uint32 playerId, uint24 lvl) external view returns (uint256);
-    /// @notice Opens a bracket's resolution (today's winning-flip claims route onward).
+    /// @notice Opens a bracket's resolution: flip wins of `day` on route onward, earlier ones drop.
     function beginBafOn(uint24 day) external;
 
     /// @notice Closes a resolved bracket: clears the board and bumps the epoch.
@@ -78,12 +78,12 @@ interface IDegenerusJackpots {
     function recordBafFlip(uint32 id, uint24 lvl, uint256 amount) external;
 
     /// @notice Mark a BAF bracket as skipped when the BAF day's coinflip loses.
-    /// @dev Bumps lastBafResolvedDay so pre-skip winning-flip credit cannot
-    ///      roll forward into future bracket leaderboards.
+    /// @dev Writes the resolution day the request stamped once more: pre-skip winning-flip
+    ///      credit does not roll forward into future bracket leaderboards.
     /// @param lvl Level whose BAF was skipped.
     function markBafSkippedAt(uint24 lvl, uint24 day) external;
 
-    /// @notice Day index of the most recent BAF resolution or skip.
+    /// @notice Day of the most recent BAF: the day whose request entered its x0 level.
     function getLastBafResolvedDay() external view returns (uint24);
 
     /// @notice Claim the WWXRP consolation of account `id` for a skipped BAF bracket.

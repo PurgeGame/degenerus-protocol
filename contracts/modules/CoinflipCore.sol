@@ -884,10 +884,10 @@ abstract contract CoinflipCore {
                     }
                     // Inclusive: a flip that RESOLVED on the BAF day itself (staked
                     // the day before) seeds the NEXT bracket via claim-time routing,
-                    // so no flip day is score-dead. Days before the last stamped resolution
-                    // stay filtered out. Between the x0 request (which promotes the level)
-                    // and the stamp, the filter still holds the previous bracket's day, so
-                    // every winning day a claim walks in that window seeds the next bracket.
+                    // so no flip day is score-dead. Earlier days stay filtered out: the x0
+                    // request that promotes the level stamps its own day in the same call,
+                    // so a win left unclaimed until then scores neither the bracket that
+                    // closed nor the next one.
                     if (cursor >= totals.bafResolvedDay) {
                         totals.winningBafCredit += payout;
                     }

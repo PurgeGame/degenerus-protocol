@@ -493,8 +493,8 @@ at the BAF level, level + 1, level + 2..5 and level + 6..99, century brackets in
 samples completed levels. The two unminted ranges sample one queue lane per wallet. Empty rounds
 refund their allocation, so realized payouts depend on populated candidates and their BAF scores.
 
-BAF payout is staged. When the day's coinflip won (reverse flips included), the x0 consolidation records the
-bracket's resolution day, arms the award stage and reserves in `claimablePool` (debiting
+BAF payout is staged. When the day's coinflip won (reverse flips included), the x0 consolidation
+arms the award stage and reserves in `claimablePool` (debiting
 `futurePool`) the ETH term of the whole award schedule: R scatter rounds paying (P/2)/R to the
 round's best BAF score and ((P*30)/100)/R to its second, then three head awards (P/10 top bettor,
 P/20 armed-day depositor draw, P/20 word-picked third or fourth place). R is 48 below a 500 ETH pool
@@ -531,11 +531,11 @@ sealing-chunk measurements.
 
 GNRUS settles separately at the next request, before the level increments or the BAF word is
 requested. Its winning-flip score therefore enters the same closing bracket as a settlement at the
-preceding seal. The BAF day's own flip settles after this request and scores the next bracket. Any
-other claim that settles between that request and the bracket's resolution stamp also scores the
-next bracket, including winning days that a claim before the request would have scored in the
-closing bracket; after the stamp, winning days before the BAF day no longer score. Dust does not
-suppress GNRUS settlement; only the ticket purchase can be skipped.
+preceding seal. That request then stamps its day as the bracket's resolution day
+(`beginBafOn`): from there on a claim scores the next bracket, and only with winning days from the
+BAF day on. A win left unclaimed until the request scores neither bracket. The BAF day's own flip
+settles after the request and scores the next bracket. Dust does not suppress GNRUS settlement; only
+the ticket purchase can be skipped.
 
 The Affiliate constructor registers `bytes32("GNRUS")` for GNRUS wallet ID 3 with kickback 10.
 GNRUS has no stored referral; a constructor bootstrap referral naming ID 3 as the referred player

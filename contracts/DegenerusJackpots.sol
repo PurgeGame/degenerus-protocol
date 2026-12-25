@@ -209,7 +209,7 @@ contract DegenerusJackpots is IDegenerusJackpots {
     /// @notice Epoch counter + bafTop board length per BAF bracket level.
     mapping(uint24 => BafLevel) internal bafLevel;
 
-    /// @notice Day index of the most recent BAF resolution or skip (any bracket).
+    /// @notice Day of the most recent BAF (any bracket): the day whose request entered its x0 level.
     uint24 internal lastBafResolvedDay;
     /// @dev Bracket level owning each of the four bafTop banks, 24 bits per bank.
     uint96 private bafTopLevels;
@@ -314,8 +314,8 @@ contract DegenerusJackpots is IDegenerusJackpots {
       |  • Unfilled awards leave their reserve to the game's future pool       |
       +========================================================================+*/
 
-    /// @notice Opens a bracket's resolution: winning-flip credit claimed from today on belongs
-    ///         to the next bracket.
+    /// @notice Stamps a bracket's resolution day: flip wins of `day` on belong to the next bracket,
+    ///         earlier ones no longer score.
     /// @custom:access Restricted to game contract via onlyGame modifier.
     function beginBafOn(uint24 day) external onlyGame {
         lastBafResolvedDay = day;
@@ -419,8 +419,8 @@ contract DegenerusJackpots is IDegenerusJackpots {
     }
 
     /// @notice Mark a BAF bracket as skipped because the BAF day's coinflip lost.
-    /// @dev Bumps lastBafResolvedDay so pre-skip winning-flip credit is filtered
-    ///      out of future claims (Coinflip gates winningBafCredit on
+    /// @dev Writes the resolution day the request stamped once more; it keeps pre-skip
+    ///      winning-flip credit out of future claims (Coinflip gates winningBafCredit on
     ///      cursor >= lastBafResolvedDay). Leaderboard state for lvl is left
     ///      as-is — no new writes ever target a past bracket, so clearing
     ///      would only burn gas. Sets the bracket's skipped flag: the frozen
@@ -629,7 +629,7 @@ contract DegenerusJackpots is IDegenerusJackpots {
       |                         VIEW FUNCTIONS                               |
       +======================================================================+*/
 
-    /// @notice Day index of the most recent BAF resolution or skip.
+    /// @notice Day of the most recent BAF: the day whose request entered its x0 level.
     function getLastBafResolvedDay() external view returns (uint24) {
         return lastBafResolvedDay;
     }

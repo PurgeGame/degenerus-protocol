@@ -6739,6 +6739,14 @@
     "path": "contracts/modules/DegenerusGameAdvanceModule.sol",
     "scope": "DegenerusGameAdvanceModule.prepareRequestBoundary",
     "kind": "external",
+    "expression": "advanceJackpots.beginBafOn(day)",
+    "count": 1,
+    "review": "PROTOCOL: pinned Jackpots contract, onlyGame; the request entering an x0 level stamps its own day as the bracket's resolution day; one storage write, no recipient parameter, value or callback."
+  },
+  {
+    "path": "contracts/modules/DegenerusGameAdvanceModule.sol",
+    "scope": "DegenerusGameAdvanceModule.prepareRequestBoundary",
+    "kind": "external",
     "expression": "charityResolve.pickCharity(lvl - 1)",
     "count": 1,
     "review": "BASELINE: typed protocol/external call retained from the reviewed call census; any expression/count change requires reachability review."

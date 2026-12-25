@@ -9,7 +9,7 @@ import {ContractAddresses} from "../ContractAddresses.sol";
 /// @dev Daily and terminal entropy share recording and nudge rules.
 ///      This base declares no storage; the Advance, Rng and GameOver modules inline the same helpers.
 abstract contract DegenerusGameRngUtils is DegenerusGameStorage {
-    /// @notice Recorded daily word and the nudges added to it for the coinflip alone.
+    /// @notice Recorded daily word and the nudges added to it for the coinflip and the BAF it decides.
     event DailyRngApplied(uint24 day, uint256 word, uint256 nudges);
 
     /// @dev Isolate the whole priced pull from ordinary spending. Only settlement legs may

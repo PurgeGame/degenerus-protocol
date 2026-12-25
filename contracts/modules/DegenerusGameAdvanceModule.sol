@@ -525,6 +525,10 @@ abstract contract DegenerusGameAdvanceModule is GameDailyInternals, DegenerusGam
             uint24 mod100 = lvl % 100;
             uint24 mod10 = lvl % 10;
 
+            // Entering x0 closes its BAF bracket: from this request on a claim scores the next
+            // bracket, and only with winning days from this day on.
+            if (mod10 == 0) advanceJackpots.beginBafOn(day);
+
             // Entering x00 moves 40% of the yield accumulator into the future pool here, before
             // the pool freezes and the word is requested, so the century draws include it. The
             // accumulator is a stored total; the yield split that reads the live balance runs
@@ -747,8 +751,8 @@ abstract contract DegenerusGameAdvanceModule is GameDailyInternals, DegenerusGam
         // draws and pays from the reservation and returns what no candidate took to
         // futurePool. When the flip lost the bracket is marked skipped, the pool
         // stays whole in futurePool (the x00 incinerator pays FLIP, not ETH), and
-        // pre-skip winning-flip credit is filtered out of future claims via the
-        // lastBafResolvedDay bump.
+        // pre-skip winning-flip credit stays out of future claims through the
+        // lastBafResolvedDay the request stamped.
         if (prevMod10 == 0) {
             (, bool coinWon) = coinflip.getCoinflipDayResult(day);
             if (coinWon) {

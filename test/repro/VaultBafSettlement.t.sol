@@ -480,3 +480,83 @@ contract VaultBafSettlement is VaultBafRig {
         assertEq(wwxrp.claimable(game.walletIdOf_g3120(VAULT)) - wwxrpBefore, frozen / 1000, "the consolation pays the vault");
     }
 }
+
+/// @title BafBracketCloses — a win left unclaimed when a BAF bracket closes scores no later bracket.
+///
+/// @notice The daily request that enters an x0 level promotes the level, so every later claim scores
+///         the next bracket, and stamps its own day as the bracket's resolution day (`beginBafOn`) in
+///         the same call. A player who holds the vault's exact position and claims
+///         - between that request and its word scores nothing: those wins belong to the bracket that
+///           has closed;
+///         - after the day's result is applied and before the consolidation scores the next bracket
+///           with the BAF day's own win alone.
+contract BafBracketCloses is VaultBafRig {
+    uint24 private latchDay;
+    uint24 private bafDay;
+
+    /// @dev REF holds every flip since the vault's last settlement unclaimed when the level becomes 10.
+    function _enterLevelTen() private {
+        _driveToEve(9);
+        latchDay = game.currentDayView_g542950() + 1;
+        bafDay = latchDay + 1;
+        _stageDay();
+        _mirrorVault(latchDay);
+        _runFullDay();
+        _assertLatched(9, latchDay);
+        assertLt(_lastClaim(REF), latchDay, "harness: REF holds unsettled days of the closing bracket");
+        _stageDay();
+        _mirrorLane(bafDay);
+        simTime += 1 days + 1;
+        vm.warp(simTime);
+        for (uint256 i; _level() == 9; ++i) require(i < MAX_MINE_CALLS && _mine(), "harness: the request enters level 10");
+        assertEq(game.currentDayView_g542950(), bafDay, "harness: the BAF day's request is out");
+    }
+
+    /// @dev What REF's unclaimed days through the latch day won, as a claim settles them.
+    function _heldWins() private view returns (uint256 sum) {
+        for (uint24 day = _lastClaim(REF) + 1; day <= latchDay; ++day) {
+            (uint16 reward, bool win) = coinflip.getCoinflipDayResult(day);
+            uint256 stake = _stake(REF, day);
+            if (win) sum += stake + (stake * reward) / 100;
+        }
+    }
+
+    function testClaimBetweenTheRequestAndItsWordScoresNothing() public {
+        vm.pauseGasMetering();
+        _enterLevelTen();
+        assertGt(_heldWins(), 0, "harness: the held days include wins");
+        vm.recordLogs();
+        vm.prank(REF);
+        coinflip.claimCoinflips(0, 0);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        assertEq(_lastClaim(REF), latchDay, "the claim settles every resolved day");
+        assertEq(_recordedAmount(logs, REF, 10), 0, "the closed bracket takes no more score");
+        assertEq(_recordedAmount(logs, REF, 20), 0, "and the held wins do not score the next one");
+        assertEq(jackpots.getLastBafResolvedDay(), bafDay, "the request stamped its day");
+    }
+
+    function testClaimBeforeTheConsolidationScoresTheBafDayAlone() public {
+        vm.pauseGasMetering();
+        _enterLevelTen();
+        forceBit = 1;
+        _fulfillPending();
+        uint16 reward;
+        bool win;
+        for (uint256 i; reward == 0; ++i) {
+            require(i < MAX_MINE_CALLS && _mine(), "harness: the daily apply records the flip");
+            (reward, win) = coinflip.getCoinflipDayResult(bafDay);
+        }
+        assertTrue(win, "harness: the BAF day's flip won");
+        assertFalse(game.jackpotPhase(), "harness: the consolidation has not run");
+        assertGt(_heldWins(), 0, "harness: the held days include wins");
+        uint256 stake = _stake(REF, bafDay);
+        assertGt(stake, 0, "harness: REF stakes the BAF day");
+        vm.recordLogs();
+        vm.prank(REF);
+        coinflip.claimCoinflips(0, 0);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        assertEq(_lastClaim(REF), bafDay, "the claim settles every resolved day");
+        assertEq(_recordedAmount(logs, REF, 20), stake + (stake * reward) / 100, "only the BAF day's win scores bracket 20");
+        assertEq(_recordedAmount(logs, REF, 10), 0, "the closed bracket takes no more score");
+    }
+}
