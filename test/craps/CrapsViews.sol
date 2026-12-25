@@ -638,7 +638,7 @@ contract CrapsViews is CrapsSeedViews, CrapsBattle, JackpotBattleViews {
         uint256 word = _wordAt(_indexOf(betId >> 64));
         if (word == 0) revert RngNotReady();
         Window memory w = _slotWindow(betId >> 64);
-        Settlement memory s = _settlementOf(betId, header, w, word);
+        Settlement memory s = _settlementOf(betId, header, w, word, 0);
         // The same scaling a settlement applies, and in the same place: after the rounding.
         unchecked {
             uint256 scale = header & _BET_HIGH_BIT != 0 ? w.highMult : 1;
@@ -830,7 +830,7 @@ contract CrapsViews is CrapsSeedViews, CrapsBattle, JackpotBattleViews {
                 w.seat = uint64(w.entrants - dayN) + uint64(betId);
             }
         }
-        Settlement memory s = _settlementOf(betId, header, w, word);
+        Settlement memory s = _settlementOf(betId, header, w, word, 0);
         // A day ticket stores seven high flags and the window's period picks its own.
         uint256 bit = _BET_HIGH_BIT;
         unchecked {

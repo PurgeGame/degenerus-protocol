@@ -147,47 +147,45 @@ contract Craps {
     /// @dev The six totals that can be a point.
     uint256 internal constant _POINT_TOTALS_MASK = (1 << 4) | (1 << 5) | (1 << 6) | (1 << 8) | (1 << 9) | (1 << 10);
 
-    /// @dev The roll loop's entire state machine, packed into one stack word so it never leaves
-    ///      the stack. Field layout, indexed by dice total `t` where a total is the key:
-    ///        bits  0..15  live place-bet totals (bit t; only 4, 5, 6, 8, 9, 10 are ever set)
-    ///        bits 32..35  the point (0 = come-out)
-    ///        bit  40      pass line live          bit 43  seven-out happened
-    ///        bit  41      don't pass live         bit 44  hard four live
-    ///        bit  42      hard eight live         bit 45  don't pass won this hand
-    uint256 private constant ST_POINT = 32;
-    uint256 private constant ST_PLACE_ANY = 0xFFFF;
-    uint256 private constant ST_POINT_MASK = 0xF << 32;
-    uint256 private constant ST_PASS_LIVE = 1 << 40;
+    /// @dev ONE HAND'S DICE ON ONE WORD, the same for every board that sits on it. Every payout is
+    ///      linear in the stakes, so a hand is fully described by how often each leg was paid. Ten
+    ///      ten-bit lanes count that, low bits first (a hand has at most `_MAX_ROLLS` = 512 rolls,
+    ///      so no lane can carry into the next):
+    ///        lanes 0..2   place wins on 4, 5, 6        lane 3  pass-line wins
+    ///        lanes 4..6   place wins on 8, 9, 10       lane 7  hard fours    lane 8  hard eights
+    ///        lane  9      the don't-pass win, zero or one: it is one decision per shooter
+    ///      Above them:
+    ///        bits 100..199  the same ten lanes for the HOT part of the hand alone
+    ///        bits 200..209  rolls thrown, never zero
+    ///        bits 210..214  how it ended: seven-out, and what a hand cut short still had up
+    uint256 private constant _HAND_LANES_MASK = (1 << 100) - 1;
+    uint256 private constant _HAND_LANE_MASK = 0x3FF;
+    uint256 private constant _HAND_HOT_SHIFT = 100;
+    uint256 private constant _HAND_ROLLS_SHIFT = 200;
+    uint256 private constant _HAND_SEVEN_OUT = 1 << 210;
+    uint256 private constant _HAND_PASS_LIVE = 1 << 211;
+    uint256 private constant _HAND_HARD4_LIVE = 1 << 212;
+    uint256 private constant _HAND_HARD8_LIVE = 1 << 213;
     /// @dev Don't Pass is UNRESOLVED, not merely staked: it is cleared the moment the wager wins
     ///      or loses, which is what makes it at most one decision per shooter and what tells a
     ///      roll-cap truncation whether the stake is still owed back.
-    uint256 private constant ST_DONT_LIVE = 1 << 41;
-    uint256 private constant ST_HARD8_LIVE = 1 << 42;
-    uint256 private constant ST_SEVEN_OUT = 1 << 43;
-    uint256 private constant ST_HARD4_LIVE = 1 << 44;
-    /// @dev The dark wager COLLECTED this hand. Its win hands back its own stake alongside the
-    ///      3:4, and that stake is principal — so the profit boost needs to know, and the state
-    ///      word already rides the whole roll loop where a second local would not.
-    uint256 private constant ST_DONT_WON = 1 << 45;
+    uint256 private constant _HAND_DONT_LIVE = 1 << 214;
+    uint256 private constant _LANE_PASS = 1 << 30;
+    uint256 private constant _LANE_HARD4 = 1 << 70;
+    uint256 private constant _LANE_HARD8 = 1 << 80;
+    uint256 private constant _LANE_DONT_SHIFT = 90;
 
-    /// @dev One hand's return word, as the resolvers pack it and `_settleSlip` reads it back:
-    ///        bits   0..111  the amount the hand returned
-    ///        bits 112..143  the roll-log cursor
-    ///        bits 144..255  the ELIGIBLE PROFIT inside that amount — winnings only, never a
-    ///                       stake refund and never the principal a winning dark wager hands back
-    ///      Both money fields are bounded by the same argument: 512 rolls of the whole board at
-    ///      the uint24 leg maximum comes to under 2^98, and the profit is a part of that amount.
-    ///      The resolver adds the bonus before packing. Even arbitrary uint8 hot percentages
-    ///      (at most 255) plus the fixed rotation 30 keep the boosted return below 2^100;
-    ///      the numerator is below 2^107 and uint32 escalation stays below 2^132.
-    ///      No monetary carry can reach the cursor. The cursor is the roll budget plus one
-    ///      terminator per shooter, far inside its 32 bits.
-    uint256 private constant _HR_LOG_SHIFT = 112;
-    uint256 private constant _HR_PROFIT_SHIFT = 144;
-    uint256 private constant _HR_AMOUNT_MASK = (1 << 112) - 1;
-    /// @dev Where `_handCursor` packs a hand's roll bound above its 32-bit log cursor.
-    uint256 private constant _HC_BOUND_SHIFT = 128;
-    uint256 private constant _HR_LOG_MASK = 0xFFFFFFFF;
+    /// @dev Hands a shared dice table remembers. Every seat of a field throws the same dice, so a
+    ///      settle batch rolls each hand once. A longer run rolls its later hands for itself.
+    uint256 internal constant _DICE_TABLE_HANDS = 32;
+
+    /// @dev The slip loop's memory scratch: words 0..9 what one count in each lane pays, then
+    uint256 private constant _U_DONT_STAKE = 10; // the don't-pass stake, principal inside its win
+    uint256 private constant _U_BOOST = 11; // the packed schedule
+    uint256 private constant _U_STAKE = 12; // the whole board's stake
+    uint256 private constant _U_LIMITS = 13; // hand cap, roll budget and dice table (`_settleSlip`)
+    uint256 internal constant _LIM_ROLLS_SHIFT = 64;
+    uint256 internal constant _LIM_DICE_SHIFT = 128;
 
     // ---------------------------------------------------------------------------------------
     // Types
@@ -330,33 +328,48 @@ contract Craps {
         uint256 salt,
         uint256 boost
     ) internal pure returns (SlipResult memory r) {
+        // No run comes near 2^64 hands or rolls, so a wider bound is the same bound, and neither
+        // can reach the field above it.
+        if (cap > type(uint64).max) cap = type(uint64).max;
+        if (rollBudget > type(uint64).max) rollBudget = type(uint64).max;
+        return _settleSlip(b, seed, bankroll, goal, cap | (rollBudget << _LIM_ROLLS_SHIFT), salt, boost);
+    }
 
+    /// @dev The same run off a dice table shared by a field.
+    /// @param limits Hand cap in bits 0..63, roll budget in bits 64..127 and above them the memory
+    ///               address of the table, zero for none: `_DICE_TABLE_HANDS` words, zeroed before
+    ///               the first use and used for one seed, one hot threshold and an uncut budget only.
+    function _settleSlip(
+        Bets memory b,
+        bytes32 seed,
+        uint256 bankroll,
+        uint256 goal,
+        uint256 limits,
+        uint256 salt,
+        uint256 boost
+    ) internal pure returns (SlipResult memory r) {
         r.bankrollIn = bankroll;
         r.peakBankroll = bankroll;
-        // Cache place winnings by dice total, plus the whole figure a winning Don't Pass returns
-        // at index zero. Sized to the highest total the dice can throw, so the resolvers' indexed
-        // read is in bounds for every roll rather than only for the totals a live place bit can
-        // name. Keeping the board pointer in the resolver is deliberate: via-IR otherwise inlines
-        // the whole hand machine through the battle wrapper and exhausts its stack.
-        uint256[13] memory wins;
-        // Non-place slots also hold constant stake/state and hand-local bonus scratch.
-        // A zero hot threshold uses twelve rolls, including rotation-only schedules.
-        wins[7] = boost & 0xFF == 0 ? boost | 12 : boost;
-        wins[3] = _settlementState(b);
-        wins[12] = _stakeFor(b);
+        // What one count in each of a hand's ten lanes pays this board. A win on the light side pays
+        // winnings only; the one winning Don't Pass returns its stake with them.
+        uint256[14] memory u;
         unchecked {
-            if (wins[3] & ST_PLACE_ANY != 0) {
-                wins[4] = uint256(b.place4) * (2 * FLIP);
-                wins[5] = (uint256(b.place5) * (3 * FLIP)) / 2;
-                wins[6] = (uint256(b.place6) * (7 * FLIP)) / 6;
-                wins[8] = (uint256(b.place8) * (7 * FLIP)) / 6;
-                wins[9] = (uint256(b.place9) * (3 * FLIP)) / 2;
-                wins[10] = uint256(b.place10) * (2 * FLIP);
-            }
-            if (wins[3] & ST_DONT_LIVE != 0) {
-                wins[0] = uint256(b.dontPass) * FLIP + (uint256(b.dontPass) * (3 * FLIP)) / 4;
-            }
+            u[0] = uint256(b.place4) * (2 * FLIP);
+            u[1] = (uint256(b.place5) * (3 * FLIP)) / 2;
+            u[2] = (uint256(b.place6) * (7 * FLIP)) / 6;
+            u[3] = uint256(b.passLine) * FLIP;
+            u[4] = (uint256(b.place8) * (7 * FLIP)) / 6;
+            u[5] = (uint256(b.place9) * (3 * FLIP)) / 2;
+            u[6] = uint256(b.place10) * (2 * FLIP);
+            u[7] = uint256(b.hard4) * (7 * FLIP);
+            u[8] = uint256(b.hard8) * (9 * FLIP);
+            u[9] = uint256(b.dontPass) * FLIP + (uint256(b.dontPass) * (3 * FLIP)) / 4;
+            u[_U_DONT_STAKE] = uint256(b.dontPass) * FLIP;
         }
+        // A zero hot threshold uses twelve rolls, including rotation-only schedules.
+        u[_U_BOOST] = boost & 0xFF == 0 ? boost | 12 : boost;
+        u[_U_STAKE] = _stakeFor(b);
+        u[_U_LIMITS] = limits;
 
         unchecked {
             uint256 cur;
@@ -371,15 +384,15 @@ contract Craps {
                 // Bust is enum zero and a latched goal has already written its verdict, so a bare
                 // break says both; the battle wrapper forfeits a busted run's remainder.
                 if (
-                    cur & _CUR_HANDS_MASK == cap
-                        || (cur >> _CUR_LOG_SHIFT) - (cur & _CUR_HANDS_MASK) >= rollBudget
+                    cur & _CUR_HANDS_MASK == uint64(limits)
+                        || (cur >> _CUR_LOG_SHIFT) - (cur & _CUR_HANDS_MASK) >= uint64(limits >> _LIM_ROLLS_SHIFT)
                 ) {
                     break;
                 }
 
                 {
                     uint256 q = _escOf(cur & _CUR_HANDS_MASK);
-                    uint256 need = wins[12] * q;
+                    uint256 need = u[_U_STAKE] * q;
                     if (cur & _CUR_QUALIFIED != 0) {
                         // THE PROTECTED RESERVE. Past the goal the run wagers only what it holds
                         // ABOVE it, so the bounded-loss invariant makes the win unlosable: the
@@ -407,27 +420,21 @@ contract Craps {
                     cur = (cur & ~(_CUR_MULT_MASK << _CUR_MULT_SHIFT)) | (q << _CUR_MULT_SHIFT);
                 }
 
-                bankroll -= ((cur >> _CUR_MULT_SHIFT) & _CUR_MULT_MASK) * wins[12];
+                bankroll -= ((cur >> _CUR_MULT_SHIFT) & _CUR_MULT_MASK) * u[_U_STAKE];
 
-                // A roll budget shorter than one hand is EXACT: the hand is cut where the budget
-                // runs out and refunds whatever is still live, the rule `_MAX_ROLLS` already
-                // applies. A budget of a hand or more keeps its between-shooters meaning.
-                // Slot 1 is unused by the total-indexed place payout table. Carry the
-                // per-hand bonus control here to keep the via-IR resolver frame bounded.
-                wins[1] = (wins[7] & 0xFFFF) | (((wins[7] >> _BOOST_TURN_SHIFT) == (cur & _CUR_HANDS_MASK) + 1
-                    ? _ROTATION_UPLIFT : 0) << 16);
-                uint256 handOut = _runSettlement(
-                    b,
-                    handSeed(seed, cur & _CUR_HANDS_MASK), _handCursor(cur, rollBudget), wins[3], wins
-                );
+                uint256 hand = _handAt(seed, cur, u);
                 // Keep hand telemetry off the resolver's live Solidity stack. The eighth
-                // receipt word is hottestHand; money and cursor lanes stay unchanged.
+                // receipt word is hottestHand.
                 assembly ("memory-safe") {
-                    let heat := or(shl(9, sub(and(shr(112, handOut), 0xffffffff), shr(48, cur))), sub(511, and(cur, 0x7fff)))
+                    let heat := or(shl(9, and(shr(200, hand), 0x3ff)), sub(511, and(cur, 0x7fff)))
                     let target := add(r, 0xe0)
                     if gt(heat, mload(target)) { mstore(target, heat) }
                 }
-                bankroll += ((cur >> _CUR_MULT_SHIFT) & _CUR_MULT_MASK) * (handOut & _HR_AMOUNT_MASK);
+                // Both bonuses add before the one floor in `_payHand`.
+                bankroll += ((cur >> _CUR_MULT_SHIFT) & _CUR_MULT_MASK) * _payHand(
+                    b, hand, u, ((u[_U_BOOST] >> 8) & 0xFF)
+                        + ((u[_U_BOOST] >> _BOOST_TURN_SHIFT) == (cur & _CUR_HANDS_MASK) + 1 ? _ROTATION_UPLIFT : 0)
+                );
                 // ACCUMULATED IN MEMORY, not on the stack. The loop's live set is what decides
                 // whether via-IR can allocate this frame at all, and the running handle is the one
                 // figure in it that nothing inside the loop reads back.
@@ -435,7 +442,7 @@ contract Craps {
                 // THE HIGH POINT, sampled here and nowhere else: one completed shooter, its return
                 // and its boost already banked, before the next round's stake leaves again.
                 if (bankroll > r.peakBankroll) r.peakBankroll = bankroll;
-                cur = ((((handOut >> _HR_LOG_SHIFT) & _HR_LOG_MASK) + 1) << _CUR_LOG_SHIFT)
+                cur = (((cur >> _CUR_LOG_SHIFT) + ((hand >> _HAND_ROLLS_SHIFT) & _HAND_LANE_MASK) + 1) << _CUR_LOG_SHIFT)
                     | (cur & _CUR_CARRY_MASK) | ((cur & _CUR_HANDS_MASK) + 1);
             }
 
@@ -445,15 +452,32 @@ contract Craps {
         }
     }
 
-    /// @dev The next hand's log cursor, with its roll bound packed above bit `_HC_BOUND_SHIFT`
-    ///      (one argument rather than two keeps the slip loop's frame inside the stack): a whole
-    ///      `_MAX_ROLLS` hand, or, under a roll budget shorter than one hand, exactly what the
-    ///      budget has left — at least one roll, since the slip loop stops once it is spent.
-    function _handCursor(uint256 cur, uint256 rollBudget) private pure returns (uint256) {
+    /// @dev The next hand's dice: out of the shared table when there is one, rolled otherwise.
+    ///
+    ///      A roll budget shorter than one hand is EXACT: the hand is cut where the budget runs out —
+    ///      at least one roll, since the slip loop stops once it is spent — and refunds whatever is
+    ///      still live, the rule `_MAX_ROLLS` already applies. A budget of a hand or more keeps its
+    ///      between-shooters meaning.
+    function _handAt(bytes32 seed, uint256 cur, uint256[14] memory u)
+        private pure returns (uint256 hand)
+    {
         unchecked {
-            uint256 logPos = cur >> _CUR_LOG_SHIFT;
-            uint256 bound = rollBudget < _MAX_ROLLS ? rollBudget + (cur & _CUR_HANDS_MASK) - logPos : _MAX_ROLLS;
-            return logPos | (bound << _HC_BOUND_SHIFT);
+            uint256 ordinal = cur & _CUR_HANDS_MASK;
+            uint256 spot = u[_U_LIMITS] >> _LIM_DICE_SHIFT;
+            if (spot != 0) {
+                if (ordinal < _DICE_TABLE_HANDS) {
+                    spot += ordinal << 5;
+                    assembly ("memory-safe") { hand := mload(spot) }
+                    if (hand != 0) return hand;
+                } else spot = 0;
+            }
+            hand = uint64(u[_U_LIMITS] >> _LIM_ROLLS_SHIFT);
+            hand = _rollHand(
+                handSeed(seed, ordinal),
+                hand < _MAX_ROLLS ? hand + ordinal - (cur >> _CUR_LOG_SHIFT) : _MAX_ROLLS,
+                u[_U_BOOST] & 0xFF
+            );
+            if (spot != 0) assembly ("memory-safe") { mstore(spot, hand) }
         }
     }
 
@@ -487,227 +511,118 @@ contract Craps {
     // Core
     // ---------------------------------------------------------------------------------------
 
-    /// @dev One shooter's hand, money only. It consumes the random stream and applies the state
-    ///      transitions of the full rules, but computes only what a settlement can observe — the
-    ///      amount returned — omitting leg books and net/roll/point telemetry entirely.
+    /// @dev One shooter's hand, dice only: it consumes the random stream, applies the state
+    ///      transitions of the full rules and counts what they pay per unit of each leg
+    ///      (`_HAND_LANES_MASK`). No board is read, so one roll of the dice serves a whole field.
     ///
-    ///      `test/craps` grades this against an independent implementation of the same rules off
-    ///      the identical seed; that differential is what stands in for the per-leg assertions the
-    ///      scalar return cannot make on its own.
-    function _runSettlement(Bets memory b, bytes32 seed, uint256 logPos, uint256 st, uint256[13] memory wins)
-        private
-        pure
-        returns (uint256 packed)
-    {
-        uint256 returned;
-        wins[2] = 0;
-
+    ///      `test/craps` grades hand and payment against an independent implementation of the same
+    ///      rules off the identical seed.
+    /// @param maxRolls The hand's roll bound, 1..512.
+    /// @param hotFrom  Rolls thrown before profit turns hot.
+    function _rollHand(bytes32 seed, uint256 maxRolls, uint256 hotFrom) private pure returns (uint256 hand) {
         unchecked {
-            // A board with no line bet runs the no-pass-line specialization — the same point
-            // machine without the pass-line bookkeeping; every other shape runs the general one.
-            // A line-ONLY board is not worth a third machine: a ticket names at most three
-            // chips on the pass line, so the dice must place at least seven of the ten there,
-            // at most one board in ten million.
-            if (st & ST_PASS_LIVE == 0) {
-                return _runSideSettlement(b, seed, logPos, st, wins);
-            }
-
-            uint256 maxRolls = logPos >> _HC_BOUND_SHIFT;
-            logPos = uint32(logPos);
+            uint256 live = _HAND_PASS_LIVE | _HAND_HARD4_LIVE | _HAND_HARD8_LIVE | _HAND_DONT_LIVE;
+            uint256 cold;
+            uint256 point;
             uint256 i;
             for (; i < maxRolls; ++i) {
-                if (i == (wins[1] & 0xFF)) {
-                    wins[2] = returned - (st & ST_DONT_WON == 0 ? 0 : uint256(b.dontPass) * FLIP);
-                }
+                if (i == hotFrom) cold = hand;
                 uint256 w = EntropyLib.hash3(RngTags.CRAPS_ROLL, uint256(seed), i);
-                uint256 t = (uint256(uint32(w)) % 6) + (uint256(uint32(w >> 32)) % 6) + 2;
-
-                uint256 point = st & ST_POINT_MASK;
-                if (point == 0) {
-                    if (t == 7 || t == 11) {
-                        if (st & ST_PASS_LIVE != 0) returned += uint256(b.passLine) * FLIP;
-                        st &= ~ST_DONT_LIVE;
-                    } else if (t == 12) {
-                        st &= ~ST_PASS_LIVE;
-                    } else if (t == 2 || t == 3) {
-                        st &= ~ST_PASS_LIVE;
-                        if (st & ST_DONT_LIVE != 0) {
-                            returned += wins[0];
-                            st = (st | ST_DONT_WON) & ~ST_DONT_LIVE;
-                        }
-                    } else {
-                        st |= t << ST_POINT;
+                uint256 d = uint256(uint32(w)) % 6;
+                w = uint256(uint32(w >> 32)) % 6;
+                uint256 t = d + w + 2;
+                if (_POINT_TOTALS_MASK & (1 << t) != 0) {
+                    if (point == 0) {
+                        // The roll that sets the point pays nothing: place bets and hardways are
+                        // off on the come-out.
+                        point = t;
+                        continue;
                     }
-                } else {
-                    // A point-phase seven ends the hand before any light bet can pay. Don't Pass
-                    // is the exception: this is the decision it was waiting for.
-                    if (t == 7) {
-                        if (st & ST_DONT_LIVE != 0) {
-                            returned += wins[0];
-                            st |= ST_DONT_WON;
+                    hand += 1 << ((t - 4) * 10);
+                    if (t & 3 == 0) {
+                        // A hard four or eight pays and stays up; the first easy one takes it down.
+                        uint256 way = t == 4 ? _HAND_HARD4_LIVE : _HAND_HARD8_LIVE;
+                        if (live & way != 0) {
+                            if (d == w) hand += t == 4 ? _LANE_HARD4 : _LANE_HARD8;
+                            else live ^= way;
                         }
-                        st |= ST_SEVEN_OUT;
+                    }
+                    if (t == point) {
+                        if (live & _HAND_PASS_LIVE != 0) hand += _LANE_PASS;
+                        live &= ~_HAND_DONT_LIVE;
+                        point = 0;
+                    }
+                } else if (point != 0) {
+                    if (t == 7) {
+                        if (live & _HAND_DONT_LIVE != 0) hand += 1 << _LANE_DONT_SHIFT;
+                        live |= _HAND_SEVEN_OUT;
                         break;
                     }
-                    // Place winnings are indexed directly by dice total. Totals without a live
-                    // place bit never touch memory.
-                    if (st & (1 << t) != 0) {
-                        assembly ("memory-safe") {
-                            returned := add(returned, mload(add(wins, shl(5, t))))
-                        }
-                    }
-                    if (st & (ST_HARD4_LIVE | ST_HARD8_LIVE) != 0) {
-                        if (t == 4 && st & ST_HARD4_LIVE != 0) {
-                            if (uint32(w) % 6 == uint32(w >> 32) % 6) {
-                                returned += uint256(b.hard4) * (7 * FLIP);
-                            }
-                            else st &= ~ST_HARD4_LIVE;
-                        } else if (t == 8 && st & ST_HARD8_LIVE != 0) {
-                            if (uint32(w) % 6 == uint32(w >> 32) % 6) {
-                                returned += uint256(b.hard8) * (9 * FLIP);
-                            }
-                            else st &= ~ST_HARD8_LIVE;
-                        }
-                    }
-                    if (t << ST_POINT == point) {
-                        if (st & ST_PASS_LIVE != 0) returned += uint256(b.passLine) * FLIP;
-                        st &= ~(ST_DONT_LIVE | ST_POINT_MASK);
+                } else if (t == 7 || t == 11) {
+                    if (live & _HAND_PASS_LIVE != 0) hand += _LANE_PASS;
+                    live &= ~_HAND_DONT_LIVE;
+                } else {
+                    // 2, 3 and 12: the line loses. A 12 is barred, so the dark wager neither wins
+                    // nor loses on it: it stays live and rides into the next come-out.
+                    live &= ~_HAND_PASS_LIVE;
+                    if (t != 12 && live & _HAND_DONT_LIVE != 0) {
+                        hand += 1 << _LANE_DONT_SHIFT;
+                        live &= ~_HAND_DONT_LIVE;
                     }
                 }
             }
-            // Seven-out is the loop's only early exit. Accumulate the cursor once per hand rather
-            // than once per roll.
-            logPos += st & ST_SEVEN_OUT == 0 ? maxRolls : i + 1;
-
-            // ELIGIBLE PROFIT, banked before the refunds below can dilute it. What is in
-            // `returned` at this point is everything the dice PAID: the light side's winnings,
-            // which never include their own stake, and a winning dark wager's 3:4 once its own
-            // stake is taken back out. The roll-cap refunds are principal to the last wei and are
-            // added after, so a truncated hand can never have its stake boosted.
-            uint256 elig = returned - (st & ST_DONT_WON == 0 ? 0 : uint256(b.dontPass) * FLIP);
             // The loop index on seven-out is zero-based; on a cap it is the count.
             // Requiring maxRolls > threshold excludes a cap exactly at the threshold.
-            uint256 hot = maxRolls > (wins[1] & 0xFF) && i >= (wins[1] & 0xFF) ? elig - wins[2] : 0;
-            returned += hot * (((wins[1] >> 8) & 0xFF) + (wins[1] >> 16)) / 100;
-
-            if (st & ST_SEVEN_OUT == 0) {
-                if (st & ST_PASS_LIVE != 0) returned += uint256(b.passLine) * FLIP;
-                if (st & (1 << 4) != 0) returned += uint256(b.place4) * FLIP;
-                if (st & (1 << 5) != 0) returned += uint256(b.place5) * FLIP;
-                if (st & (1 << 6) != 0) returned += uint256(b.place6) * FLIP;
-                if (st & (1 << 8) != 0) returned += uint256(b.place8) * FLIP;
-                if (st & (1 << 9) != 0) returned += uint256(b.place9) * FLIP;
-                if (st & (1 << 10) != 0) returned += uint256(b.place10) * FLIP;
-                if (st & ST_HARD4_LIVE != 0) returned += uint256(b.hard4) * FLIP;
-                if (st & ST_HARD8_LIVE != 0) returned += uint256(b.hard8) * FLIP;
-                // A hand cut off by the roll cap owes an UNDECIDED dark wager its stake back, and
-                // owes a decided one nothing: the liveness bit is exactly that distinction.
-                if (st & ST_DONT_LIVE != 0) returned += uint256(b.dontPass) * FLIP;
-            }
-
-            // ONE RETURN WORD, three fields (see the layout note by `_HR_LOG_SHIFT`): the amount
-            // in bits 0..111, the log cursor in 112..143, the eligible profit in 144..255.
-            packed = returned | (logPos << _HR_LOG_SHIFT) | (elig << _HR_PROFIT_SHIFT);
+            // No lane ever falls, so the subtraction cannot borrow between lanes.
+            if (maxRolls > hotFrom && i >= hotFrom) hand |= (hand - cold) << _HAND_HOT_SHIFT;
+            hand |= live | ((live & _HAND_SEVEN_OUT == 0 ? maxRolls : i + 1) << _HAND_ROLLS_SHIFT);
         }
     }
 
-    function _settlementState(Bets memory b) private pure returns (uint256 st) {
-        if (b.place4 != 0) st |= 1 << 4;
-        if (b.place5 != 0) st |= 1 << 5;
-        if (b.place6 != 0) st |= 1 << 6;
-        if (b.place8 != 0) st |= 1 << 8;
-        if (b.place9 != 0) st |= 1 << 9;
-        if (b.place10 != 0) st |= 1 << 10;
-        if (b.hard4 != 0) st |= ST_HARD4_LIVE;
-        if (b.hard8 != 0) st |= ST_HARD8_LIVE;
-        if (b.passLine != 0) st |= ST_PASS_LIVE;
-        if (b.dontPass != 0) st |= ST_DONT_LIVE;
+    /// @dev What one hand returns to one board: everything the dice paid, the bonus on the hot
+    ///      part, and the refunds of a hand that was cut short.
+    ///
+    ///      512 rolls of the whole board at the uint24 leg maximum come to under 2^98. Even an
+    ///      arbitrary uint8 hot percentage (at most 255) plus the fixed rotation 30 keeps the boosted
+    ///      return below 2^100, the numerator below 2^107 and the uint32 escalation below 2^132.
+    /// @param pct Percentage points on the hot profit.
+    function _payHand(Bets memory b, uint256 hand, uint256[14] memory u, uint256 pct)
+        private pure returns (uint256 returned)
+    {
+        unchecked {
+            returned = _lanePay(hand, u);
+            // ELIGIBLE PROFIT is winnings only: the light side's never include their own stake, and
+            // a winning dark wager's stake is taken back out here. The roll-cap refunds below are
+            // principal and are added after, so a truncated hand can never have its stake boosted.
+            uint256 hot = (hand >> _HAND_HOT_SHIFT) & _HAND_LANES_MASK;
+            if (hot != 0) returned += (_lanePay(hot, u) - (hot >> _LANE_DONT_SHIFT) * u[_U_DONT_STAKE]) * pct / 100;
+
+            if (hand & _HAND_SEVEN_OUT == 0) {
+                uint256 up = uint256(b.place4) + b.place5 + b.place6 + b.place8 + b.place9 + b.place10;
+                if (hand & _HAND_PASS_LIVE != 0) up += b.passLine;
+                if (hand & _HAND_HARD4_LIVE != 0) up += b.hard4;
+                if (hand & _HAND_HARD8_LIVE != 0) up += b.hard8;
+                // A hand cut off by the roll cap owes an UNDECIDED dark wager its stake back, and
+                // owes a decided one nothing: the liveness bit is exactly that distinction.
+                if (hand & _HAND_DONT_LIVE != 0) up += b.dontPass;
+                returned += up * FLIP;
+            }
+        }
     }
 
-    /// @dev Place/hardway specialization selected when the board has no pass line.
-    function _runSideSettlement(Bets memory b, bytes32 seed, uint256 logPos, uint256 st, uint256[13] memory wins)
-        private
-        pure
-        returns (uint256 packed)
-    {
-        uint256 returned;
-        wins[2] = 0;
-
+    /// @dev Ten lane counts times what one count in each lane pays.
+    function _lanePay(uint256 lanes, uint256[14] memory u) private pure returns (uint256 sum) {
         unchecked {
-            uint256 maxRolls = logPos >> _HC_BOUND_SHIFT;
-            logPos = uint32(logPos);
-            uint256 i;
-            for (; i < maxRolls; ++i) {
-                if (i == (wins[1] & 0xFF)) {
-                    wins[2] = returned - (st & ST_DONT_WON == 0 ? 0 : uint256(b.dontPass) * FLIP);
-                }
-                uint256 w = EntropyLib.hash3(RngTags.CRAPS_ROLL, uint256(seed), i);
-                uint256 t = (uint256(uint32(w)) % 6) + (uint256(uint32(w >> 32)) % 6) + 2;
-
-                uint256 point = st & ST_POINT_MASK;
-                if (point == 0) {
-                    if (_POINT_TOTALS_MASK & (1 << t) != 0) {
-                        st |= t << ST_POINT;
-                    } else if (st & ST_DONT_LIVE != 0) {
-                        // A come-out that is not a point is the dark side's whole decision: 2 or 3
-                        // wins, 7 or 11 loses, and the barred 12 leaves the wager up.
-                        if (t == 2 || t == 3) {
-                            returned += wins[0];
-                            st = (st | ST_DONT_WON) & ~ST_DONT_LIVE;
-                        } else if (t != 12) {
-                            st &= ~ST_DONT_LIVE;
-                        }
-                    }
-                } else {
-                    if (t == 7) {
-                        if (st & ST_DONT_LIVE != 0) {
-                            returned += wins[0];
-                            st |= ST_DONT_WON;
-                        }
-                        st |= ST_SEVEN_OUT;
-                        break;
-                    }
-                    if (st & (1 << t) != 0) {
-                        assembly ("memory-safe") {
-                            returned := add(returned, mload(add(wins, shl(5, t))))
-                        }
-                    }
-                    if (st & (ST_HARD4_LIVE | ST_HARD8_LIVE) != 0) {
-                        if (t == 4 && st & ST_HARD4_LIVE != 0) {
-                            if (uint32(w) % 6 == uint32(w >> 32) % 6) {
-                                returned += uint256(b.hard4) * (7 * FLIP);
-                            }
-                            else st &= ~ST_HARD4_LIVE;
-                        } else if (t == 8 && st & ST_HARD8_LIVE != 0) {
-                            if (uint32(w) % 6 == uint32(w >> 32) % 6) {
-                                returned += uint256(b.hard8) * (9 * FLIP);
-                            }
-                            else st &= ~ST_HARD8_LIVE;
-                        }
-                    }
-                    if (t << ST_POINT == point) st &= ~(ST_DONT_LIVE | ST_POINT_MASK);
-                }
-            }
-            logPos += st & ST_SEVEN_OUT == 0 ? maxRolls : i + 1;
-
-            uint256 elig = returned - (st & ST_DONT_WON == 0 ? 0 : uint256(b.dontPass) * FLIP);
-            // The loop index on seven-out is zero-based; on a cap it is the count.
-            // Requiring maxRolls > threshold excludes a cap exactly at the threshold.
-            uint256 hot = maxRolls > (wins[1] & 0xFF) && i >= (wins[1] & 0xFF) ? elig - wins[2] : 0;
-            returned += hot * (((wins[1] >> 8) & 0xFF) + (wins[1] >> 16)) / 100;
-
-            if (st & ST_SEVEN_OUT == 0) {
-                if (st & (1 << 4) != 0) returned += uint256(b.place4) * FLIP;
-                if (st & (1 << 5) != 0) returned += uint256(b.place5) * FLIP;
-                if (st & (1 << 6) != 0) returned += uint256(b.place6) * FLIP;
-                if (st & (1 << 8) != 0) returned += uint256(b.place8) * FLIP;
-                if (st & (1 << 9) != 0) returned += uint256(b.place9) * FLIP;
-                if (st & (1 << 10) != 0) returned += uint256(b.place10) * FLIP;
-                if (st & ST_HARD4_LIVE != 0) returned += uint256(b.hard4) * FLIP;
-                if (st & ST_HARD8_LIVE != 0) returned += uint256(b.hard8) * FLIP;
-                if (st & ST_DONT_LIVE != 0) returned += uint256(b.dontPass) * FLIP;
-            }
-            packed = returned | (logPos << _HR_LOG_SHIFT) | (elig << _HR_PROFIT_SHIFT);
+            sum = (lanes & _HAND_LANE_MASK) * u[0];
+            sum += ((lanes >> 10) & _HAND_LANE_MASK) * u[1];
+            sum += ((lanes >> 20) & _HAND_LANE_MASK) * u[2];
+            sum += ((lanes >> 30) & _HAND_LANE_MASK) * u[3];
+            sum += ((lanes >> 40) & _HAND_LANE_MASK) * u[4];
+            sum += ((lanes >> 50) & _HAND_LANE_MASK) * u[5];
+            sum += ((lanes >> 60) & _HAND_LANE_MASK) * u[6];
+            sum += ((lanes >> 70) & _HAND_LANE_MASK) * u[7];
+            sum += ((lanes >> 80) & _HAND_LANE_MASK) * u[8];
+            sum += ((lanes >> 90) & _HAND_LANE_MASK) * u[9];
         }
     }
 

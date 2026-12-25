@@ -24,14 +24,7 @@
     },
     {
       "file": "Craps.sol",
-      "function": "_runSettlement",
-      "expression": "EntropyLib.hash3(RngTags.CRAPS_ROLL,uint256(seed),i)",
-      "class": "RNG",
-      "reason": "Reviewed action and discriminators against docs/audit/RNG-DOMAINS.md"
-    },
-    {
-      "file": "Craps.sol",
-      "function": "_runSideSettlement",
+      "function": "_rollHand",
       "expression": "EntropyLib.hash3(RngTags.CRAPS_ROLL,uint256(seed),i)",
       "class": "RNG",
       "reason": "Reviewed action and discriminators against docs/audit/RNG-DOMAINS.md"
@@ -87,35 +80,35 @@
     },
     {
       "file": "CrapsEngine.sol",
-      "function": "settleBattle",
+      "function": "_settleBattle",
       "expression": "EntropyLib.hash3(RngTags.CRAPS_BET_KEY,word,betId)",
       "class": "RNG",
       "reason": "Reviewed action and discriminators against docs/audit/RNG-DOMAINS.md"
     },
     {
       "file": "CrapsEngine.sol",
-      "function": "settleBattle",
+      "function": "_settleBattle",
       "expression": "EntropyLib.hash3(RngTags.CRAPS_DICE,word,bound)",
       "class": "RNG",
       "reason": "Reviewed action and discriminators against docs/audit/RNG-DOMAINS.md"
     },
     {
       "file": "CrapsEngine.sol",
-      "function": "settleBattle",
+      "function": "_settleBattle",
       "expression": "EntropyLib.hash2(RngTags.CRAPS_SHOOTER,uint256(seed))",
       "class": "RNG",
       "reason": "Reviewed action and discriminators against docs/audit/RNG-DOMAINS.md"
     },
     {
       "file": "CrapsEngine.sol",
-      "function": "settleBattle",
+      "function": "_settleBattle",
       "expression": "EntropyLib.hash3(RngTags.CRAPS_BOARD,word,key)",
       "class": "RNG",
       "reason": "Reviewed action and discriminators against docs/audit/RNG-DOMAINS.md"
     },
     {
       "file": "CrapsEngine.sol",
-      "function": "settleBattle",
+      "function": "_settleBattle",
       "expression": "EntropyLib.hash3(RngTags.CRAPS_ROUND,word,betId)",
       "class": "RNG",
       "reason": "Reviewed action and discriminators against docs/audit/RNG-DOMAINS.md"

@@ -56,6 +56,8 @@ abstract contract CrapsBattleCore is CrapsBattleStorage {
         uint64 done;
         uint256 staked;
         uint256 high;
+        // The dice the field's seats share in memory; zero where each seat rolls its own.
+        uint256 dice;
     }
 
     function resolveRngSlot_g1079(uint64 slot, uint256 allowance) external returns (MineFlipGas.Result memory) {
@@ -546,6 +548,8 @@ abstract contract CrapsBattleCore is CrapsBattleStorage {
     function _settleBatch(SeatBatch memory wordBatch) private {
         uint32[] memory ids = new uint32[](wordBatch.end - wordBatch.from);
         uint256[] memory amounts = new uint256[](wordBatch.end - wordBatch.from);
+        // One field, one word: every seat of the batch throws the same dice.
+        wordBatch.dice = _crapsDiceTable();
         uint256 freePtr;
         assembly ("memory-safe") { freePtr := mload(0x40) }
         for (uint64 n = wordBatch.from; n < wordBatch.end; ++n) {
@@ -553,7 +557,7 @@ abstract contract CrapsBattleCore is CrapsBattleStorage {
             assembly ("memory-safe") { mstore(0x40, freePtr) }
             uint256 id = _seatId(wordBatch.slot, n, wordBatch.ownN, wordBatch.dayBase, wordBatch.dayN);
             SeatResult memory result = _resolve(id, n,
-                _loadBetUnchecked(id, id >> 64 == wordBatch.slot && uint64(id) > wordBatch.ownN), wordBatch.window, wordBatch.word);
+                _loadBetUnchecked(id, id >> 64 == wordBatch.slot && uint64(id) > wordBatch.ownN), wordBatch);
             wordBatch.staked += result.staked;
             wordBatch.high += result.high;
             if (result.paid != 0) {
@@ -690,14 +694,15 @@ abstract contract CrapsBattleCore is CrapsBattleStorage {
 
     /// @dev Settle one loaded bet. The slot's terms and word are supplied by `_resolveSlotRange`, which
     ///      reads each once for the whole batch.
-    function _resolve(uint256 betId, uint64 seat, uint256 header, Window memory w, uint256 word)
+    function _resolve(uint256 betId, uint64 seat, uint256 header, SeatBatch memory batch)
         private
         returns (SeatResult memory result)
     {
+        Window memory w = batch.window;
         // The combined ordinal is the rotation's seat: a day ticket's own id names its day-local
         // seat, not where it sits in this window's field.
         w.seat = seat;
-        Settlement memory s = _settlementOf(betId, header, w, word);
+        Settlement memory s = _settlementOf(betId, header, w, batch.word, batch.dice);
         // High for THIS window: a day ticket may be high in some of its six and ordinary in the
         // rest, and the window being settled names which flag applies.
         bool hi = _highOn(header, betId, uint256(w.bound));
@@ -721,8 +726,8 @@ abstract contract CrapsBattleCore is CrapsBattleStorage {
         // finalizes the field, and finalization is what PAYS — so the last high seat has to be in
         // the sideboard before the main board can go looking for a lane winner.
         uint256 ride;
-        if (hi) (ride, result.staked) = _foldHigh(w, s.rank, seat, word, header, s.paid);
-        _scoreBattle(w, s.rank, seat, word);
+        if (hi) (ride, result.staked) = _foldHigh(w, s.rank, seat, batch.word, header, s.paid);
+        _scoreBattle(w, s.rank, seat, batch.word);
         uint256 runCapital = _runCapital(w, header, hi);
         result.staked += runCapital;
         if (hi) result.high = result.staked;
@@ -782,12 +787,13 @@ abstract contract CrapsBattleCore is CrapsBattleStorage {
     /// @dev The entire settlement of `betId`, decided the moment its table's word landed. Shared
     ///      by the paying path and the preview so the two can never disagree about what a bet is
     ///      worth. Pure in the committed inputs — the caller supplies the word.
-    function _settlementOf(uint256 betId, uint256 header, Window memory w, uint256 word)
+    /// @param dice The batch's shared dice table (`_crapsDiceTable`), or zero.
+    function _settlementOf(uint256 betId, uint256 header, Window memory w, uint256 word, uint256 dice)
         internal view returns (Settlement memory s)
     {
         Craps.SlipResult memory r = _crapsSettleBattle(
             betId, header, w.played / 10, w.bankroll, w.goal, w.bound,
-            (uint256(w.entrants) << 64) | w.seat, word);
+            (dice << 96) | (uint256(w.entrants) << 64) | w.seat, word);
         assembly ("memory-safe") { s := r }
     }
 
@@ -1979,6 +1985,12 @@ abstract contract CrapsBattleCore is CrapsBattleStorage {
         unchecked {
             return ((units + _BOOST_ROUND_STEP / 2) / _BOOST_ROUND_STEP) * _BOOST_ROUND_STEP;
         }
+    }
+
+    /// @dev Memory for the dice a settle batch's seats share, or zero where the engine is a separate
+    ///      contract and rolls them for every seat.
+    function _crapsDiceTable() internal pure virtual returns (uint256) {
+        return 0;
     }
 
     /// @dev The table reads only the four words the compact engine call returns; the other

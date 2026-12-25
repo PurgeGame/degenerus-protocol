@@ -40,7 +40,9 @@ contract CrapsEngine is Craps, CrapsCustomTerms {
         uint256 salt,
         uint256 boost
     ) public pure returns (SlipResult memory r) {
-        r = _play(packedChips, chipFlip, scatterHash, scatterCount, seed, bankroll, goal, salt, boost);
+        Bets memory board = _boardFrom(packedChips, chipFlip);
+        _scatterInto(board, scatterHash, chipFlip, scatterCount);
+        r = _settleSlip(board, seed, bankroll, goal, _MAX_SLIP_HANDS, _SLIP_ROLL_BUDGET, salt, boost);
     }
 
     /// @notice `settleSlip` with no goal, under the caller's shooter cap and roll budget. The
@@ -84,12 +86,24 @@ contract CrapsEngine is Craps, CrapsCustomTerms {
     function settleBattle(uint256 betId, uint256 header, uint256 chipFlip, uint256 bankroll,
         uint256 goal, uint48 bound, uint256 field, uint256 word) public pure returns (SlipResult memory r)
     {
+        return _settleBattle(betId, header, chipFlip, bankroll, goal, bound, field, word);
+    }
+
+    /// @dev `settleBattle` off a dice table shared by the seats of one field (one word, one bound).
+    /// @param table The bound in bits 0..47, above it the memory address of the table (`_settleSlip`), zero for none.
+    function _settleBattle(uint256 betId, uint256 header, uint256 chipFlip, uint256 bankroll,
+        uint256 goal, uint256 table, uint256 field, uint256 word) internal pure returns (SlipResult memory r)
+    {
+        uint256 bound = uint48(table);
         uint256 key = header >> 72 == 0 && bound < 1 << 40
             ? uint32(header)
             : uint160(EntropyLib.hash3(RngTags.CRAPS_BET_KEY, word, betId));
         uint256 chips = (header >> 32) & 0x3fffffff;
-        uint256 placed;
-        for (uint256 i; i < 30; i += 3) placed += (chips >> i) & 7;
+        // Ten three-bit counts, summed in pairs and then across the five six-bit sums.
+        uint256 placed = (chips & 0x071C71C7) + ((chips >> 3) & 0x071C71C7);
+        unchecked {
+            placed = (placed & 63) + ((placed >> 6) & 63) + ((placed >> 12) & 63) + ((placed >> 18) & 63) + (placed >> 24);
+        }
         bytes32 seed = bytes32(EntropyLib.hash3(RngTags.CRAPS_DICE, word, bound));
         uint256 boost;
         if (bound < 1 << 40) {
@@ -102,8 +116,10 @@ contract CrapsEngine is Craps, CrapsCustomTerms {
                 if (offset < _MAX_SLIP_HANDS) boost |= (offset + 1) << _BOOST_TURN_SHIFT;
             }
         }
-        r = _play(chips, chipFlip, EntropyLib.hash3(RngTags.CRAPS_BOARD, word, key),
-            10 - placed, seed, bankroll * FLIP, goal * FLIP, key, boost);
+        Bets memory board = _boardFrom(chips, chipFlip);
+        _scatterInto(board, EntropyLib.hash3(RngTags.CRAPS_BOARD, word, key), chipFlip, 10 - placed);
+        r = _settleSlip(board, seed, bankroll * FLIP, goal * FLIP,
+            _MAX_SLIP_HANDS | (_SLIP_ROLL_BUDGET << _LIM_ROLLS_SHIFT) | ((table >> 48) << _LIM_DICE_SHIFT), key, boost);
         r.unitsPlayed = _rankOf(r);
         // Sub-FLIP dust is dropped before the hundreds rounding; the run above keeps fractions so
         // affordability, goals and escalated payouts stay exact.
@@ -123,21 +139,5 @@ contract CrapsEngine is Craps, CrapsCustomTerms {
     {
         SlipResult memory r = settleBattle(betId, header, chipFlip, bankroll, goal, bound, field, word);
         return (r.bankrollIn, r.bankrollOut, r.unitsPlayed, r.hottestHand);
-    }
-
-    function _play(
-        uint256 packedChips,
-        uint256 chipFlip,
-        uint256 scatterHash,
-        uint256 scatterCount,
-        bytes32 seed,
-        uint256 bankroll,
-        uint256 goal,
-        uint256 salt,
-        uint256 boost
-    ) private pure returns (SlipResult memory r) {
-        Bets memory board = _boardFrom(packedChips, chipFlip);
-        _scatterInto(board, scatterHash, chipFlip, scatterCount);
-        r = _settleSlip(board, seed, bankroll, goal, _MAX_SLIP_HANDS, _SLIP_ROLL_BUDGET, salt, boost);
     }
 }

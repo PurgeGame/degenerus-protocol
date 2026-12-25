@@ -5675,7 +5675,7 @@
     "path": "contracts/modules/CrapsBattleCore.sol",
     "scope": "CrapsBattleCore._resolve",
     "kind": "recipient-helper",
-    "expression": "_scoreBattle(w, s.rank, seat, word)",
+    "expression": "_scoreBattle(w, s.rank, seat, batch.word)",
     "count": 1,
     "review": "P9_COMPONENT_ROUTE: Relocated table helper or explicit pure-engine boundary. Validated/frozen slip terms and word reach the same engine implementation; payout recipients remain wallet IDs resolved by the pinned protocol, and settlement checkpoints retain their credit tail."
   },
@@ -5683,7 +5683,7 @@
     "path": "contracts/modules/CrapsBattleCore.sol",
     "scope": "CrapsBattleCore._resolve",
     "kind": "recipient-helper",
-    "expression": "_settlementOf(betId, header, w, word)",
+    "expression": "_settlementOf(betId, header, w, batch.word, batch.dice)",
     "count": 1,
     "review": "P9_COMPONENT_ROUTE: Relocated table helper or explicit pure-engine boundary. Validated/frozen slip terms and word reach the same engine implementation; payout recipients remain wallet IDs resolved by the pinned protocol, and settlement checkpoints retain their credit tail."
   },
@@ -5771,7 +5771,7 @@
     "path": "contracts/modules/CrapsBattleCore.sol",
     "scope": "CrapsBattleCore._settleBatch",
     "kind": "recipient-helper",
-    "expression": "_resolve(id, n, _loadBetUnchecked(id, id >> 64 == wordBatch.slot && uint64(id) > wordBatch.ownN), wordBatch.window, wordBatch.word)",
+    "expression": "_resolve(id, n, _loadBetUnchecked(id, id >> 64 == wordBatch.slot && uint64(id) > wordBatch.ownN), wordBatch)",
     "count": 1,
     "review": "P9_COMPONENT_ROUTE: Relocated table helper or explicit pure-engine boundary. Validated/frozen slip terms and word reach the same engine implementation; payout recipients remain wallet IDs resolved by the pinned protocol, and settlement checkpoints retain their credit tail."
   },
@@ -5779,7 +5779,7 @@
     "path": "contracts/modules/CrapsBattleCore.sol",
     "scope": "CrapsBattleCore._settlementOf",
     "kind": "recipient-helper",
-    "expression": "_crapsSettleBattle( betId, header, w.played / 10, w.bankroll, w.goal, w.bound, (uint256(w.entrants) << 64) | w.seat, word)",
+    "expression": "_crapsSettleBattle( betId, header, w.played / 10, w.bankroll, w.goal, w.bound, (dice << 96) | (uint256(w.entrants) << 64) | w.seat, word)",
     "count": 1,
     "review": "P9_COMPONENT_ROUTE: Relocated table helper or explicit pure-engine boundary. Validated/frozen slip terms and word reach the same engine implementation; payout recipients remain wallet IDs resolved by the pinned protocol, and settlement checkpoints retain their credit tail."
   },

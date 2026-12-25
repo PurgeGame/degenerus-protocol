@@ -99,7 +99,7 @@ describe("FlipHundredsInvariant (stat-suite) — seven-site 100-FLIP granule gat
     });
 
     it("[01e] every battle seat's payment lands on the threshold-gated collapse in the engine", function () {
-      const body = bodyOf(CRAPS_ENGINE, "function settleBattle(");
+      const body = bodyOf(CRAPS_ENGINE, "function _settleBattle(");
       expect(
         /paid\s*>\s*FlipRoundLib\.FLIP_ROUND_THRESHOLD/.test(body),
         "a seat's payment must be gated on the 1,000-FLIP threshold"
