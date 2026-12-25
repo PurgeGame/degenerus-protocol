@@ -4,10 +4,10 @@ pragma solidity 0.8.38;
 import {DegenerusGameStorage} from "../storage/DegenerusGameStorage.sol";
 
 abstract contract GamePurchaseBoon is DegenerusGameStorage {
-    /// @dev Purchase boosts expire after four days; deity grants last only their grant day.
+    /// @dev Ticket boosts expire after four days; deity grants last only their grant day.
     uint24 internal constant PURCHASE_BOOST_EXPIRY_DAYS = 4;
 
-    /// @dev Consume a live purchase boost and return its bonus in basis points.
+    /// @dev Consume a live ticket boost and return its bonus in basis points.
     function _consumePurchaseBoost(uint32 id) internal returns (uint16 boostBps) {
         BoonPacked storage bp = boonPacked[id];
         uint256 s0 = bp.slot0;

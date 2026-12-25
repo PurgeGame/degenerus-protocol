@@ -101,8 +101,9 @@ contract V61AfpayWaterfall is DeployProtocol {
         uint256 expectedClaimableUsed = claimable - 1; // drawn to the strict 1-wei sentinel
         uint256 expectedAfkingUsed = shortfall - expectedClaimableUsed;
 
-        // The afking leg MUST emit AfkingSpent at the exact afking amount (the shared helper
-        // emits too, not only _processMintPayment).
+        // The claimable leg reports the whole shortfall as the cost, the afking leg its exact share.
+        vm.expectEmit(true, false, false, true, address(t));
+        emit ClaimableSpent(uint32(uint160(buyer)), expectedClaimableUsed, 1, MintPaymentKind.Internal, shortfall);
         vm.expectEmit(true, false, false, true, address(t));
         emit AfkingSpent(uint32(uint160(buyer)), expectedAfkingUsed);
         (uint256 cUsed, uint256 aUsed) = t.settle(buyer, shortfall, true);

@@ -266,7 +266,7 @@ abstract contract DegenerusGameLootboxModule is GameBoxInternals, GamePurchaseBo
     /// @param id Player receiving the boxes (registered; its mint word is already loaded).
     /// @param amountWei Box spend in wei.
     /// @param score Caller's activity-score snapshot.
-    /// @param boost Whether to consume a live lootbox-boost boon.
+    /// @param boost Whether to consume a live box-boost boon.
     /// @param count Boxes (whale: min(passes, 100)); zero for one box.
     function recordCoverBox(
         uint32 id,

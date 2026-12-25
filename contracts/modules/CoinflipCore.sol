@@ -103,7 +103,8 @@ abstract contract CoinflipCore {
     /// @notice Emitted when a coinflip deposit completes a quest.
     /// @param player The player credited with the quest reward.
     /// @param questType The completed quest's type identifier.
-    /// @param streak The player's streak count at completion.
+    /// @param streak The player's manual quest streak at completion; it is dormant during an AFKing run,
+    ///        and the live streak comes from the effective-streak view.
     /// @param reward The FLIP bonus credited for completing the quest.
     event QuestCompleted(
         uint32 indexed player,

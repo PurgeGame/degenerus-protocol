@@ -316,7 +316,7 @@ contract DegenerusVault {
     // ---------------------------------------------------------------------
     // EVENTS
     // ---------------------------------------------------------------------
-    /// @notice Emitted when ETH is donated to the vault via receive()
+    /// @notice Emitted when plain ETH reaches the vault via receive()
     /// @param from Depositor address
     /// @param ethAmount ETH deposited (via msg.value)
     /// @param stEthAmount Always 0 (stETH arrives via direct ERC20 transfers, which do not announce)

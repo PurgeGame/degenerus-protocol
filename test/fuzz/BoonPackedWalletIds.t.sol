@@ -360,6 +360,25 @@ contract BoonPackedWalletIds is DeployProtocol {
         _assertIdZeroEmpty();
     }
 
+    /// @notice The event reports the 5/10/15% the craps table pays for each tier's mask.
+    function test_CrapsBoonReportsTheSizeItPays() public {
+        for (uint256 tier = 1; tier <= 3; ++tier) {
+            (address player, uint32 id) = _wallet(string.concat("craps_tier_", vm.toString(tier)));
+            ext.x_setBoon(id, 0, _lane(tier));
+            vm.prank(address(game));
+            coin.mintForGame_g152734(player, 10_000);
+
+            vm.recordLogs();
+            vm.prank(ContractAddresses.CRAPS);
+            uint8 mask = coin.burnCoinForCraps_g292454(player, id, uint256(1_000) << 8);
+
+            assertEq(mask, uint256(1) << (tier - 1), "craps boon mask");
+            (, , uint8 kind, uint16 bps) = _consumed(vm.getRecordedLogs());
+            assertEq(kind, 6);
+            assertEq(bps, tier * 500, "reported size");
+        }
+    }
+
     function test_WwxrpEnterConsumesById() public {
         (address player, uint32 id) = _wallet("wwxrp_enter_boon");
         ext.x_setBoon(id, 0, _lane(1) << WWXRP_LANE);

@@ -6,6 +6,8 @@ import {RecyclingState} from "../helpers/RecyclingState.sol";
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
+import {Test, Vm} from "forge-std/Test.sol";
+import {GameBoonActions} from "../../contracts/modules/GameBoonActions.sol";
 
 /// @title LootboxBoonCoexistence -- Tests that lootbox-rolled boons coexist with existing boons
 /// @notice Validates that a lootbox roll (rollBoxBoons) has no single-category exclusivity gate:
@@ -311,5 +313,100 @@ contract LootboxBoonCoexistence is DeployProtocol {
             crossCategoryHits > 0,
             "Zero cross-category boons in 100 opens -- exclusivity gate may still be active"
         );
+    }
+}
+
+contract BoonEventHarness is GameBoonActions {
+    function applyBoon(uint32 id, uint8 boonType, uint24 day, uint256 amount, bool isDeity) external {
+        _applyBoon(id, boonType, day, day, amount, isDeity);
+    }
+
+    function slot0Of(uint32 id) external view returns (uint256) { return boonPacked[id].slot0; }
+}
+
+/// @title BoonRewardEvents -- what LootBoxReward reports for the coinflip, box and ticket boosts
+contract BoonRewardEvents is Test {
+    bytes32 private constant REWARD = keccak256("LootBoxReward(uint32,uint8,uint256,uint256)");
+    uint32 private constant ID = 7;
+    uint24 private constant DAY = 20;
+    uint256 private constant BOX = 3 ether;
+    // Boon types by tier (5%, 15%, 25%; coinflip 5%, 10%, 25%) and the reward code of the lowest tier.
+    uint8[3] private coinflipBoost = [1, 2, 3];
+    uint256[3] private coinflipBpsOf = [uint256(500), 1000, 2500];
+    uint256 private constant COINFLIP_CODE = 2;
+    uint8[3] private boxBoost = [5, 6, 22];
+    uint8[3] private ticketBoost = [7, 8, 9];
+    uint256 private constant BOX_CODE = 4;
+    uint256 private constant TICKET_CODE = 15;
+    uint256[3] private bpsOf = [uint256(500), 1500, 2500];
+
+    BoonEventHarness private h;
+
+    function setUp() public { h = new BoonEventHarness(); }
+
+    function _roll(uint8 boonType) private returns (uint256 code, uint256 bps) {
+        vm.recordLogs();
+        h.applyBoon(ID, boonType, DAY, BOX, false);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        assertEq(logs.length, 1, "one event per roll");
+        assertEq(logs[0].topics[0], REWARD);
+        assertEq(uint256(logs[0].topics[1]), ID);
+        code = uint256(logs[0].topics[2]);
+        uint256 amount;
+        (amount, bps) = abi.decode(logs[0].data, (uint256, uint256));
+        assertEq(amount, BOX);
+    }
+
+    /// @notice Each family and tier has its own reward code.
+    function test_BoxAndTicketBoostsHaveTheirOwnCodes() public {
+        for (uint256 t; t < 3; ++t) {
+            (uint256 code, uint256 bps) = _roll(boxBoost[t]);
+            assertEq(code, BOX_CODE + t);
+            assertEq(bps, bpsOf[t]);
+            (code, bps) = _roll(ticketBoost[t]);
+            assertEq(code, TICKET_CODE + t);
+            assertEq(bps, bpsOf[t]);
+        }
+    }
+
+    /// @notice A roll that a held higher boost outranks changes nothing and reports the rolled tier.
+    function test_IgnoredLowerRollReportsTheRolledTier() public {
+        _roll(boxBoost[2]);
+        _roll(ticketBoost[2]);
+        uint256 held = h.slot0Of(ID);
+        for (uint256 t; t < 3; ++t) {
+            (uint256 code, uint256 bps) = _roll(boxBoost[t]);
+            assertEq(code, BOX_CODE + t);
+            assertEq(bps, bpsOf[t]);
+            (code, bps) = _roll(ticketBoost[t]);
+            assertEq(code, TICKET_CODE + t);
+            assertEq(bps, bpsOf[t]);
+            assertEq(h.slot0Of(ID), held, "held boosts stay");
+        }
+    }
+
+    /// @notice Every coinflip boost reports the size it rolled, also under a held larger one.
+    function test_CoinflipBoostReportsTheRolledSize() public {
+        for (uint256 t; t < 3; ++t) {
+            (uint256 code, uint256 bps) = _roll(coinflipBoost[t]);
+            assertEq(code, COINFLIP_CODE);
+            assertEq(bps, coinflipBpsOf[t]);
+        }
+        uint256 held = h.slot0Of(ID);
+        for (uint256 t; t < 3; ++t) {
+            (, uint256 bps) = _roll(coinflipBoost[t]);
+            assertEq(bps, coinflipBpsOf[t]);
+            assertEq(h.slot0Of(ID), held, "held boost stays");
+        }
+    }
+
+    /// @notice A gifted boost lands without a LootBoxReward.
+    function test_GiftedBoostEmitsNoReward() public {
+        vm.recordLogs();
+        h.applyBoon(ID, coinflipBoost[1], DAY, BOX, true);
+        h.applyBoon(ID, boxBoost[1], DAY, BOX, true);
+        h.applyBoon(ID, ticketBoost[1], DAY, BOX, true);
+        assertEq(vm.getRecordedLogs().length, 0);
+        assertGt(h.slot0Of(ID), 0);
     }
 }

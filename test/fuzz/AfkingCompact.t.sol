@@ -300,6 +300,52 @@ contract AfkingCompactTest is DeployProtocol {
         assertEq(_info(VAULT_ID).owedFlip, 100, "earning again from the resume");
     }
 
+    /// @notice One SubscriptionPaused(true) when the seat stops and one (false) when it runs again,
+    ///         with two reasons holding it in between.
+    function test_PauseEventsFollowTheSeatNotTheReason() public {
+        abi.decode(OwnerTargetCall.call(address(vault), abi.encodeCall(vault.playerAction, (
+            ContractAddresses.GAME,
+            abi.encodeWithSignature("setOperatorApproval(uint32,address,bool)", 0, VAULT_OP, true),
+            0
+        )), 0), (bytes));
+        game.depositAfkingFunding{value: 10 ether}(VAULT_ID);
+        _nextDay();
+
+        _setBalances(VAULT_ID, 0, 1);
+        vm.recordLogs();
+        _nextDay();
+        assertEq(_flags() & 12, 8, "unfunded pause");
+        _assertPauseLogs(1, true);
+
+        vm.prank(VAULT_OP);
+        game.subscribe(VAULT_ID, false, 0, 0);
+        assertEq(_flags() & 12, 12, "both reasons");
+        _assertPauseLogs(0, true);
+
+        vm.prank(VAULT_OP);
+        game.subscribe(VAULT_ID, false, 1, 0);
+        assertEq(_flags() & 12, 8, "still unfunded");
+        assertTrue(_info(VAULT_ID).paused);
+        _assertPauseLogs(0, false);
+
+        game.depositAfkingFunding{value: 10 ether}(VAULT_ID);
+        _nextDay();
+        assertFalse(_info(VAULT_ID).paused);
+        _assertPauseLogs(1, false);
+    }
+
+    function _assertPauseLogs(uint256 expected, bool paused) private {
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        uint256 n;
+        for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].emitter != address(game) || logs[i].topics[0] != keccak256("SubscriptionPaused(uint32,bool)")
+                || uint256(logs[i].topics[1]) != VAULT_ID) continue;
+            ++n;
+            assertEq(abi.decode(logs[i].data, (bool)), paused, "pause state");
+        }
+        assertEq(n, expected, "pause events");
+    }
+
     function test_SdgnrsUnfundedPausesSettlesAndAutoResumes() public {
         // `_flip` reads sDGNRS's next-day stake, which the house's craps seat wins also feed.
         // The fixture's days open after the craps opener and still run all six windows, so keep

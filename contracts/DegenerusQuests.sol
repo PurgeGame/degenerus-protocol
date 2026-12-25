@@ -155,6 +155,8 @@ contract DegenerusQuests is IDegenerusQuests {
     );
 
     /// @notice Emitted when a quest slot is completed.
+    /// @dev `streak` is the manual quest streak. During an AFKing run it is dormant, and the live
+    ///      streak comes from the effective-streak view.
     event QuestCompleted(
         uint32 indexed playerId,
         uint24 indexed day,
@@ -198,6 +200,9 @@ contract DegenerusQuests is IDegenerusQuests {
 
     /// @notice Emitted when the quest streak is set outside a quest completion (streak bonus,
     ///         foil floor, afking handback).
+    /// @dev Reports the manual streak only, which is dormant during an AFKing run. A streak bonus then
+    ///      goes to the run's streak without this event, and the foil floor reports only its change to
+    ///      the manual one.
     event QuestStreakBonusAwarded(
         uint32 indexed playerId,
         uint16 amount,

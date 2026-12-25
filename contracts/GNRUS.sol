@@ -141,7 +141,7 @@ contract GNRUS {
     /// @notice Emitted when a vote is cast on a charity slot
     /// @param level The level the vote is cast in.
     /// @param slot The charity slot voted for.
-    /// @param voter The address casting the vote.
+    /// @param voter Wallet ID of the address casting the vote.
     /// @param weight The voter's weight applied to the slot.
     event Voted(uint24 indexed level, uint8 indexed slot, uint32 indexed voter, uint256 weight);
 

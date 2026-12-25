@@ -398,7 +398,7 @@ abstract contract DegenerusGameBoonModule is GameBoxInternals, GamePurchaseBoon,
 
     /// @dev Closed form of the weight x full-use value table that normalizes boon frequency. Each
     ///      boon is valued at its holder's most effective use: every cap, every window, at face.
-    ///      Fixed-price families sum to 820 ETH of weight x value: lootbox and purchase boosts on
+    ///      Fixed-price families sum to 820 ETH of weight x value: box and ticket boosts on
     ///      10 ETH (165 + 360), ETH Degenerette on a 10 ETH bet (132), deity-pass discounts at the
     ///      24 ETH first-pass price (132), whale discounts at the 4 ETH whale price (22) and the
     ///      whale-pass award at 4.5 ETH of tickets (9). Through pass level 4 the whale price is

@@ -866,7 +866,8 @@ abstract contract DegenerusGameStorage {
         uint32 entriesPerLevel
     );
 
-    /// @notice Emitted when a deity pass is purchased.
+    /// @notice Emitted when a deity pass is purchased. `level` is the pass's first ticket level, the
+    ///         current level plus one.
     event DeityPassPurchased(
         uint32 indexed buyer,
         uint8 symbolId,
@@ -947,8 +948,9 @@ abstract contract DegenerusGameStorage {
     /// @dev Emitted when the vault owner retunes the mid-day basefee ceiling, in gwei.
     event MiddayMaxBasefeeUpdated(uint256 prev, uint256 next);
 
-    /// @dev Emitted whenever prepaid afking ETH is spent to fund a buy (the afking-as-payment
-    ///      waterfall's third tier) — full observability of where afking principal goes.
+    /// @dev Emitted when prepaid afking ETH leaves a balance for a buy, a loan, the Degenesis excess
+    ///      or the final sweep. Daily subscription deliveries log AfkingDelivered and withdrawals
+    ///      AfkingWithdrew instead.
     event AfkingSpent(uint32 indexed walletId, uint256 amount);
 
     /// @dev A mining crank paid in FLIP. The credit itself rides `coinflip.creditFlip`, which
@@ -969,6 +971,8 @@ abstract contract DegenerusGameStorage {
     ///      withdrawals use WinningsClaimed and VRF funding from sDGNRS's balance uses VrfFunded
     ///      instead. `amount` is the
     ///      exact claimable wei removed; `newBalance` is the post-debit claimable balance.
+    ///      `costWei` is the whole amount due, of which AFKing funding covers what claimable does not:
+    ///      a ticket order's full price, elsewhere what the ETH sent left unpaid.
     event ClaimableSpent(
         uint32 indexed walletId,
         uint256 amount,
@@ -978,8 +982,8 @@ abstract contract DegenerusGameStorage {
     );
 
     /// @notice Emitted when a boon is consumed by a player.
-    /// @dev boonType: 1 coinflip, 2 purchase, 3 decimator, 4 degenerette,
-    ///      5 activity award, 6 craps, 7 WWXRP ecosystem.
+    /// @dev boonType: 1 coinflip, 2 ticket boost, 3 decimator, 4 degenerette,
+    ///      5 activity award, 6 craps, 7 WWXRP ecosystem. `boostBps` is the size it pays.
     event BoonConsumed(uint32 indexed walletId, uint8 boonType, uint16 boostBps);
 
     /// @notice Emitted when admin swaps game ETH for stETH.
@@ -2505,7 +2509,7 @@ abstract contract DegenerusGameStorage {
                 claimableUsed = shortfall < available ? shortfall : available;
                 if (claimableUsed != 0) {
                     // _debitClaimable's guard is dead here: claimableUsed <= claimable-1 < low half.
-                    emit ClaimableSpent(id, claimableUsed, claimable - claimableUsed, MintPaymentKind.Internal, claimableUsed);
+                    emit ClaimableSpent(id, claimableUsed, claimable - claimableUsed, MintPaymentKind.Internal, shortfall);
                 }
             }
         }
@@ -3858,11 +3862,11 @@ abstract contract DegenerusGameStorage {
     ///   [0-23]    coinflipDay          uint24   Day coinflip boon was awarded
     ///   [24-47]   deityCoinflipDay     uint24   Deity-source day for coinflip boon
     ///   [48-55]   coinflipTier         uint8    0=none, 1=5%, 2=10%, 3=25%
-    ///   [56-79]   lootboxBoostDay      uint24   Day lootbox boost was awarded
-    ///   [80-103]  deityLootboxDay      uint24   Deity-source day for lootbox boost
+    ///   [56-79]   lootboxBoostDay      uint24   Day box boost was awarded
+    ///   [80-103]  deityLootboxDay      uint24   Deity-source day for box boost
     ///   [104-111] lootboxBoostTier     uint8    0=none, 1=5%, 2=15%, 3=25%
-    ///   [112-135] purchaseDay          uint24   Day purchase boost was awarded
-    ///   [136-159] deityPurchaseDay     uint24   Deity-source day for purchase boost
+    ///   [112-135] purchaseDay          uint24   Day ticket boost was awarded
+    ///   [136-159] deityPurchaseDay     uint24   Deity-source day for ticket boost
     ///   [160-167] purchaseTier         uint8    0=none, 1=5%, 2=15%, 3=25%
     ///   [168-175] decimatorTier        uint8    0=none, 1=10%, 2=25%, 3=50%
     ///   [176-199] deityDecimatorDay    uint24   Deity-source day for decimator
@@ -4017,7 +4021,7 @@ abstract contract DegenerusGameStorage {
         return 0;
     }
 
-    /// @dev Decode lootbox boost tier to BPS. Tier: 0=0, 1=500, 2=1500, 3=2500.
+    /// @dev Decode box boost tier to BPS. Tier: 0=0, 1=500, 2=1500, 3=2500.
     function _lootboxTierToBps(uint8 tier) internal pure returns (uint16) {
         if (tier == 3) return 2500;
         if (tier == 2) return 1500;
@@ -4025,7 +4029,7 @@ abstract contract DegenerusGameStorage {
         return 0;
     }
 
-    /// @dev Decode purchase boost tier to BPS. Tier: 0=0, 1=500, 2=1500, 3=2500.
+    /// @dev Decode ticket boost tier to BPS. Tier: 0=0, 1=500, 2=1500, 3=2500.
     function _purchaseTierToBps(uint8 tier) internal pure returns (uint16) {
         if (tier == 3) return 2500;
         if (tier == 2) return 1500;

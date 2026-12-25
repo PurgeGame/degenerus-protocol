@@ -118,7 +118,8 @@ abstract contract GameAfkingModule is GameBoxInternals, DegenerusGameMintStreakU
     /// @dev Single canonical subscription-state stream — POST-WRITE state. A cancel, and the
     ///      Vault owner's pause, emit dailyQuantity == 0.
     event SubscriptionUpdated(uint32 indexed player, uint8 dailyQuantity, bool useTickets);
-    /// @dev A protocol seat entered (`paused`) or left a pause.
+    /// @dev A protocol seat stopped (`paused`) or started again: once per stop, however many reasons
+    ///      hold it, and once when the last of them clears.
     event SubscriptionPaused(uint32 indexed player, bool paused);
     /// @dev Subscription removed from the iterable set. `reason`:
     ///        1 = unfunded (its unsettled rewards are forfeited)
@@ -289,9 +290,9 @@ abstract contract GameAfkingModule is GameBoxInternals, DegenerusGameMintStreakU
             _settleBoth(id);
             uint256 lane = _subLaneAt(position1 - 1);
             _setSubLaneAt(position1 - 1, _withSubCheckpoint(lane, SUB_PAUSED_DAY, _subCheckpointStreak(lane)));
+            emit SubscriptionPaused(id, true);
         }
         _afkingProtocolFlags |= reason;
-        emit SubscriptionPaused(id, true);
     }
 
     /// @dev Clear protocol seat `id`'s pause `reason`. Once no pause holds, its checkpoint day
@@ -301,9 +302,9 @@ abstract contract GameAfkingModule is GameBoxInternals, DegenerusGameMintStreakU
         private returns (uint256 lane)
     {
         _afkingProtocolFlags &= ~reason;
-        emit SubscriptionPaused(id, false);
         lane = _subLaneAt(position1 - 1);
         if (_protocolPaused(id)) return lane;
+        emit SubscriptionPaused(id, false);
         lane = _withSubCheckpoint(lane, endpoint, _subCheckpointStreak(lane));
         _setSubLaneAt(position1 - 1, lane);
         _setSubRunStart(id, endpoint);

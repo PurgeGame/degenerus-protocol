@@ -80,7 +80,7 @@ abstract contract GamePurchase is
     ///      case and leaves the hot path paying nothing for a slot no purchase otherwise touches.
     uint256 private constant SNAP_CHECK_MAX_UNITS = 16;
 
-    /// @dev Cap on the purchase cost basis the purchase-boost boon sizes its bonus tickets from.
+    /// @dev Cap on the purchase cost basis the ticket-boost boon sizes its bonus tickets from.
     uint256 private constant LOOTBOX_BOOST_MAX_VALUE = 10 ether;
 
     /// @dev Share of ticket purchases routed to future prize pool (10%).

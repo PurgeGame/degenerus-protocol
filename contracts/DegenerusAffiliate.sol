@@ -164,7 +164,7 @@ contract DegenerusAffiliate {
 
     /// @dev `AffiliateEarningsRecorded.packed` field offset.
     uint256 private constant AFF_EARN_TOTAL_SHIFT = 24;
-    /// @notice Emitted when the top affiliate for a level changes.
+    /// @notice Emitted when a level's top affiliate score rises, also when the leader stays the same.
     event AffiliateTopUpdated(
         uint24 indexed level,
         uint32 indexed affiliateId,

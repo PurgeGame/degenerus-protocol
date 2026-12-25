@@ -50,7 +50,7 @@ abstract contract GameBoonActions is GamePurchaseBoon {
     /// @dev Spend the craps lane — slot1's low 24 bits, so no shift on this path. An expired
     ///      lane pays nothing and is cleared here, matching every other consumption site.
     ///      The tier decodes to the coinflip family's 500/1000/2500 bps wire values; FLIP maps
-    ///      those to the one-hot mask the craps table pays at 5/10/15%.
+    ///      those to the one-hot mask the craps table pays at 5/10/15%, which the event reports.
     function _consumeCrapsBoon(uint32 id) internal returns (uint16 boonBps) {
         BoonPacked storage bp = boonPacked[id];
         uint256 s1 = bp.slot1;
@@ -63,7 +63,7 @@ abstract contract GameBoonActions is GamePurchaseBoon {
         }
         boonBps = _coinflipTierToBps(tier);
         bp.slot1 = (s1 & ~BP_LANE_MASK) | BP_SLOT1_RETAINED;
-        emit BoonConsumed(id, 6, boonBps);
+        emit BoonConsumed(id, 6, uint16(tier) * 500);
     }
 
     /// @dev Spend the WWXRP ecosystem lane. The token applies the returned bonus
@@ -133,7 +133,13 @@ abstract contract GameBoonActions is GamePurchaseBoon {
         uint24 frozenUntilLevel
     );
 
-    /// @notice Emitted when a box delivers a boon-family reward.
+    /// @notice Emitted when a box rolls a boon-family reward: always what the box rolled, also when a
+    ///         held boon of the same family and an equal or higher tier stays in place.
+    /// @dev rewardType, with `amount` in basis points unless noted: 2 coinflip boost; 4/5/6 box boost
+    ///      of 5/15/25%; 8 decimator boost; 9 whale pass discount; 10 deity pass discount, or an
+    ///      activity award of `amount` 10, 25 or 50; 11 lazy pass discount; 12 `amount` quest streak
+    ///      shields; 13 Degenerette or WWXRP boon and 14 craps boon, `amount` being the boon type;
+    ///      15/16/17 ticket boost of 5/15/25%.
     event LootBoxReward(
         uint32 indexed id,
         uint8 indexed rewardType,
@@ -176,23 +182,19 @@ abstract contract GameBoonActions is GamePurchaseBoon {
     /// @dev 5% bonus in basis points for coinflip boon
     uint16 internal constant LOOTBOX_BOON_BONUS_BPS = 500;
 
-    /// @dev `LootBoxReward` value for every coinflip boon tier; the boost itself is 5/10/25% of
-    ///      at most 100,000 FLIP of a direct deposit (CoinflipCore)
-    uint256 internal constant LOOTBOX_BOON_MAX_BONUS = 5000;
-
     /// @dev 10% bonus in basis points for coinflip boon
     uint16 internal constant LOOTBOX_COINFLIP_10_BONUS_BPS = 1000;
 
     /// @dev 25% bonus in basis points for coinflip boon
     uint16 internal constant LOOTBOX_COINFLIP_25_BONUS_BPS = 2500;
 
-    /// @dev 5% purchase boost in basis points
+    /// @dev 5% ticket boost in basis points
     uint16 internal constant LOOTBOX_PURCHASE_BOOST_5_BONUS_BPS = 500;
 
-    /// @dev 15% purchase boost in basis points
+    /// @dev 15% ticket boost in basis points
     uint16 internal constant LOOTBOX_PURCHASE_BOOST_15_BONUS_BPS = 1500;
 
-    /// @dev 25% purchase boost in basis points
+    /// @dev 25% ticket boost in basis points
     uint16 internal constant LOOTBOX_PURCHASE_BOOST_25_BONUS_BPS = 2500;
 
     /// @dev 10% decimator boost in basis points
@@ -234,19 +236,19 @@ abstract contract GameBoonActions is GamePurchaseBoon {
     /// @dev Boon type: grant one quest-streak shield
     uint8 internal constant BOON_QUEST_SHIELD = 4;
 
-    /// @dev Boon type: 5% lootbox boost
+    /// @dev Boon type: 5% box boost
     uint8 internal constant BOON_LOOTBOX_5 = 5;
 
-    /// @dev Boon type: 15% lootbox boost
+    /// @dev Boon type: 15% box boost
     uint8 internal constant BOON_LOOTBOX_15 = 6;
 
-    /// @dev Boon type: 5% purchase boost
+    /// @dev Boon type: 5% ticket boost
     uint8 internal constant BOON_PURCHASE_5 = 7;
 
-    /// @dev Boon type: 15% purchase boost
+    /// @dev Boon type: 15% ticket boost
     uint8 internal constant BOON_PURCHASE_15 = 8;
 
-    /// @dev Boon type: 25% purchase boost
+    /// @dev Boon type: 25% ticket boost
     uint8 internal constant BOON_PURCHASE_25 = 9;
 
     /// @dev Boon type: 10% decimator boost
@@ -270,7 +272,7 @@ abstract contract GameBoonActions is GamePurchaseBoon {
     /// @dev Boon type: +50 activity award (mint-level count + quest streak)
     uint8 internal constant BOON_ACTIVITY_50 = 19;
 
-    /// @dev Boon type: 25% lootbox boost
+    /// @dev Boon type: 25% box boost
     uint8 internal constant BOON_LOOTBOX_25 = 22;
 
     /// @dev Boon type: tier-2 whale discount (20%)
@@ -424,11 +426,11 @@ abstract contract GameBoonActions is GamePurchaseBoon {
                 s0 = (s0 & ~(uint256(BP_MASK_24) << BP_DEITY_COINFLIP_DAY_SHIFT)) | (uint256(deityDayVal) << BP_DEITY_COINFLIP_DAY_SHIFT);
                 bp.slot0 = (s0) | BP_SLOT0_RETAINED;
             }
-            if (!isDeity) emit LootBoxReward(id, 2, originalAmount, LOOTBOX_BOON_MAX_BONUS);
+            if (!isDeity) emit LootBoxReward(id, 2, originalAmount, bps);
             return;
         }
 
-        // Lootbox boost boons (types 5, 6, 22) — slot0, single tier field
+        // Box boost boons (types 5, 6, 22) — slot0, single tier field
         if (boonType == BOON_LOOTBOX_5 || boonType == BOON_LOOTBOX_15 || boonType == BOON_LOOTBOX_25) {
             uint8 newTier = boonType == BOON_LOOTBOX_25 ? uint8(3) :
                             (boonType == BOON_LOOTBOX_15 ? uint8(2) : uint8(1));
@@ -436,8 +438,6 @@ abstract contract GameBoonActions is GamePurchaseBoon {
             uint8 existingTier = uint8(s0 >> BP_LOOTBOX_TIER_SHIFT);
             if (!_heldBoonLive(uint24(s0 >> BP_LOOTBOX_DAY_SHIFT), uint24(s0 >> BP_DEITY_LOOTBOX_DAY_SHIFT),
                 LOOTBOX_BOOST_EXPIRY_DAYS, currentDay)) existingTier = 0;
-            // Both deity and lootbox: upgrade semantics — keep higher tier
-            uint8 activeTier = newTier > existingTier ? newTier : existingTier;
             // Only a genuine tier upgrade applies the boon and (re)sets its expiry; an
             // ignored lower/equal-tier roll is a no-op and must not refresh the timer.
             if (newTier > existingTier) {
@@ -445,19 +445,14 @@ abstract contract GameBoonActions is GamePurchaseBoon {
                 s0 = s0 | (uint256(uint24(currentDay)) << BP_LOOTBOX_DAY_SHIFT);
                 uint24 deityDayVal = isDeity ? uint24(day) : uint24(0);
                 s0 = s0 | (uint256(deityDayVal) << BP_DEITY_LOOTBOX_DAY_SHIFT);
-                s0 = s0 | (uint256(activeTier) << BP_LOOTBOX_TIER_SHIFT);
+                s0 = s0 | (uint256(newTier) << BP_LOOTBOX_TIER_SHIFT);
                 bp.slot0 = (s0) | BP_SLOT0_RETAINED;
             }
-            if (!isDeity) {
-                // Map active tier back to BPS and rewardType for event
-                uint16 activeBps = _lootboxTierToBps(activeTier);
-                uint8 rewardType = activeTier == 3 ? 6 : (activeTier == 2 ? 5 : 4);
-                emit LootBoxReward(id, rewardType, originalAmount, activeBps);
-            }
+            if (!isDeity) emit LootBoxReward(id, 3 + newTier, originalAmount, _lootboxTierToBps(newTier));
             return;
         }
 
-        // Purchase boost boons (types 7, 8, 9) — slot0
+        // Ticket boost boons (types 7, 8, 9) — slot0
         if (boonType == BOON_PURCHASE_5 || boonType == BOON_PURCHASE_15 || boonType == BOON_PURCHASE_25) {
             uint16 bps = boonType == BOON_PURCHASE_25
                 ? LOOTBOX_PURCHASE_BOOST_25_BONUS_BPS
@@ -476,11 +471,7 @@ abstract contract GameBoonActions is GamePurchaseBoon {
                 s0 = (s0 & ~(uint256(BP_MASK_24) << BP_DEITY_PURCHASE_DAY_SHIFT)) | (uint256(deityDayVal) << BP_DEITY_PURCHASE_DAY_SHIFT);
                 bp.slot0 = (s0) | BP_SLOT0_RETAINED;
             }
-            if (!isDeity) {
-                uint8 rewardType = bps == LOOTBOX_PURCHASE_BOOST_25_BONUS_BPS
-                    ? 6 : (bps == LOOTBOX_PURCHASE_BOOST_15_BONUS_BPS ? 5 : 4);
-                emit LootBoxReward(id, rewardType, originalAmount, bps);
-            }
+            if (!isDeity) emit LootBoxReward(id, 14 + newTier, originalAmount, bps);
             return;
         }
 

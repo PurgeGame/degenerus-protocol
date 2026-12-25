@@ -621,7 +621,7 @@ balances clear. Near queues reuse two roots per cohort. Far-future balances use 
 `uint256[13]` per owner: slot `(level - 1) % 100` selects one of 100 32-bit lanes, each holding 30
 owed bits, snap-done and presence. The far-future queue tags authenticate each slot's level before
 reading or topping up. Far-future additions saturate at 2^30-1 through one shared clamp before
-narrowing. One purchase's ticket quantity, after any purchase boost, is carried in 32 bits of scaled
+narrowing. One purchase's ticket quantity, after any ticket boost, is carried in 32 bits of scaled
 units (400 per whole ticket): an order of 4,294,967,296 units (10,737,418.24 tickets; 107,374.1824
 ETH at 0.01 ETH, or 10,737,418,240 FLIP) or more is charged in full but queues only the quantity
 modulo 2^32. Thanos fractions round on first drain touch using committed entropy and stable
@@ -826,8 +826,8 @@ passes exist.
 | Family | Weights | Effect | Base cap | Days |
 | --- | --- | --- | --- | ---: |
 | Coinflip deposit | 200 / 40 / 8 | +5 / 10 / 25% of a direct deposit with its quest reward and recycling bonus | 100,000 FLIP | 2 |
-| Lootbox boost | 200 / 30 / 8 | +5 / 15 / 25% box value | 10 ETH of the order | 2 |
-| Purchase boost | 400 / 80 / 16 | +5 / 15 / 25% ticket quantity | 10 ETH of the order | 4 |
+| Box boost | 200 / 30 / 8 | +5 / 15 / 25% box value | 10 ETH of the order | 2 |
+| Ticket boost | 400 / 80 / 16 | +5 / 15 / 25% ticket quantity | 10 ETH of the order | 4 |
 | Decimator | 40 / 8 / 2 | +10 / 25 / 50% burn base | 50,000 FLIP | none |
 | Whale discount | 28 / 10 / 2 | 10 / 20 / 35% off the first pass | | 4 |
 | Deity-pass discount | 28 / 10 / 2 | 10 / 20 / 35% off the pass | | 4 |

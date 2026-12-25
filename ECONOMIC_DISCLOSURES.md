@@ -74,7 +74,7 @@ tables and reward curves.
     sDGNRS AFKing funding. The vault owner spends the budget through `spendDegenesis` on tickets,
     lootboxes or whale passes at normal prices for **any allocated account it selects** (recipient 0
     selects the Vault); the recipient receives the products and their normal rewards. A live
-    purchase boost, lootbox boost or whale discount the recipient holds applies to that purchase and
+    ticket boost, box boost or whale discount the recipient holds applies to that purchase and
     is used up by it; a whale discount lowers the budget's charge. The budget is never withdrawable.
     When the seventh cohort closes, sDGNRS AFKing funding above **10 ETH** moves to sDGNRS's
     claimable. Unspent Vault budget and the sDGNRS AFKing balance remaining at game over
