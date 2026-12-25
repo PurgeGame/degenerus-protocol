@@ -100,9 +100,9 @@ library.
 `DegenerusAdmin.propose` called by the executor (the admin VRF-coordinator-swap path) uses reserved
 proposer identity 1 and needs no Game wallet registration. Community sDGNRS proposal and voting
 rules stay separate. On either path a coordinator-swap proposal resolves against the sDGNRS voting
-supply at its creation plus all sDGNRS that has left the reward pools (paid out, or burned from them
-by a self-win, the last Degenesis leftover or the game-over burn) or been unwrapped by the Vault
-since; a later burn removes none of it. `Admin.swapGameEthForStEth(recipient)` includes the
+supply at its creation plus all sDGNRS that has left the reward pools since (paid out, or burned
+from them by a self-win, the last Degenesis leftover or the game-over burn); a later burn removes
+none of it. `Admin.swapGameEthForStEth(recipient)` includes the
 recipient in the approved calldata; zero and the executor itself are rejected.
 
 ## Initial icons and deployment

@@ -4,19 +4,14 @@ import {GameFunding} from "../helpers/GameFunding.sol";
 import {OwnerTargetCall} from "../helpers/OwnerTargetCall.sol";
 
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
-import {RedemptionFixture} from "./helpers/RedemptionFixture.sol";
 import {sDGNRS} from "../../contracts/sDGNRS.sol";
 import {DGNRS} from "../../contracts/DGNRS.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 
-/// @title DgnrsWrapperPaths -- drives the DGNRS wrapper unwrap path and pins its exact balance
-///        deltas. Covers two paths:
-///        (1) the sDGNRS `wrapperTransferTo` path, driven through `unwrapTo`;
-///        (2) the wrapper-backing EQUALITY — the RedemptionInvariants net asserts only the `>=`
-///        safety direction because its handler never moves the wrapper balances. Here the paired
-///        decrement is exercised directly.
-/// @dev The VAULT holds VAULT_INITIAL (50B) DGNRS at deploy and is the only caller `unwrapTo`
-///      accepts; RNG is unlocked at genesis, so `unwrapTo`'s other guards are satisfied.
+/// @title DgnrsWrapperPaths -- pins the DGNRS wrapper's exact balance deltas: a burn takes the same
+///        amount from the wrapper's supply and from the sDGNRS behind it, the release pays the Vault,
+///        and DGNRS cannot be exchanged for sDGNRS.
+/// @dev The VAULT holds VAULT_INITIAL (50B) DGNRS at deploy.
 contract DgnrsWrapperPaths is DeployProtocol {
     function setUp() public {
         _deployProtocol();
@@ -42,49 +37,6 @@ contract DgnrsWrapperPaths is DeployProtocol {
         assertEq(sdgnrs.balanceOf(ContractAddresses.DGNRS), dgnrs.totalSupply());
         (uint80 pending,) = sdgnrs.pendingRedemptions(game.walletIdOf_g3120(owner), batchId);
         assertEq(pending, amount, "the last raw unit is included in the packed claim");
-    }
-
-    /// @notice `unwrapTo` burns DGNRS from the Vault and forwards an equal amount of
-    ///         soulbound sDGNRS to the recipient. Both `DGNRS.totalSupply()` and
-    ///         `sDGNRS.balanceOf(DGNRS)` fall by exactly `amount` (the paired decrement), the
-    ///         recipient gains exactly `amount`, and the backing==supply equality is preserved.
-    function test_unwrapToPairedDecrement() public {
-        address owner = ContractAddresses.VAULT; // DGNRS holder at deploy and the only unwrap caller
-        address recipient = address(0xBEEF);
-        uint256 amount = 1_000_000_000 * 1e12; // 1B DGNRS, < VAULT_INITIAL (50B)
-
-        require(!game.rngLocked(), "fixture: RNG must be unlocked at genesis for unwrapTo");
-        // Equality holds at deploy: DGNRS.totalSupply == sDGNRS.balanceOf(DGNRS).
-        assertEq(
-            sdgnrs.balanceOf(ContractAddresses.DGNRS),
-            dgnrs.totalSupply(),
-            "precondition: wrapper exactly backed at genesis"
-        );
-
-        uint256 supplyBefore = dgnrs.totalSupply();
-        uint256 backingBefore = sdgnrs.balanceOf(ContractAddresses.DGNRS);
-        uint256 recipBefore = sdgnrs.balanceOf(recipient);
-        uint256 ownerDgnrsBefore = dgnrs.balanceOf(owner);
-
-        vm.prank(owner);
-        dgnrs.unwrapTo(recipient, amount);
-
-        // Left side: the wrapper token supply and the owner's holding both fall by amount.
-        assertEq(dgnrs.totalSupply(), supplyBefore - amount, "DGNRS.totalSupply -= amount");
-        assertEq(dgnrs.balanceOf(owner), ownerDgnrsBefore - amount, "owner DGNRS -= amount");
-        // Right side: backing leaves the wrapper, recipient receives soulbound.
-        assertEq(
-            sdgnrs.balanceOf(ContractAddresses.DGNRS),
-            backingBefore - amount,
-            "wrapper backing -= amount (sDGNRS)"
-        );
-        assertEq(sdgnrs.balanceOf(recipient), recipBefore + amount, "recipient soulbound += amount (sDGNRS)");
-        // Equality preserved: both sides fell equally, so the wrapper stays exactly backed.
-        assertEq(
-            sdgnrs.balanceOf(ContractAddresses.DGNRS),
-            dgnrs.totalSupply(),
-            "equality clause: wrapper still exactly backed after unwrap"
-        );
     }
 
     /// @notice Post-game-over `DGNRS.burn` routes through `sDGNRS._deterministicBurnFrom`, the
@@ -194,34 +146,10 @@ contract DgnrsWrapperPaths is DeployProtocol {
         require(game.gameOver(), "fixture: gameOver must latch");
     }
 
-    /// @notice Lifetime unwraps stop at 40B, 20% of the 200B DGNRS supply: calls add up to the
-    ///         cap exactly, anything past it reverts, and the counter reads the running total.
-    function test_unwrapToLifetimeCap() public {
-        address owner = ContractAddresses.VAULT; // holds VAULT_INITIAL (50B), above the cap
-        uint256 cap = 40_000_000_000 * 1e12;
-
-        vm.startPrank(owner);
-        dgnrs.unwrapTo(address(0xBEEF), cap - 1_000e12);
-        vm.expectRevert(DGNRS.UnwrapCapExceeded.selector);
-        dgnrs.unwrapTo(address(0xBEEF), 1_000e12 + 1);
-        dgnrs.unwrapTo(address(0xCAFE), 1_000e12);
-        assertEq(dgnrs.totalUnwrapped(), cap, "lifetime total reached the cap exactly");
-        vm.expectRevert(DGNRS.UnwrapCapExceeded.selector);
-        dgnrs.unwrapTo(address(0xBEEF), 1e12);
-        vm.stopPrank();
-
-        assertEq(dgnrs.balanceOf(owner), 10_000_000_000 * 1e12, "only the cap left the owner");
-        assertEq(sdgnrs.balanceOf(address(0xBEEF)) + sdgnrs.balanceOf(address(0xCAFE)), cap, "recipients hold the cap");
-    }
-
-    /// @notice Vesting and the unwrap total share one slot: an unwrap leaves the vesting mark
-    ///         alone, and a vest leaves the unwrap total alone. Anyone may trigger a vest; the
-    ///         Vault always receives it.
-    function test_vestingAndUnwrapShareTheSlot() public {
+    /// @notice Anyone may trigger a vest; the Vault always receives it.
+    function test_vestingPaysTheVaultWhoeverTriggersIt() public {
         address owner = ContractAddresses.VAULT;
         address poker = address(0xCA11);
-        vm.prank(owner);
-        dgnrs.unwrapTo(address(0xBEEF), 7_000e12);
 
         // Level 4 vests 50B + 4 x 5B = 70B, so 20B is claimable past the 50B released at deploy.
         vm.mockCall(ContractAddresses.GAME, abi.encodeWithSignature("currentLvl()"), abi.encode(uint24(4)));
@@ -230,7 +158,6 @@ contract DgnrsWrapperPaths is DeployProtocol {
         dgnrs.claimVested();
         assertEq(dgnrs.balanceOf(owner), before + 20_000_000_000 * 1e12, "vested the level-4 tranche to the vault");
         assertEq(dgnrs.balanceOf(poker), 0, "the caller of a vest receives nothing");
-        assertEq(dgnrs.totalUnwrapped(), 7_000e12, "vesting left the unwrap total alone");
 
         vm.prank(poker);
         vm.expectRevert(DGNRS.Insufficient.selector);
@@ -244,24 +171,38 @@ contract DgnrsWrapperPaths is DeployProtocol {
         assertEq(dgnrs.balanceOf(address(dgnrs)), dgnrs.totalSupply() - 50_000_000_000 * 1e12, "the rest is unvested");
     }
 
-    /// @notice Only the Vault may unwrap, even a DGVE-majority holder: its owner reaches the
-    ///         wrapper through `dgnrsUnwrapTo`, and everyone else is refused by the Vault.
-    function test_ownerUnwrapsOnlyThroughTheVault() public {
-        address recipient = address(0xBEEF);
-        uint256 amount = 5_000e12;
-        assertTrue(vault.isVaultOwner(ContractAddresses.OWNER_GOVERNANCE), "fixture: executor holds owner role");
+    /// @notice DGNRS never becomes sDGNRS, which votes: neither the Vault, its owner nor the wrapper
+    ///         has a call that hands out the sDGNRS behind it, and holding, moving or burning DGNRS
+    ///         gives nobody a vote.
+    function test_dgnrsNeverBecomesVotingSdgnrs() public {
+        address holder = address(0xBEEF);
+        uint256 amount = 1_000_000_000 * 1e12;
+        uint256 votes = sdgnrs.votingSupply();
+        uint256 backing = sdgnrs.balanceOf(ContractAddresses.DGNRS);
 
-        vm.expectRevert(DGNRS.Unauthorized.selector);
-        dgnrs.unwrapTo(recipient, amount); // the owner account itself is not the vault
+        vm.prank(ContractAddresses.VAULT);
+        (bool ok,) = address(dgnrs).call(abi.encodeWithSignature("unwrapTo(address,uint256)", holder, amount));
+        assertFalse(ok, "the wrapper has no unwrap");
+        vm.prank(ContractAddresses.OWNER_GOVERNANCE);
+        (ok,) = address(vault).call(abi.encodeWithSignature("dgnrsUnwrapTo(address,uint256)", holder, amount));
+        assertFalse(ok, "nor has the Vault");
+        vm.prank(ContractAddresses.DGNRS);
+        (ok,) = address(sdgnrs).call(abi.encodeWithSignature("wrapperTransferTo(address,uint256)", holder, amount));
+        assertFalse(ok, "and sDGNRS hands nothing out for the wrapper");
 
-        uint256 vaultBefore = dgnrs.balanceOf(ContractAddresses.VAULT);
-        OwnerTargetCall.call(address(vault), abi.encodeCall(vault.dgnrsUnwrapTo, (recipient, amount)), 0);
-        assertEq(dgnrs.balanceOf(ContractAddresses.VAULT), vaultBefore - amount, "vault DGNRS -= amount");
-        assertEq(sdgnrs.balanceOf(recipient), amount, "recipient holds soulbound sDGNRS");
+        _dgnrsFromVault(holder, amount);
+        assertEq(sdgnrs.balanceOf(ContractAddresses.DGNRS), backing, "moving DGNRS leaves its backing in place");
+        assertEq(sdgnrs.balanceOf(holder), 0, "a DGNRS holder has no sDGNRS");
+        assertEq(sdgnrs.votingSupply(), votes, "and no vote");
 
-        vm.prank(address(0xBAD));
-        vm.expectRevert(abi.encodeWithSignature("NotVaultOwner()"));
-        vault.dgnrsUnwrapTo(recipient, amount);
+        _giveWalletId(holder);
+        GameFunding.setClaimable(2, 100 ether + 1);
+        vm.prank(holder);
+        sdgnrs.burnWrapped(amount);
+        assertEq(sdgnrs.balanceOf(ContractAddresses.DGNRS), backing - amount, "a wrapped burn takes the backing with it");
+        assertEq(sdgnrs.balanceOf(ContractAddresses.DGNRS), dgnrs.totalSupply(), "the wrapper stays exactly backed");
+        assertEq(sdgnrs.balanceOf(holder), 0, "the burner gets no sDGNRS");
+        assertEq(sdgnrs.votingSupply(), votes, "and no vote");
     }
 
     /// @notice During the game the Vault files a redemption claim for its wrapped DGNRS; the owner
@@ -327,55 +268,5 @@ contract DgnrsWrapperPaths is DeployProtocol {
         assertTrue(icons32.bootstrapClosed());
         vm.prank(ContractAddresses.OWNER_GOVERNANCE);
         icons32.finalize();
-    }
-}
-
-/// @title DgnrsUnwrapRngGuard -- `unwrapTo` is refused from any VRF request until its word is fully
-///        consumed, including a mid-day request that never takes the daily lock.
-contract DgnrsUnwrapRngGuard is RedemptionFixture {
-    uint256 private constant AMOUNT = 1_000e12;
-
-    function _vaultUnwrap() private {
-        vm.prank(ContractAddresses.VAULT);
-        dgnrs.unwrapTo(address(0xBEEF), AMOUNT);
-    }
-
-    function _vaultUnwrapReverts() private {
-        vm.prank(ContractAddresses.VAULT);
-        vm.expectRevert(DGNRS.Unauthorized.selector);
-        dgnrs.unwrapTo(address(0xBEEF), AMOUNT);
-    }
-
-    function test_unwrapWorksWithNoRequestOutstanding() public {
-        assertFalse(game.rngLocked(), "fixture: no daily lock");
-        assertTrue(game.rngComplete(), "fixture: previous cycle fully consumed");
-        _vaultUnwrap();
-        assertEq(sdgnrs.balanceOf(address(0xBEEF)), AMOUNT);
-    }
-
-    function test_unwrapRefusedWhileMiddayRequestUnanswered() public {
-        _sendMiddayRequest();
-        assertFalse(game.rngLocked(), "precondition: a mid-day request takes no daily lock");
-        assertFalse(game.rngComplete(), "precondition: the request is unanswered");
-        _vaultUnwrapReverts();
-        assertEq(sdgnrs.balanceOf(address(0xBEEF)), 0, "nothing moved");
-    }
-
-    function test_unwrapRefusedUntilDeliveredMiddayWordIsConsumed() public {
-        _sendMiddayRequest();
-        assertTrue(_fulfillPending(0xBEEF));
-        assertFalse(game.rngComplete(), "precondition: word delivered but not yet consumed");
-        _vaultUnwrapReverts();
-    }
-
-    function test_unwrapWorksOnceMiddayWordIsConsumed() public {
-        _sendMiddayRequest();
-        _fulfillPending(0xBEEF);
-        _complete(0xBEEF);
-        assertFalse(game.rngLocked(), "precondition: no daily lock");
-        assertTrue(game.rngComplete(), "precondition: the word is fully consumed");
-        _vaultUnwrap();
-        assertEq(sdgnrs.balanceOf(address(0xBEEF)), AMOUNT);
-        assertEq(dgnrs.totalUnwrapped(), AMOUNT);
     }
 }

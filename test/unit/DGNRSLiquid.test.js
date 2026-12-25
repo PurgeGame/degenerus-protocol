@@ -289,97 +289,14 @@ describe("DGNRS (DGNRS Liquid Token)", function () {
   });
 
   // ===========================================================================
-  // 3. unwrapTo (Vault Only)
+  // 3. No way back to voting sDGNRS
   // ===========================================================================
-  describe("unwrapTo", function () {
-    it("the vault unwraps its DGNRS to soulbound sDGNRS for a recipient, through its owner", async function () {
-      const { dgnrs, sdgnrs, vault, deployer, alice } = await loadFixture(deployFullProtocol);
-      const amount = dgnrsUnits("1000");
-      const vaultAddr = await vault.getAddress();
-
-      const vaultBefore = await dgnrs.balanceOf(vaultAddr);
-      const supplyBefore = await dgnrs.totalSupply();
-      await ownerAction(vault.connect(deployer), "dgnrsUnwrapTo", [alice.address, amount]);
-
-      // The vault's DGNRS decreased
-      expect(await dgnrs.balanceOf(vaultAddr)).to.equal(vaultBefore - amount);
-      // DGNRS totalSupply decreased (burned)
-      expect(await dgnrs.totalSupply()).to.equal(supplyBefore - amount);
-      // Alice received soulbound sDGNRS
-      expect(await sdgnrs.balanceOf(alice.address)).to.equal(amount);
-    });
-
-    it("emits UnwrapTo event", async function () {
-      const { dgnrs, vault, deployer, alice } = await loadFixture(deployFullProtocol);
-      const amount = dgnrsUnits("1000");
-      const tx = await ownerAction(vault.connect(deployer), "dgnrsUnwrapTo", [alice.address, amount]);
-      const ev = await getEvent(tx, dgnrs, "UnwrapTo");
-      expect(ev.args.recipient).to.equal(alice.address);
-      expect(ev.args.amount).to.equal(amount);
-    });
-
-    it("reverts when called by anything but the vault, even the vault owner's own account", async function () {
-      const { dgnrs, deployer, alice } = await loadFixture(deployFundedFullProtocol);
-      await expect(
-        dgnrs.connect(alice).unwrapTo(alice.address, dgnrsUnits("100"))
-      ).to.be.revertedWithCustomError(dgnrs, "Unauthorized");
-      await expect(
-        dgnrs.connect(deployer).unwrapTo(deployer.address, dgnrsUnits("100"))
-      ).to.be.revertedWithCustomError(dgnrs, "Unauthorized");
-    });
-
-    it("the vault refuses a caller that is not the vault owner", async function () {
-      const { vault, alice } = await loadFixture(deployFullProtocol);
-      await expect(
-        vault.connect(alice).dgnrsUnwrapTo(alice.address, dgnrsUnits("100"))
-      ).to.be.revertedWithCustomError(vault, "NotVaultOwner");
-    });
-
-    it("reverts on zero address recipient", async function () {
-      const { dgnrs, vault, deployer } = await loadFixture(deployFullProtocol);
-      await expect(
-        ownerAction(vault.connect(deployer), "dgnrsUnwrapTo", [ZERO_ADDRESS, dgnrsUnits("100")])
-      ).to.be.revertedWithCustomError(dgnrs, "ZeroAddress");
-    });
-
-    it("reverts when amount exceeds balance", async function () {
-      const { dgnrs, vault, deployer, alice } = await loadFixture(deployFullProtocol);
-      // Hold less than the 40B lifetime cap, so the balance check is the one that fires.
-      await ownerAction(vault.connect(deployer), "sweepToken", [await dgnrs.getAddress(), alice.address, 20_000_000_000n * dgnrsUnits("1")]);
-      const bal = await dgnrs.balanceOf(await vault.getAddress());
-      await expect(
-        ownerAction(vault.connect(deployer), "dgnrsUnwrapTo", [deployer.address, bal + 1n])
-      ).to.be.revertedWithCustomError(dgnrs, "Insufficient");
-    });
-
-    it("reverts past the 40B lifetime cap and reports the running total", async function () {
-      const { dgnrs, vault, deployer, alice } = await loadFixture(deployFullProtocol);
-      const cap = CREATOR_TOTAL / 5n;
-      await ownerAction(vault.connect(deployer), "dgnrsUnwrapTo", [alice.address, cap]);
-      expect(await dgnrs.totalUnwrapped()).to.equal(cap);
-      await expect(
-        ownerAction(vault.connect(deployer), "dgnrsUnwrapTo", [alice.address, dgnrsUnits("1")])
-      ).to.be.revertedWithCustomError(dgnrs, "UnwrapCapExceeded");
-    });
-
-    it("reverts on zero amount", async function () {
-      const { dgnrs, vault, deployer, alice } = await loadFixture(deployFullProtocol);
-      await expect(
-        ownerAction(vault.connect(deployer), "dgnrsUnwrapTo", [alice.address, 0n])
-      ).to.be.revertedWithCustomError(dgnrs, "UnwrapTooSmall");
-    });
-
-    it("reverts when unwrap amount is below one whole token", async function () {
-      const { dgnrs, vault, deployer, alice } = await loadFixture(deployFullProtocol);
-      await expect(
-        ownerAction(vault.connect(deployer), "dgnrsUnwrapTo", [alice.address, dgnrsUnits("1") - 1n])
-      ).to.be.revertedWithCustomError(dgnrs, "UnwrapTooSmall");
-    });
-
-    it("allows exactly one whole token to be unwrapped", async function () {
-      const { sdgnrs, vault, deployer, alice } = await loadFixture(deployFullProtocol);
-      await ownerAction(vault.connect(deployer), "dgnrsUnwrapTo", [alice.address, dgnrsUnits("1")]);
-      expect(await sdgnrs.balanceOf(alice.address)).to.equal(dgnrsUnits("1"));
+  describe("no unwrap", function () {
+    it("neither DGNRS, the vault nor sDGNRS has a call that turns DGNRS into sDGNRS", async function () {
+      const { dgnrs, sdgnrs, vault } = await loadFixture(deployFullProtocol);
+      expect(dgnrs.unwrapTo).to.be.undefined;
+      expect(vault.dgnrsUnwrapTo).to.be.undefined;
+      expect(sdgnrs.wrapperTransferTo).to.be.undefined;
     });
   });
 
@@ -524,13 +441,6 @@ describe("DGNRS (DGNRS Liquid Token)", function () {
       expect(await sdgnrs.balanceOf(alice.address)).to.equal(0n);
       expect(await sdgnrs.totalSupply()).to.equal(supplyBefore - amount);
     });
-
-    it("wrapperTransferTo reverts when called by non-DGNRS contract", async function () {
-      const { sdgnrs, alice } = await loadFixture(deployFundedFullProtocol);
-      await expect(
-        sdgnrs.connect(alice).wrapperTransferTo(alice.address, dgnrsUnits("1"))
-      ).to.be.revertedWithCustomError(sdgnrs, "Unauthorized");
-    });
   });
 
   // ===========================================================================
@@ -594,7 +504,7 @@ describe("DGNRS (DGNRS Liquid Token)", function () {
   // ===========================================================================
   describe("Supply accounting", function () {
     it("DGNRS supply + sDGNRS wrapper balance stay in sync", async function () {
-      const { dgnrs, sdgnrs, vault, deployer, alice } = await loadFixture(deployWithGameOver);
+      const { dgnrs, sdgnrs, vault, deployer } = await loadFixture(deployWithGameOver);
       const dgnrsAddr = await dgnrs.getAddress();
       // The vault holds the DGNRS: hand the deployer a burnable balance through the vault's door.
       await ownerAction(vault.connect(deployer), "sweepToken", [dgnrsAddr, deployer.address, dgnrsUnits("1000")]);
@@ -604,21 +514,13 @@ describe("DGNRS (DGNRS Liquid Token)", function () {
       const wrapperBal0 = await sdgnrs.balanceOf(dgnrsAddr);
       expect(dgnrsSupply0).to.equal(wrapperBal0);
 
-      // After unwrapTo — both decrease by same amount
-      const unwrapAmt = dgnrsUnits("5000");
-      await ownerAction(vault.connect(deployer), "dgnrsUnwrapTo", [alice.address, unwrapAmt]);
-      const dgnrsSupply1 = await dgnrs.totalSupply();
-      const wrapperBal1 = await sdgnrs.balanceOf(dgnrsAddr);
-      expect(dgnrsSupply1).to.equal(wrapperBal1);
-      expect(dgnrsSupply1).to.equal(dgnrsSupply0 - unwrapAmt);
-
       // After burn — both decrease by same amount
       const burnAmt = dgnrsUnits("1000");
       await dgnrs.connect(deployer).burn(burnAmt);
-      const dgnrsSupply2 = await dgnrs.totalSupply();
-      const wrapperBal2 = await sdgnrs.balanceOf(dgnrsAddr);
-      expect(dgnrsSupply2).to.equal(wrapperBal2);
-      expect(dgnrsSupply2).to.equal(dgnrsSupply1 - burnAmt);
+      const dgnrsSupply1 = await dgnrs.totalSupply();
+      const wrapperBal1 = await sdgnrs.balanceOf(dgnrsAddr);
+      expect(dgnrsSupply1).to.equal(wrapperBal1);
+      expect(dgnrsSupply1).to.equal(dgnrsSupply0 - burnAmt);
     });
 
     it("sDGNRS totalSupply reflects all holders correctly", async function () {

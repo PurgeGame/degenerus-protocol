@@ -108,11 +108,6 @@ interface IsDGNRS {
     /// @notice Timestamp of the first year sweep; 0 until then.
     function yearSweptAt() external view returns (uint40);
 
-    /// @notice Transfer sDGNRS from the wrapper to a recipient (DGNRS wrapper only)
-    /// @param to Recipient address
-    /// @param amount Amount to transfer
-    function wrapperTransferTo(address to, uint256 amount) external;
-
     /// @notice Get the sDGNRS token balance for an address
     /// @param account Address to query balance for
     /// @return Token balance of the account

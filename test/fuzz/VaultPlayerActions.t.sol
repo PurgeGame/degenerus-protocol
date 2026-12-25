@@ -271,8 +271,7 @@ contract VaultPlayerActionsTest is SeatFixture {
     }
 
     function test_charityVoteUsesVaultHoldings() public {
-        vm.prank(owner);
-        OwnerTargetCall.call(address(vault), abi.encodeCall(vault.dgnrsUnwrapTo, (address(vault), 1e12)), 0);
+        _sdgnrsFromPool(address(vault), 1e12);
         vm.prank(owner);
         OwnerTargetCall.call(address(gnrus), abi.encodeCall(gnrus.setCharity, (3, stranger)), 0);
         _act(address(gnrus), abi.encodeCall(gnrus.castBallot, (3)));
@@ -329,7 +328,6 @@ contract VaultPlayerActionsTest is SeatFixture {
             address(coin), abi.encodeWithSignature("transferFrom(address,address,uint256)", address(vault), stranger, 1)
         );
         _reject(address(game), abi.encodeWithSignature("adminSwapEthForStEth(address,uint256)", stranger, 1));
-        _reject(address(sdgnrs), abi.encodeWithSignature("wrapperTransferTo(address,uint256)", stranger, 1));
         _reject(address(crapsBattle), abi.encodeWithSignature("creditPasses(uint32,uint32,uint32)", VAULT_ID, 1, 0));
         _reject(
             ContractAddresses.ADMIN, abi.encodeWithSignature("propose(address,bytes32,uint32)", stranger, bytes32(uint256(1)), 300_000)
@@ -359,7 +357,6 @@ contract VaultPlayerActionsTest is SeatFixture {
 
     function test_budgetedVaultControlsHaveOnlyTheirDedicatedRoute() public {
         _reject(ContractAddresses.GAME, abi.encodeCall(IDegenerusGame.spendDegenesis, (0, false, 0, 0, 1)));
-        _reject(ContractAddresses.DGNRS, abi.encodeWithSignature("unwrapTo(address,uint256)", owner, 1e12));
         _reject(ContractAddresses.CRAPS, abi.encodeWithSignature("vaultComp(uint256)", uint256(1)));
         _reject(ContractAddresses.CRAPS, abi.encodeWithSignature("donate(bool,uint256,uint24)", false, uint256(0), uint24(1)));
     }

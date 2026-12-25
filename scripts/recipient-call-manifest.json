@@ -400,38 +400,6 @@
     "review": "BASELINE: typed protocol/external call retained from the reviewed call census; any expression/count change requires reachability review."
   },
   {
-    "path": "contracts/DGNRS.sol",
-    "scope": "DGNRS.unwrapTo",
-    "kind": "external",
-    "expression": "game.rngLocked()",
-    "count": 1,
-    "review": "BASELINE: typed protocol/external call retained from the reviewed call census; any expression/count change requires reachability review."
-  },
-  {
-    "path": "contracts/DGNRS.sol",
-    "scope": "DGNRS.unwrapTo",
-    "kind": "external",
-    "expression": "staked.wrapperTransferTo(recipient, amount)",
-    "count": 1,
-    "review": "BASELINE: typed protocol/external call retained from the reviewed call census; any expression/count change requires reachability review."
-  },
-  {
-    "path": "contracts/DGNRS.sol",
-    "scope": "DGNRS.unwrapTo",
-    "kind": "external",
-    "expression": "game.rngComplete()",
-    "count": 1,
-    "review": "PINNED: O(1) view on the Game; refuses the Vault's unwrap while an RNG request is unanswered or its word is still being consumed."
-  },
-  {
-    "path": "contracts/DegenerusAdmin.sol",
-    "scope": "DegenerusAdmin._votingDenominator",
-    "kind": "external",
-    "expression": "dgnrs.totalUnwrapped()",
-    "count": 1,
-    "review": "Reviewed 2026-11-21: view read of protocol token state for the vote denominator (weight issued since the proposal's creation); no state change and no value moved."
-  },
-  {
     "path": "contracts/DegenerusAdmin.sol",
     "scope": "DegenerusAdmin._votingDenominator",
     "kind": "external",
@@ -445,15 +413,7 @@
     "kind": "recipient-helper",
     "expression": "_votingDenominator(proposalId, p.votingSnapshot)",
     "count": 1,
-    "review": "Reviewed 2026-11-21: internal view helper that computes the vote denominator from the creation snapshot and two token view reads; no state change and no value moved."
-  },
-  {
-    "path": "contracts/DegenerusAdmin.sol",
-    "scope": "DegenerusAdmin.propose",
-    "kind": "external",
-    "expression": "dgnrs.totalUnwrapped()",
-    "count": 1,
-    "review": "Reviewed 2026-11-21: view read of protocol token state for the vote denominator (weight issued since the proposal's creation); no state change and no value moved."
+    "review": "Reviewed 2026-11-21: internal view helper that computes the vote denominator from the creation snapshot and one token view read; no state change and no value moved."
   },
   {
     "path": "contracts/DegenerusAdmin.sol",
@@ -469,7 +429,7 @@
     "kind": "recipient-helper",
     "expression": "_votingDenominator(proposalId, p.votingSnapshot)",
     "count": 1,
-    "review": "Reviewed 2026-11-21: internal view helper that computes the vote denominator from the creation snapshot and two token view reads; no state change and no value moved."
+    "review": "Reviewed 2026-11-21: internal view helper that computes the vote denominator from the creation snapshot and one token view read; no state change and no value moved."
   },
   {
     "path": "contracts/DegenerusAdmin.sol",
@@ -477,7 +437,7 @@
     "kind": "recipient-helper",
     "expression": "_votingDenominator(proposalId, proposals[proposalId].votingSnapshot)",
     "count": 1,
-    "review": "Reviewed 2026-11-21: internal view helper that computes the vote denominator from the creation snapshot and two token view reads; no state change and no value moved."
+    "review": "Reviewed 2026-11-21: internal view helper that computes the vote denominator from the creation snapshot and one token view read; no state change and no value moved."
   },
   {
     "path": "contracts/DegenerusAdmin.sol",
@@ -3236,14 +3196,6 @@
     "scope": "DegenerusVault.crapsCompDonate",
     "kind": "external",
     "expression": "CrapsBattle(ContractAddresses.CRAPS).donate(custom, index, granules)",
-    "count": 1,
-    "review": "BASELINE: typed protocol/external call retained from the reviewed call census; any expression/count change requires reachability review."
-  },
-  {
-    "path": "contracts/DegenerusVault.sol",
-    "scope": "DegenerusVault.dgnrsUnwrapTo",
-    "kind": "external",
-    "expression": "dgnrsToken.unwrapTo(recipient, amount)",
     "count": 1,
     "review": "BASELINE: typed protocol/external call retained from the reviewed call census; any expression/count change requires reachability review."
   },

@@ -27,7 +27,6 @@ library OwnerActions {
                 || selector == DegenerusVault.setCrapsCompAllowance.selector
                 || selector == DegenerusVault.wwxrpMint.selector
                 || selector == DegenerusVault.afkingSeatMint.selector
-                || selector == DegenerusVault.dgnrsUnwrapTo.selector
                 || selector == DegenerusVault.sweepToken.selector
                 || selector == DegenerusVault.sweepNft.selector;
         }

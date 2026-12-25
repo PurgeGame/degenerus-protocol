@@ -55,7 +55,7 @@ contract GnrusFinalSweepGasTest is FinalSweepPayoutLegs, MinerloopGasProbe {
     function seedSweep(uint8 assets, bool holdings) external {
         require(msg.sender == address(this));
         if (holdings) {
-            _unwrapFromVault(ContractAddresses.GNRUS, 1000 ether);
+            _sdgnrsFromPool(ContractAddresses.GNRUS, 1000 ether);
             _dgnrsFromVault(ContractAddresses.GNRUS, 1000 ether);
         }
         _driveToGameOver();

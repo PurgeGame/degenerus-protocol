@@ -32,7 +32,6 @@ import {ICoinflip} from "./interfaces/ICoinflip.sol";
 import {CrapsBattle} from "./CrapsBattle.sol";
 import {WWXRP} from "./WWXRP.sol";
 import {AFKingSubscriptionToken} from "./AFKingSubscriptionToken.sol";
-import {DGNRS} from "./DGNRS.sol";
 import {VaultPlayerActions} from "./libraries/VaultPlayerActions.sol";
 import {BoundedCall} from "./libraries/BoundedCall.sol";
 
@@ -402,8 +401,6 @@ contract DegenerusVault {
         AFKingSubscriptionToken(ContractAddresses.AFKING_SUB_TOKEN);
     /// @dev stETH (Lido) token contract
     IStETH internal constant steth = IStETH(ContractAddresses.STETH_TOKEN);
-    /// @dev DGNRS wrapper: the vault holds the DGNRS allocation and unwraps from it
-    DGNRS internal constant dgnrsToken = DGNRS(payable(ContractAddresses.DGNRS));
 
     // ---------------------------------------------------------------------
     // FALLBACK-LENDER CONFIG (owner-settable; packed into one slot)
@@ -655,20 +652,9 @@ contract DegenerusVault {
         afkingSubToken.vaultMintSeats(to, amount);
     }
 
-    /// @notice Unwrap vault-held DGNRS into soulbound sDGNRS for `recipient`.
-    /// @dev Subject to the wrapper's lifetime unwrap cap (40B DGNRS), whole-token minimum and the
-    ///      RNG-lock block; those checks revert on the wrapper side.
-    /// @param recipient Receives the soulbound sDGNRS
-    /// @param amount Amount of DGNRS to unwrap (12 decimals)
-    /// @custom:reverts NotVaultOwner If caller is not the DGVE governance executor
-    function dgnrsUnwrapTo(address recipient, uint256 amount) external onlyVaultOwner {
-        dgnrsToken.unwrapTo(recipient, amount);
-    }
-
     /// @notice Sweep an ERC20 other than stETH out of the vault.
     /// @dev Access: vault owner. Rescues foreign tokens sent here, which otherwise have no exit,
-    ///      and is the path by which the vault's DGNRS allocation leaves as DGNRS (the unwrap
-    ///      to soulbound sDGNRS is capped separately).
+    ///      and is the path by which the vault's DGNRS allocation leaves as DGNRS.
     ///      stETH is permanently excluded: it sits here as a real balance backing DGVE, so
     ///      sweeping it would move value out from under holders. FLIP needs no exclusion —
     ///      FLIP redirects VAULT-destined transfers and mints into vaultMintAllowance, so this

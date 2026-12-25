@@ -720,7 +720,7 @@ Coverage: [field awards](../test/craps/CrapsJackpotBattleAwards.t.sol),
 ## 20. sDGNRS, DGNRS and redemption batches
 
 **Tokens and backing.** sDGNRS holds the reserve/reward machinery. DGNRS is its transferable
-wrapper allocation with constrained Vault unwrapping and level vesting. Wrapper operations burn
+wrapper allocation with level vesting; it cannot be exchanged for sDGNRS. Wrapper operations burn
 the corresponding units before release; they must not create a second claim on the same backing.
 Century recycling replenishes designated reward inventories using a once-per-century marker and
 closes permanently on terminal inventory destruction. It changes distribution/supply, not backing.

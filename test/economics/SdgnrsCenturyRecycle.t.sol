@@ -269,21 +269,13 @@ contract SdgnrsCenturyRecycleTest is RedemptionCloseTools {
         assertEq(dgnrs.totalSupply(), wrapperBefore - wrapped);
         _award(sDGNRS.Pool.Affiliate, address(sdgnrs), selfBurn);
         _award(sDGNRS.Pool.Lootbox, BOB, 4_000e18);
-        _unwrapFromVault(BOB, 5_000e18);
         vm.prank(ALICE);
         vm.expectRevert(sDGNRS.Insufficient.selector);
         sdgnrs.burn(type(uint256).max);
         _closeFunded();
         _assertRefill(100, direct + wrapped + selfBurn);
         assertEq(sdgnrs.balanceOf(ALICE), direct);
-        assertEq(sdgnrs.balanceOf(BOB), 9_000e18, "ordinary transfers and unwraps are not burns");
-    }
-
-    function testUnwrappedInventorySurplusIsPreserved() public {
-        _unwrapFromVault(address(sdgnrs), 1_000e12);
-        _award(sDGNRS.Pool.Whale, address(sdgnrs), 101e12);
-        _assertRefill(100, 101e12);
-        assertEq(sdgnrs.balanceOf(address(sdgnrs)) - _sum(_pools()), 1_000e12);
+        assertEq(sdgnrs.balanceOf(BOB), 4_000e18, "pool payouts are not burns");
     }
 
     function testEmptyPoolsAndInventoryCanBeRefilled() public {

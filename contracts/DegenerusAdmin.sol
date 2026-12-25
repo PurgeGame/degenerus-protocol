@@ -159,12 +159,6 @@ interface IsDGNRSVotes {
     function votingSupply() external view returns (uint256);
 }
 
-/// @dev DGNRS wrapper interface for the unwrap counter governance measures against.
-interface IDGNRSUnwrapped {
-    /// @notice DGNRS unwrapped to soulbound sDGNRS over the wrapper's life; it only rises.
-    function totalUnwrapped() external view returns (uint128);
-}
-
 /**
  * @title DegenerusAdmin
  * @notice Central admin contract: owns the VRF subscription, wires VRF config,
@@ -333,8 +327,6 @@ contract DegenerusAdmin {
         IDegenerusGameAdmin(ContractAddresses.GAME);
     IsDGNRSVotes internal constant sDGNRS =
         IsDGNRSVotes(ContractAddresses.SDGNRS);
-    IDGNRSUnwrapped internal constant dgnrs =
-        IDGNRSUnwrapped(ContractAddresses.DGNRS);
 
     // =========================================================================
     // VRF STATE
@@ -419,14 +411,9 @@ contract DegenerusAdmin {
     ///      proposalCount + 1 on every execution, invalidating all prior competitors in O(1).
     uint256 private validFromId;
 
-    /// @dev sDGNRS issuance measures at a proposal's creation, in raw 12-decimal units; one word.
-    struct IssuanceSnapshot {
-        uint96 pool;       // sDGNRS held by the token itself; at most the 1e24 raw supply
-        uint96 unwrapped;  // DGNRS.totalUnwrapped; at most the 4e22 raw unwrap cap
-    }
-
-    /// @dev Creation-time issuance measures by proposal ID.
-    mapping(uint256 => IssuanceSnapshot) private _issuanceAt;
+    /// @dev sDGNRS held by the token itself at a proposal's creation, by proposal ID, in raw
+    ///      12-decimal units. Pool payouts since then are measured against it.
+    mapping(uint256 => uint256) private _poolAtCreation;
 
     // =========================================================================
     // GOVERNANCE CONSTANTS
@@ -548,8 +535,8 @@ contract DegenerusAdmin {
     ///      - Admin path: DGVE governance executor, requires 44h since the last processed daily word
     ///        (20h past the normal daily wait)
     ///      - Community path: 0.5%+ voting sDGNRS, requires 7d+ VRF stall
-    ///      Records the voting supply and the issuance measures the denominator counts from: the
-    ///      sDGNRS the token itself holds and the wrapper's unwrap total.
+    ///      Records the voting supply and the sDGNRS the token itself holds, which the denominator
+    ///      counts later payouts from.
     /// @param newCoordinator Address of the proposed VRF coordinator.
     /// @param newKeyHash Key hash for the proposed coordinator.
     /// @param newCallbackGasLimit VRF callback gas limit after the swap. VRF checks the
@@ -601,10 +588,7 @@ contract DegenerusAdmin {
         p.keyHash = newKeyHash;
         p.callbackGasLimit = newCallbackGasLimit;
         p.votingSnapshot = uint40(circ / 1e12);
-        _issuanceAt[proposalId] = IssuanceSnapshot({
-            pool: uint96(sDGNRS.balanceOf(ContractAddresses.SDGNRS)),
-            unwrapped: uint96(dgnrs.totalUnwrapped())
-        });
+        _poolAtCreation[proposalId] = sDGNRS.balanceOf(ContractAddresses.SDGNRS);
 
         _activeProposalId[proposerId] = proposalId;
 
@@ -758,20 +742,15 @@ contract DegenerusAdmin {
     }
 
     /// @dev Whole-token denominator: the voting supply at creation plus every sDGNRS delivered
-    ///      since, rounded up. A delivery is a pool payout, which lowers the token's own balance, or
-    ///      a Vault unwrap, which raises the wrapper's unwrap total; a holder's burn moves neither,
-    ///      so delivered weight stays in the denominator whatever its holder does next. Payouts and
-    ///      unwraps to addresses that cannot vote are counted too. The pools are refilled only by the
-    ///      century recycle in a level transition of the daily advance, which does not run while
-    ///      randomness is stalled.
+    ///      since, rounded up. A delivery is a pool payout, which lowers the token's own balance; a
+    ///      holder's burn does not move it, so delivered weight stays in the denominator whatever
+    ///      its holder does next. Payouts to addresses that cannot vote are counted too. The pools
+    ///      are refilled only by the century recycle, in a level transition of the daily advance
+    ///      that follows a processed daily word.
     function _votingDenominator(uint256 proposalId, uint40 snapshot) private view returns (uint256) {
-        IssuanceSnapshot storage created = _issuanceAt[proposalId];
-        // The unwrap total only rises.
-        uint256 issued = uint256(dgnrs.totalUnwrapped()) - created.unwrapped;
         uint256 pool = sDGNRS.balanceOf(ContractAddresses.SDGNRS);
-        uint256 poolAtCreation = created.pool;
-        // An unwrap addressed to the token itself raises its balance; the unwrap term carries it.
-        if (pool < poolAtCreation) issued += poolAtCreation - pool;
+        uint256 poolAtCreation = _poolAtCreation[proposalId];
+        uint256 issued = pool < poolAtCreation ? poolAtCreation - pool : 0;
         return uint256(snapshot) + (issued + 1e12 - 1) / 1e12;
     }
 

@@ -33,19 +33,12 @@ interface IDGNRSReserve {
     function burn(uint256 amount) external returns (uint256 ethOut, uint256 stethOut, uint256 flipOut);
     /// @notice Get token balance for an address.
     function balanceOf(address account) external view returns (uint256);
-    /// @notice Transfer sDGNRS from wrapper to recipient (wrapper only).
-    function wrapperTransferTo(address to, uint256 amount) external;
     /// @notice Preview the wei-denominated value (paid as ETH and/or stETH) and FLIP output for a given burn amount.
     function previewBurnValue(uint256 amount) external view returns (uint256 ethOut, uint256 flipOut);
 }
 
-/// @dev Game interface for RNG lock (unwrap guard), game-over check (burn guard), and level (vesting).
+/// @dev Game interface for the game-over check (burn guard) and the level (vesting).
 interface IDGNRSGame {
-    /// @notice Whether the daily RNG lock is active, as implemented by DegenerusGame.
-    function rngLocked() external view returns (bool);
-    /// @notice Whether the previous RNG cycle has finished: false while a request is unanswered or
-    ///         its word is still being consumed.
-    function rngComplete() external view returns (bool);
     /// @notice Whether the game has ended, as implemented by DegenerusGame.
     function gameOver() external view returns (bool);
     /// @notice The game's current level, as implemented by DegenerusGame.
@@ -57,7 +50,7 @@ interface IDGNRSGame {
  * @notice Transferable ERC20 — the liquid face of the DGNRS token
  * @dev After game over holders burn DGNRS for proportional ETH + stETH backing; during the game
  *      sDGNRS.burnWrapped redeems it through the gambling burn.
- *      DGVE-approved Vault action can unwrap DGNRS back to soulbound sDGNRS for specific recipients.
+ *      DGNRS carries no vote and cannot be exchanged for sDGNRS, which does.
  */
 contract DGNRS {
     // =====================================================================
@@ -74,10 +67,6 @@ contract DGNRS {
     error TransferFailed();
     /// @notice Thrown when burn() is called during active game (use burnWrapped() instead)
     error GameNotOver();
-    /// @notice Thrown when an unwrap amount is below one whole DGNRS token
-    error UnwrapTooSmall();
-    /// @notice Thrown when an unwrap would take lifetime unwraps past `UNWRAP_CAP`
-    error UnwrapCapExceeded();
 
     // =====================================================================
     //                              EVENTS
@@ -100,10 +89,6 @@ contract DGNRS {
     /// @param stethOut stETH paid out.
     /// @param flipOut FLIP paid out (always 0).
     event BurnThrough(address indexed from, uint256 amount, uint256 ethOut, uint256 stethOut, uint256 flipOut);
-    /// @notice Emitted when the Vault unwraps DGNRS back to soulbound sDGNRS
-    /// @param recipient The address receiving the unwrapped sDGNRS.
-    /// @param amount Amount unwrapped.
-    event UnwrapTo(address indexed recipient, uint256 amount);
 
     // =====================================================================
     //                          ERC20 METADATA
@@ -128,13 +113,11 @@ contract DGNRS {
     mapping(address => mapping(address => uint256)) public allowance;
 
     // =====================================================================
-    //                     VESTING AND UNWRAP STATE
+    //                          VESTING STATE
     // =====================================================================
 
     /// @dev DGNRS released to the vault so far; at most VAULT_TOTAL (2e23), under uint128.
     uint128 private _vestingReleased;
-    /// @notice DGNRS unwrapped to soulbound sDGNRS over the contract's life; at most UNWRAP_CAP.
-    uint128 public totalUnwrapped;
 
     // =====================================================================
     //                          CONSTANTS
@@ -143,9 +126,6 @@ contract DGNRS {
     uint256 private constant VAULT_INITIAL   = 50_000_000_000 * 1e12;   // 50B at deploy
     uint256 private constant VEST_PER_LEVEL  = 5_000_000_000 * 1e12;    // 5B per level
     uint256 private constant VAULT_TOTAL     = 200_000_000_000 * 1e12;  // 200B total
-    uint256 private constant MIN_UNWRAP_AMOUNT = 1e12;
-    /// @dev Lifetime ceiling on `unwrapTo`: 20% of the 200B DGNRS supply, 4% of sDGNRS's 1T.
-    uint256 private constant UNWRAP_CAP = VAULT_TOTAL / 5;
 
     IDGNRSReserve private constant staked = IDGNRSReserve(ContractAddresses.SDGNRS);
     IStETH private constant steth = IStETH(ContractAddresses.STETH_TOKEN);
@@ -232,33 +212,6 @@ contract DGNRS {
         allowance[msg.sender][spender] = amount;
         emit Approval(msg.sender, spender, amount);
         return true;
-    }
-
-    // =====================================================================
-    //                          UNWRAP (Vault Only)
-    // =====================================================================
-
-    /// @notice Burn DGNRS and send the underlying sDGNRS to a recipient as soulbound.
-    /// @dev Blocked while the daily RNG lock is held or any VRF request, daily or mid-day, is
-    ///      unanswered or still being consumed, to prevent vote-stacking via DGNRS→sDGNRS conversion.
-    ///      Unwraps are whole-token minimums so one account cannot be seeded with vote-ineligible dust.
-    ///      Lifetime unwraps are capped at `UNWRAP_CAP` (40B), however many calls.
-    ///      Only the Vault may unwrap, from its own balance; its owner reaches this through
-    ///      `DegenerusVault.dgnrsUnwrapTo`.
-    /// @param recipient Address to receive the soulbound sDGNRS.
-    /// @param amount Amount of DGNRS to burn and unwrap (12 decimals).
-    /// @custom:reverts UnwrapCapExceeded If lifetime unwraps would pass `UNWRAP_CAP`.
-    function unwrapTo(address recipient, uint256 amount) external {
-        if (msg.sender != ContractAddresses.VAULT) revert Unauthorized();
-        if (recipient == address(0)) revert ZeroAddress();
-        if (amount < MIN_UNWRAP_AMOUNT) revert UnwrapTooSmall();
-        uint256 unwrapped = totalUnwrapped;
-        if (amount > UNWRAP_CAP - unwrapped) revert UnwrapCapExceeded();
-        if (game.rngLocked() || !game.rngComplete()) revert Unauthorized();
-        _burn(msg.sender, amount);
-        totalUnwrapped = uint128(unwrapped + amount);
-        staked.wrapperTransferTo(recipient, amount);
-        emit UnwrapTo(recipient, amount);
     }
 
     // =====================================================================

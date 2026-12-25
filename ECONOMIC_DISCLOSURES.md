@@ -15,8 +15,8 @@ tables and reward curves.
   wrapper. These are the same economic position, not two allocations. **50B** is released to the
   Vault at deployment; **5B per level** vests to the Vault (anyone may trigger the release), capped
   at **200B**. DGVE owner governance decides what to do with it: redeem it under the live or
-  post-game backing rules, unwrap up to **40B** over the contract's life into soulbound sDGNRS, or
-  sweep it out. If the game ends before level 30, the DGNRS that has not vested can never be
+  post-game backing rules, or sweep it out. DGNRS carries no vote and cannot be exchanged for
+  sDGNRS, which does. If the game ends before level 30, the DGNRS that has not vested can never be
   released: the sDGNRS behind it is burned at game over and takes no share of the backing.
 - Other initial sDGNRS allocations: affiliate 30%, lootbox 20%, whale 10%, reward 10%, Degenesis
   10%. See `sDGNRS` and `DGNRS` for pool movements and redemption conditions.
@@ -360,9 +360,8 @@ refunds them, and FLIP and Craps passes have no value after game over.
   After existing claims are reserved, the whole distributable pool goes to the terminal level's
   ticket jackpot. This ending refunds no deity pass; a deity holder can still win terminal ticket
   prizes through its tickets, but has no virtual entries in that draw. The terminal request leaves
-  the RNG cycle unfinished for good, so the Vault's DGNRS unwrap stays refused after this ending; no
-  ETH or stETH exit reads that state, and the Vault's DGNRS still redeems its backing through the
-  wrapper's burn until the year sweep.
+  the RNG cycle unfinished for good; no ETH or stETH exit reads that state, and the Vault's DGNRS
+  still redeems its backing through the wrapper's burn until the year sweep.
 - **Deterministic dead-VRF ending.** Fourteen days without a completed daily session, or a request
   whose word is still not in use 14 days after it was sent (including a terminal request), takes
   this path even if the coordinator would still answer. No daily session completes after terminal
@@ -377,8 +376,8 @@ refunds them, and FLIP and Craps passes have no value after game over.
   equally within a bucket, so an entry in a thin bucket takes more than one in a crowded bucket. The
   RNG state the unanswered request left stays set: the cycle stays unfinished, and the daily RNG
   lock stays held when the
-  request was a daily one. After game over no ETH or stETH exit reads that state; it refuses the
-  Vault's DGNRS unwrap and keeps a Craps preferred board from being saved.
+  request was a daily one. After game over no ETH or stETH exit reads that state; it keeps a Craps
+  preferred board from being saved.
 - **Sealed Decimator round.** In either ending, a round that is sealed but not yet paid stays
   reserved outside the terminal pot and cannot be paid after terminal entry. The final sweep releases
   it with the rest of the remainder.

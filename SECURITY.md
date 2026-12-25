@@ -57,22 +57,20 @@ blocks. Proposals expire after seven days. See [DGVE owner approval](docs/OWNER_
   cancels applicable proposals. A vote counts the sDGNRS weight its voter held when it was cast and
   keeps that weight if the voter burns afterwards. A proposal's denominator is the voting supply at
   its creation plus all sDGNRS that has left the reward pools since (paid out, or burned from them
-  by a self-win, the last Degenesis leftover or the game-over burn) or been unwrapped by the Vault
-  since, whoever received it and whether or not it was burned afterwards, so sDGNRS that reaches a
-  holder after creation (pool rewards such as whale-pass purchases) votes against a denominator that
-  includes it; a burn never lowers the denominator. Pool sDGNRS paid to an address that does not
-  vote, the Vault included, raises it too, so such payouts after creation can leave a proposal
-  unable to reach either threshold until it expires or a recovery cancels it. The Vault's DGNRS
-  unwrap is refused while the daily RNG lock is held or any VRF request, daily or mid-day, is
-  unanswered or still being consumed. It stays refused after a game over that issued a terminal
-  request or left a request unanswered. The threshold is 50% of the denominator for the first 48
+  by a self-win, the last Degenesis leftover or the game-over burn), whoever received it and
+  whether or not it was burned afterwards, so sDGNRS that reaches a holder after creation (pool
+  rewards such as whale-pass purchases) votes against a denominator that includes it; a burn never
+  lowers the denominator. Pool sDGNRS paid to an address that does not vote, the Vault included,
+  raises it too, so such payouts after creation can leave a proposal unable to reach either
+  threshold until it expires or a recovery cancels it. DGNRS, the Vault's included, carries no vote
+  and cannot be exchanged for sDGNRS. The threshold is 50% of the denominator for the first 48
   hours, then 40%, 30%, 20%, 10% and 5% after each further 24 hours; approvals execute once they
   reach it and exceed rejections, and rejections kill the proposal once they reach the same
   threshold and exceed approvals. Retry retired-subscription cancellation with prescribed recovery
   destinations.
 - Manage permitted charity slots; after the final sweep and the sDGNRS year sweep, redeem any GNRUS
-  holder's full balance to that holder at what its own burn would pay (`vaultRedeemFor`); burn or
-  unwrap the Vault's DGNRS under its restrictions (the level-vested release is permissionless and
+  holder's full balance to that holder at what its own burn would pay (`vaultRedeemFor`); burn
+  the Vault's DGNRS under its restrictions (the level-vested release is permissionless and
   always pays the Vault); set supported NFT renderers/colors; and edit or finalize the icon data
   until it is finalized. Charity
   slots 0..2 lock once filled; residual charity recovery has its own long post-game delay.

@@ -24,7 +24,7 @@ import {
  *
  * Tests the sDGNRS-holder governance system for emergency VRF coordinator swaps.
  * Covers: propose, vote, threshold decay, execute, kill, expiry,
- * multi-proposal approval voting, unwrapTo block during stall, VRF recovery invalidation.
+ * multi-proposal approval voting, VRF recovery invalidation.
  */
 describe("VRF Governance", function () {
   after(() => restoreAddresses());
@@ -430,39 +430,6 @@ describe("VRF Governance", function () {
   });
 
   // =========================================================================
-  // 8. DGNRS unwrapTo block during VRF stall
-  // =========================================================================
-  describe("unwrapTo VRF stall guard", function () {
-    it("unwrapTo works normally (rngLocked=false, rngComplete=true)", async function () {
-      const { dgnrs, sdgnrs, vault, game, deployer, alice } = await loadFixture(deployFullProtocol);
-      expect(await game.rngLocked()).to.equal(false);
-      expect(await game.rngComplete()).to.equal(true);
-      const amount = hre.ethers.parseUnits("100", 12);
-      const vaultAddr = await vault.getAddress();
-
-      const wrapperBefore = await dgnrs.balanceOf(vaultAddr);
-      const stakedBefore = await sdgnrs.balanceOf(alice.address);
-      await ownerAction(vault.connect(deployer), "dgnrsUnwrapTo", [alice.address, amount]);
-      expect(await dgnrs.balanceOf(vaultAddr)).to.equal(wrapperBefore - amount);
-      expect(await sdgnrs.balanceOf(alice.address)).to.equal(stakedBefore + amount);
-    });
-
-    it("unwrapTo reverts when rngLocked is true", async function () {
-      const { dgnrs, vault, game, deployer, alice } = await loadFixture(deployFullProtocol);
-      const amount = hre.ethers.parseUnits("100", 12);
-
-      // Advance to next day and call mineFlip to trigger VRF request,
-      // which sets rngLockedFlag = true
-      await advanceToNextDay();
-      await game.connect(deployer).mineRun(0, { gasLimit: 16_777_216 });
-
-      await expect(
-        ownerAction(vault.connect(deployer), "dgnrsUnwrapTo", [alice.address, amount])
-      ).to.be.revertedWithCustomError(dgnrs, "Unauthorized");
-    });
-  });
-
-  // =========================================================================
   // 9. VRF Recovery Invalidation
   // =========================================================================
   describe("VRF recovery invalidation", function () {
@@ -849,7 +816,7 @@ describe("VRF Governance", function () {
       // Three equal eligible holders: either first vote is below the initial 50%.
       // The third holder abstains; the first two form an exact, nonzero tie.
       for (const owner of [deployer, alice, bob]) {
-        await ownerAction(vault.connect(deployer), "dgnrsUnwrapTo", [owner.address, hre.ethers.parseUnits("1000", 12)]);
+        await giveSDGNRS(sdgnrs, game, owner.address, hre.ethers.parseUnits("1000", 12));
         expect(await sdgnrs.balanceOf(owner.address)).to.equal(hre.ethers.parseUnits("1000", 12));
       }
       expect(await sdgnrs.votingSupply()).to.equal(hre.ethers.parseUnits("3000", 12));

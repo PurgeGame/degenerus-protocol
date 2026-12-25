@@ -99,7 +99,7 @@ contract ForcedRedemptionSessionWordTest is RedemptionCloseTools {
         uint32 burnDay;
         for (uint256 i; i < OWNERS; ++i) {
             address owner = _owner(i);
-            _unwrapFromVault(owner, 1_000_000_000e12);
+            _sdgnrsFromPool(owner, 1_000_000_000e12);
             _giveWalletId(owner);
             vm.prank(owner);
             sdgnrs.burn(500_000_000e12);

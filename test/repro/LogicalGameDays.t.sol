@@ -158,7 +158,7 @@ contract LogicalGameDaysTest is DegenesisDeployProtocol {
         address stakedHolder = address(0x5D61111);
         address wrappedHolder = address(0xD61111);
         uint256 shares = dgnrs.balanceOf(ContractAddresses.VAULT) / 100;
-        _unwrapFromVault(stakedHolder, shares);
+        _sdgnrsFromPool(stakedHolder, shares);
         _dgnrsFromVault(wrappedHolder, shares);
         if (stuck > 0 && stuck < 5) {
             vm.warp(block.timestamp + 1 days);

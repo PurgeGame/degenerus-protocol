@@ -793,30 +793,6 @@ contract sDGNRS {
     }
 
     // =====================================================================
-    //                          WRAPPER FUNCTIONS
-    // =====================================================================
-
-    /// @notice Transfer sDGNRS from the wrapper to a recipient (wrapper only)
-    /// @dev Called by DGNRS contract when the vault unwraps DGNRS to soulbound sDGNRS.
-    ///      Direct balance manipulation avoids modifying _transfer authorization.
-    /// @param to Recipient address
-    /// @param amount Amount to transfer
-    /// @custom:reverts Unauthorized If caller is not DGNRS contract
-    /// @custom:reverts ZeroAddress If to is zero address
-    /// @custom:reverts Insufficient If wrapper balance is insufficient
-    function wrapperTransferTo(address to, uint256 amount) external {
-        if (msg.sender != ContractAddresses.DGNRS) revert Unauthorized();
-        if (to == address(0)) revert ZeroAddress();
-        uint256 bal = balanceOf[ContractAddresses.DGNRS];
-        if (amount > bal) revert Insufficient();
-        unchecked {
-            balanceOf[ContractAddresses.DGNRS] = bal - amount;
-            balanceOf[to] += amount;
-        }
-        emit Transfer(ContractAddresses.DGNRS, to, amount);
-    }
-
-    // =====================================================================
     //                          PLAYER ACTIONS
     // =====================================================================
 

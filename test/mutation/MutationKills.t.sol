@@ -257,35 +257,6 @@ contract MutationKills is DeployProtocol {
     }
 
     // ---------------------------------------------------------------------
-    //                  sDGNRS — wrapperTransferTo
-    // ---------------------------------------------------------------------
-
-    /// @notice KILLS `sDGNRS.wrapperTransferTo` [RR] — wrapperTransferTo moves sDGNRS from
-    ///         the DGNRS wrapper to a recipient (DGNRS-only). The oracle never exercises this path.
-    /// @dev Seed the DGNRS wrapper with sDGNRS (via the Reward pool), then transfer as DGNRS and
-    ///      assert the wrapper debit + recipient credit (supply unchanged — pure transfer).
-    function test_kills_StakedStonk_wrapperTransferTo_movesBalance() public {
-        // Fund the DGNRS wrapper address with sDGNRS so wrapperTransferTo has balance to move.
-        uint256 seed = 12_000e12;
-        vm.prank(address(game));
-        sdgnrs.transferFromPool_g106128(sDGNRS.Pool.Reward, ContractAddresses.DGNRS, seed);
-
-        address recipient = makeAddr("wrapperRecipient");
-        uint256 wrapperBefore = sdgnrs.balanceOf(ContractAddresses.DGNRS);
-        uint256 recipientBefore = sdgnrs.balanceOf(recipient);
-        uint256 supplyBefore = sdgnrs.totalSupply();
-        uint256 amount = 4_000e12;
-        require(wrapperBefore >= amount, "fixture: wrapper underfunded");
-
-        vm.prank(ContractAddresses.DGNRS);
-        sdgnrs.wrapperTransferTo(recipient, amount);
-
-        assertEq(sdgnrs.balanceOf(ContractAddresses.DGNRS), wrapperBefore - amount, "wrapper not debited");
-        assertEq(sdgnrs.balanceOf(recipient), recipientBefore + amount, "recipient not credited");
-        assertEq(sdgnrs.totalSupply(), supplyBefore, "wrapperTransferTo must not change supply");
-    }
-
-    // ---------------------------------------------------------------------
     // NOTE on `DegenerusGameStorage._distressNeed` (live branch):
     //   The live-branch mutation is not killed here.
     //   It is behaviorally covered OUTSIDE the comprehensive forge-oracle union (by the JS distress

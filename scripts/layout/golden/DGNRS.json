@@ -30,13 +30,5 @@
     "offset": 0,
     "slot": 3,
     "typeLabel": "uint128"
-  },
-  {
-    "bytes": "16",
-    "encoding": "inplace",
-    "label": "totalUnwrapped",
-    "offset": 16,
-    "slot": 3,
-    "typeLabel": "uint128"
   }
 ]

@@ -4,7 +4,6 @@ import {GnrusFlipTicketsTest} from "./GnrusFlipTickets.t.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {OwnerTargetCall} from "../helpers/OwnerTargetCall.sol";
 import {PeripheralSlots} from "../helpers/PeripheralSlots.sol";
-import {sDGNRS} from "../../contracts/sDGNRS.sol";
 
 contract GnrusWwxrpTest is GnrusFlipTicketsTest {
     function _fund(uint256 credit, uint256 held) private {
@@ -109,11 +108,9 @@ contract GnrusWwxrpTest is GnrusFlipTicketsTest {
 
     function test_gnrusNativeTokensDoNotIncreaseVotingSupply() public {
         uint256 beforeSupply = sdgnrs.votingSupply();
-        _unwrapFromVault(ContractAddresses.GNRUS, 1000 ether);
+        _sdgnrsFromPool(ContractAddresses.GNRUS, 1000 ether);
         assertEq(sdgnrs.votingSupply(), beforeSupply);
-        vm.prank(address(game)); sdgnrs.transferFromPool_g106128(sDGNRS.Pool.Reward, ContractAddresses.GNRUS, 1000 ether);
-        assertEq(sdgnrs.votingSupply(), beforeSupply);
-        _unwrapFromVault(address(0xA111), 1000 ether);
+        _sdgnrsFromPool(address(0xA111), 1000 ether);
         assertEq(sdgnrs.votingSupply(), beforeSupply + 1000 ether);
     }
 }

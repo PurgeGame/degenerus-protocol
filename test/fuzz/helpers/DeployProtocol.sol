@@ -304,10 +304,10 @@ abstract contract DeployProtocol is Test {
         require(dgnrs.transfer(to, amount), "fixture: vault DGNRS transfer");
     }
 
-    /// @dev Unwrap is vault-only: the vault burns its own DGNRS into soulbound sDGNRS for `to`.
-    function _unwrapFromVault(address to, uint256 amount) internal {
-        vm.prank(ContractAddresses.VAULT);
-        dgnrs.unwrapTo(to, amount);
+    /// @dev Gives `to` soulbound sDGNRS as the Game does: a payout from a reward pool.
+    function _sdgnrsFromPool(address to, uint256 amount) internal {
+        vm.prank(ContractAddresses.GAME);
+        require(sdgnrs.transferFromPool_g106128(sDGNRS.Pool.Affiliate, to, amount) == amount, "fixture: pool too small");
     }
 
     function _deployProtocol() internal {

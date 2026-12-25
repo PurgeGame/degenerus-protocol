@@ -105,12 +105,16 @@ contract RedemptionBackingCapTest is RedemptionFixture {
 
     function test_EntireSupplyFitsPackedAmountAndPayoutCannotExceedBacking() public {
         _giveRemainingPools(alice);
-        uint256 wrapped = sdgnrs.balanceOf(ContractAddresses.DGNRS);
-        vm.prank(ContractAddresses.DGNRS);
-        sdgnrs.wrapperTransferTo(alice, wrapped);
+        // At level 30 the whole wrapped allocation is released; alice holds and burns it wrapped.
+        uint256 wrapped = dgnrs.totalSupply();
+        vm.mockCall(ContractAddresses.GAME, abi.encodeWithSignature("currentLvl()"), abi.encode(uint24(30)));
+        dgnrs.claimVested();
+        vm.clearMockedCalls();
+        _dgnrsFromVault(alice, wrapped);
         uint256 backing = _money();
         uint256 supply = sdgnrs.totalSupply();
         _burn(alice, sdgnrs.balanceOf(alice));
+        vm.prank(alice); sdgnrs.burnWrapped(wrapped);
         _burn(bob, sdgnrs.balanceOf(bob));
         _burn(carol, sdgnrs.balanceOf(carol));
         assertEq(_escrow(), supply);

@@ -676,7 +676,6 @@ Deployment aliases: `VAULT`.
 | `crapsCompAllowanceOf(address)` (`0x5dc4af82`) | Compiler-generated getter | None |
 | `crapsCompDonate(bool,uint256,uint24)` (`0x4c320e63`) | [DegenerusVault.crapsCompDonate](../contracts/DegenerusVault.sol) | None |
 | `decimals()` (`0x313ce567`) | Compiler-generated getter | None |
-| `dgnrsUnwrapTo(address,uint256)` (`0x46b07623`) | [DegenerusVault.dgnrsUnwrapTo](../contracts/DegenerusVault.sol) | None |
 | `dgve()` (`0xeef07008`) | [DegenerusVault.dgve](../contracts/DegenerusVault.sol) | None |
 | `isVaultOwner(address)` (`0x8a66b2f3`) | [DegenerusVault.isVaultOwner](../contracts/DegenerusVault.sol) | None |
 | `liquidationBuyConfig()` (`0x693adc7f`) | [DegenerusVault.liquidationBuyConfig](../contracts/DegenerusVault.sol) | None |
@@ -749,7 +748,6 @@ Deployment aliases: `SDGNRS`.
 | `totalSupply()` (`0x18160ddd`) | [sDGNRS.totalSupply](../contracts/sDGNRS.sol) | None |
 | `transferFromPool_g106128(uint8,address,uint256)` (`0x00001d96`) | [sDGNRS.transferFromPool_g106128](../contracts/sDGNRS.sol) | None |
 | `votingSupply()` (`0xe79dfcff`) | [sDGNRS.votingSupply](../contracts/sDGNRS.sol) | None |
-| `wrapperTransferTo(address,uint256)` (`0xb6fb0ded`) | [sDGNRS.wrapperTransferTo](../contracts/sDGNRS.sol) | None |
 | `yearSweep()` (`0xd2aa22aa`) | [sDGNRS.yearSweep](../contracts/sDGNRS.sol) | None |
 | `yearSweptAt()` (`0xcba797e2`) | Compiler-generated getter | None |
 
@@ -770,10 +768,8 @@ Deployment aliases: `DGNRS`.
 | `previewBurnValue(uint256)` (`0x4ccf0c1c`) | [DGNRS.previewBurnValue](../contracts/DGNRS.sol) | None |
 | `symbol()` (`0x95d89b41`) | Compiler-generated getter | None |
 | `totalSupply()` (`0x18160ddd`) | Compiler-generated getter | None |
-| `totalUnwrapped()` (`0x1303bfb0`) | Compiler-generated getter | None |
 | `transfer(address,uint256)` (`0xa9059cbb`) | [DGNRS.transfer](../contracts/DGNRS.sol) | None |
 | `transferFrom(address,address,uint256)` (`0x23b872dd`) | [DGNRS.transferFrom](../contracts/DGNRS.sol) | None |
-| `unwrapTo(address,uint256)` (`0xc12ea3ca`) | [DGNRS.unwrapTo](../contracts/DGNRS.sol) | None |
 
 ### DegenerusAdmin
 

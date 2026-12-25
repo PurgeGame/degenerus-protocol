@@ -130,8 +130,8 @@ contract RedemptionInvariants is DeployProtocol {
 
     /// @notice The DGNRS wrapper holds at least one sDGNRS unit of backing per liquid
     ///         DGNRS unit: `sDGNRS.balanceOf(DGNRS) >= DGNRS.totalSupply()`.
-    /// @dev Every wrapper burn (unwrapTo, burn, burnWrapped) decrements both sides equally — the
-    ///      WrapperPathHandler drives all three as fuzz actions, so this holds non-vacuously over a
+    /// @dev Every wrapper burn (burn, burnWrapped) decrements both sides equally — the
+    ///      WrapperPathHandler drives both as fuzz actions, so this holds non-vacuously over a
     ///      MOVING pair. sDGNRS's year sweep moves ETH/stETH, not tokens, so it holds across it.
     function invariant_wrapperBackingSufficient() public view {
         assertGe(
@@ -143,10 +143,10 @@ contract RedemptionInvariants is DeployProtocol {
 
     /// @notice STRICT equality: backing tracks wrapper supply EXACTLY —
     ///         `sDGNRS.balanceOf(DGNRS) == DGNRS.totalSupply()`.
-    /// @dev The proof's `==` needs ¬P1 (game never transferFromPool_g106128→wrapper) ∧ ¬P2 (no unwrap
-    ///      recipient == wrapper); this campaign's handlers satisfy both by construction (actors
-    ///      are the only recipients), so any drift the fuzzer finds is a REAL paired-decrement
-    ///      break, not benign over-backing. This is the non-vacuous equality coverage.
+    /// @dev The proof's `==` needs that the game never calls transferFromPool_g106128→wrapper; this
+    ///      campaign's handlers satisfy it by construction (actors are the only recipients), so any
+    ///      drift the fuzzer finds is a REAL paired-decrement break, not benign over-backing. This is
+    ///      the non-vacuous equality coverage.
     function invariant_wrapperBackingExact() public view {
         assertEq(
             sdgnrs.balanceOf(address(dgnrs)),
@@ -159,16 +159,15 @@ contract RedemptionInvariants is DeployProtocol {
     ///         wrapper, not merely attempt it.
     /// @dev Successes, not attempts. Liveness (game over's first step) blocks every burn, so the campaign
     ///      keeps it rare enough for the lifecycle to run first: the game-over trigger acts on one draw in four
-    ///      and the VRF warps stop at the retry timeout. Measured over 1,798 default-profile runs: about 2 campaign burns per run, a batch resolved in 90% of runs, a claim in
-    ///      94%, an unwrap in 56%, a wrapped burn in 60%, a post-game-over wrapper burn in 33%, the year sweep
-    ///      in 91%. Successes are therefore accumulated over the process (unique RI_ prefix) and each
-    ///      leg must be non-zero once MIN_RUNS runs have completed: a campaign burn beyond the seeded one,
-    ///      a resolved batch, a claim, an unwrap, a wrapped gambling burn, a year sweep and, after
-    ///      POST_GO_MIN_RUNS runs, a post-game-over wrapper burn.
+    ///      and the VRF warps stop at the retry timeout. No leg succeeds in every run. Successes are
+    ///      therefore accumulated over the process (unique RI_ prefix) and each leg must be non-zero once
+    ///      MIN_RUNS runs have completed: a campaign burn beyond the seeded one, a resolved batch, a claim,
+    ///      a wrapped gambling burn, a year sweep and, after POST_GO_MIN_RUNS runs, a post-game-over
+    ///      wrapper burn.
     uint256 private constant MIN_RUNS = 16;
     /// @dev The ten invariants of this contract run in parallel on the same fuzz seed, so the first runs are the
-    ///      same few sequences counted ten times; the rarest leg (a wrapper burn after game over: 113 burns over 256
-    ///      single-test runs) is required only once enough cumulative runs hold distinct ones.
+    ///      same few sequences counted ten times; the rarest leg (a wrapper burn after game over) is required
+    ///      only once enough cumulative runs hold distinct ones.
     uint256 private constant POST_GO_MIN_RUNS = 256;
 
     function _acc(string memory k, uint256 v) internal virtual returns (uint256 total) {
@@ -183,7 +182,6 @@ contract RedemptionInvariants is DeployProtocol {
         uint256 burns = _acc("RI_burns", handler.successfulBurns() - 1); // the seeded burn excluded
         uint256 resolved = _acc("RI_resolved", handler.ghost_resolvedBatches());
         uint256 claims = _acc("RI_claims", handler.ghost_claimCount());
-        uint256 unwraps = _acc("RI_unwraps", wrapperHandler.ghost_unwraps());
         uint256 wrapped = _acc("RI_wrappedBurns", wrapperHandler.ghost_wrappedBurns());
         uint256 postGo = _acc("RI_postGoBurns", wrapperHandler.ghost_postGameOverBurns());
         uint256 sweeps = _acc("RI_sweeps", wrapperHandler.ghost_yearSweepRan() ? 1 : 0);
@@ -191,7 +189,6 @@ contract RedemptionInvariants is DeployProtocol {
         assertGt(burns, 0, "NON-VACUITY: no campaign redemption burn ever succeeded");
         assertGt(resolved, 0, "NON-VACUITY: no redemption batch was ever resolved");
         assertGt(claims, 0, "NON-VACUITY: no redemption was ever claimed");
-        assertGt(unwraps, 0, "NON-VACUITY: no unwrapTo ever succeeded");
         assertGt(wrapped, 0, "NON-VACUITY: no wrapped gambling burn ever succeeded");
         assertGt(sweeps, 0, "NON-VACUITY: the year sweep never ran");
         if (runs < POST_GO_MIN_RUNS) return;
@@ -254,26 +251,26 @@ contract RedemptionInvariants is DeployProtocol {
         invariant_rollBounds();
     }
 
-    /// @notice Proves the unwrapTo paired decrement deterministically: one unwrap moves BOTH
-    ///         sides down by exactly the unwrapped amount and preserves strict equality — so the
+    /// @notice Proves the wrapped burn's paired decrement deterministically: one burn moves BOTH
+    ///         sides down by exactly the burned amount and preserves strict equality — so the
     ///         always-on equality invariant is exercised by a real traversal, not fuzzer luck.
-    function test_wrapperUnwrapPairedDecrement() public {
+    function test_wrappedBurnPairedDecrement() public {
         uint256 backingBefore = sdgnrs.balanceOf(address(dgnrs));
         uint256 supplyBefore = dgnrs.totalSupply();
         assertEq(backingBefore, supplyBefore, "wrapper starts exactly backed (deploy identity)");
 
-        wrapperHandler.tryUnwrapTo(1_000 ether, 1); // actor0 (mocked vault owner) -> actor1
-        assertEq(wrapperHandler.ghost_unwraps(), 1, "non-vacuity: the unwrap path actually traversed");
+        wrapperHandler.tryBurnWrapped(0, type(uint256).max); // actor0's whole balance
+        assertEq(wrapperHandler.ghost_wrappedBurns(), 1, "non-vacuity: the wrapped burn actually traversed");
 
         uint256 backingAfter = sdgnrs.balanceOf(address(dgnrs));
         uint256 supplyAfter = dgnrs.totalSupply();
-        assertLt(supplyAfter, supplyBefore, "unwrap burned wrapper supply");
+        assertLt(supplyAfter, supplyBefore, "the burn took wrapper supply");
         assertEq(
             backingBefore - backingAfter,
             supplyBefore - supplyAfter,
             "paired decrement: backing and wrapper supply fell by the SAME amount"
         );
-        assertEq(backingAfter, supplyAfter, "strict equality preserved across the unwrap");
+        assertEq(backingAfter, supplyAfter, "strict equality preserved across the burn");
     }
 
     /// @notice sDGNRS's year sweep takes every wei it holds to GNRUS and the Vault, half each,

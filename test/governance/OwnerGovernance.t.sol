@@ -140,12 +140,12 @@ contract OwnerGovernanceTest is OwnerGovernanceFixture {
     function testDirectRejectsEveryAdminVaultSelectorAndRawNonVaultCalls() public {
         vm.prank(A); gov.deposit(600, address(0));
         _nextBlock();
-        bytes4[12] memory forbidden = [
+        bytes4[11] memory forbidden = [
             DegenerusVault.setLiquidationBuyFallback.selector, DegenerusVault.crapsComp.selector,
             DegenerusVault.crapsCompDonate.selector, DegenerusVault.setCrapsCompAllowance.selector,
             DegenerusVault.wwxrpMint.selector, DegenerusVault.afkingSeatMint.selector,
-            DegenerusVault.dgnrsUnwrapTo.selector, DegenerusVault.sweepToken.selector,
-            DegenerusVault.sweepNft.selector, GameFacade.setLootboxRngThreshold.selector,
+            DegenerusVault.sweepToken.selector, DegenerusVault.sweepNft.selector,
+            GameFacade.setLootboxRngThreshold.selector,
             GameFacade.depositAfkingFunding.selector, ERC20.transfer.selector
         ];
         for (uint256 i; i < forbidden.length; ++i) {

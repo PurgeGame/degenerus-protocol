@@ -73,10 +73,10 @@ const excluded = {
   SDGNRS: [
     "burnAtGameOver", "burnForLiquidation", "closeRedemptionBatch_g165517", "depositSteth",
     "recycleCentury", "resolveTerminalRedemptions", "runRedemptionWork",
-    "transferFromPool_g106128", "wrapperTransferTo",
+    "transferFromPool_g106128",
     "gameAdvance", // Anyone can trigger this externally; bounty belongs to sDGNRS, not the caller.
   ],
-  DGNRS: ["unwrapTo", "approve", "transfer", "transferFrom", "burnForSdgnrs"],
+  DGNRS: ["approve", "transfer", "transferFrom", "burnForSdgnrs"],
   JACKPOTS: ["beginBafOn", "finalizeBaf", "markBafSkippedAt", "recordBafFlip"],
   AFKING_SUB_TOKEN: [
     "consumeSeat", "mintSeatFor", "setRenderer", "vaultMintSeats",
@@ -140,7 +140,7 @@ const removedWrappers = [
   "dgnrsBurnWrapped", "sdgnrsClaimRedemption",
 ];
 for (const name of removedWrappers) assert.equal(vaultIface.getFunction(name), null, `Duplicate wrapper returned: ${name}`);
-for (const name of ["playerAction", "spendDegenesis", "dgnrsUnwrapTo", "crapsComp", "crapsCompDonate", "wwxrpMint", "afkingSeatMint", "burnCoin", "burnEth"]) {
+for (const name of ["playerAction", "spendDegenesis", "crapsComp", "crapsCompDonate", "wwxrpMint", "afkingSeatMint", "burnCoin", "burnEth"]) {
   assert.ok(vaultIface.getFunction(name), `Missing Vault control: ${name}`);
 }
 const runtime = (vault.deployedBytecode.object.replace(/^0x/, "").length) / 2;

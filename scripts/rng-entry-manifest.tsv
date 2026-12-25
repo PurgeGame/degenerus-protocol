@@ -102,11 +102,10 @@ DEITY_PASS.setRenderer(address)	ROLE:vault.isVaultOwner	restricted
 DGNRS.approve(address,uint256)	PLAYER	cleared:no-identity-input	
 DGNRS.burn(uint256)	PLAYER	doors:test/fuzz/handlers/AnyInputHandler.sol::d_burn	
 DGNRS.burnForSdgnrs(address,uint256)	CONTRACT:SDGNRS	restricted	
-DGNRS.claimVested()	PLAYER	test:test/fuzz/CoverageGap222.t.sol::test_gap_stonk_unwrap_burn_guards	
+DGNRS.claimVested()	PLAYER	test:test/fuzz/CoverageGap222.t.sol::test_gap_stonk_burn_guards	
 DGNRS.receive()	NO-EFFECT	restricted	
 DGNRS.transfer(address,uint256)	PLAYER	doors:test/fuzz/handlers/AnyInputHandler.sol::d_transfer	
 DGNRS.transferFrom(address,address,uint256)	PLAYER	doors:test/fuzz/handlers/AnyInputHandler.sol::d_transferFrom	
-DGNRS.unwrapTo(address,uint256)	CONTRACT:VAULT	restricted	
 DGVE.approve(address,uint256)	PLAYER	cleared:no-identity-input	
 DGVE.transfer(address,uint256)	PLAYER	test:test/fuzz/VaultShareEntries.t.sol::test_dgveTransferAndTransferFromMoveOwnerWeight	
 DGVE.transferFrom(address,address,uint256)	PLAYER	test:test/fuzz/VaultShareEntries.t.sol::test_dgveTransferAndTransferFromMoveOwnerWeight	
@@ -239,14 +238,12 @@ SDGNRS.recycleCentury(uint24,uint256)	CONTRACT:GAME	restricted
 SDGNRS.resolveTerminalRedemptions()	CONTRACT:GAME	restricted	
 SDGNRS.runRedemptionWork(uint256,uint256)	CONTRACT:GAME	restricted	
 SDGNRS.transferFromPool_g106128(sDGNRS.Pool,address,uint256)	CONTRACT:GAME	restricted	
-SDGNRS.wrapperTransferTo(address,uint256)	CONTRACT:DGNRS	restricted	
 SDGNRS.yearSweep()	PLAYER	test:test/repro/V08StethDeadSweep.t.sol::test_noCodeSteth_gnrusBurnAndResidualSweep	
 VAULT.afkingSeatMint(address,uint256)	CONTRACT:OWNER_GOVERNANCE	restricted	
 VAULT.burnCoin(uint256)	PLAYER	doors:test/fuzz/handlers/AnyInputHandler.sol::v_burnCoin	
 VAULT.burnEth(uint256)	PLAYER	doors:test/fuzz/handlers/AnyInputHandler.sol::v_burnEth	
 VAULT.crapsComp(uint256[])	PLAYER	test:test/fuzz/VaultCrapsComps.t.sol::test_anEmptyBatchIsRefused	
 VAULT.crapsCompDonate(bool,uint256,uint24)	PLAYER	test:test/fuzz/CrapsCompDonation.t.sol::test_aClosedPoolCannotReceiveCompFunds	
-VAULT.dgnrsUnwrapTo(address,uint256)	CONTRACT:OWNER_GOVERNANCE	restricted	
 VAULT.playerAction(address,bytes,uint256)	CONTRACT:OWNER_GOVERNANCE	restricted	
 VAULT.receive()	NO-EFFECT	restricted	
 VAULT.setCrapsCompAllowance(address,uint256)	CONTRACT:OWNER_GOVERNANCE	restricted	

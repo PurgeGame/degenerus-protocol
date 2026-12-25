@@ -15,9 +15,8 @@ import {MockVRFCoordinator} from "../../../contracts/mocks/MockVRFCoordinator.so
 /// @notice The RedemptionHandler campaign proves burn/claim accounting but never MOVES the
 ///         wrapper: without wrapper actions, `invariant_wrapperBackingSufficient` holds on a
 ///         static pair (backing and supply both untouched), which is exactly the vacuity the
-///         DGNRS-WRAPPER-BACKING-PROOF follow-up flags. This handler adds the wrapper's three
+///         DGNRS-WRAPPER-BACKING-PROOF follow-up flags. This handler adds the wrapper's two
 ///         paired-decrement paths as fuzz actions:
-///           - `unwrapTo` (vault owner): burns caller DGNRS + moves backing sDGNRS out — paired.
 ///           - `burnWrapped` (sDGNRS gambling path, active game): burns caller DGNRS via
 ///             burnForSdgnrs + burns the same amount of backing — paired.
 ///           - post-gameOver `DGNRS.burn`: burns caller DGNRS + deterministic-burns the same
@@ -26,8 +25,7 @@ import {MockVRFCoordinator} from "../../../contracts/mocks/MockVRFCoordinator.so
 ///         sDGNRS's ETH/stETH to GNRUS and the Vault and leaves both token counts untouched, so the
 ///         wrapper equality holds across it. Sets `ghost_yearSweepRan` for non-vacuity.
 ///
-/// @dev `unwrapTo` is vault-only, so the handler unwraps from the Vault's own DGNRS balance: the
-///      property under test is the paired-decrement arithmetic. Actors are funded with DGNRS
+/// @dev The property under test is the paired-decrement arithmetic. Actors are funded with DGNRS
 ///      from the Vault's deploy-time 50B allocation (a plain ERC20 transfer). Actor
 ///      base 0xE0000 is disjoint from every existing handler (0xD0000 redemption, 0x60000 rng).
 contract WrapperPathHandler is Test {
@@ -40,9 +38,6 @@ contract WrapperPathHandler is Test {
     address internal currentActor;
 
     // --- Ghost surface ---
-
-    /// @notice Successful unwrapTo calls (wrapper + backing decremented together).
-    uint256 public ghost_unwraps;
 
     /// @notice Successful active-game burnWrapped calls.
     uint256 public ghost_wrappedBurns;
@@ -60,7 +55,6 @@ contract WrapperPathHandler is Test {
     uint256 public ghost_sdgnrsBurnedViaWrapper;
 
     // --- Per-action coverage counters (surveillance) ---
-    uint256 public calls_unwrapTo;
     uint256 public calls_burnWrapped;
     uint256 public calls_postGameOverBurn;
     uint256 public calls_yearSweep;
@@ -88,29 +82,6 @@ contract WrapperPathHandler is Test {
 
     function actorCount() external view returns (uint256) {
         return actors.length;
-    }
-
-    // =========================================================================
-    // Action: unwrapTo — vault DGNRS burn + backing sDGNRS transfer out
-    // =========================================================================
-
-    /// @notice Unwrap the Vault's DGNRS to soulbound sDGNRS for a random actor.
-    ///         Contract-side gate `!game.rngLocked()` may revert the call — fine either way;
-    ///         the invariant re-checks the pair after every handler call.
-    function tryUnwrapTo(uint256 amtSeed, uint256 recipSeed) external {
-        calls_unwrapTo++;
-        address owner_ = ContractAddresses.VAULT;
-        uint256 bal = dgnrs.balanceOf(owner_);
-        // The lifetime unwrap cap is 40B; a draw over the remaining room can never succeed.
-        uint256 room = 40_000_000_000 * 1e12 - dgnrs.totalUnwrapped();
-        if (room < bal) bal = room;
-        if (bal < 1 ether) return;
-        uint256 amt = bound(amtSeed, 1 ether, bal);
-        address recipient = actors[bound(recipSeed, 0, actors.length - 1)];
-        vm.prank(owner_);
-        try dgnrs.unwrapTo(recipient, amt) {
-            ghost_unwraps++;
-        } catch {}
     }
 
     // =========================================================================

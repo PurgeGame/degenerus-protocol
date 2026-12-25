@@ -27,7 +27,7 @@ contract RedemptionConsumerOrderingTest is RedemptionCloseTools {
         GameFunding.credit(2, 160_000 ether);
         address[3] memory owners = [ALICE, BOB, CAROL];
         for (uint256 i; i < owners.length; ++i) {
-            _unwrapFromVault(owners[i], 2_000_000_000e12);
+            _sdgnrsFromPool(owners[i], 2_000_000_000e12);
             _giveWalletId(owners[i]);
             vm.prank(owners[i]);
             sdgnrs.burn(1_000_000_000e12);

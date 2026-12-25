@@ -370,31 +370,6 @@ contract OwnerGovernanceProtocolTest is DeployProtocol {
         assertEq(_denominator(id), snapshot + total);
     }
 
-    /// @dev The unwrap route. With no request outstanding the wrapper accepts the Vault's unwrap
-    ///      during the stall; the unwrapped weight votes, burns, and stays in the denominator.
-    function test_UnwrappedWeightBurnedAfterVotingStaysInTheDenominator() public {
-        (uint256 id, uint256 snapshot, address next) = _backedProposal();
-        assertFalse(game.rngLocked());
-        assertTrue(game.rngComplete());
-        address late = address(0xCAFE);
-        uint256 lateWeight = (snapshot * 6) / 10;
-        _unwrapFromVault(late, lateWeight * 1e12);
-        assertEq(sdgnrs.votingSupply() / 1e12, snapshot + lateWeight);
-
-        vm.prank(late); admin.vote(id, true);
-        _burnAll(late);
-        assertEq(sdgnrs.votingSupply() / 1e12, snapshot);
-        assertGe(lateWeight * 10_000, uint256(admin.threshold(id)) * snapshot);
-
-        assertFalse(admin.canExecute(id));
-        vm.prank(address(0xD00D)); admin.vote(id, true);
-        (DegenerusAdmin.ProposalState state, uint256 approveWeight) = _proposalState(id);
-        assertEq(approveWeight, lateWeight);
-        assertEq(uint8(state), uint8(DegenerusAdmin.ProposalState.Active));
-        assertTrue(admin.coordinator() != next);
-        assertEq(_denominator(id), snapshot + lateWeight);
-    }
-
     /// @dev Control: with nothing delivered since creation the denominator is the creation
     ///      snapshot, and weight held before creation that reaches 50% of it executes.
     function test_PreCreationWeightExecutesAgainstTheCreationSnapshot() public {
@@ -408,10 +383,13 @@ contract OwnerGovernanceProtocolTest is DeployProtocol {
         assertEq(admin.coordinator(), next);
     }
 
-    /// @dev Control: a burn by a holder from before creation, and an unwrap addressed to the token
-    ///      itself (which raises the balance pool payouts are measured against), leave the
-    ///      denominator at the creation snapshot or above.
+    /// @dev Control: a burn by a holder from before creation, and a century refill (which raises the
+    ///      balance pool payouts are measured against), leave the denominator at the creation
+    ///      snapshot or above.
     function test_BurnsAndTokenBalanceRisesNeverLowerTheDenominator() public {
+        // A self-win burns pool sDGNRS before creation: the refill below mints part of it back.
+        vm.prank(address(game));
+        sdgnrs.transferFromPool_g106128(sDGNRS.Pool.Reward, address(sdgnrs), 4_000_000_000e12);
         (uint256 id, uint256 snapshot, address next) = _backedProposal();
         _giveWalletId(HOLDER);
         _burnAll(HOLDER);
@@ -419,8 +397,9 @@ contract OwnerGovernanceProtocolTest is DeployProtocol {
         assertEq(live, snapshot - HOLDER_WEIGHT);
 
         uint256 tokenHeld = sdgnrs.balanceOf(address(sdgnrs));
-        _unwrapFromVault(address(sdgnrs), 1_000_000_000e12);
-        assertEq(sdgnrs.balanceOf(address(sdgnrs)), tokenHeld + 1_000_000_000e12);
+        vm.prank(address(game));
+        sdgnrs.recycleCentury(100, 1);
+        assertGe(sdgnrs.balanceOf(address(sdgnrs)), tokenHeld + 1_000_000_000e12);
         assertEq(sdgnrs.votingSupply() / 1e12, live);
 
         // Non-vacuity: the remaining holder clears 50% of the live supply, not of the snapshot.

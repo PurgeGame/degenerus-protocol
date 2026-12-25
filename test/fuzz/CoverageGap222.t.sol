@@ -788,15 +788,7 @@ contract CoverageGap222 is DeployProtocol {
         assertFalse(o3, "staked.transferFrom rejected caller without allowance");
     }
 
-    function test_gap_stonk_unwrap_burn_guards() public {
-        vm.prank(buyer);
-        (bool o1, ) = address(dgnrs).call(
-            abi.encodeWithSignature(
-                "unwrapTo(address,uint256)",
-                buyer2,
-                uint256(1)
-            )
-        );
+    function test_gap_stonk_burn_guards() public {
         vm.prank(buyer);
         (bool o2, ) = address(dgnrs).call(
             abi.encodeWithSignature("claimVested()")
@@ -817,7 +809,6 @@ contract CoverageGap222 is DeployProtocol {
                 uint256(1)
             )
         );
-        assertFalse(o1, "staked.unwrapTo rejected caller without balance");
         assertFalse(o2, "staked.claimVested reverts while nothing new has vested");
         assertFalse(o3, "staked.burn rejected caller without balance");
         assertFalse(o4, "staked.yearAutoBuy rejected caller before autoBuy window");
@@ -855,16 +846,7 @@ contract CoverageGap222 is DeployProtocol {
                 uint256(1)
             )
         );
-        vm.prank(buyer);
-        (bool o3, ) = address(sdgnrs).call(
-            abi.encodeWithSignature(
-                "wrapperTransferTo(address,uint256)",
-                buyer,
-                uint256(1)
-            )
-        );
         assertFalse(o1, "sdgnrs.transferFromPool_g106128 rejected non-authorized caller");
-        assertFalse(o3, "sdgnrs.wrapperTransferTo rejected non-authorized caller");
     }
 
     function test_gap_sdgnrs_redemption_and_gameover_guards() public {
