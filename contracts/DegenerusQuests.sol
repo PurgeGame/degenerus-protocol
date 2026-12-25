@@ -551,7 +551,7 @@ contract DegenerusQuests is IDegenerusQuests {
 
     /// @notice Roll the daily quest set. Slot 0 is always MINT_ETH; slot 1 is random, except on a
     ///         decimator window's opening day (forced DECIMATOR), a level's final jackpot day
-    ///         (forced FOIL), the first jackpot day (forced MINT_FLIP) and day 2 (LOOTBOX).
+    ///         (FOIL), a standard level's first jackpot day (MINT_FLIP) and day 2 (LOOTBOX).
     /// @dev Idempotent per day. Called by AdvanceModule at each fresh daily request, so the day's
     ///      quests are live from that request.
     /// @param day The quest day being rolled.
@@ -583,11 +583,11 @@ contract DegenerusQuests is IDegenerusQuests {
         _seedQuestType(quests[0], day, QUEST_TYPE_MINT_ETH);
 
         // Slot 1: DECIMATOR forced on the day a burn window arms, else FOIL on the day the
-        // purchase phase opens, else MINT_FLIP on the first jackpot day (FLIP minting open all day),
-        // else LOOTBOX on day 2, else a weighted random distinct from slot 0. Neither FOIL nor
-        // MINT_FLIP is in the random pool (see _bonusQuestType), so FOIL lands only on its forced
-        // day or day 1 and MINT_FLIP only on its forced day; DECIMATOR is additionally rollable at
-        // random for the rest of a window.
+        // purchase phase opens, else MINT_FLIP on a standard level's first jackpot day (FLIP minting
+        // open all day), else LOOTBOX on day 2, else a weighted random distinct from slot 0. Neither
+        // FOIL nor MINT_FLIP is in the random pool (see _bonusQuestType), so FOIL lands only on its
+        // forced day or day 1 and MINT_FLIP only on its forced day; DECIMATOR is additionally
+        // rollable at random for the rest of a window.
         uint8 bonusType;
         if (forceDecimator) {
             bonusType = QUEST_TYPE_DECIMATOR;
@@ -2150,8 +2150,8 @@ contract DegenerusQuests is IDegenerusQuests {
      *      - Excludes the primary type (no duplicate quests)
      *      - Base weight is 1 for all types (more uniform)
      *      - FLIP gets 4x weight
-     *      - MINT_FLIP is never rolled here — it is auto-assigned as the slot-1 daily on the first
-     *        jackpot day (rollDailyQuest) and excluded from the random pool everywhere else
+     *      - MINT_FLIP is never rolled here — it is auto-assigned as the slot-1 daily on a standard
+     *        level's first jackpot day (rollDailyQuest) and excluded from the random pool elsewhere
      *      - DEGENERETTE_ETH and DEGENERETTE_FLIP use base weight (1x)
      *      - Decimator gets 4x weight when allowed
      *      - Lootbox gets 3x weight

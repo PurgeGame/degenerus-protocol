@@ -36,7 +36,8 @@ interface IDegenerusJackpots {
     }
 
     function bafConsolationOfId(uint32 playerId, uint24 lvl) external view returns (uint256);
-    /// @notice Opens a bracket's resolution: flip wins of `day` on route onward, earlier ones drop.
+    /// @notice Stamps a bracket's resolution day: flip wins of `day` on belong to the next bracket,
+    ///         earlier ones no longer score.
     function beginBafOn(uint24 day) external;
 
     /// @notice Closes a resolved bracket: clears the board and bumps the epoch.

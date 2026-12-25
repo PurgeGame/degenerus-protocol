@@ -374,6 +374,20 @@ contract PromotionIntervalFlipTest is PromotionIntervalFixture {
         _completeFlipMintQuest(_newActor("jackpotQuest"));
     }
 
+    /// @notice An x0 level below a century takes FLIP through its jackpots, so its first jackpot day
+    ///         asks for a FLIP ticket like any other level's.
+    function test_DecadeLevelForcesTheFlipMintQuest() public {
+        _seed(109, OLD_PHASE_DAYS, 51 ether);
+        _buyTickets(_newActor("cohort"), 2);
+        _requestNextDaily();
+        _sealDay(0xDA113);
+        _requestNextDaily();
+        assertEq(game.currentLvl(), 110, "non-vacuity: the request promoted an x0 level");
+        assertEq(game.jackpotDuration(), 3, "non-vacuity: a standard three-day level");
+        _assertForcedMintFlipDay();
+        _completeFlipMintQuest(_newActor("decadeQuest"));
+    }
+
     /// @notice The random slot-1 roll never yields MINT_FLIP; only the forced roll does.
     function test_RandomSlotOneRollNeverYieldsMintFlip() public {
         uint256 seenTypes;

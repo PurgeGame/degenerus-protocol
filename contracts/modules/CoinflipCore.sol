@@ -527,7 +527,7 @@ abstract contract CoinflipCore {
         // N+1 — so every stake write (and every BAF draw interval, which keys
         // the same target day) structurally precedes the request of the word
         // that consumes it. The BAF bracket needs no deposit lock either: an
-        // in-window auto-claim records its credit to the NEXT bracket
+        // in-window auto-claim records any credit to the NEXT bracket
         // (claim-time routing off the promoted level) — state the pending draw
         // never reads.
         uint256 cachedDays = _flipDays();

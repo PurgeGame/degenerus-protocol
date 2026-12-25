@@ -176,8 +176,9 @@ would incorrectly label some reserved prize or redemption money as yield.
 **Why it is protected.** Frozen and pending pools prevent post-request deposits from changing
 locked prize sizing. Transfers between pool categories preserve the total obligation; withdrawals
 reduce custody and liabilities together. Surplus allocation uses all counted buffers. The current
-FLIP purchase gate admits current-level tickets once that level is funded; next-level FLIP tickets
-still need the qualifying redemption window.
+FLIP purchase gate admits current-level tickets once that level is funded, except at a century level
+(x00), which takes no FLIP from the request that starts its jackpots; next-level FLIP tickets still
+need the qualifying redemption window.
 
 **Boundary.** Internal accounting cannot prevent stETH loss or establish market parity with ETH.
 Foil and other explicitly live-priced rewards need their own funding analysis; not every reward
