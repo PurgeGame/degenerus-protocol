@@ -125,10 +125,10 @@ contract SerializedMidnightProgressTest is MiddayFrozenPoolLatch {
             uint256 snap = vm.snapshotState();
             vm.prank(MINER);
             try game.mineRun{gas: ladder[s]}(0) {
-                vm.revertToState(snap);
+                vm.revertToStateAndDelete(snap);
                 return ladder[s];
             } catch (bytes memory err) {
-                vm.revertToState(snap);
+                vm.revertToStateAndDelete(snap);
                 assertEq(bytes4(err), MineFlipGas.InsufficientExecutionGas.selector, "a short allowance is refused, nothing else");
             }
         }

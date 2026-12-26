@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 
-import "forge-std/Test.sol";
+import {CommonBase} from "forge-std/Base.sol";
+import {StdUtils} from "forge-std/StdUtils.sol";
 import {VmSafe} from "forge-std/Vm.sol";
 import {FLIP} from "../../../contracts/FLIP.sol";
 import {Coinflip} from "../../../contracts/Coinflip.sol";
@@ -35,8 +36,10 @@ import {VRFHandler} from "../helpers/VRFHandler.sol";
 ///         bonus, losses, forfeits, burns, transfers out, external payouts and clips.
 /// @dev The handler is the only fuzz target. Every subcall's logs are drained right after it:
 ///      vm.getRecordedLogs also returns the logs of reverted calls, so a reverted subcall's logs
-///      are discarded and only successful subcalls feed the ghost state.
-contract FlipCarryHandler is Test {
+///      are discarded and only successful subcalls feed the ghost state. It inherits only the forge-std
+///      parts it uses: with all of Test its code reaches 64 KiB, where solc 0.8.38 stops with
+///      "Tag too large for reserved space".
+contract FlipCarryHandler is CommonBase, StdUtils {
     uint256 internal constant MAX128 = type(uint128).max;
     uint256 public constant N = 4;
     uint32 internal constant GNRUS_ID = 3;

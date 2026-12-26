@@ -282,7 +282,8 @@ contract RngTwinWorld is AnyInputSafety {
         if (!_genesisFixture()) vm.skip(true);
         RngTwinHandler t = RngTwinHandler(address(handler));
         // Real play takes the game to a mature level first: daily FLIP stakes and box orders, pools seeded
-        // to the level target, one driven day per call.
+        // to the level target, one mined day each. No random door runs before the scripted window, so every
+        // holder still has what its door needs.
         for (uint256 d; d < 60 && game.currentLvl() < 3; ++d) {
             uint256 packed = uint256(vm.load(address(game), bytes32(GameSlots.PRIZE_POOLS_PACKED)));
             uint256 target = game.prizePoolTargetView() + 0.01 ether;
@@ -292,14 +293,15 @@ contract RngTwinWorld is AnyInputSafety {
             }
             handler.cf_deposit(1, 0, 3_000);
             handler.prog_buy(2, 400, 0.5 ether);
-            handler.prog_driveDay(1, d + 1);
+            _driveDay(10_000 + d);
         }
         assertGe(game.currentLvl(), 3, "real play reached a mature level");
         // Idle: nothing pending, so the next window is the scripted one.
-        for (uint256 i; i < 300; ++i) {
-            if (game.rngComplete() && !game.advanceDue() && !game.rngLocked()) break;
-            handler.prog_driveDay(1, 9_000 + i);
-        }
+        for (uint256 i; i < 300 && !_idle(); ++i) _driveDay(11_000 + i);
+        _bankAWin();
+        // Under the lock a pass may only top up queue lanes its buyer already has: actor 3 holds the levels first.
+        vm.prank(actors[3]);
+        game.purchaseWhalePass{value: 8 ether}(0, 2, bytes32(0));
         // An affiliate code with two buyers under it books score for the next level; the claim door reads the
         // current one, so it is refused here (ScoreTooLow or ZeroValue) and is reported, not asserted.
         bytes32 code = bytes32("MATURE01");
@@ -370,6 +372,26 @@ contract RngTwinWorld is AnyInputSafety {
         assertLt(lootboxAfter, lootboxBefore, "a box roll paid DGNRS from the Lootbox pool inside the window");
         assertGt(t.wdEventsCompared(), 0, "word-dependent events were compared");
         RngTwinReport.checkStrict(t);
+    }
+
+    function _idle() private view returns (bool) {
+        return game.rngComplete() && !game.advanceDue() && !game.rngLocked();
+    }
+
+    /// @dev Leaves the game idle with coinflip winnings for actor 1 to claim. The fixture's auto-rebuy rolls every
+    ///      win, so it is turned off; then actor 1 stakes one day, played with the first word that wins.
+    function _bankAWin() private {
+        vm.prank(actors[1]);
+        coinflip.setCoinflipAutoRebuy(0, false, 0);
+        handler.cf_deposit(1, 0, 3_000);
+        assertGt(coinflip.coinflipAmount(actors[1]), 0, "actor 1 has a stake");
+        uint256 snap = vm.snapshotState();
+        for (uint256 w; w < 64; ++w) {
+            _driveDay(20_000 + w);
+            if (_idle() && coinflip.previewClaimCoinflips(actors[1]) != 0) return;
+            assertTrue(vm.revertToState(snap));
+        }
+        revert("no word banks a win for actor 1");
     }
 
     /// @dev The door `id` landed with its effect record in phase `phase` (1: after the request,

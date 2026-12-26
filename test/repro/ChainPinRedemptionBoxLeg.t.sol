@@ -461,7 +461,7 @@ contract ChainPinRedemptionBoxLeg is DeployProtocol {
             ));
         }
         if (isolate) {
-            assertTrue(vm.revertToState(snap));
+            assertTrue(vm.revertToStateAndDelete(snap));
             return;
         }
         ++nProbes;

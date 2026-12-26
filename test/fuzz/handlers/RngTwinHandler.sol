@@ -3001,7 +3001,10 @@ contract RngTwinHandler is AnyInputHandler {
             else if (t == CRAPS_PASSES_TOPIC) {
                 if (ctx.protoBuy && uint256(l.topics[1]) == 2) plain = _maskWords(plain, 0x02);
             }
-        } else if (l.emitter == AFFILIATE) {
+        }
+        // On the glamsterdam profile Coinflip, Affiliate and Quests are one address, so the next two are not
+        // branches of the chain above. Every rule here also names its topic.
+        if (l.emitter == AFFILIATE) {
             // DegenerusAffiliate._recordEarnings: packed is level (bits 0..23) | the affiliate's
             // running total at that level (bits 24+), which every referred purchase adds to.
             if (t == AFF_EARNINGS_TOPIC) plain = _maskBits(plain, 0, ~uint256(0xFFFFFF));
@@ -3011,16 +3014,17 @@ contract RngTwinHandler is AnyInputHandler {
             else if (t == AFFILIATE_TOPIC) {
                 if (ctx.protoBuy && _word(l.data, 1) == 2) plain = _maskWords(plain, 0x01);
             }
+        }
+        if (l.emitter == QUESTS_ADDR) {
+            // DegenerusQuests.awardQuestStreakBonus and _foilStreakFloor log the days added
+            // (word 0) and the streak after them (word 1), a running total that also counts the
+            // wallet's own completions. With a nonzero award the award is the compared part.
+            if (t == STREAK_BONUS_TOPIC && _word(l.data, 0) != 0) plain = _maskWords(plain, 0x02);
         } else if (l.emitter == WWXRP_) {
             // WWXRP.creditPrize: claimableAfter (word 1) is the account's unminted WWXRP after the
             // credit, a running balance every other credit and draw entry of that account moves.
             // The account is a topic and the prize itself, amount (word 0), stays compared.
             if (t == PRIZE_CREDITED_TOPIC) plain = _maskWords(plain, 0x02);
-        } else if (l.emitter == QUESTS_ADDR) {
-            // DegenerusQuests.awardQuestStreakBonus and _foilStreakFloor log the days added
-            // (word 0) and the streak after them (word 1), a running total that also counts the
-            // wallet's own completions. With a nonzero award the award is the compared part.
-            if (t == STREAK_BONUS_TOPIC && _word(l.data, 0) != 0) plain = _maskWords(plain, 0x02);
         } else if (l.emitter == SDGNRS_ADDR) {
             // sDGNRS.closeRedemptionBatch_g165517 prices a batch when the next request closes it:
             // ethBase (word 1) from sDGNRS's live claimable on the Game and flipEscrow (word 2)
