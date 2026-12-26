@@ -1212,7 +1212,11 @@ abstract contract DegenesisBattleShortcutGas is DegenesisGasBase {
         (round,,) = CrapsLensReader.jackpotBattleOf(address(crapsBattle), slot);
     }
 
+    /// @dev The call goes on to settle seats while its leftover gas admits one more against the seat
+    ///      bound. The settlement worker is stubbed, so the figure is the seal's alone.
     function test_ShortcutSealWithinDrawBound() public {
+        MineFlipGas.Result memory none;
+        vm.mockCall(address(crapsBattle), abi.encodeWithSignature("runDailyBattleWork(uint256)"), abi.encode(none));
         bytes memory data = abi.encodeCall(DegenesisBattleGameSeed.runDraw,
             (1, WORD, GasBounds.JACKPOT_BATTLE_DRAW + GasBounds.DAILY_PHASE_TAIL + 100_000));
         Measured memory m = _measure(data);
