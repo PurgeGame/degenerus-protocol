@@ -2,29 +2,45 @@
 
 ## Target and identity
 
-**Audit tag: `audit-2026-12-17`** (the commit this tag points to). The target is the **EIP-170
-profile**, selected by `PROFILE=eip170`, with deployment order and aliases in
-[deployments/eip170.json](../deployments/eip170.json). Runtime and initcode ceilings are 24,576 and
-49,152 bytes per deployment. Compiler settings are Solidity 0.8.38, via IR, optimizer runs 1,000 and
-EVM Osaka. Solidity lists three bugs for 0.8.38, and `make check-compiler-bugs` pins and re-checks
-each. SOL-2026-8 (a storage copy between overlapping recursive structs) needs a struct type that
-contains a dynamic array of its own type; no contract here declares one. SOL-2026-9 needs ABI coder
-v1 in the legacy pipeline; the build is via IR. SOL-2026-10 (the Yul optimizer's
-UnusedStoreEliminator can remove a needed write) has no fixed release and no source precondition:
-every write the step removes from the deploy set is reviewed against a build without the step, and
-none is needed ([compiler bugs](audit/COMPILER-BUGS.md)).
+**The audit target is the Glamsterdam build, and only that build.**
 
-[scope.txt](../scope.txt) lists the deployment import closure plus optional lenses and readers. Its
+| Build | Deployment order and aliases | Runtime / initcode limit per deployment |
+| --- | --- | --- |
+| `glamsterdam` | [glamsterdam.json](../deployments/glamsterdam.json) | 65,536 / 131,072 bytes (needs the Glamsterdam upgrade) |
+
+A finding counts only if it exists in this build. The repository also keeps an `eip170` build for an
+emergency launch before the upgrade. It groups the same components into smaller deployments and is out of
+scope.
+
+`PROFILE` selects a build, and the committed tree is generated for `eip170`. Check the identity manifest
+first, with the commands at the end of this section, then select the audit target, which rewrites the
+generated files:
+
+```sh
+PROFILE=glamsterdam node scripts/select-profile.js --no-pins
+```
+
+**No audit tag covers this build yet.** The tag `audit-2026-12-17`, the
+[randomness analysis](audit/RNG-GATE-STATUS.md) and the
+[compiler-bug review](audit/COMPILER-BUGS.md) cover only the `eip170` build so far.
+
+Compiler settings are Solidity 0.8.38, via IR, optimizer runs 1,000 and EVM Osaka. Solidity lists
+three bugs for 0.8.38, and `make check-compiler-bugs` pins and re-checks each. SOL-2026-8 (a
+storage copy between overlapping recursive structs) needs a struct type that contains a dynamic
+array of its own type; no contract here declares one. SOL-2026-9 needs ABI coder v1 in the legacy
+pipeline; the build is via IR. SOL-2026-10 (the Yul optimizer's UnusedStoreEliminator can remove a
+needed write) has no fixed release and no source precondition: every write the step removes from
+the `eip170` deploy set is reviewed against a build without the step, and none is needed
+([compiler bugs](audit/COMPILER-BUGS.md)); the same review of this build is still to be done.
+
+[scope.txt](../scope.txt) lists the import closure of this build plus optional lenses and readers. Its
 final **display data: dependency review only** section separates artwork and renderer code;
 financial dependencies and authorization remain relevant. Generated facades and the selected profile
 import file are labeled with their generator.
 
-**The Glamsterdam profile is out of scope.** Its shells, deployment manifest and compatibility
-compositions remain in the repository for build and fixture compatibility. The scope checker follows
-imports from the EIP-170 deployment roots; it does not infer use from module names. The four
-compatibility bundles import Glamsterdam shells, while the foil compatibility bundle combines user
-and worker code outside the EIP-170 deployment closure. See [out_of_scope.txt](../out_of_scope.txt)
-for their exact paths.
+The scope checker follows imports from this build's deployment roots and shells, so its result is the
+same whichever build is selected; it does not infer use from module names. Exclusions are in
+[out_of_scope.txt](../out_of_scope.txt).
 
 There is one repository identity manifest: [source-sha256.txt](audit/source-sha256.txt). It hashes
 scoped sources, retained compilation dependencies, build inputs, tests (including vectors, tables
@@ -33,7 +49,8 @@ Inclusion in the manifest does not expand audit scope or attest to test success.
 contains its own run-specific input hashes; those identify that bounded campaign, not a second audit
 target.
 
-Verify from the repository root before running a fixture that patches address constants:
+Verify from the repository root before selecting a build or running a fixture that patches address
+constants:
 
 ```sh
 sha256sum -c docs/audit/source-sha256.txt
@@ -61,9 +78,28 @@ Mining, box opening and the other in-order work are open to every caller. Which 
 first, or when, is not an outcome choice: a finding needs a party who can force or withhold a step
 against every other caller.
 
-Packed counters and amounts are sized for the reachable range. A width that only unrealistic sizes
-exceed is accepted as a loss of value to the account concerned. It is in scope when the truncation
-or wrap can revert or stall mining, a claim, a withdrawal or the ending.
+Packed counters and amounts are sized for the reachable range. An overflow that only unrealistic sizes
+reach is accepted as a loss of value to the account concerned. It is in scope when it can revert or
+stall mining, a claim, a withdrawal or the ending, or change the money or entries of anyone else.
+
+An overflow that needs an impossible amount of money is not a finding, whatever it would do. Impossible
+means more ETH than exists (about 120 million) or, in the Degenesis launch week, tens of millions of ETH
+in one day. Every packed ETH balance, pool, loan and Degenesis day volume has room for at least 28 billion
+ETH. The box count, the Degenerette bet count and the AFKing seat serial stop at their limits. The fields
+below have no check, because of what it takes to reach their limits:
+
+| Field | What it takes | What an overflow would do |
+| --- | --- | --- |
+| Orders in one Degenesis sale day | 2^32 orders of at least 0.01 ETH: 42.9 million ETH reserved in one day of launch week | Leave that day's ETH unsplit and overwrite its first orders |
+| Entries with one trait at one level | About 137 billion entries at that level: 343 million ETH at the lowest price, or 34 trillion FLIP | Overwrite that trait's first holders |
+| Entries owed to one account in one queue of a level | 2^32 entries: 10.7 million ETH at the lowest price, or 1.07 trillion FLIP | Cost that account the entries |
+| One ticket order | 107,374 ETH at the lowest price, or 10.7 billion FLIP | Charge the buyer in full for fewer entries |
+| The ticket half of one loan | A loan of about 214,700 ETH at the lowest price | Cost the borrower entries |
+| Whale half-passes in one claim | 2^32 half-passes: billions of ETH in prizes | Cost that account the passes |
+| Boxes and bets waiting for one random word | 1.1 billion ETH, or 1.1 trillion FLIP of bets | Affect only whether a mid-day word may be requested |
+| Custom Craps battles ever created | About 280 trillion, by the vault owner or its approved creators | Reuse an older battle's slot |
+
+A cheaper way to reach one of these limits is in scope if the overflow would hurt anyone else.
 
 [SECURITY.md](../SECURITY.md) defines owner powers, DGVE delegation, sDGNRS governance, supported
 stETH behavior, coordinator authentication and the coordinator's one-fulfillment assumption.
@@ -148,13 +184,99 @@ Attacks requiring vault-owner (DGVE-majority) privileges against a mature game w
 independent participants are classified as Medium, including terminal-distribution impacts.
 Genesis-only self-disruption is excluded.
 
+The owner may do anything with the Vault's own money, the restricted Degenesis budget, the Craps comp
+allowance and WWXRP, including winning every FLIP prize WWXRP's draws pay. None of that is a finding.
+A way for the owner to take, redirect or lock anyone else's money is one, apart from the stETH
+housekeeping and post-game recovery named in [the rule](../SECURITY.md#vault-owner-powers).
+
 ## Exclusions
 
-Outcomes requiring valid sDGNRS governance approval are the governance mechanism, not audit
-findings. Bypassing its authorization, voting or execution rules remains in scope. Findings about
-WWXRP value, supply or draw weighting are excluded; a path where WWXRP moves ETH, stETH, sDGNRS or
-tickets, or pays FLIP beyond what its draws pay by rule, remains in scope. See [the audit
-boundaries](../SECURITY.md#audit-boundaries). Findings that need a VRF outage approaching the 14-day
-hard-stall window, such as a word delivered in the last moments before that deadline, are excluded;
-shorter outages are assessed on their own facts. Style-only reports and gas micro-optimizations are
-not audit priorities; see [out_of_scope.txt](../out_of_scope.txt).
+Governance working as documented, by sDGNRS vote or DGVE approval, is not a finding. Bypassing its
+authorization, voting or execution rules remains in scope. Balances left unclaimed after game over are
+forfeited by rule and are not a finding; a claim lost before its deadline is. The game is zero-sum and
+player versus player: a legal move that is bad for another player is not a finding unless it breaks a
+rule. That includes settling another account's rewards at a bad time for it, such as its AFKing FLIP or
+affiliate rewards. A gain from choosing when to settle something anyone could have settled is not a
+finding either, because any other player could have denied it. Findings about
+WWXRP value, supply, balances or draw weighting are excluded, whatever the vault owner does with it.
+A way for someone without the owner's authority to use those powers, and a path where WWXRP moves
+ETH, stETH, sDGNRS or tickets, or pays FLIP beyond what its draws pay by rule, remain in scope. See
+[the audit boundaries](../SECURITY.md#audit-boundaries). Findings that need a VRF outage approaching
+the 14-day hard-stall window, such as a word delivered in the last moments before that deadline, are
+excluded; shorter outages are assessed on their own facts. Style-only reports and gas
+micro-optimizations are not audit priorities; see [out_of_scope.txt](../out_of_scope.txt).
+
+## Accepted behavior
+
+The owner has ruled that each rule below is intended, so a report that only restates one is not a finding.
+Each entry covers what it says and no more: a consequence it does not name can still be a finding. The
+rulings on randomness are listed with [the randomness
+gate](audit/RNG-GATE-STATUS.md#owner-rulings-the-gate-cites).
+
+Authority:
+
+- **An approved operator is fully trusted.** It may do for the account everything the Game accepts from an
+  operator, including spending. Acting without an approval, or for an account that gave none, is a finding.
+- **A DGVE voting delegate is fully trusted.** A delegate with a majority can use every owner power, can act
+  before a revocation lands, and keeps the vote of an owner who has lost their key.
+- **The owner may do anything with the charity vote.** It can list any address it likes, its own included, and
+  vote for it. The first three slots can never be changed once filled; they are meant for three reputable
+  charities at the start. Not voting for a scam is up to the voters.
+- **A vote is a vote, however its sDGNRS was earned.** That includes the normal sDGNRS reward on whale passes
+  the owner buys with the Vault's Degenesis budget.
+- **A retry or a coordinator swap gives an unanswered request a new random word.** Someone who learns the late
+  answer first may prefer the new one. The new word is random, never chosen.
+
+Boons, passes and quests:
+
+- **Only a stronger boon replaces a held one.** A deity's gift can therefore replace a weaker boon that had
+  longer to run, or make a box's equal boon do nothing. A player may also spend a held boon after a word is
+  public to make room for the one that word gives.
+- **The boons in a protocol draw are public before entries close**, and one entrant can win all three
+  ([deity boons](DEITY-BOONS.md)).
+- **A running pass qualifies for the level quest by itself.** An expired one does not, although the mint streak
+  it added remains.
+
+Claims and levels:
+
+- **Bingo can be claimed for a level the game has not reached**, as soon as its tickets have traits.
+- **The minimum affiliate score for a level's sDGNRS claim only filters out dust.**
+- **A box's ticket levels count from the level at which it is opened.** Anyone can open it, so its owner
+  cannot hold it back.
+- **Auto-rebuy can be switched between a daily request and its result.** That moves only where the player's
+  own win lands, not whether it wins or how much.
+
+Amounts:
+
+- **Whatever is unpopular pays better, and whatever is crowded pays worse.** Entries in a thin field can have a
+  positive expected return, and a crowded field can burn more than its prize is worth.
+- **Decimator fields of fewer than about 50 entrants are not balanced for.** Unfair odds that appear only there
+  are not findings; wrong accounting or a stopped game is.
+- **Degenerette ETH bets return more than 100% on average at high activity scores** ([the
+  math](DEGENERETTE-SINGLE-SYMBOL-MATH.md)). Most of a large win is paid as boxes.
+- **A foil pack bought with a low activity score or in a short level returns less than it costs on average.**
+  Other ticket holders gain the difference.
+- **A record pool can be taken in steps.** Every order at least 20% above the last mark takes its share, so a big
+  purchase split into rising orders can take more than the same purchase in one.
+- **Miner pay counts only gas taken from the call's own gas.** On Glamsterdam, a transaction above 2^24 gas can
+  pay for new storage from a separate state-gas reserve. That part earns no bounty.
+- **Awards are rounded down.** FLIP credits drop fractions of a FLIP, box awards of sDGNRS keep three
+  significant figures, and what an equal split leaves over is not minted.
+
+sDGNRS:
+
+- **A redemption is priced when its batch closes, on what sDGNRS holds then.** Money it has lent out is not
+  counted, so an open loan lowers the price even if it is repaid right after. sDGNRS is earned by playing and
+  cannot be bought or moved; a gain that needs a large share of it or a large stock of far-future tickets
+  is not a finding.
+- **Claims that pay sDGNRS can slightly move the base of the refill at levels 100, 200 and so on** while its word
+  is public.
+
+Endings and stETH:
+
+- **In a timeout ending, the share of a trait no ticket holds has no winner** and goes to the final sweep. With
+  few tickets that share is large, which makes a terminal ticket worth far more than it costs, so players have
+  every reason to buy until nearly every trait is held.
+- **Game over drops all unfinished Craps work**, including the jackpot battle and refunds of unplayed seats.
+- **A paused or failing Lido is out of scope**, with one exception: after game over, ETH must still be
+  able to leave when stETH does not respond.

@@ -14,7 +14,7 @@ handoff](docs/AUDIT.md), not a live deployment claim.
 | Battle creator | Owner-authorized custom-battle creation within contract bounds. No comp-budget authority. |
 | sDGNRS governance | Emergency VRF coordinator-swap proposals and votes under stall, threshold and recovery-cancellation rules; balance-weighted charity voting through `GNRUS.castBallot`, once per slot per level, with multiple slots allowed; a ballot counts the sDGNRS balance its voter holds when it is cast and keeps that weight if the voter burns afterwards. |
 | Player-approved operator | Only the authority granted through the Game's operator mechanism; permissionless settlement alone grants no spending or withdrawal rights. |
-| CREATOR | Initial allocations; the one-time registration of the Vault and sDGNRS genesis deity passes (`initProtocolDeity`, level 0 only); one-time installation of each icon path/name quadrant. This bootstrap closes on completion or the first successful governance icon write/finalization. Later icon changes require governance and remain possible only before finalization. |
+| CREATOR | Initial allocations; at deployment only, the affiliate codes and player referrals listed in the affiliate contract's constructor, which are permanent like any other referral; the one-time registration of the Vault and sDGNRS genesis deity passes (`initProtocolDeity`, level 0 only); one-time installation of each icon path/name quadrant. This bootstrap closes on completion or the first successful governance icon write/finalization. Later icon changes require governance and remain possible only before finalization. |
 
 Each owner can withdraw their escrow at any time or revoke delegation while clearing support. Voting
 delegation grants full voting trust over that position. Same-block exclusion prevents atomic
@@ -22,6 +22,17 @@ borrowing from supplying votes; it provides no review delay and does not exclude
 blocks. Proposals expire after seven days. See [DGVE owner approval](docs/OWNER_GOVERNANCE.md).
 
 ## Vault-owner powers
+
+**The rule.** The vault owner may do anything with the Vault's own money, its two budgets (the
+restricted Degenesis purchase budget and the Craps comp allowance) and WWXRP, including spending them
+for any account it chooses. DGVE and DGVF holders share in the Vault's money and can redeem their
+shares, but the owner decides how it is spent. The owner may move other money only for stETH
+housekeeping: staking spare Game ETH, and exchanging ETH for the same amount of Game stETH. After the
+game has ended it may also pay a GNRUS holder that holder's own share, and collect what GNRUS still
+holds three years after the first year sweep. **Any other way for the owner to take, redirect or lock
+money that belongs to players, the prize pools, sDGNRS or GNRUS is a bug and in scope.**
+
+The powers in full:
 
 - Spend/manage vault positions through its game, coinflip, subscription and redemption interfaces,
   including deposits and gifts that credit any account; set operator approvals and the
@@ -46,9 +57,9 @@ blocks. Proposals expire after seven days. See [DGVE owner approval](docs/OWNER_
   request and its coordinator-swap re-issue. This replaces the transport request ID while
   preserving its logical day, kind, committed cohort and original timeout. It cannot replace a
   word already accepted by the Game, and it is unavailable once the ending has triggered, so only a
-  coordinator swap can re-issue a terminal request. This recovery power does not prove that a
-  privileged actor with advance knowledge of an undelivered VRF result cannot prefer a replacement
-  request. A coordinator swap that re-issues a request gives it one fresh retry, usable 20 hours
+  coordinator swap can re-issue a terminal request. An owner who learned an undelivered result in
+  advance could therefore prefer the replacement. That is accepted: the replacement is a new random
+  word, never a chosen one. A coordinator swap that re-issues a request gives it one fresh retry, usable 20 hours
   after the swap, so a request the new coordinator answers within that time cannot be replaced; the
   swap does not move the 14-day VRF-dead deadline.
 - Propose a VRF coordinator swap after 44 hours of stall. The community proposal path opens only
@@ -72,8 +83,10 @@ blocks. Proposals expire after seven days. See [DGVE owner approval](docs/OWNER_
   holder's full balance to that holder at what its own burn would pay (`vaultRedeemFor`); burn
   the Vault's DGNRS under its restrictions (the level-vested release is permissionless and
   always pays the Vault); set supported NFT renderers/colors; and edit or finalize the icon data
-  until it is finalized. Charity
-  slots 0..2 lock once filled; residual charity recovery has its own long post-game delay.
+  until it is finalized. Charity slots 0..2 lock once filled and are meant for three reputable
+  charities at the start. The owner may put any address in the other slots, its own included.
+  Choosing between them is up to the voters, and GNRUS won by the vote belongs to the winner, so none
+  of this breaks the money rule above. Residual charity recovery has its own long post-game delay.
 
 There is no owner setter for the craps engine, comp rate or shared comp balance. Contracts have no
 proxy upgrade path. This does not make every configuration immutable: governance can replace the
@@ -133,22 +146,56 @@ described in [Native randomness funding](ECONOMIC_DISCLOSURES.md#native-randomne
 
 ## Audit boundaries
 
-Outcomes of valid sDGNRS governance approval are governance decisions; bypasses of authorization,
+Governance working as described on this page is not a finding. That covers the coordinator vote and its
+threshold falling to 5%, charity ballots, and DGVE approval of owner actions. Bypasses of authorization,
 voting or execution rules remain in scope. Genesis-only self-disruption is excluded under the [audit
 criteria](docs/AUDIT.md).
 
-WWXRP's discretionary supply and burn-weighted draws are described in [Economic
-Disclosures](ECONOMIC_DISCLOSURES.md#creator-and-vault-interests). Findings about its value, supply
-or draw weighting are excluded. A path where WWXRP moves ETH, stETH, sDGNRS or tickets, or pays FLIP
-beyond what those draws pay by rule, remains in scope.
+**The vault owner can do anything with WWXRP.** The owner may mint it without limit, stop or multiply
+its awards, let any address mint it or burn anyone's, and win every FLIP prize its draws pay (the
+daily draw and the century incinerator). WWXRP holders have no protection from any of this, and none
+of it is a finding at any severity. Findings about WWXRP's value, supply, balances or draw weighting
+are excluded; [Economic Disclosures](ECONOMIC_DISCLOSURES.md#creator-and-vault-interests) describes
+the rules. Two things remain in scope: a way for someone without the owner's authority to use these
+powers, and a path where WWXRP moves ETH, stETH, sDGNRS or tickets, or pays FLIP beyond what those
+draws pay by rule.
 
 The ending rules do not exclude an actor-induced stall, brick or premature ending. Earned claims and
 the terminal level's paid ticket obligations must retain their specified protections; losing those
 claims or tickets remains in scope.
 
+**Balances left unclaimed after game over are forfeited by rule, and that is not a finding.** The final
+sweep takes them 30 days after the terminal payout completes, and the year sweep ends every sDGNRS
+claim ([Game-over treatment](ECONOMIC_DISCLOSURES.md#game-over-treatment)). A claim that is lost before
+its deadline, or that its owner cannot make in the time allowed, remains in scope.
+
 Treat external failures, compromised owners and permissionless callers according to the explicit
 boundaries above. Trusted governance decisions within those powers and the accepted cases in [Known
 Issues](KNOWN-ISSUES.md) are distinguished from authority bypasses.
+
+**This is a zero-sum, player-versus-player game. A legal move that is bad for another player is not a
+finding.** A finding needs a broken rule: a player's balance taken, spent without approval or locked, a
+reward paid to the wrong account or in the wrong amount, or a player getting more than the rules give.
+
+**Anyone may settle almost anything for another account, at any time the rules allow.** The exceptions
+are actions that move coins into a player's real wallet, which generally need that player or an
+approved operator. No account has a right to hold a pending reward back for a better moment, so
+settling it at a bad time for its owner is a legal move. Examples: AFKing FLIP settled by someone else
+becomes the owner's stake in the next coinflip, affiliate rewards settled by someone else count at the
+level current then, and a half pass claimed while a whale pass is running adds less status. The
+settlement must still credit the rightful owner with what the rules give at that moment.
+
+Coinflip wins show where the line is. Anyone may settle another account's flips, which adds the wins to the
+FLIP it is owed and to its BAF score. Only the account or its operator may mint that owed FLIP into the
+wallet, because owed FLIP earns the recycling bonus when it is bet again and minting it early would take
+that chance away. ETH works the same way: credit held in the Game can still be played, so only the account
+or its operator may withdraw it as real ETH. sDGNRS awards have no such second use, so anyone may claim them
+for their owner, straight to the owner's wallet.
+
+Open settlement also works the other way. **A player who gains by choosing when to settle something anyone could have
+settled is not exploiting a bug.** Any other player willing to pay the gas could have settled it first and
+denied the gain. If nobody does, the gain is part of the game. A timing gain on a claim that only the
+player or its operator can make has no such check and remains in scope.
 
 Permissionless processing must credit the rightful owner. Spending/cashout requires the appropriate
 owner/operator authorization; caller-funded gifts spend the funder's resources. Review post-game

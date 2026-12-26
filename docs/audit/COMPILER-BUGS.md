@@ -91,4 +91,4 @@ hash over that memory, or a return that keeps state. None is needed.
 - The review holds for the contract sources pinned in `scripts/check-compiler-bugs.py`
   (`STORE_ELIMINATOR_REVIEWED`). After any change under `contracts/`, the gate fails until the two
   builds are compared again, the removals are read, and the pin and the table above are updated.
-- The Glamsterdam profile is outside this review.
+- The Glamsterdam profile, the launch build and the only one in audit scope, is outside this review.

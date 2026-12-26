@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate the EIP-170 dispatch map and compiler layout appendix without bytecode compilation."""
+"""Generate the Glamsterdam dispatch map and compiler layout appendix without bytecode compilation."""
 import argparse
 from collections import defaultdict
 import json
@@ -61,7 +61,9 @@ class Reference:
                     self.contracts[node['name']] = node
                     for child in node['nodes']:
                         self.owners[child['id']] = node['name']
-        self.rows = json.loads((ROOT / 'deployments/eip170.json').read_text())['deployments']
+        if 'GlamsterdamGame' not in (ROOT / 'contracts/DegenerusGame.sol').read_text():
+            raise ValueError('Select the launch build first: PROFILE=glamsterdam node scripts/select-profile.js --no-pins')
+        self.rows = json.loads((ROOT / 'deployments/glamsterdam.json').read_text())['deployments']
         self.hosts = {alias: row['contract'] for row in self.rows for alias in row['aliases']}
         self.methods = {name: item['evm']['methodIdentifiers'] for cs in compiled['contracts'].values()
                         for name, item in cs.items()}
@@ -170,7 +172,7 @@ class Reference:
         return result
 
     def module_map(self):
-        lines = ['# EIP-170 module map', '',
+        lines = ['# Module map', '',
                  'Generated from the compiler AST, inheritance order, ABI selectors and deployment aliases by',
                  '[generate-audit-references.py](../scripts/generate-audit-references.py). The tables enumerate',
                  'external/public entries, including generated getters. A route is a possible edge, not a promise',
@@ -178,17 +180,20 @@ class Reference:
                  'Game delegates retain Game storage; Craps lifecycle delegates retain CrapsBattle storage.',
                  'Ordinary external calls (including the stateless Craps engine) are separate call contexts.',
                  'An exposed worker selector does not imply permission to call that worker directly; inspect guards.', '',
-                 '```sh', 'python3 scripts/generate-audit-references.py --output-dir "$AUDIT_SCRATCH/references"',
+                 'The map covers the Glamsterdam build, the audit target. The committed tree is generated for the',
+                 'EIP-170 build, so select Glamsterdam first and restore the tree afterwards.', '',
+                 '```sh', 'PROFILE=glamsterdam node scripts/select-profile.js --no-pins',
+                 'python3 scripts/generate-audit-references.py --output-dir "$AUDIT_SCRATCH/references"',
                  'python3 scripts/generate-audit-references.py --output-dir "$AUDIT_SCRATCH/references" --check',
+                 'PROFILE=eip170 node scripts/select-profile.js --no-pins',
                  '```', '',
                  'Set `AUDIT_SCRATCH` as in [Testing](TESTING.md). The compiler output stays in that directory.', '']
         game_modules = [r['contract'] for r in self.rows if r['key'].startswith('GAME_')]
         groups = [
             ('Game facade', ['DegenerusGame']),
             ('Game delegates', game_modules),
-            ('Craps table, lifecycle and engine', ['CrapsBattle', 'Eip170JackpotBattle', 'Eip170CrapsEngine']),
-            ('Credits and side games', ['Coinflip', 'Eip170Quests', 'Eip170Affiliate',
-                                       'DegenerusJackpots', 'DegenerusParimutuel', 'DegenerusRecordBounty']),
+            ('Craps table, lifecycle and engine', ['CrapsBattle']),
+            ('Credits and side games', ['Coinflip', 'DegenerusJackpots', 'DegenerusParimutuel', 'DegenerusRecordBounty']),
             ('Custody, governance and tokens', ['DegenerusVault', 'DegenerusVaultShare',
                 'sDGNRS', 'DGNRS', 'DegenerusAdmin', 'GNRUS', 'FLIP', 'WWXRP',
                 'DegenerusOwnerGovernance', 'DegenerusDeityPass', 'AFKingSubscriptionToken']),

@@ -1,8 +1,9 @@
 # Degenerus Protocol
 
 Ethereum gambling contracts for ticket jackpots, lootboxes, passes, coinflip, craps, Degenerette and
-prize-pool growth bets. ETH/stETH obligations and token credits are separate ledgers. The audit
-target is the **EIP-170 deployment profile**.
+prize-pool growth bets. ETH/stETH obligations and token credits are separate ledgers. The launch
+build is the **Glamsterdam profile**, the only build in audit scope. An EIP-170 profile is kept for an
+emergency launch before the Glamsterdam upgrade.
 
 ## ETH and stETH custody
 
@@ -41,29 +42,29 @@ the next category selected from storage.
 [Architecture](docs/ARCHITECTURE.md) describes action priority, commitment boundaries and ending
 rules.
 
-## EIP-170 architecture
+## Deployed layout
 
-`DegenerusGame` inherits `Eip170Game`, which combines the `GameFacade` router and local boon
-entries. Facade functions either execute locally or delegate to fixed module addresses.
-`Game*Internals` contain forwarding helpers; `Game*Entries` expose worker entry points; `Eip170*`
-shells compose the deployed implementations. Nested delegatecalls retain the Game's storage and
-current `msg.sender`. Craps has its own storage context, a lifecycle delegate module, and a stateless
-engine called externally.
+`DegenerusGame` inherits `GlamsterdamGame`, built on the `GameFacade` router. It hosts the action,
+purchase, miner, bingo and bet code and delegates to five workers at fixed addresses: Endgame, Daily,
+Pass, Box and Decimator. `Game*Internals` contain forwarding helpers; the `Glamsterdam*` shells compose
+the deployed implementations. Nested delegatecalls retain the Game's storage and current `msg.sender`.
+Craps has its own storage context; its lifecycle module and stateless engine are part of the table. The
+`Eip170*` shells and `Game*Entries` split the same code into smaller deployments for the EIP-170 build.
 
 The `_g<digits>` suffix is part of a Solidity function name and therefore its four-byte ABI
 selector. The suffix encodes no authorization: check each implementation's guards. Interfaces and
 callers must use the full name. [Module map](docs/MODULE-MAP.md) maps entry points to their
 implementations; [storage packing](docs/STORAGE-PACKING.md) maps slots and bit ranges.
 
-Profile selection happens at build time. The Glamsterdam shells and compatibility types remain
-available to fixtures but are outside this audit's scope. No source directories need renaming to
-follow the routing layers.
+Profile selection happens at build time, and the committed tree is generated for EIP-170. Select the
+Glamsterdam build before reading `DegenerusGame.sol`, `Coinflip.sol`, `CrapsBattle.sol` or
+`profiles/Selected.sol`, as the quickstart below does.
 
 ## Audit reading
 
 | Reference | Purpose |
 | --- | --- |
-| [Scope](scope.txt) / [out of scope](out_of_scope.txt) | EIP-170 sources and review boundaries |
+| [Scope](scope.txt) / [out of scope](out_of_scope.txt) | Sources of the Glamsterdam build and review boundaries |
 | [Audit handoff](docs/AUDIT.md) | Target, assumptions, severity and verification |
 | [Security](SECURITY.md) | Authorities and external trust boundaries |
 | [Known issues](KNOWN-ISSUES.md) | Owner-accepted implementation limitations |
@@ -87,7 +88,8 @@ mkdir -p "$AUDIT_SCRATCH"
 export FOUNDRY_CACHE_PATH="$AUDIT_SCRATCH/cache"
 export FOUNDRY_OUT="$AUDIT_SCRATCH/out"
 sha256sum -c docs/audit/source-sha256.txt
-PROFILE=eip170 node scripts/select-profile.js --no-pins
+export PROFILE=glamsterdam
+node scripts/select-profile.js --no-pins
 node scripts/select-profile.js --check
 python3 scripts/test-foundry-groups.py --file test/unit/EthLedgerProductionReplay.t.sol \
   --log-dir "$AUDIT_SCRATCH/logs/smoke" --threads 1

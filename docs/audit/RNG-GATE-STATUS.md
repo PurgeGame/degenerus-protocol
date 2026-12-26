@@ -114,8 +114,8 @@ under-approximate dependence or over-state a guard:
   there today is the stETH balance read (a non-hostile dependency by ruling).
 - A seal later in the request transaction counts when the request dominates its call, including a call
   that runs on only some paths after the request (dominance, not post-dominance).
-- One deployment profile. The analysis builds the `eip170` profile; the `glamsterdam` profile is size- and
-  layout-checked in CI but not analysed.
+- One deployment profile. The analysis builds the `eip170` profile; the `glamsterdam` profile, the launch
+  build and the only one in audit scope, is size- and layout-checked in CI but not analysed.
 
 ## Owner rulings the gate cites
 
@@ -131,7 +131,7 @@ Ruled classes (each needs a line that names its input and pins its writers, or a
   issue. Deity menus are address-grindable; issuing from the public daily menu after the word is fine.
 - Quests roll at the request from the prior applied word.
 - Taking, repaying or seizing a loan after seeing the word is within the rules.
-- Extra accounts of one owner are one person.
+- The gate treats several accounts of one owner as one actor. Playing through several accounts is allowed.
 - Findings that need a 14-day VRF stall are out of scope; the governance coordinator swap may redraw an
   undelivered request after a stall.
 - The coin win bit is the raw word plus nudges; rewards are never capped to a budget.
@@ -150,8 +150,10 @@ Policy switches (on, each with its citation checked by the gate):
 - The purchase-timeout ending firing inside a window (voiding that word's unpaid boxes and Degenerette
   bets), and a buyer averting it, are by design.
 
-Ruled gas route: the game-over drain's stETH read falling back to zero on gas starvation is accepted;
-`ForkDependencyEntryGas` fails if the dependency's gas grows toward the bound.
+Ruled gas route: the gate accepts the game-over drain's stETH read falling back to zero on gas starvation,
+because the gas that read is given exceeds what healthy stETH uses, so no caller can cause it today;
+`ForkDependencyEntryGas` fails if the dependency's gas grows toward the bound. A way for a caller to cause it
+with healthy stETH would be a finding ([SECURITY.md](../../SECURITY.md)).
 
 ## Crank gas routes
 
@@ -198,7 +200,7 @@ dense window, so a failure window isolated inside one grid step there can be mis
 | gas routes without a proof | the routes listed as off under "Crank gas routes" stay refused; a write reached by one is not credited |
 | UNSURE rows | 3,783,445 rows over 1,708 (input, writer) pairs: the analysis over-approximates (merged crank steps, whole-struct memory, variable-level storage, and every input that controls reaching a decision: a decision's slice has a median of 94 inputs against 12 data inputs) and no reviewed line settles them |
 | packed-slot inputs | decisions that read packed variables through another variable's slot lack those inputs (see "Limits of the facts") |
-| profile | the `glamsterdam` deployment profile is not analysed |
+| profile | the `glamsterdam` deployment profile (the launch build) is not analysed |
 | dropped dependence | the analysis no longer ties the Decimator's generated-run placement (`_insert` / `_less`, which decide the champion) to the owner's saved Craps board, read through extsload in `_runGenerated`; the board's only writer `_rememberBoard` refuses while the RNG lock is set, and the lock spans the request to the end of the run (reviewed, not machine-checked) |
 
 These rows are recorded in the baseline below; they are unsettled, not cleared.

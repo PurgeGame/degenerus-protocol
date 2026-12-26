@@ -7,7 +7,7 @@ counts and cursors before reading reused data. Monetary units are in [Token unit
 the accounting consequences are in [Accounting](ACCOUNTING.md).
 
 The manual tables follow the production shifts, masks, casts and assembly writers. The compiler
-appendix gives every storage field and storage-resident struct for EIP-170 hosts, including
+appendix gives every storage field and storage-resident struct for the Glamsterdam hosts, including
 namespaced Quests and Affiliate structs. The source links identify the corresponding accessors.
 Slots for Game, CrapsBattle, Coinflip, sDGNRS and the other buildable hosts can be cross-checked
 with `forge inspect <Contract> storageLayout --json --skip test` using the scratch environment in
@@ -755,35 +755,6 @@ harness declaring the production struct types, without changing production sourc
 | 10 | 0–159 | `renderer` | `address` |
 | 11 | 0–255 | `_outlineColor` | `string` |
 | 12 | 0–255 | `_backgroundColor` | `string` |
-
-### Eip170JackpotBattle
-
-| Slot | Bits | Field | Type |
-| --- | --- | --- | --- |
-| 0 | 0–255 | `_bets` | `mapping(uint256 => uint256)` |
-| 1 | 0–63 | `_customBattleCount` | `uint64` |
-| 2 | 0–255 | `_battles` | `mapping(bytes32 => uint256)` |
-| 3 | 0–255 | `_bonusSeated` | `mapping(bytes32 => mapping(uint32 => bool))` |
-| 4 | 0–255 | `_bonus` | `uint256` |
-| 5 | 0–255 | `_slotState` | `mapping(uint256 => uint256)` |
-| 6 | 0–255 | `_battleCreator` | `mapping(address => bool)` |
-| 7 | 0–255 | `_highField` | `mapping(bytes32 => uint256)` |
-| 8 | 0–255 | `_customBattle` | `mapping(uint256 => uint256)` |
-| 9 | 0–255 | `_passCreditsById` | `mapping(uint32 => uint256)` |
-| 10 | 0–255 | `_progressive` | `uint256` |
-| 11 | 0–63 | `_minerSlot` | `uint64` |
-| 11 | 64–127 | `_activeJackpotSlot` | `uint64` |
-| 11 | 128–151 | `_firstWindowDay` | `uint24` |
-| 12 | 0–255 | `_highRollerReserve` | `uint256` |
-| 13 | 0–255 | `_rngSlotCursor` | `uint64[2]` |
-| 14 | 0–255 | `_fundedCustomSlots` | `uint64[4]` |
-| 15 | root / multiple slots | `_dayTickets` | `uint256[64]` |
-| 79 | root / multiple slots | `_dayStaked` | `uint256[64]` |
-| 143 | root / multiple slots | `_boostBudget` | `uint256[64]` |
-| 207 | root / multiple slots | `_battleDays` | `uint256[64]` |
-| 271 | root / multiple slots | `_jackpotRounds` | `struct CrapsBattleStorage.JackpotRound[512]` |
-| 2831 | root / multiple slots | `_rngSlots` | `uint64[][2]` |
-| 2833 | root / multiple slots | `_daySeated` | `mapping(uint32 => uint256)[16]` |
 
 ### WWXRP
 

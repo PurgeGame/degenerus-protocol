@@ -1,6 +1,6 @@
 # Subsystem lifecycles and safety rationale
 
-This is a lifecycle map of the current EIP-170 implementation: where each subsystem starts, what
+This is a lifecycle map of the current implementation: where each subsystem starts, what
 commits its inputs, how it settles, where value goes, and when its state stops being usable. The
 safety rationale identifies the mechanism preventing a particular failure and points to code and
 regression coverage. It does not assume that an existing mechanism or test proves the entire system
@@ -677,9 +677,10 @@ Coverage: [stray ETH](../test/repro/DegeneretteStrayEthToAfking.t.sol),
 **Scheduled/custom lifecycle.** An entry burns FLIP, spends a pass or uses an authorized comp; it
 stores its board and seat terms before closing. The house (sDGNRS) day seat is the exception: when
 it cannot be funded it is seated unfunded. Future reservations precede that day's price draw.
-Closure binds the field to a later RNG cohort. The table resolves seats in a persistent order using
-the bounded pure engine, credits rewards, finalizes allocations and retires the work. Saved
-preferences are defaults for future awards, not permission to rewrite an existing committed slip.
+Closure binds the field to a later RNG cohort; a custom battle past its entry close is bound together
+with the next scheduled window to close, on the same word. The table resolves seats in a persistent
+order using the bounded pure engine, credits rewards, finalizes allocations and retires the work.
+Saved preferences are defaults for future awards, not permission to rewrite an existing committed slip.
 `LootboxCraps` supplies the Game day/RNG bridge used by the table.
 
 **Jackpot battle lifecycle.** At the daily request, the field locks paid seats, fee, subsidy

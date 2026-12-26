@@ -1,13 +1,15 @@
 # Audit exclusions; severity and assumptions: docs/AUDIT.md and SECURITY.md.
-# Glamsterdam is retained for compilation/fixtures but is not the audit target.
-contracts/profiles/glamsterdam/
-deployments/glamsterdam.json
-# Compatibility compositions outside the EIP-170 deployment import closure:
-contracts/modules/DegenerusGameBoxModule.sol
-contracts/modules/DegenerusGameDailyModule.sol
-contracts/modules/DegenerusGameEndgameModule.sol
+# The EIP-170 build, kept for an emergency launch before the Glamsterdam upgrade. These sources are used only there:
+contracts/profiles/eip170/
+contracts/modules/CrapsLifecycleRouter.sol
+contracts/modules/GameActionEntries.sol
+contracts/modules/GameBetEntries.sol
+contracts/modules/GameBingoEntries.sol
+contracts/modules/GameBoonActionsEntries.sol
+contracts/modules/GameMinerEntries.sol
+contracts/modules/GamePurchaseEntries.sol
+# Fixture composition outside the deployment import closure:
 contracts/modules/DegenerusGameFoilPackModule.sol
-contracts/modules/DegenerusGamePassModule.sol
 # Actions-module ABI declaration read only by the interface and delegatecall checks; not imported by deployed code:
 contracts/interfaces/IGameActionModule.sol
 # Test-only sources and upstream implementations; retained as verification dependencies.

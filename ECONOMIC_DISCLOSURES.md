@@ -73,9 +73,12 @@ tables and reward curves.
     to the insurance accumulator (yield), **25%** to a restricted Vault purchase budget, **25%** to
     sDGNRS AFKing funding. The vault owner spends the budget through `spendDegenesis` on tickets,
     lootboxes or whale passes at normal prices for **any allocated account it selects** (recipient 0
-    selects the Vault); the recipient receives the products and their normal rewards. A live
-    ticket boost, box boost or whale discount the recipient holds applies to that purchase and
-    is used up by it; a whale discount lowers the budget's charge. The budget is never withdrawable.
+    selects the Vault); the recipient receives the products and their normal rewards. A recipient
+    that has not approved the Vault keeps its boosts, its whale discount and, if it has no referrer
+    yet, its choice of one: none of them is used, and the budget pays the full price. For a
+    recipient that has approved the Vault the purchase works like its own: a live ticket boost, box
+    boost or whale discount applies and is used up, a whale discount lowers the budget's charge,
+    and a recipient without a referrer is locked to none. The budget is never withdrawable.
     When the seventh cohort closes, sDGNRS AFKing funding above **10 ETH** moves to sDGNRS's
     claimable. Unspent Vault budget and the sDGNRS AFKing balance remaining at game over
     join the final prize distribution.
@@ -130,8 +133,9 @@ tables and reward curves.
   third/fourth-place slices, but retains BAF score for eligible ticket-based awards. The vault's
   own direct coinflip deposits enter BAF's armed-day weighted depositor draw and can set the flip
   record like any player's.
-- WWXRP is a joke prize token with no backing or intended value; its supply is fully at the vault
-  owner's (DGVE governance executor's) discretion:
+- WWXRP is a joke prize token with no backing or intended value. **The vault owner (the DGVE
+  governance executor) can do anything with it**, at any time and without notice. Its supply, its
+  awards and every holder's balance are at the owner's discretion:
   - **Free minting.** The vault owner can mint **WWXRP for free** to any nonzero recipient, up to
     the uint256 supply ceiling (`WWXRP.vaultMintTo`, `DegenerusVault.wwxrpMint`). There is no mint
     reserve or century allocation; Vault-held WWXRP uses ordinary balances and counts in total
@@ -262,10 +266,12 @@ price clears it (an AFKing subscription's daily purchase does not), as do a foil
 lazy or deity pass purchase, and `decurse` for 100 FLIP. A FLIP-paid ticket purchase does not clear
 it. In a combined order with a foil pack, the ticket and box legs are scored before the foil leg
 clears the curse, so ticket and box legs that together cost less than one ticket price are scored
-with the curse. Anyone may settle another account's half-pass credits, bingo and AFKing FLIP.
+with the curse. Anyone may settle another account's half-pass credits, bingo, AFKing FLIP and
+affiliate rewards, at any time the rules allow, and no account has a right to hold them back.
 Settlement pays
 that account (and, for AFKing FLIP, its affiliate chain), never the caller, and uses the state when
-it runs: the whale-pass window starts at the next level, the bingo sDGNRS share is taken from the
+it runs: FLIP it pays becomes the account's stake in the next coinflip, the whale-pass window starts
+at the next level, the bingo sDGNRS share is taken from the
 Reward pool as it stands then, and the AFKing affiliate base follows the referrer chain and
 leaderboard level current then ([AFKing
 subscriptions](docs/ARCHITECTURE-DETAILS.md#afking-subscriptions)). Any half-pass claim, whatever its
@@ -293,13 +299,13 @@ Jackpot prize shapes (mechanics in [jackpot legs](docs/ARCHITECTURE-DETAILS.md#j
   King drawn in Cards moves half of the Cards allocation to the solo quadrant, or, when Cards is
   itself solo, half of each other quadrant's allocation to Cards. It applies before pass conversion
   and rounding and does not change the draw's total.
-- **Golden ticket.** When all four quadrants of a jackpot-phase ETH draw's main board are gold and no
-  Decimator jackpot plan is active, the solo quadrant's first ETH winner holds a golden ticket. The
-  next main ETH draw on a later day settles it by the number of gold quadrants on its board: 0 pays 100
-  WWXRP; 1 pays a whole whale pass; 2 pays 2% of futurePrizePool in ETH and the same value in half
-  whale passes; 3 pays 5% and the same value in half passes; 4 pays 10%, twice that value in half
-  passes and 5% of the pool's value as FLIP; and 4 with the ticket's symbol repeated in its quadrant
-  pays the same grand as a foil pack with two all-gold lines (below).
+- **Golden ticket.** When all four quadrants of a jackpot-phase ETH draw's main board are gold, the
+  solo quadrant's first ETH winner holds a golden ticket. The next main ETH draw on a later day
+  settles it by the number of gold quadrants on its board: 0 pays 100 WWXRP; 1 pays a whole whale
+  pass; 2 pays 2% of futurePrizePool in ETH and the same value in half whale passes; 3 pays 5% and
+  the same value in half passes; 4 pays 10%, twice that value in half passes and 5% of the pool's
+  value as FLIP; and 4 with the ticket's symbol repeated in its quadrant pays the same grand as a
+  foil pack with two all-gold lines (below).
 - **Daily ETH winner counts** scale with the budget in both phases: 32, 16 and 4 non-solo winners,
   doubling at 40, 160, 640, 2,560 and 10,240 ETH, up to 1,024, 512 and 128. Non-solo prizes are
   whole multiples of 0.1 ETH, so small budgets pay fewer winners, not smaller prizes; rounding goes
@@ -359,14 +365,18 @@ Terminal entry ends unfinished lootbox, Degenerette and non-daily Craps entropy 
 session word is retained to resolve them. Already-earned claims and the terminal level's paid
 ticket obligations retain their specified protections. A half-pass credit awarded but not yet
 claimed gives no tickets once liveness triggers: `claimWhalePass` reverts from then on. Coinflip
-deposits, growth bets (when the dead-VRF ending interrupts a jackpot phase) and future Craps
-reservations from ordinary accounts are still accepted after terminal entry; nothing resolves or
-refunds them, and FLIP and Craps passes have no value after game over.
+deposits, growth bets (when the dead-VRF ending interrupts a jackpot phase), Decimator burns (while the
+window is open, until `gameOver` is set), custom Craps battles and future Craps reservations from
+ordinary accounts are still accepted after terminal entry; nothing resolves or refunds them, and FLIP
+and Craps passes have no value after game over.
 
 - **VRF-alive ending (purchase timeout).** The game-over path settles every outstanding loan, then
   requests its own terminal word after liveness freezes purchases and latches the terminal cohort.
-  After existing claims are reserved, the whole distributable pool goes to the terminal level's
-  ticket jackpot. This ending refunds no deity pass; a deity holder can still win terminal ticket
+  After existing claims are reserved, the whole distributable pool is offered to the terminal level's
+  ticket jackpot: one board of four traits, sharing 60%, 13.33%, 13.33% and 13.34%. A share whose trait
+  no terminal ticket holds is not drawn again; it waits for the final sweep below. With few tickets
+  that is a large part of the pool, on average about 47% with 100 whole tickets at the terminal level,
+  11% with 1,000 and 0.2% with 5,000. This ending refunds no deity pass; a deity holder can still win terminal ticket
   prizes through its tickets, but has no virtual entries in that draw. The terminal request leaves
   the RNG cycle unfinished for good; no ETH or stETH exit reads that state, and the Vault's DGNRS
   still redeems its backing through the wrapper's burn until the year sweep.
@@ -431,9 +441,11 @@ ETH reserves are soft for funding, while total ETH plus stETH must still cover a
 A native donation sends its full value to the subscription and banks floor(value / 4) wei of mid-day
 request credit, spendable only by the donor's own `mineRun` against pending work; it earns no FLIP
 and has no value after game over. Optional lootbox requests require the subscription balance floor;
-daily, retry, terminal and craps requests do not. Custom battles and expensive fulfillment can
-consume more than the scheduled-window estimate; refills and donations replenish the subscription
-when liquid sources exist.
+daily, retry, terminal and craps requests do not. A custom battle never makes a request of its own:
+the next scheduled window to close arms it on the same one. Each request settles at most one ordinary
+window, so windows held back by the basefee ceiling catch up one request at a time once gas falls. A
+long catch-up or expensive fulfillment can consume more than the scheduled-window estimate; refills
+and donations replenish the subscription when liquid sources exist.
 
 A below-threshold mid-day lootbox request spends `300,000 * (max(basefee, 0.01 gwei) + 0.25 gwei) *
 2` wei of the caller's credit; queues at or above the threshold and Craps windows pay nothing

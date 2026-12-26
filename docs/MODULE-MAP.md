@@ -1,4 +1,4 @@
-# EIP-170 module map
+# Module map
 
 Generated from the compiler AST, inheritance order, ABI selectors and deployment aliases by
 [generate-audit-references.py](../scripts/generate-audit-references.py). The tables enumerate
@@ -9,9 +9,14 @@ Game delegates retain Game storage; Craps lifecycle delegates retain CrapsBattle
 Ordinary external calls (including the stateless Craps engine) are separate call contexts.
 An exposed worker selector does not imply permission to call that worker directly; inspect guards.
 
+The map covers the Glamsterdam build, the audit target. The committed tree is generated for the
+EIP-170 build, so select Glamsterdam first and restore the tree afterwards.
+
 ```sh
+PROFILE=glamsterdam node scripts/select-profile.js --no-pins
 python3 scripts/generate-audit-references.py --output-dir "$AUDIT_SCRATCH/references"
 python3 scripts/generate-audit-references.py --output-dir "$AUDIT_SCRATCH/references" --check
+PROFILE=eip170 node scripts/select-profile.js --no-pins
 ```
 
 Set `AUDIT_SCRATCH` as in [Testing](TESTING.md). The compiler output stays in that directory.
@@ -20,40 +25,40 @@ Set `AUDIT_SCRATCH` as in [Testing](TESTING.md). The compiler output stays in th
 
 ### DegenerusGame
 
-Deployment aliases: `GAME`.
+Deployment aliases: `GAME, GAME_BINGO_MODULE, GAME_MINER_MODULE, GAME_ACTIONS_MODULE, GAME_PURCHASE_MODULE`.
 
 | External entry (selector) | Implementing function | Direct delegate destinations |
 | --- | --- | --- |
 | `acquiredBuyer(uint32)` (`0xedc0f18c`) | [GameFacade.acquiredBuyer](../contracts/modules/GameFacade.sol) | None |
-| `adminStakeEthForStEth(uint256)` (`0x847aea94`) | [GameFacade.adminStakeEthForStEth](../contracts/modules/GameFacade.sol) | [Eip170Actions](#eip170actions).`adminStakeEthForStEth` |
-| `adminSwapEthForStEth(address,uint256)` (`0x7b01dc1e`) | [GameFacade.adminSwapEthForStEth](../contracts/modules/GameFacade.sol) | [Eip170Actions](#eip170actions).`adminSwapEthForStEth` |
+| `adminStakeEthForStEth(uint256)` (`0x847aea94`) | [GameFacade.adminStakeEthForStEth](../contracts/modules/GameFacade.sol) | None |
+| `adminSwapEthForStEth(address,uint256)` (`0x7b01dc1e`) | [GameFacade.adminSwapEthForStEth](../contracts/modules/GameFacade.sol) | None |
 | `advanceDue()` (`0xc0000e3f`) | [GameFacade.advanceDue](../contracts/modules/GameFacade.sol) | None |
 | `afkingFundingOf(address)` (`0x4bf2d128`) | [GameFacade.afkingFundingOf](../contracts/modules/GameFacade.sol) | None |
-| `betDegenerette(uint32,uint8,uint128,uint8,uint8)` (`0x16c6bd96`) | [GameFacade.betDegenerette](../contracts/modules/GameFacade.sol) | [Eip170Degenerette](#eip170degenerette).`betDegenerette` |
+| `betDegenerette(uint32,uint8,uint128,uint8,uint8)` (`0x16c6bd96`) | [GameFacade.betDegenerette](../contracts/modules/GameFacade.sol) | None |
 | `boonPacked(uint32)` (`0x401fe997`) | Compiler-generated getter | None |
-| `borrow(uint32,uint24,uint256,uint256)` (`0x03604169`) | [GameFacade.borrow](../contracts/modules/GameFacade.sol) | [Eip170Purchase](#eip170purchase).`borrow` |
+| `borrow(uint32,uint24,uint256,uint256)` (`0x03604169`) | [GameFacade.borrow](../contracts/modules/GameFacade.sol) | None |
 | `bountyEligible(address)` (`0x3f53905e`) | [GameFacade.bountyEligible](../contracts/modules/GameFacade.sol) | None |
 | `boxIndexComplete(uint48)` (`0x26841fed`) | [GameFacade.boxIndexComplete](../contracts/modules/GameFacade.sol) | None |
 | `boxesPending()` (`0x76d3a34d`) | [GameFacade.boxesPending](../contracts/modules/GameFacade.sol) | None |
-| `claimAffiliateDgnrs(uint32)` (`0x352ace58`) | [GameFacade.claimAffiliateDgnrs](../contracts/modules/GameFacade.sol) | [Eip170Actions](#eip170actions).`claimAffiliateDgnrs` |
+| `claimAffiliateDgnrs(uint32)` (`0x352ace58`) | [GameFacade.claimAffiliateDgnrs](../contracts/modules/GameFacade.sol) | None |
 | `claimAffiliateDgnrs(uint32[])` (`0xd3bd6f6f`) | [GameFacade.claimAffiliateDgnrs](../contracts/modules/GameFacade.sol) | None |
-| `claimAfkingFlip(uint32[])` (`0xaadb9666`) | [GameFacade.claimAfkingFlip](../contracts/modules/GameFacade.sol) | [Eip170Afking](#eip170afking).`claimAfkingFlip` |
-| `claimBingo(uint32,uint24,uint8,uint32[8])` (`0x4543bd57`) | [GameFacade.claimBingo](../contracts/modules/GameFacade.sol) | [Eip170Actions](#eip170actions).`claimBingo` |
-| `claimClaimable(uint32)` (`0x23276f8d`) | [GameFacade.claimClaimable](../contracts/modules/GameFacade.sol) | [Eip170Actions](#eip170actions).`claimClaimable` |
-| `claimDeadVrf(uint32,uint256[])` (`0xe1b52c71`) | [GameFacade.claimDeadVrf](../contracts/modules/GameFacade.sol) | [Eip170Endgame](#eip170endgame).`claimDeadVrf` |
-| `claimFoilMatch(uint32,uint256,uint256)` (`0xbb653777`) | [GameFacade.claimFoilMatch](../contracts/modules/GameFacade.sol) | [Eip170DegenesisFoil](#eip170degenesisfoil).`claimFoilMatch` |
-| `claimFoilMatchMany(uint32[],uint24[],uint8[])` (`0x2c77c55e`) | [GameFacade.claimFoilMatchMany](../contracts/modules/GameFacade.sol) | [Eip170DegenesisFoil](#eip170degenesisfoil).`claimFoilMatchMany` |
-| `claimGoldenTicket(uint32,uint24)` (`0x9dbc39f6`) | [GameFacade.claimGoldenTicket](../contracts/modules/GameFacade.sol) | [Eip170DegenesisFoil](#eip170degenesisfoil).`claimGoldenTicket` |
-| `claimWhalePass(uint32)` (`0x947219fc`) | [GameFacade.claimWhalePass](../contracts/modules/GameFacade.sol) | [Eip170Whale](#eip170whale).`claimWhalePass` |
-| `claimWinnings(uint32,uint256)` (`0x3046f499`) | [GameFacade.claimWinnings](../contracts/modules/GameFacade.sol) | [Eip170Actions](#eip170actions).`claimWinnings` |
-| `claimWinningsStethFirst()` (`0xafbb79e8`) | [GameFacade.claimWinningsStethFirst](../contracts/modules/GameFacade.sol) | [Eip170Actions](#eip170actions).`claimWinningsStethFirst` |
+| `claimAfkingFlip(uint32[])` (`0xaadb9666`) | [GameFacade.claimAfkingFlip](../contracts/modules/GameFacade.sol) | [DegenerusGameBoxModule](#degenerusgameboxmodule).`claimAfkingFlip` |
+| `claimBingo(uint32,uint24,uint8,uint32[8])` (`0x4543bd57`) | [GameFacade.claimBingo](../contracts/modules/GameFacade.sol) | None |
+| `claimClaimable(uint32)` (`0x23276f8d`) | [GameFacade.claimClaimable](../contracts/modules/GameFacade.sol) | None |
+| `claimDeadVrf(uint32,uint256[])` (`0xe1b52c71`) | [GameFacade.claimDeadVrf](../contracts/modules/GameFacade.sol) | [DegenerusGameEndgameModule](#degenerusgameendgamemodule).`claimDeadVrf` |
+| `claimFoilMatch(uint32,uint256,uint256)` (`0xbb653777`) | [GameFacade.claimFoilMatch](../contracts/modules/GameFacade.sol) | [DegenerusGameEndgameModule](#degenerusgameendgamemodule).`claimFoilMatch` |
+| `claimFoilMatchMany(uint32[],uint24[],uint8[])` (`0x2c77c55e`) | [GameFacade.claimFoilMatchMany](../contracts/modules/GameFacade.sol) | [DegenerusGameEndgameModule](#degenerusgameendgamemodule).`claimFoilMatchMany` |
+| `claimGoldenTicket(uint32,uint24)` (`0x9dbc39f6`) | [GameFacade.claimGoldenTicket](../contracts/modules/GameFacade.sol) | [DegenerusGameEndgameModule](#degenerusgameendgamemodule).`claimGoldenTicket` |
+| `claimWhalePass(uint32)` (`0x947219fc`) | [GameFacade.claimWhalePass](../contracts/modules/GameFacade.sol) | [DegenerusGamePassModule](#degenerusgamepassmodule).`claimWhalePass` |
+| `claimWinnings(uint32,uint256)` (`0x3046f499`) | [GameFacade.claimWinnings](../contracts/modules/GameFacade.sol) | None |
+| `claimWinningsStethFirst()` (`0xafbb79e8`) | [GameFacade.claimWinningsStethFirst](../contracts/modules/GameFacade.sol) | None |
 | `claimablePoolView()` (`0xb9b1adcb`) | [GameFacade.claimablePoolView](../contracts/modules/GameFacade.sol) | None |
 | `claimableWinningsOf(address)` (`0x282f19b8`) | [GameFacade.claimableWinningsOf](../contracts/modules/GameFacade.sol) | None |
-| `clearDebtNow(uint32)` (`0x23e87f7e`) | [GameFacade.clearDebtNow](../contracts/modules/GameFacade.sol) | [Eip170Purchase](#eip170purchase).`clearDebtNow` |
+| `clearDebtNow(uint32)` (`0x23e87f7e`) | [GameFacade.clearDebtNow](../contracts/modules/GameFacade.sol) | None |
 | `consumeCoinflipBoon_g2902(uint32)` (`0x000af7d3`) | [GameFacade.consumeCoinflipBoon_g2902](../contracts/modules/GameFacade.sol) | None |
-| `consumeDecimatorBoon(uint32)` (`0x19c5bdb1`) | [GameFacade.consumeDecimatorBoon](../contracts/modules/GameFacade.sol) | [Eip170Boon](#eip170boon).`consumeDecimatorBoon` |
-| `creditMiddayRng(address,uint256)` (`0xc319ce1a`) | [GameFacade.creditMiddayRng](../contracts/modules/GameFacade.sol) | [Eip170MinerRng](#eip170minerrng).`creditMiddayRng` |
-| `creditRedemptionDirect(uint32,uint256)` (`0xca0519e7`) | [GameFacade.creditRedemptionDirect](../contracts/modules/GameFacade.sol) | [Eip170Lootbox](#eip170lootbox).`creditRedemptionDirect` |
+| `consumeDecimatorBoon(uint32)` (`0x19c5bdb1`) | [GameFacade.consumeDecimatorBoon](../contracts/modules/GameFacade.sol) | None |
+| `creditMiddayRng(address,uint256)` (`0xc319ce1a`) | [GameFacade.creditMiddayRng](../contracts/modules/GameFacade.sol) | [DegenerusGamePassModule](#degenerusgamepassmodule).`creditMiddayRng` |
+| `creditRedemptionDirect(uint32,uint256)` (`0xca0519e7`) | [GameFacade.creditRedemptionDirect](../contracts/modules/GameFacade.sol) | [DegenerusGameBoxModule](#degenerusgameboxmodule).`creditRedemptionDirect` |
 | `currentDayView_g542950()` (`0x000002ea`) | [GameFacade.currentDayView_g542950](../contracts/modules/GameFacade.sol) | None |
 | `currentLvl()` (`0x095e9593`) | [GameFacade.currentLvl](../contracts/modules/GameFacade.sol) | None |
 | `currentPrizePoolView()` (`0x9a6a9109`) | [GameFacade.currentPrizePoolView](../contracts/modules/GameFacade.sol) | None |
@@ -62,18 +67,18 @@ Deployment aliases: `GAME`.
 | `dailyScheduleOpen_g214()` (`0x1ff1a440`) | [GameFacade.dailyScheduleOpen_g214](../contracts/modules/GameFacade.sol) | None |
 | `dailySessionState()` (`0x2c44076f`) | [GameFacade.dailySessionState](../contracts/modules/GameFacade.sol) | None |
 | `decimatorActive()` (`0x27078201`) | [GameFacade.decimatorActive](../contracts/modules/GameFacade.sol) | None |
-| `decurse(uint32)` (`0x778b5824`) | [GameFacade.decurse](../contracts/modules/GameFacade.sol) | [Eip170Afking](#eip170afking).`decurse` |
+| `decurse(uint32)` (`0x778b5824`) | [GameFacade.decurse](../contracts/modules/GameFacade.sol) | [DegenerusGameBoxModule](#degenerusgameboxmodule).`decurse` |
 | `degeneretteBetInfo(uint48,uint64)` (`0xe3dcb538`) | [GameFacade.degeneretteBetInfo](../contracts/modules/GameFacade.sol) | None |
 | `degenesisCreditOf(address)` (`0x464cbcf2`) | [GameFacade.degenesisCreditOf](../contracts/modules/GameFacade.sol) | None |
 | `deityBoonData(address)` (`0xf5082cee`) | [GameFacade.deityBoonData](../contracts/modules/GameFacade.sol) | None |
 | `deityBoonDataById(uint32)` (`0x42767274`) | [GameFacade.deityBoonDataById](../contracts/modules/GameFacade.sol) | None |
-| `depositAfkingFunding(uint32)` (`0x76cc141c`) | [GameFacade.depositAfkingFunding](../contracts/modules/GameFacade.sol) | [Eip170Actions](#eip170actions).`depositAfkingFunding` |
-| `drainAffiliateBases(uint256,uint256)` (`0x12bb1641`) | [GameFacade.drainAffiliateBases](../contracts/modules/GameFacade.sol) | [Eip170Actions](#eip170actions).`drainAffiliateBases` |
-| `emitDailyWinningTraits(uint256)` (`0x68a81770`) | [GameFacade.emitDailyWinningTraits](../contracts/modules/GameFacade.sol) | [Eip170Jackpot](#eip170jackpot).`emitDailyWinningTraits` |
+| `depositAfkingFunding(uint32)` (`0x76cc141c`) | [GameFacade.depositAfkingFunding](../contracts/modules/GameFacade.sol) | None |
+| `drainAffiliateBases(uint256,uint256)` (`0x12bb1641`) | [GameFacade.drainAffiliateBases](../contracts/modules/GameFacade.sol) | None |
+| `emitDailyWinningTraits(uint256)` (`0x68a81770`) | [GameFacade.emitDailyWinningTraits](../contracts/modules/GameFacade.sol) | [DegenerusGameDailyModule](#degenerusgamedailymodule).`emitDailyWinningTraits` |
 | `entriesOwedView(uint24,address)` (`0x6a567760`) | [GameFacade.entriesOwedView](../contracts/modules/GameFacade.sol) | None |
 | `ethMintStats(address)` (`0x163f6f70`) | [GameFacade.ethMintStats](../contracts/modules/GameFacade.sol) | None |
 | `extsload_g2807007(bytes32)` (`0x0000025f`) | [GameFacade.extsload_g2807007](../contracts/modules/GameFacade.sol) | None |
-| `floorAfkingStreakBase(uint32,uint16)` (`0x49e92b29`) | [GameFacade.floorAfkingStreakBase](../contracts/modules/GameFacade.sol) | [Eip170Actions](#eip170actions).`floorAfkingStreakBase` |
+| `floorAfkingStreakBase(uint32,uint16)` (`0x49e92b29`) | [GameFacade.floorAfkingStreakBase](../contracts/modules/GameFacade.sol) | None |
 | `futurePrizePoolView()` (`0xba5f711f`) | [GameFacade.futurePrizePoolView](../contracts/modules/GameFacade.sol) | None |
 | `gameOver()` (`0xbdb337d1`) | Compiler-generated getter | None |
 | `gameOverTimestamp()` (`0x1133421d`) | [GameFacade.gameOverTimestamp](../contracts/modules/GameFacade.sol) | None |
@@ -83,10 +88,10 @@ Deployment aliases: `GAME`.
 | `getGrowth(uint24)` (`0x27434294`) | [GameFacade.getGrowth](../contracts/modules/GameFacade.sol) | None |
 | `getPlayerPurchases(address)` (`0x181490da`) | [GameFacade.getPlayerPurchases](../contracts/modules/GameFacade.sol) | None |
 | `getWinnings()` (`0x70b7596b`) | [GameFacade.getWinnings](../contracts/modules/GameFacade.sol) | None |
-| `giveBoon(uint32,uint32,uint8)` (`0x281aaad8`) | [GameFacade.giveBoon](../contracts/modules/GameFacade.sol) | [Eip170Boon](#eip170boon).`giveBoon` |
+| `giveBoon(uint32,uint32,uint8)` (`0x281aaad8`) | [GameFacade.giveBoon](../contracts/modules/GameFacade.sol) | None |
 | `hasDeityPass(address)` (`0x7c327d34`) | [GameFacade.hasDeityPass](../contracts/modules/GameFacade.sol) | None |
-| `initProtocolDeity()` (`0xc8ff239c`) | [GameFacade.initProtocolDeity](../contracts/modules/GameFacade.sol) | [Eip170Boon](#eip170boon).`initProtocolDeity` |
-| `initVrf(address,uint256,bytes32)` (`0xc7cd0e48`) | [GameFacade.initVrf](../contracts/modules/GameFacade.sol) | [Eip170Endgame](#eip170endgame).`initVrf` |
+| `initProtocolDeity()` (`0xc8ff239c`) | [GameFacade.initProtocolDeity](../contracts/modules/GameFacade.sol) | [DegenerusGameBoxModule](#degenerusgameboxmodule).`initProtocolDeity` |
+| `initVrf(address,uint256,bytes32)` (`0xc7cd0e48`) | [GameFacade.initVrf](../contracts/modules/GameFacade.sol) | [DegenerusGameEndgameModule](#degenerusgameendgamemodule).`initVrf` |
 | `isFinalSwept()` (`0xfd287f01`) | [GameFacade.isFinalSwept](../contracts/modules/GameFacade.sol) | None |
 | `isRngFulfilled()` (`0xabd9f3da`) | [GameFacade.isRngFulfilled](../contracts/modules/GameFacade.sol) | None |
 | `jackpotDuration()` (`0xf3fff5ff`) | [GameFacade.jackpotDuration](../contracts/modules/GameFacade.sol) | None |
@@ -95,297 +100,95 @@ Deployment aliases: `GAME`.
 | `latestDailyResultDay()` (`0xf7055abf`) | [GameFacade.latestDailyResultDay](../contracts/modules/GameFacade.sol) | None |
 | `livenessTriggered()` (`0x72d98d96`) | [GameFacade.livenessTriggered](../contracts/modules/GameFacade.sol) | None |
 | `middayRngCredits(address)` (`0x0b7923ef`) | [GameFacade.middayRngCredits](../contracts/modules/GameFacade.sol) | None |
-| `mineRun(uint32)` (`0x03431f36`) | [GameFacade.mineRun](../contracts/modules/GameFacade.sol) | [Eip170MinerRng](#eip170minerrng).`mineRun` |
-| `minerAction()` (`0x45af5e2d`) | [GameFacade.minerAction](../contracts/modules/GameFacade.sol) | [Eip170MinerRng](#eip170minerrng).`minerAction` |
+| `mineRun(uint32)` (`0x03431f36`) | [GameFacade.mineRun](../contracts/modules/GameFacade.sol) | [DegenerusGameBoxModule](#degenerusgameboxmodule).`runAfkingWork_g8553`; [DegenerusGameBoxModule](#degenerusgameboxmodule).`runHumanBoxWork_g315`; [DegenerusGameBoxModule](#degenerusgameboxmodule).`runDegeneretteWork_g670`; [DegenerusGameBoxModule](#degenerusgameboxmodule).`runSubscriberWork_g6352`; [DegenerusGameDailyModule](#degenerusgamedailymodule).`applyDailyWord_g1652`; [DegenerusGameDailyModule](#degenerusgamedailymodule).`runDailyPhase_g2582`; [DegenerusGameDailyModule](#degenerusgamedailymodule).`runTerminalPhase`; [DegenerusGameDailyModule](#degenerusgamedailymodule).`runLoanSeizureWork`; [DegenerusGameDecimatorModule](#degenerusgamedecimatormodule).`runDecimatorWork`; [DegenerusGameEndgameModule](#degenerusgameendgamemodule).`runDegenesisWork_g1860`; [DegenerusGamePassModule](#degenerusgamepassmodule).`runTicketWork_g1150`; [DegenerusGamePassModule](#degenerusgamepassmodule).`publishRng_g4514`; [DegenerusGamePassModule](#degenerusgamepassmodule).`requestMinerRng_g4954`; [DegenerusGamePassModule](#degenerusgamepassmodule).`requestDailyRng_g8190` |
+| `minerAction()` (`0x45af5e2d`) | [GameFacade.minerAction](../contracts/modules/GameFacade.sol) | None |
 | `mintPackedFor(address)` (`0x4947e860`) | [GameFacade.mintPackedFor](../contracts/modules/GameFacade.sol) | None |
 | `mintPackedOfId_g5372(uint32)` (`0x000b805a`) | [GameFacade.mintPackedOfId_g5372](../contracts/modules/GameFacade.sol) | None |
 | `mintPrice()` (`0x6817c76c`) | [GameFacade.mintPrice](../contracts/modules/GameFacade.sol) | None |
 | `nextMinerAction()` (`0x6ade4b77`) | [GameFacade.nextMinerAction](../contracts/modules/GameFacade.sol) | None |
 | `nextPrizePoolView()` (`0x849c258c`) | [GameFacade.nextPrizePoolView](../contracts/modules/GameFacade.sol) | None |
-| `payRecordSdgnrs(uint32,uint256)` (`0x207400a5`) | [GameFacade.payRecordSdgnrs](../contracts/modules/GameFacade.sol) | [Eip170Actions](#eip170actions).`payRecordSdgnrs` |
+| `payRecordSdgnrs(uint32,uint256)` (`0x207400a5`) | [GameFacade.payRecordSdgnrs](../contracts/modules/GameFacade.sol) | None |
 | `playerActivityScore(address)` (`0x1d671cfb`) | [GameFacade.playerActivityScore](../contracts/modules/GameFacade.sol) | None |
 | `playerActivityScoreById(uint32)` (`0xe869ad7d`) | [GameFacade.playerActivityScoreById](../contracts/modules/GameFacade.sol) | None |
 | `playerActivityScoreCached(address)` (`0xb4ba4c48`) | [GameFacade.playerActivityScoreCached](../contracts/modules/GameFacade.sol) | None |
 | `playerActivityScoreCachedById_g975(uint32)` (`0x20144d28`) | [GameFacade.playerActivityScoreCachedById_g975](../contracts/modules/GameFacade.sol) | None |
 | `prizePoolTargetView()` (`0xfea12770`) | [GameFacade.prizePoolTargetView](../contracts/modules/GameFacade.sol) | None |
-| `pullAfkingSteth(uint32,address,uint256)` (`0x1145ef7d`) | [GameFacade.pullAfkingSteth](../contracts/modules/GameFacade.sol) | [Eip170Afking](#eip170afking).`pullAfkingSteth` |
-| `purchaseDegenesisBox(uint32,uint256)` (`0x28c6ca52`) | [GameFacade.purchaseDegenesisBox](../contracts/modules/GameFacade.sol) | [Eip170DegenesisFoil](#eip170degenesisfoil).`buyDegenesisBox_g1442` |
-| `purchaseDeityPass(uint32,uint8,bytes32)` (`0x0d359801`) | [GameFacade.purchaseDeityPass](../contracts/modules/GameFacade.sol) | [Eip170Whale](#eip170whale).`purchaseDeityPass` |
+| `pullAfkingSteth(uint32,address,uint256)` (`0x1145ef7d`) | [GameFacade.pullAfkingSteth](../contracts/modules/GameFacade.sol) | [DegenerusGameBoxModule](#degenerusgameboxmodule).`pullAfkingSteth` |
+| `purchaseDegenesisBox(uint32,uint256)` (`0x28c6ca52`) | [GameFacade.purchaseDegenesisBox](../contracts/modules/GameFacade.sol) | [DegenerusGameEndgameModule](#degenerusgameendgamemodule).`buyDegenesisBox_g1442` |
+| `purchaseDeityPass(uint32,uint8,bytes32)` (`0x0d359801`) | [GameFacade.purchaseDeityPass](../contracts/modules/GameFacade.sol) | [DegenerusGamePassModule](#degenerusgamepassmodule).`purchaseDeityPass` |
 | `purchaseInfo_g1027()` (`0x1ffa73d9`) | [GameFacade.purchaseInfo_g1027](../contracts/modules/GameFacade.sol) | None |
-| `purchaseLazyPass(uint32,bytes32)` (`0x0811f604`) | [GameFacade.purchaseLazyPass](../contracts/modules/GameFacade.sol) | [Eip170Whale](#eip170whale).`purchaseLazyPass` |
-| `purchaseOrderFor(uint32,uint256,uint256,bytes32,uint8,bool)` (`0x0049ad2f`) | [GameFacade.purchaseOrderFor](../contracts/modules/GameFacade.sol) | [Eip170DegenesisFoil](#eip170degenesisfoil).`purchaseWithFoil`; [Eip170Purchase](#eip170purchase).`purchase` |
-| `purchaseWhalePass(uint32,uint256,bytes32)` (`0x9e2dbae4`) | [GameFacade.purchaseWhalePass](../contracts/modules/GameFacade.sol) | [Eip170Whale](#eip170whale).`purchaseWhalePass` |
+| `purchaseLazyPass(uint32,bytes32)` (`0x0811f604`) | [GameFacade.purchaseLazyPass](../contracts/modules/GameFacade.sol) | [DegenerusGamePassModule](#degenerusgamepassmodule).`purchaseLazyPass` |
+| `purchaseOrderFor(uint32,uint256,uint256,bytes32,uint8,bool)` (`0x0049ad2f`) | [GameFacade.purchaseOrderFor](../contracts/modules/GameFacade.sol) | [DegenerusGameEndgameModule](#degenerusgameendgamemodule).`purchaseWithFoil` |
+| `purchaseWhalePass(uint32,uint256,bytes32)` (`0x9e2dbae4`) | [GameFacade.purchaseWhalePass](../contracts/modules/GameFacade.sol) | [DegenerusGamePassModule](#degenerusgamepassmodule).`purchaseWhalePass` |
 | `rawFulfillRandomWords(uint256,uint256[])` (`0x1fe543e3`) | [GameFacade.rawFulfillRandomWords](../contracts/modules/GameFacade.sol) | None |
-| `recordAfkingSecondary_g3316(uint32,uint16)` (`0x204154c4`) | [GameFacade.recordAfkingSecondary_g3316](../contracts/modules/GameFacade.sol) | [Eip170Actions](#eip170actions).`recordAfkingSecondary_g3316` |
-| `recordDecBurn_g1271(uint32,uint24,uint256,uint256,uint32)` (`0x205fb9a2`) | [GameFacade.recordDecBurn_g1271](../contracts/modules/GameFacade.sol) | [Eip170Decimator](#eip170decimator).`recordDecBurn_g1271` |
-| `redeemFlip(uint32,uint256)` (`0x377a4803`) | [GameFacade.redeemFlip](../contracts/modules/GameFacade.sol) | [Eip170Purchase](#eip170purchase).`redeemFlip` |
+| `recordAfkingSecondary_g3316(uint32,uint16)` (`0x204154c4`) | [GameFacade.recordAfkingSecondary_g3316](../contracts/modules/GameFacade.sol) | None |
+| `recordDecBurn_g1271(uint32,uint24,uint256,uint256,uint32)` (`0x205fb9a2`) | [GameFacade.recordDecBurn_g1271](../contracts/modules/GameFacade.sol) | [DegenerusGameDecimatorModule](#degenerusgamedecimatormodule).`recordDecBurn_g1271` |
+| `redeemFlip(uint32,uint256)` (`0x377a4803`) | [GameFacade.redeemFlip](../contracts/modules/GameFacade.sol) | None |
 | `redemptionReserve()` (`0xc05fb724`) | [GameFacade.redemptionReserve](../contracts/modules/GameFacade.sol) | None |
-| `registerWalletIdentity(address)` (`0x78b5a06a`) | [GameFacade.registerWalletIdentity](../contracts/modules/GameFacade.sol) | [Eip170Actions](#eip170actions).`registerWalletIdentity` |
-| `registerWallet_g9539(address,bool)` (`0x0007480c`) | [GameFacade.registerWallet_g9539](../contracts/modules/GameFacade.sol) | [Eip170Actions](#eip170actions).`registerWallet_g9539` |
+| `registerWalletIdentity(address)` (`0x78b5a06a`) | [GameFacade.registerWalletIdentity](../contracts/modules/GameFacade.sol) | None |
+| `registerWallet_g9539(address,bool)` (`0x0007480c`) | [GameFacade.registerWallet_g9539](../contracts/modules/GameFacade.sol) | None |
 | `resolveAccount_g7029(uint32,address)` (`0x20500d49`) | [GameFacade.resolveAccount_g7029](../contracts/modules/GameFacade.sol) | None |
-| `resolveRedemptionLootbox(uint32,uint256,uint256,uint16,uint32)` (`0x85e304f0`) | [GameFacade.resolveRedemptionLootbox](../contracts/modules/GameFacade.sol) | [Eip170Lootbox](#eip170lootbox).`resolveRedemptionLootbox` |
-| `retryRng()` (`0x5132993a`) | [GameFacade.retryRng](../contracts/modules/GameFacade.sol) | [Eip170MinerRng](#eip170minerrng).`retryRng` |
-| `reverseFlip(uint256)` (`0xe24c82cf`) | [GameFacade.reverseFlip](../contracts/modules/GameFacade.sol) | [Eip170Actions](#eip170actions).`reverseFlip` |
+| `resolveRedemptionLootbox(uint32,uint256,uint256,uint16,uint32)` (`0x85e304f0`) | [GameFacade.resolveRedemptionLootbox](../contracts/modules/GameFacade.sol) | [DegenerusGameBoxModule](#degenerusgameboxmodule).`resolveRedemptionLootbox` |
+| `retryRng()` (`0x5132993a`) | [GameFacade.retryRng](../contracts/modules/GameFacade.sol) | [DegenerusGamePassModule](#degenerusgamepassmodule).`retryRng` |
+| `reverseFlip(uint256)` (`0xe24c82cf`) | [GameFacade.reverseFlip](../contracts/modules/GameFacade.sol) | None |
 | `rngComplete()` (`0xe879ebd1`) | [GameFacade.rngComplete](../contracts/modules/GameFacade.sol) | None |
 | `rngConsumerStage_g379()` (`0x0004b9e3`) | [GameFacade.rngConsumerStage_g379](../contracts/modules/GameFacade.sol) | None |
 | `rngLocked()` (`0x0f3b90b5`) | [GameFacade.rngLocked](../contracts/modules/GameFacade.sol) | None |
 | `rngNudgeQuote()` (`0xe81620df`) | [GameFacade.rngNudgeQuote](../contracts/modules/GameFacade.sol) | None |
 | `rngWordForDay(uint24)` (`0xd12c6c79`) | [GameFacade.rngWordForDay](../contracts/modules/GameFacade.sol) | None |
-| `runBafJackpot(uint256,uint24,uint256)` (`0x4181af8e`) | [GameFacade.runBafJackpot](../contracts/modules/GameFacade.sol) | [Eip170JackpotDraw](#eip170jackpotdraw).`runBafJackpot` |
-| `runDecimatorJackpot(uint256,uint24,uint256)` (`0x275d3a40`) | [GameFacade.runDecimatorJackpot](../contracts/modules/GameFacade.sol) | [Eip170Decimator](#eip170decimator).`runDecimatorJackpot` |
-| `runTerminalJackpotWork(uint256,uint24,uint256,uint256)` (`0x45f2191b`) | [GameFacade.runTerminalJackpotWork](../contracts/modules/GameFacade.sol) | [Eip170Jackpot](#eip170jackpot).`runTerminalJackpotWork` |
+| `runBafJackpot(uint256,uint24,uint256)` (`0x4181af8e`) | [GameFacade.runBafJackpot](../contracts/modules/GameFacade.sol) | [DegenerusGameDailyModule](#degenerusgamedailymodule).`runBafJackpot` |
+| `runDecimatorJackpot(uint256,uint24,uint256)` (`0x275d3a40`) | [GameFacade.runDecimatorJackpot](../contracts/modules/GameFacade.sol) | [DegenerusGameDecimatorModule](#degenerusgamedecimatormodule).`runDecimatorJackpot` |
+| `runTerminalJackpotWork(uint256,uint24,uint256,uint256)` (`0x45f2191b`) | [GameFacade.runTerminalJackpotWork](../contracts/modules/GameFacade.sol) | [DegenerusGameDailyModule](#degenerusgamedailymodule).`runTerminalJackpotWork` |
 | `sampleFarFutureTickets(uint256,uint24,uint24)` (`0x31e724b5`) | [GameFacade.sampleFarFutureTickets](../contracts/modules/GameFacade.sol) | None |
 | `sampleTraitEntries(bool,uint8,uint256)` (`0x344e5d8c`) | [GameFacade.sampleTraitEntries](../contracts/modules/GameFacade.sol) | None |
 | `setCrapsRngPending_g1406(uint48,bool)` (`0x0007265c`) | [GameFacade.setCrapsRngPending_g1406](../contracts/modules/GameFacade.sol) | None |
-| `setLootboxRngThreshold(uint256)` (`0xb2542c6a`) | [GameFacade.setLootboxRngThreshold](../contracts/modules/GameFacade.sol) | [Eip170Actions](#eip170actions).`setLootboxRngThreshold` |
-| `setMiddayMaxBasefee(uint256)` (`0xfd719d0b`) | [GameFacade.setMiddayMaxBasefee](../contracts/modules/GameFacade.sol) | [Eip170Actions](#eip170actions).`setMiddayMaxBasefee` |
-| `setOperatorApproval(uint32,address,bool)` (`0x4deb7c36`) | [GameFacade.setOperatorApproval](../contracts/modules/GameFacade.sol) | [Eip170Actions](#eip170actions).`setOperatorApproval` |
-| `setThanosLevel(uint24,uint8)` (`0x6b20479b`) | [GameFacade.setThanosLevel](../contracts/modules/GameFacade.sol) | [Eip170Endgame](#eip170endgame).`setThanosLevel` |
-| `smite(uint256,uint32)` (`0xd470bfde`) | [GameFacade.smite](../contracts/modules/GameFacade.sol) | [Eip170Afking](#eip170afking).`smite` |
-| `spendDegenesis(uint32,bool,uint256,uint256,uint256)` (`0x551708ad`) | [GameFacade.spendDegenesis](../contracts/modules/GameFacade.sol) | [Eip170DegenesisFoil](#eip170degenesisfoil).`spendDegenesis` |
-| `subscribe(uint32,bool,uint8,uint256)` (`0x4ee59ad5`) | [GameFacade.subscribe](../contracts/modules/GameFacade.sol) | [Eip170Afking](#eip170afking).`subscribe` |
+| `setLootboxRngThreshold(uint256)` (`0xb2542c6a`) | [GameFacade.setLootboxRngThreshold](../contracts/modules/GameFacade.sol) | None |
+| `setMiddayMaxBasefee(uint256)` (`0xfd719d0b`) | [GameFacade.setMiddayMaxBasefee](../contracts/modules/GameFacade.sol) | None |
+| `setOperatorApproval(uint32,address,bool)` (`0x4deb7c36`) | [GameFacade.setOperatorApproval](../contracts/modules/GameFacade.sol) | None |
+| `setThanosLevel(uint24,uint8)` (`0x6b20479b`) | [GameFacade.setThanosLevel](../contracts/modules/GameFacade.sol) | [DegenerusGameEndgameModule](#degenerusgameendgamemodule).`setThanosLevel` |
+| `smite(uint256,uint32)` (`0xd470bfde`) | [GameFacade.smite](../contracts/modules/GameFacade.sol) | [DegenerusGameBoxModule](#degenerusgameboxmodule).`smite` |
+| `spendDegenesis(uint32,bool,uint256,uint256,uint256)` (`0x551708ad`) | [GameFacade.spendDegenesis](../contracts/modules/GameFacade.sol) | [DegenerusGameEndgameModule](#degenerusgameendgamemodule).`spendDegenesis` |
+| `subscribe(uint32,bool,uint8,uint256)` (`0x4ee59ad5`) | [GameFacade.subscribe](../contracts/modules/GameFacade.sol) | [DegenerusGameBoxModule](#degenerusgameboxmodule).`subscribe` |
 | `subscriberSetLength()` (`0x01d596b7`) | [GameFacade.subscriberSetLength](../contracts/modules/GameFacade.sol) | None |
-| `sweepAccounts(uint32[])` (`0xe85e8a9b`) | [GameFacade.sweepAccounts](../contracts/modules/GameFacade.sol) | [Eip170Purchase](#eip170purchase).`sweepAccounts` |
-| `updateVrfCoordinatorAndSub(address,uint256,bytes32,uint32)` (`0x6c812791`) | [GameFacade.updateVrfCoordinatorAndSub](../contracts/modules/GameFacade.sol) | [Eip170Endgame](#eip170endgame).`updateVrfCoordinatorAndSub` |
+| `sweepAccounts(uint32[])` (`0xe85e8a9b`) | [GameFacade.sweepAccounts](../contracts/modules/GameFacade.sol) | None |
+| `updateVrfCoordinatorAndSub(address,uint256,bytes32,uint32)` (`0x6c812791`) | [GameFacade.updateVrfCoordinatorAndSub](../contracts/modules/GameFacade.sol) | [DegenerusGameEndgameModule](#degenerusgameendgamemodule).`updateVrfCoordinatorAndSub` |
 | `walletIdOf_g3120(address)` (`0x00045daf`) | [GameFacade.walletIdOf_g3120](../contracts/modules/GameFacade.sol) | None |
 | `walletIdentityOf_g8516(address)` (`0x202faa59`) | [GameFacade.walletIdentityOf_g8516](../contracts/modules/GameFacade.sol) | None |
 | `whalePassClaimAmount(address)` (`0x344d3f57`) | [GameFacade.whalePassClaimAmount](../contracts/modules/GameFacade.sol) | None |
-| `withdrawAfkingFunding(uint32,uint256)` (`0x4f00fd3f`) | [GameFacade.withdrawAfkingFunding](../contracts/modules/GameFacade.sol) | [Eip170Purchase](#eip170purchase).`withdrawAfkingFunding` |
+| `withdrawAfkingFunding(uint32,uint256)` (`0x4f00fd3f`) | [GameFacade.withdrawAfkingFunding](../contracts/modules/GameFacade.sol) | None |
 | `yieldAccumulatorView()` (`0x3a6eec6c`) | [GameFacade.yieldAccumulatorView](../contracts/modules/GameFacade.sol) | None |
 | `yieldPoolView()` (`0x898a5ac3`) | [GameFacade.yieldPoolView](../contracts/modules/GameFacade.sol) | None |
 
 ## Game delegates
 
-### Eip170Actions
+### DegenerusGameEndgameModule
 
-Deployment aliases: `GAME_ACTIONS_MODULE, GAME_BINGO_MODULE`.
-
-| External entry (selector) | Implementing function | Direct delegate destinations |
-| --- | --- | --- |
-| `adminStakeEthForStEth(uint256)` (`0x847aea94`) | [GameActionEntries.adminStakeEthForStEth](../contracts/modules/GameActionEntries.sol) | None |
-| `adminSwapEthForStEth(address,uint256)` (`0x7b01dc1e`) | [GameActionEntries.adminSwapEthForStEth](../contracts/modules/GameActionEntries.sol) | None |
-| `boonPacked(uint32)` (`0x401fe997`) | Compiler-generated getter | None |
-| `claimAffiliateDgnrs(uint32)` (`0x352ace58`) | [GameBingoEntries.claimAffiliateDgnrs](../contracts/modules/GameBingoEntries.sol) | None |
-| `claimBingo(uint32,uint24,uint8,uint32[8])` (`0x4543bd57`) | [GameBingoEntries.claimBingo](../contracts/modules/GameBingoEntries.sol) | None |
-| `claimClaimable(uint32)` (`0x23276f8d`) | [GameActionEntries.claimClaimable](../contracts/modules/GameActionEntries.sol) | None |
-| `claimWinnings(uint32,uint256)` (`0x3046f499`) | [GameActionEntries.claimWinnings](../contracts/modules/GameActionEntries.sol) | None |
-| `claimWinningsStethFirst()` (`0xafbb79e8`) | [GameActionEntries.claimWinningsStethFirst](../contracts/modules/GameActionEntries.sol) | None |
-| `depositAfkingFunding(uint32)` (`0x76cc141c`) | [GameActionEntries.depositAfkingFunding](../contracts/modules/GameActionEntries.sol) | None |
-| `drainAffiliateBases(uint256,uint256)` (`0x12bb1641`) | [GameActionEntries.drainAffiliateBases](../contracts/modules/GameActionEntries.sol) | None |
-| `floorAfkingStreakBase(uint32,uint16)` (`0x49e92b29`) | [GameActionEntries.floorAfkingStreakBase](../contracts/modules/GameActionEntries.sol) | None |
-| `gameOver()` (`0xbdb337d1`) | Compiler-generated getter | None |
-| `payRecordSdgnrs(uint32,uint256)` (`0x207400a5`) | [GameActionEntries.payRecordSdgnrs](../contracts/modules/GameActionEntries.sol) | None |
-| `recordAfkingSecondary_g3316(uint32,uint16)` (`0x204154c4`) | [GameActionEntries.recordAfkingSecondary_g3316](../contracts/modules/GameActionEntries.sol) | None |
-| `registerWalletIdentity(address)` (`0x78b5a06a`) | [GameActionEntries.registerWalletIdentity](../contracts/modules/GameActionEntries.sol) | None |
-| `registerWallet_g9539(address,bool)` (`0x0007480c`) | [GameActionEntries.registerWallet_g9539](../contracts/modules/GameActionEntries.sol) | None |
-| `reverseFlip(uint256)` (`0xe24c82cf`) | [GameActionEntries.reverseFlip](../contracts/modules/GameActionEntries.sol) | None |
-| `setLootboxRngThreshold(uint256)` (`0xb2542c6a`) | [GameActionEntries.setLootboxRngThreshold](../contracts/modules/GameActionEntries.sol) | None |
-| `setMiddayMaxBasefee(uint256)` (`0xfd719d0b`) | [GameActionEntries.setMiddayMaxBasefee](../contracts/modules/GameActionEntries.sol) | None |
-| `setOperatorApproval(uint32,address,bool)` (`0x4deb7c36`) | [GameActionEntries.setOperatorApproval](../contracts/modules/GameActionEntries.sol) | None |
-
-### Eip170Purchase
-
-Deployment aliases: `GAME_PURCHASE_MODULE`.
-
-| External entry (selector) | Implementing function | Direct delegate destinations |
-| --- | --- | --- |
-| `boonPacked(uint32)` (`0x401fe997`) | Compiler-generated getter | None |
-| `borrow(uint32,uint24,uint256,uint256)` (`0x03604169`) | [GamePurchaseEntries.borrow](../contracts/modules/GamePurchaseEntries.sol) | None |
-| `clearDebtNow(uint32)` (`0x23e87f7e`) | [GamePurchaseEntries.clearDebtNow](../contracts/modules/GamePurchaseEntries.sol) | None |
-| `gameOver()` (`0xbdb337d1`) | Compiler-generated getter | None |
-| `purchase(uint32,uint256,uint256,bytes32,uint8)` (`0x291c59d0`) | [GamePurchaseEntries.purchase](../contracts/modules/GamePurchaseEntries.sol) | None |
-| `redeemFlip(uint32,uint256)` (`0x377a4803`) | [GamePurchaseEntries.redeemFlip](../contracts/modules/GamePurchaseEntries.sol) | None |
-| `sweepAccounts(uint32[])` (`0xe85e8a9b`) | [GamePurchaseEntries.sweepAccounts](../contracts/modules/GamePurchaseEntries.sol) | None |
-| `withdrawAfkingFunding(uint32,uint256)` (`0x4f00fd3f`) | [GamePurchaseEntries.withdrawAfkingFunding](../contracts/modules/GamePurchaseEntries.sol) | None |
-
-### Eip170Mint
-
-Deployment aliases: `GAME_MINT_MODULE`.
-
-| External entry (selector) | Implementing function | Direct delegate destinations |
-| --- | --- | --- |
-| `boonPacked(uint32)` (`0x401fe997`) | Compiler-generated getter | None |
-| `gameOver()` (`0xbdb337d1`) | Compiler-generated getter | None |
-| `purchaseWith(uint32,uint256,uint256,bytes32,uint8,uint256,uint32)` (`0x6a290c34`) | [DegenerusGameMintModule.purchaseWith](../contracts/modules/DegenerusGameMintModule.sol) | None |
-| `redeemGnrusFlip()` (`0x456d5323`) | [DegenerusGameMintModule.redeemGnrusFlip](../contracts/modules/DegenerusGameMintModule.sol) | None |
-
-### Eip170DegenesisFoil
-
-Deployment aliases: `GAME_FOILPACK_MODULE, GAME_DEGENESIS_MODULE`.
+Deployment aliases: `GAME_MINT_MODULE, GAME_GAMEOVER_MODULE, GAME_FOILPACK_MODULE, GAME_DEGENESIS_MODULE`.
 
 | External entry (selector) | Implementing function | Direct delegate destinations |
 | --- | --- | --- |
 | `boonPacked(uint32)` (`0x401fe997`) | Compiler-generated getter | None |
 | `buyDegenesisBox_g1442(uint32,uint256)` (`0x000d72a5`) | [DegenerusGameDegenesisModule.buyDegenesisBox_g1442](../contracts/modules/DegenerusGameDegenesisModule.sol) | None |
-| `claimFoilMatch(uint32,uint256,uint256)` (`0xbb653777`) | [DegenerusGameFoilUserModule.claimFoilMatch](../contracts/modules/DegenerusGameFoilUserModule.sol) | [Eip170Degenerette](#eip170degenerette).`resolveWwxrpSpinFromBox`; [Eip170Degenerette](#eip170degenerette).`resolveEthSpinFromBox`; [Eip170Degenerette](#eip170degenerette).`resolveFlipSpinsFromBox` |
+| `claimDeadVrf(uint32,uint256[])` (`0xe1b52c71`) | [DegenerusGameGameOverModule.claimDeadVrf](../contracts/modules/DegenerusGameGameOverModule.sol) | None |
+| `claimFoilMatch(uint32,uint256,uint256)` (`0xbb653777`) | [DegenerusGameFoilUserModule.claimFoilMatch](../contracts/modules/DegenerusGameFoilUserModule.sol) | [DegenerusGameBoxModule](#degenerusgameboxmodule).`resolveWwxrpSpinFromBox`; [DegenerusGameBoxModule](#degenerusgameboxmodule).`resolveEthSpinFromBox`; [DegenerusGameBoxModule](#degenerusgameboxmodule).`resolveFlipSpinsFromBox` |
 | `claimFoilMatchMany(uint32[],uint24[],uint8[])` (`0x2c77c55e`) | [DegenerusGameFoilUserModule.claimFoilMatchMany](../contracts/modules/DegenerusGameFoilUserModule.sol) | None |
 | `claimGoldenTicket(uint32,uint24)` (`0x9dbc39f6`) | [DegenerusGameFoilUserModule.claimGoldenTicket](../contracts/modules/DegenerusGameFoilUserModule.sol) | None |
 | `gameOver()` (`0xbdb337d1`) | Compiler-generated getter | None |
+| `initVrf(address,uint256,bytes32)` (`0xc7cd0e48`) | [DegenerusGameGameOverModule.initVrf](../contracts/modules/DegenerusGameGameOverModule.sol) | None |
 | `prepareDegenesis_g47(uint24)` (`0x00074e47`) | [DegenerusGameDegenesisModule.prepareDegenesis_g47](../contracts/modules/DegenerusGameDegenesisModule.sol) | None |
-| `purchaseWithFoil(uint32,uint256,uint256,bytes32,uint8)` (`0x436bd2dc`) | [DegenerusGameFoilUserModule.purchaseWithFoil](../contracts/modules/DegenerusGameFoilUserModule.sol) | [Eip170Mint](#eip170mint).`purchaseWith` |
-| `runDegenesisWork_g1860(uint256)` (`0x000245ca`) | [DegenerusGameDegenesisModule.runDegenesisWork_g1860](../contracts/modules/DegenerusGameDegenesisModule.sol) | [Eip170Boon](#eip170boon).`rollDegenesisBoons` |
-| `spendDegenesis(uint32,bool,uint256,uint256,uint256)` (`0x551708ad`) | [DegenerusGameDegenesisModule.spendDegenesis](../contracts/modules/DegenerusGameDegenesisModule.sol) | [Eip170Mint](#eip170mint).`purchaseWith`; [Eip170Whale](#eip170whale).`purchaseWhalePassForDegenesis` |
+| `purchaseWith(uint32,uint256,uint256,bytes32,uint8,uint256,uint32)` (`0x6a290c34`) | [DegenerusGameMintModule.purchaseWith](../contracts/modules/DegenerusGameMintModule.sol) | None |
+| `purchaseWithFoil(uint32,uint256,uint256,bytes32,uint8)` (`0x436bd2dc`) | [DegenerusGameFoilUserModule.purchaseWithFoil](../contracts/modules/DegenerusGameFoilUserModule.sol) | None |
+| `redeemGnrusFlip()` (`0x456d5323`) | [DegenerusGameMintModule.redeemGnrusFlip](../contracts/modules/DegenerusGameMintModule.sol) | None |
+| `runDegenesisWork_g1860(uint256)` (`0x000245ca`) | [DegenerusGameDegenesisModule.runDegenesisWork_g1860](../contracts/modules/DegenerusGameDegenesisModule.sol) | [DegenerusGameBoxModule](#degenerusgameboxmodule).`rollDegenesisBoons` |
+| `runGameOverAdvance(uint24,uint24,uint256)` (`0x431a2267`) | [DegenerusGameGameOverModule.runGameOverAdvance](../contracts/modules/DegenerusGameGameOverModule.sol) | [DegenerusGamePassModule](#degenerusgamepassmodule).`runTicketWork_g1150` |
+| `seizeLoan(uint32,uint32)` (`0xdedfd2e3`) | [DegenerusGameGameOverModule.seizeLoan](../contracts/modules/DegenerusGameGameOverModule.sol) | [DegenerusGameBoxModule](#degenerusgameboxmodule).`cancelLiquidatedSubscription` |
+| `setThanosLevel(uint24,uint8)` (`0x6b20479b`) | [DegenerusGameGameOverModule.setThanosLevel](../contracts/modules/DegenerusGameGameOverModule.sol) | None |
+| `spendDegenesis(uint32,bool,uint256,uint256,uint256)` (`0x551708ad`) | [DegenerusGameDegenesisModule.spendDegenesis](../contracts/modules/DegenerusGameDegenesisModule.sol) | [DegenerusGamePassModule](#degenerusgamepassmodule).`purchaseWhalePassForDegenesis` |
 | `splitDegenesis()` (`0xfefabe93`) | [DegenerusGameDegenesisModule.splitDegenesis](../contracts/modules/DegenerusGameDegenesisModule.sol) | None |
 | `topUpSdgnrsAfking_g318()` (`0x00094cc9`) | [DegenerusGameDegenesisModule.topUpSdgnrsAfking_g318](../contracts/modules/DegenerusGameDegenesisModule.sol) | None |
-
-### Eip170Advance
-
-Deployment aliases: `GAME_ADVANCE_MODULE`.
-
-| External entry (selector) | Implementing function | Direct delegate destinations |
-| --- | --- | --- |
-| `applyDailyWord_g1652()` (`0x00067d07`) | [DegenerusGameAdvanceModule.applyDailyWord_g1652](../contracts/modules/DegenerusGameAdvanceModule.sol) | [Eip170Boon](#eip170boon).`resolveProtocolBoonDraws` |
-| `boonPacked(uint32)` (`0x401fe997`) | Compiler-generated getter | None |
-| `gameOver()` (`0xbdb337d1`) | Compiler-generated getter | None |
-| `prepareRequestBoundary(uint24)` (`0x2d89146c`) | [DegenerusGameAdvanceModule.prepareRequestBoundary](../contracts/modules/DegenerusGameAdvanceModule.sol) | [Eip170DegenesisFoil](#eip170degenesisfoil).`prepareDegenesis_g47`; [Eip170Mint](#eip170mint).`redeemGnrusFlip` |
-| `runDailyPhase_g2582(uint256)` (`0x00095b45`) | [DegenerusGameAdvanceModule.runDailyPhase_g2582](../contracts/modules/DegenerusGameAdvanceModule.sol) | [Eip170Advance](#eip170advance).`stakeExcessEth`; [Eip170Afking](#eip170afking).`runSubDraw_g1232`; [Eip170Jackpot](#eip170jackpot).`runDailyJackpot`; [Eip170Jackpot](#eip170jackpot).`runPurchaseDailyTickets`; [Eip170Jackpot](#eip170jackpot).`payDailyFlipJackpot`; [Eip170Jackpot](#eip170jackpot).`distributeYieldSurplus`; [Eip170Jackpot](#eip170jackpot).`runEarlyBirdTickets`; [Eip170Jackpot](#eip170jackpot).`runBafAwards`; [Eip170Jackpot](#eip170jackpot).`runDailyJackpotTickets`; [Eip170JackpotDraw](#eip170jackpotdraw).`runPurchaseJackpotBattle`; [Eip170TicketFoil](#eip170ticketfoil).`queuePerpetualTickets` |
-| `runLoanSeizureWork(uint256)` (`0xb18da899`) | [DegenerusGameAdvanceModule.runLoanSeizureWork](../contracts/modules/DegenerusGameAdvanceModule.sol) | [Eip170Endgame](#eip170endgame).`seizeLoan` |
-| `runTerminalPhase(uint256)` (`0x56dd4651`) | [DegenerusGameAdvanceModule.runTerminalPhase](../contracts/modules/DegenerusGameAdvanceModule.sol) | [Eip170Afking](#eip170afking).`runSubDraw_g1232`; [Eip170Endgame](#eip170endgame).`runGameOverAdvance`; [Eip170Endgame](#eip170endgame).`seizeLoan` |
-| `stakeExcessEth(uint256)` (`0x8cac9629`) | [DegenerusGameAdvanceModule.stakeExcessEth](../contracts/modules/DegenerusGameAdvanceModule.sol) | None |
-
-### Eip170Jackpot
-
-Deployment aliases: `GAME_JACKPOT_MODULE`.
-
-| External entry (selector) | Implementing function | Direct delegate destinations |
-| --- | --- | --- |
-| `boonPacked(uint32)` (`0x401fe997`) | Compiler-generated getter | None |
-| `distributeYieldSurplus(uint256)` (`0x74307d12`) | [DegenerusGameJackpotModule.distributeYieldSurplus](../contracts/modules/DegenerusGameJackpotModule.sol) | None |
-| `emitDailyWinningTraits(uint256)` (`0x68a81770`) | [DegenerusGameJackpotModule.emitDailyWinningTraits](../contracts/modules/DegenerusGameJackpotModule.sol) | None |
-| `gameOver()` (`0xbdb337d1`) | Compiler-generated getter | None |
-| `payDailyFlipJackpot(uint24,uint256,uint24,uint24)` (`0x6fc6b504`) | [DegenerusGameJackpotModule.payDailyFlipJackpot](../contracts/modules/DegenerusGameJackpotModule.sol) | [Eip170JackpotDraw](#eip170jackpotdraw).`awardDailyFlipJackpot` |
-| `payGoldenTicketGrand(uint32,uint24,uint8)` (`0x91ac65cb`) | [DegenerusGameJackpotModule.payGoldenTicketGrand](../contracts/modules/DegenerusGameJackpotModule.sol) | [Eip170JackpotDraw](#eip170jackpotdraw).`payGoldenTicket` |
-| `runBafAwards(uint256,uint256)` (`0xc0ccc81e`) | [DegenerusGameJackpotModule.runBafAwards](../contracts/modules/DegenerusGameJackpotModule.sol) | [Eip170JackpotDraw](#eip170jackpotdraw).`runBafAwards` |
-| `runDailyJackpot(bool,uint24,uint256,uint256)` (`0x0254169e`) | [DegenerusGameJackpotModule.runDailyJackpot](../contracts/modules/DegenerusGameJackpotModule.sol) | [Eip170Decimator](#eip170decimator).`runDecimatorJackpotAwards`; [Eip170JackpotDraw](#eip170jackpotdraw).`payGoldenTicket` |
-| `runDailyJackpotTickets(uint256,uint256)` (`0xd306ef4b`) | [DegenerusGameJackpotModule.runDailyJackpotTickets](../contracts/modules/DegenerusGameJackpotModule.sol) | [Eip170TicketFoil](#eip170ticketfoil).`runJackpotTicketAwards`; [Eip170Whale](#eip170whale).`awardWhalePass_g201599` |
-| `runEarlyBirdTickets(uint256,uint256)` (`0x91ae808f`) | [DegenerusGameJackpotModule.runEarlyBirdTickets](../contracts/modules/DegenerusGameJackpotModule.sol) | [Eip170TicketFoil](#eip170ticketfoil).`runJackpotTicketAwards`; [Eip170Whale](#eip170whale).`awardWhalePass_g201599` |
-| `runPurchaseDailyTickets(uint256,uint256)` (`0x3a34a2f8`) | [DegenerusGameJackpotModule.runPurchaseDailyTickets](../contracts/modules/DegenerusGameJackpotModule.sol) | [Eip170TicketFoil](#eip170ticketfoil).`runJackpotTicketAwards`; [Eip170Whale](#eip170whale).`awardWhalePass_g201599` |
-| `runTerminalJackpotWork(uint256,uint24,uint256,uint256)` (`0x45f2191b`) | [DegenerusGameJackpotModule.runTerminalJackpotWork](../contracts/modules/DegenerusGameJackpotModule.sol) | [Eip170Decimator](#eip170decimator).`runDecimatorJackpotAwards` |
-
-### Eip170JackpotDraw
-
-Deployment aliases: `GAME_JACKPOT_DRAW_MODULE`.
-
-| External entry (selector) | Implementing function | Direct delegate destinations |
-| --- | --- | --- |
-| `awardDailyFlipJackpot(uint24,uint24,uint32,uint256,uint256)` (`0xa080a87d`) | [DegenerusGameJackpotDrawModule.awardDailyFlipJackpot](../contracts/modules/DegenerusGameJackpotDrawModule.sol) | None |
-| `boonPacked(uint32)` (`0x401fe997`) | Compiler-generated getter | None |
-| `gameOver()` (`0xbdb337d1`) | Compiler-generated getter | None |
-| `payGoldenTicket(uint32,uint24,uint8,uint8,bool)` (`0xe44e030e`) | [DegenerusGameJackpotDrawModule.payGoldenTicket](../contracts/modules/DegenerusGameJackpotDrawModule.sol) | None |
-| `runBafAwards(uint256,uint256,uint8[3])` (`0x918f2af4`) | [DegenerusGameJackpotDrawModule.runBafAwards](../contracts/modules/DegenerusGameJackpotDrawModule.sol) | None |
-| `runBafJackpot(uint256,uint24,uint256)` (`0x4181af8e`) | [DegenerusGameJackpotDrawModule.runBafJackpot](../contracts/modules/DegenerusGameJackpotDrawModule.sol) | None |
-| `runPurchaseJackpotBattle(uint24,uint256,uint256)` (`0x31ad2c2e`) | [DegenerusGameJackpotDrawModule.runPurchaseJackpotBattle](../contracts/modules/DegenerusGameJackpotDrawModule.sol) | None |
-
-### Eip170Whale
-
-Deployment aliases: `GAME_WHALE_MODULE`.
-
-| External entry (selector) | Implementing function | Direct delegate destinations |
-| --- | --- | --- |
-| `awardWhalePass_g201599(uint24,uint8,uint256,uint256)` (`0x00005af7`) | [DegenerusGameWhaleModule.awardWhalePass_g201599](../contracts/modules/DegenerusGameWhaleModule.sol) | None |
-| `boonPacked(uint32)` (`0x401fe997`) | Compiler-generated getter | None |
-| `claimWhalePass(uint32)` (`0x947219fc`) | [DegenerusGameWhaleModule.claimWhalePass](../contracts/modules/DegenerusGameWhaleModule.sol) | None |
-| `gameOver()` (`0xbdb337d1`) | Compiler-generated getter | None |
-| `purchaseDeityPass(uint32,uint8,bytes32)` (`0x0d359801`) | [DegenerusGameWhaleModule.purchaseDeityPass](../contracts/modules/DegenerusGameWhaleModule.sol) | [Eip170Lootbox](#eip170lootbox).`recordCoverBox` |
-| `purchaseLazyPass(uint32,bytes32)` (`0x0811f604`) | [DegenerusGameWhaleModule.purchaseLazyPass](../contracts/modules/DegenerusGameWhaleModule.sol) | [Eip170Lootbox](#eip170lootbox).`recordCoverBox` |
-| `purchaseWhalePass(uint32,uint256,bytes32)` (`0x9e2dbae4`) | [DegenerusGameWhaleModule.purchaseWhalePass](../contracts/modules/DegenerusGameWhaleModule.sol) | [Eip170Lootbox](#eip170lootbox).`recordCoverBox` |
-| `purchaseWhalePassForDegenesis(uint32,uint256)` (`0x742e5d82`) | [DegenerusGameWhaleModule.purchaseWhalePassForDegenesis](../contracts/modules/DegenerusGameWhaleModule.sol) | [Eip170Lootbox](#eip170lootbox).`recordCoverBox` |
-| `purchaseWhalePassForSdgnrs_g470(uint24)` (`0x00094bef`) | [DegenerusGameWhaleModule.purchaseWhalePassForSdgnrs_g470](../contracts/modules/DegenerusGameWhaleModule.sol) | [Eip170Lootbox](#eip170lootbox).`recordCoverBox` |
-
-### Eip170TicketFoil
-
-Deployment aliases: `GAME_TICKET_MODULE`.
-
-| External entry (selector) | Implementing function | Direct delegate destinations |
-| --- | --- | --- |
-| `boonPacked(uint32)` (`0x401fe997`) | Compiler-generated getter | None |
-| `gameOver()` (`0xbdb337d1`) | Compiler-generated getter | None |
-| `queuePerpetualTickets(uint24)` (`0x62a48d51`) | [DegenerusGameFoilWorkerModule.queuePerpetualTickets](../contracts/modules/DegenerusGameFoilWorkerModule.sol) | None |
-| `runFoilWork(uint256)` (`0x545778b9`) | [DegenerusGameFoilWorkerModule.runFoilWork](../contracts/modules/DegenerusGameFoilWorkerModule.sol) | [Eip170Jackpot](#eip170jackpot).`payGoldenTicketGrand` |
-| `runJackpotTicketAwards((uint24,uint24,uint8,uint256,uint256,uint256,uint8[4],uint16[4],uint256[4],uint32[4]),uint256)` (`0x5feb9f41`) | [DegenerusGameTicketModule.runJackpotTicketAwards](../contracts/modules/DegenerusGameTicketModule.sol) | None |
-| `runTicketWork_g1150(uint24,uint256)` (`0x000269f2`) | [DegenerusGameTicketModule.runTicketWork_g1150](../contracts/modules/DegenerusGameTicketModule.sol) | [Eip170Jackpot](#eip170jackpot).`payGoldenTicketGrand` |
-
-### Eip170Lootbox
-
-Deployment aliases: `GAME_LOOTBOX_MODULE`.
-
-| External entry (selector) | Implementing function | Direct delegate destinations |
-| --- | --- | --- |
-| `boonPacked(uint32)` (`0x401fe997`) | Compiler-generated getter | None |
-| `creditRedemptionDirect(uint32,uint256)` (`0xca0519e7`) | [DegenerusGameLootboxModule.creditRedemptionDirect](../contracts/modules/DegenerusGameLootboxModule.sol) | None |
-| `gameOver()` (`0xbdb337d1`) | Compiler-generated getter | None |
-| `recordCoverBox(uint32,uint256,uint16,bool,uint8)` (`0xbad18d5f`) | [DegenerusGameLootboxModule.recordCoverBox](../contracts/modules/DegenerusGameLootboxModule.sol) | None |
-| `resolveAfkingBox(uint32,uint256,uint256,uint16)` (`0x2571a1d1`) | [DegenerusGameLootboxModule.resolveAfkingBox](../contracts/modules/DegenerusGameLootboxModule.sol) | [Eip170Boon](#eip170boon).`rollBoxBoons`; [Eip170Degenerette](#eip170degenerette).`resolveWwxrpSpinFromBox`; [Eip170Degenerette](#eip170degenerette).`resolveEthSpinFromBox`; [Eip170Degenerette](#eip170degenerette).`resolveFlipSpinsFromBox` |
-| `resolveHumanBoxOrder(uint48,uint256,uint256,uint256,uint24)` (`0xb5de189f`) | [DegenerusGameLootboxModule.resolveHumanBoxOrder](../contracts/modules/DegenerusGameLootboxModule.sol) | [Eip170Boon](#eip170boon).`rollBoxBoons`; [Eip170Degenerette](#eip170degenerette).`resolveWwxrpSpinFromBox`; [Eip170Degenerette](#eip170degenerette).`resolveEthSpinFromBox`; [Eip170Degenerette](#eip170degenerette).`resolveFlipSpinsFromBox` |
-| `resolveLootboxDirect(uint32,uint256,uint256,uint16)` (`0xf9bcbe56`) | [DegenerusGameLootboxModule.resolveLootboxDirect](../contracts/modules/DegenerusGameLootboxModule.sol) | [Eip170Boon](#eip170boon).`rollBoxBoons`; [Eip170Degenerette](#eip170degenerette).`resolveWwxrpSpinFromBox`; [Eip170Degenerette](#eip170degenerette).`resolveEthSpinFromBox`; [Eip170Degenerette](#eip170degenerette).`resolveFlipSpinsFromBox` |
-| `resolveRedemptionLootbox(uint32,uint256,uint256,uint16,uint32)` (`0x85e304f0`) | [DegenerusGameLootboxModule.resolveRedemptionLootbox](../contracts/modules/DegenerusGameLootboxModule.sol) | [Eip170Boon](#eip170boon).`rollBoxBoons`; [Eip170Degenerette](#eip170degenerette).`resolveWwxrpSpinFromBox`; [Eip170Degenerette](#eip170degenerette).`resolveEthSpinFromBox`; [Eip170Degenerette](#eip170degenerette).`resolveFlipSpinsFromBox` |
-
-### Eip170Boon
-
-Deployment aliases: `GAME_BOON_MODULE`.
-
-| External entry (selector) | Implementing function | Direct delegate destinations |
-| --- | --- | --- |
-| `boonPacked(uint32)` (`0x401fe997`) | Compiler-generated getter | None |
-| `checkAndClearExpiredBoon(uint32)` (`0x20ec0dea`) | [DegenerusGameBoonModule.checkAndClearExpiredBoon](../contracts/modules/DegenerusGameBoonModule.sol) | None |
-| `consumeCoinflipBoon_g2902(uint32)` (`0x000af7d3`) | [GameBoonActionsEntries.consumeCoinflipBoon_g2902](../contracts/modules/GameBoonActionsEntries.sol) | None |
-| `consumeDecimatorBoon(uint32)` (`0x19c5bdb1`) | [GameBoonActionsEntries.consumeDecimatorBoon](../contracts/modules/GameBoonActionsEntries.sol) | None |
-| `gameOver()` (`0xbdb337d1`) | Compiler-generated getter | None |
-| `giveBoon(uint32,uint32,uint8)` (`0x281aaad8`) | [GameBoonActionsEntries.giveBoon](../contracts/modules/GameBoonActionsEntries.sol) | None |
-| `initProtocolDeity()` (`0xc8ff239c`) | [DegenerusGameBoonModule.initProtocolDeity](../contracts/modules/DegenerusGameBoonModule.sol) | None |
-| `resolveProtocolBoonDraws(uint24)` (`0x1584735e`) | [DegenerusGameBoonModule.resolveProtocolBoonDraws](../contracts/modules/DegenerusGameBoonModule.sol) | None |
-| `rollBoxBoons(uint32,uint256,uint256,uint256,uint24,uint256,uint256)` (`0x46791e04`) | [DegenerusGameBoonModule.rollBoxBoons](../contracts/modules/DegenerusGameBoonModule.sol) | None |
-| `rollDegenesisBoons(uint32,uint256,uint256)` (`0xc2dd4718`) | [DegenerusGameBoonModule.rollDegenesisBoons](../contracts/modules/DegenerusGameBoonModule.sol) | None |
-
-### Eip170Degenerette
-
-Deployment aliases: `GAME_DEGENERETTE_MODULE`.
-
-| External entry (selector) | Implementing function | Direct delegate destinations |
-| --- | --- | --- |
-| `betDegenerette(uint32,uint8,uint128,uint8,uint8)` (`0x16c6bd96`) | [GameBetEntries.betDegenerette](../contracts/modules/GameBetEntries.sol) | None |
-| `boonPacked(uint32)` (`0x401fe997`) | Compiler-generated getter | None |
-| `gameOver()` (`0xbdb337d1`) | Compiler-generated getter | None |
-| `resolveEthSpinFromBox(uint32,uint256,uint16,uint256,uint8)` (`0x34a26246`) | [DegenerusGameDegeneretteModule.resolveEthSpinFromBox](../contracts/modules/DegenerusGameDegeneretteModule.sol) | [Eip170Lootbox](#eip170lootbox).`resolveLootboxDirect` |
-| `resolveFlipSpinsFromBox(uint32,uint256,uint16,uint256,uint8)` (`0x72c23b93`) | [DegenerusGameDegeneretteModule.resolveFlipSpinsFromBox](../contracts/modules/DegenerusGameDegeneretteModule.sol) | None |
-| `resolveWwxrpSpinFromBox(uint32,uint256,uint16,uint256,uint8)` (`0x0753b760`) | [DegenerusGameDegeneretteModule.resolveWwxrpSpinFromBox](../contracts/modules/DegenerusGameDegeneretteModule.sol) | None |
-| `runDegeneretteWork_g670(uint256)` (`0x000d3465`) | [DegenerusGameDegeneretteModule.runDegeneretteWork_g670](../contracts/modules/DegenerusGameDegeneretteModule.sol) | [Eip170Lootbox](#eip170lootbox).`resolveLootboxDirect` |
-
-### Eip170Afking
-
-Deployment aliases: `GAME_AFKING_MODULE`.
-
-| External entry (selector) | Implementing function | Direct delegate destinations |
-| --- | --- | --- |
-| `boonPacked(uint32)` (`0x401fe997`) | Compiler-generated getter | None |
-| `cancelLiquidatedSubscription(uint32)` (`0x64ee6175`) | [GameAfkingModule.cancelLiquidatedSubscription](../contracts/modules/GameAfkingModule.sol) | None |
-| `claimAfkingFlip(uint32[])` (`0xaadb9666`) | [GameAfkingModule.claimAfkingFlip](../contracts/modules/GameAfkingModule.sol) | None |
-| `decurse(uint32)` (`0x778b5824`) | [GameAfkingModule.decurse](../contracts/modules/GameAfkingModule.sol) | None |
-| `gameOver()` (`0xbdb337d1`) | Compiler-generated getter | None |
-| `pullAfkingSteth(uint32,address,uint256)` (`0x1145ef7d`) | [GameAfkingModule.pullAfkingSteth](../contracts/modules/GameAfkingModule.sol) | None |
-| `runAfkingWork_g8553(uint256)` (`0x000007be`) | [GameAfkingModule.runAfkingWork_g8553](../contracts/modules/GameAfkingModule.sol) | [Eip170Lootbox](#eip170lootbox).`resolveAfkingBox` |
-| `runHumanBoxWork_g315(uint256)` (`0x00024af5`) | [GameAfkingModule.runHumanBoxWork_g315](../contracts/modules/GameAfkingModule.sol) | [Eip170Lootbox](#eip170lootbox).`resolveHumanBoxOrder` |
-| `runSubDraw_g1232(uint24)` (`0x0007e202`) | [GameAfkingModule.runSubDraw_g1232](../contracts/modules/GameAfkingModule.sol) | None |
-| `runSubscriberWork_g6352(uint24,uint256)` (`0x000e1558`) | [GameAfkingModule.runSubscriberWork_g6352](../contracts/modules/GameAfkingModule.sol) | [Eip170DegenesisFoil](#eip170degenesisfoil).`topUpSdgnrsAfking_g318`; [Eip170Whale](#eip170whale).`purchaseWhalePassForSdgnrs_g470` |
-| `smite(uint256,uint32)` (`0xd470bfde`) | [GameAfkingModule.smite](../contracts/modules/GameAfkingModule.sol) | None |
-| `subscribe(uint32,bool,uint8,uint256)` (`0x4ee59ad5`) | [GameAfkingModule.subscribe](../contracts/modules/GameAfkingModule.sol) | None |
-
-### Eip170Endgame
-
-Deployment aliases: `GAME_GAMEOVER_MODULE`.
-
-| External entry (selector) | Implementing function | Direct delegate destinations |
-| --- | --- | --- |
-| `boonPacked(uint32)` (`0x401fe997`) | Compiler-generated getter | None |
-| `claimDeadVrf(uint32,uint256[])` (`0xe1b52c71`) | [DegenerusGameGameOverModule.claimDeadVrf](../contracts/modules/DegenerusGameGameOverModule.sol) | None |
-| `gameOver()` (`0xbdb337d1`) | Compiler-generated getter | None |
-| `initVrf(address,uint256,bytes32)` (`0xc7cd0e48`) | [DegenerusGameGameOverModule.initVrf](../contracts/modules/DegenerusGameGameOverModule.sol) | None |
-| `runGameOverAdvance(uint24,uint24,uint256)` (`0x431a2267`) | [DegenerusGameGameOverModule.runGameOverAdvance](../contracts/modules/DegenerusGameGameOverModule.sol) | [Eip170DegenesisFoil](#eip170degenesisfoil).`splitDegenesis`; [Eip170TicketFoil](#eip170ticketfoil).`runTicketWork_g1150` |
-| `seizeLoan(uint32,uint32)` (`0xdedfd2e3`) | [DegenerusGameGameOverModule.seizeLoan](../contracts/modules/DegenerusGameGameOverModule.sol) | [Eip170Afking](#eip170afking).`cancelLiquidatedSubscription` |
-| `setThanosLevel(uint24,uint8)` (`0x6b20479b`) | [DegenerusGameGameOverModule.setThanosLevel](../contracts/modules/DegenerusGameGameOverModule.sol) | None |
 | `updateVrfCoordinatorAndSub(address,uint256,bytes32,uint32)` (`0x6c812791`) | [DegenerusGameGameOverModule.updateVrfCoordinatorAndSub](../contracts/modules/DegenerusGameGameOverModule.sol) | None |
 
-### Eip170Decimator
+### DegenerusGameDecimatorModule
 
 Deployment aliases: `GAME_DECIMATOR_MODULE`.
 
@@ -398,119 +201,170 @@ Deployment aliases: `GAME_DECIMATOR_MODULE`.
 | `runDecimatorJackpotAwards((uint256,uint256[4],uint16[4],uint8),uint256)` (`0xd4c8fc87`) | [DegenerusGameDecimatorModule.runDecimatorJackpotAwards](../contracts/modules/DegenerusGameDecimatorModule.sol) | None |
 | `runDecimatorWork(uint256)` (`0xc59bf72d`) | [DegenerusGameDecimatorModule.runDecimatorWork](../contracts/modules/DegenerusGameDecimatorModule.sol) | None |
 
-### Eip170MinerRng
+### DegenerusGameDailyModule
 
-Deployment aliases: `GAME_MINER_MODULE, GAME_RNG_MODULE`.
+Deployment aliases: `GAME_ADVANCE_MODULE, GAME_JACKPOT_MODULE, GAME_JACKPOT_DRAW_MODULE`.
+
+| External entry (selector) | Implementing function | Direct delegate destinations |
+| --- | --- | --- |
+| `applyDailyWord_g1652()` (`0x00067d07`) | [DegenerusGameAdvanceModule.applyDailyWord_g1652](../contracts/modules/DegenerusGameAdvanceModule.sol) | [DegenerusGameBoxModule](#degenerusgameboxmodule).`resolveProtocolBoonDraws` |
+| `awardDailyFlipJackpot(uint24,uint24,uint32,uint256,uint256)` (`0xa080a87d`) | [DegenerusGameJackpotDrawModule.awardDailyFlipJackpot](../contracts/modules/DegenerusGameJackpotDrawModule.sol) | None |
+| `boonPacked(uint32)` (`0x401fe997`) | Compiler-generated getter | None |
+| `distributeYieldSurplus(uint256)` (`0x74307d12`) | [DegenerusGameJackpotModule.distributeYieldSurplus](../contracts/modules/DegenerusGameJackpotModule.sol) | None |
+| `emitDailyWinningTraits(uint256)` (`0x68a81770`) | [DegenerusGameJackpotModule.emitDailyWinningTraits](../contracts/modules/DegenerusGameJackpotModule.sol) | None |
+| `gameOver()` (`0xbdb337d1`) | Compiler-generated getter | None |
+| `payDailyFlipJackpot(uint24,uint256,uint24,uint24)` (`0x6fc6b504`) | [DegenerusGameJackpotModule.payDailyFlipJackpot](../contracts/modules/DegenerusGameJackpotModule.sol) | None |
+| `payGoldenTicket(uint32,uint24,uint8,uint8,bool)` (`0xe44e030e`) | [DegenerusGameJackpotDrawModule.payGoldenTicket](../contracts/modules/DegenerusGameJackpotDrawModule.sol) | None |
+| `payGoldenTicketGrand(uint32,uint24,uint8)` (`0x91ac65cb`) | [DegenerusGameJackpotModule.payGoldenTicketGrand](../contracts/modules/DegenerusGameJackpotModule.sol) | None |
+| `prepareRequestBoundary(uint24)` (`0x2d89146c`) | [DegenerusGameAdvanceModule.prepareRequestBoundary](../contracts/modules/DegenerusGameAdvanceModule.sol) | [DegenerusGameEndgameModule](#degenerusgameendgamemodule).`prepareDegenesis_g47`; [DegenerusGameEndgameModule](#degenerusgameendgamemodule).`redeemGnrusFlip` |
+| `runBafAwards(uint256,uint256)` (`0xc0ccc81e`) | [DegenerusGameJackpotModule.runBafAwards](../contracts/modules/DegenerusGameJackpotModule.sol) | None |
+| `runBafAwards(uint256,uint256,uint8[3])` (`0x918f2af4`) | [DegenerusGameJackpotDrawModule.runBafAwards](../contracts/modules/DegenerusGameJackpotDrawModule.sol) | None |
+| `runBafJackpot(uint256,uint24,uint256)` (`0x4181af8e`) | [DegenerusGameJackpotDrawModule.runBafJackpot](../contracts/modules/DegenerusGameJackpotDrawModule.sol) | None |
+| `runDailyJackpot(bool,uint24,uint256,uint256)` (`0x0254169e`) | [DegenerusGameJackpotModule.runDailyJackpot](../contracts/modules/DegenerusGameJackpotModule.sol) | [DegenerusGameDecimatorModule](#degenerusgamedecimatormodule).`runDecimatorJackpotAwards` |
+| `runDailyJackpotTickets(uint256,uint256)` (`0xd306ef4b`) | [DegenerusGameJackpotModule.runDailyJackpotTickets](../contracts/modules/DegenerusGameJackpotModule.sol) | [DegenerusGamePassModule](#degenerusgamepassmodule).`awardWhalePass_g201599`; [DegenerusGamePassModule](#degenerusgamepassmodule).`runJackpotTicketAwards` |
+| `runDailyPhase_g2582(uint256)` (`0x00095b45`) | [DegenerusGameAdvanceModule.runDailyPhase_g2582](../contracts/modules/DegenerusGameAdvanceModule.sol) | [DegenerusGameBoxModule](#degenerusgameboxmodule).`runSubDraw_g1232`; [DegenerusGameDailyModule](#degenerusgamedailymodule).`stakeExcessEth`; [DegenerusGameDecimatorModule](#degenerusgamedecimatormodule).`runDecimatorJackpotAwards`; [DegenerusGamePassModule](#degenerusgamepassmodule).`awardWhalePass_g201599`; [DegenerusGamePassModule](#degenerusgamepassmodule).`runJackpotTicketAwards`; [DegenerusGamePassModule](#degenerusgamepassmodule).`queuePerpetualTickets` |
+| `runEarlyBirdTickets(uint256,uint256)` (`0x91ae808f`) | [DegenerusGameJackpotModule.runEarlyBirdTickets](../contracts/modules/DegenerusGameJackpotModule.sol) | [DegenerusGamePassModule](#degenerusgamepassmodule).`awardWhalePass_g201599`; [DegenerusGamePassModule](#degenerusgamepassmodule).`runJackpotTicketAwards` |
+| `runLoanSeizureWork(uint256)` (`0xb18da899`) | [DegenerusGameAdvanceModule.runLoanSeizureWork](../contracts/modules/DegenerusGameAdvanceModule.sol) | [DegenerusGameEndgameModule](#degenerusgameendgamemodule).`seizeLoan` |
+| `runPurchaseDailyTickets(uint256,uint256)` (`0x3a34a2f8`) | [DegenerusGameJackpotModule.runPurchaseDailyTickets](../contracts/modules/DegenerusGameJackpotModule.sol) | [DegenerusGamePassModule](#degenerusgamepassmodule).`awardWhalePass_g201599`; [DegenerusGamePassModule](#degenerusgamepassmodule).`runJackpotTicketAwards` |
+| `runPurchaseJackpotBattle(uint24,uint256,uint256)` (`0x31ad2c2e`) | [DegenerusGameJackpotDrawModule.runPurchaseJackpotBattle](../contracts/modules/DegenerusGameJackpotDrawModule.sol) | None |
+| `runTerminalJackpotWork(uint256,uint24,uint256,uint256)` (`0x45f2191b`) | [DegenerusGameJackpotModule.runTerminalJackpotWork](../contracts/modules/DegenerusGameJackpotModule.sol) | [DegenerusGameDecimatorModule](#degenerusgamedecimatormodule).`runDecimatorJackpotAwards` |
+| `runTerminalPhase(uint256)` (`0x56dd4651`) | [DegenerusGameAdvanceModule.runTerminalPhase](../contracts/modules/DegenerusGameAdvanceModule.sol) | [DegenerusGameBoxModule](#degenerusgameboxmodule).`runSubDraw_g1232`; [DegenerusGameEndgameModule](#degenerusgameendgamemodule).`runGameOverAdvance`; [DegenerusGameEndgameModule](#degenerusgameendgamemodule).`seizeLoan` |
+| `stakeExcessEth(uint256)` (`0x8cac9629`) | [DegenerusGameAdvanceModule.stakeExcessEth](../contracts/modules/DegenerusGameAdvanceModule.sol) | None |
+
+### DegenerusGamePassModule
+
+Deployment aliases: `GAME_WHALE_MODULE, GAME_TICKET_MODULE, GAME_RNG_MODULE`.
+
+| External entry (selector) | Implementing function | Direct delegate destinations |
+| --- | --- | --- |
+| `awardWhalePass_g201599(uint24,uint8,uint256,uint256)` (`0x00005af7`) | [DegenerusGameWhaleModule.awardWhalePass_g201599](../contracts/modules/DegenerusGameWhaleModule.sol) | None |
+| `boonPacked(uint32)` (`0x401fe997`) | Compiler-generated getter | None |
+| `claimWhalePass(uint32)` (`0x947219fc`) | [DegenerusGameWhaleModule.claimWhalePass](../contracts/modules/DegenerusGameWhaleModule.sol) | None |
+| `creditMiddayRng(address,uint256)` (`0xc319ce1a`) | [DegenerusGameRngModule.creditMiddayRng](../contracts/modules/DegenerusGameRngModule.sol) | None |
+| `gameOver()` (`0xbdb337d1`) | Compiler-generated getter | None |
+| `publishRng_g4514()` (`0x00090a23`) | [DegenerusGameRngModule.publishRng_g4514](../contracts/modules/DegenerusGameRngModule.sol) | None |
+| `purchaseDeityPass(uint32,uint8,bytes32)` (`0x0d359801`) | [DegenerusGameWhaleModule.purchaseDeityPass](../contracts/modules/DegenerusGameWhaleModule.sol) | [DegenerusGameBoxModule](#degenerusgameboxmodule).`recordCoverBox` |
+| `purchaseLazyPass(uint32,bytes32)` (`0x0811f604`) | [DegenerusGameWhaleModule.purchaseLazyPass](../contracts/modules/DegenerusGameWhaleModule.sol) | [DegenerusGameBoxModule](#degenerusgameboxmodule).`recordCoverBox` |
+| `purchaseWhalePass(uint32,uint256,bytes32)` (`0x9e2dbae4`) | [DegenerusGameWhaleModule.purchaseWhalePass](../contracts/modules/DegenerusGameWhaleModule.sol) | [DegenerusGameBoxModule](#degenerusgameboxmodule).`recordCoverBox` |
+| `purchaseWhalePassForDegenesis(uint32,uint256,bytes32)` (`0xc4fa2a72`) | [DegenerusGameWhaleModule.purchaseWhalePassForDegenesis](../contracts/modules/DegenerusGameWhaleModule.sol) | [DegenerusGameBoxModule](#degenerusgameboxmodule).`recordCoverBox` |
+| `purchaseWhalePassForSdgnrs_g470(uint24)` (`0x00094bef`) | [DegenerusGameWhaleModule.purchaseWhalePassForSdgnrs_g470](../contracts/modules/DegenerusGameWhaleModule.sol) | [DegenerusGameBoxModule](#degenerusgameboxmodule).`recordCoverBox` |
+| `queuePerpetualTickets(uint24)` (`0x62a48d51`) | [DegenerusGameFoilWorkerModule.queuePerpetualTickets](../contracts/modules/DegenerusGameFoilWorkerModule.sol) | None |
+| `requestDailyRng_g8190(uint24)` (`0x000b6663`) | [DegenerusGameRngModule.requestDailyRng_g8190](../contracts/modules/DegenerusGameRngModule.sol) | [DegenerusGameDailyModule](#degenerusgamedailymodule).`prepareRequestBoundary` |
+| `requestMinerRng_g4954()` (`0x000a48e4`) | [DegenerusGameRngModule.requestMinerRng_g4954](../contracts/modules/DegenerusGameRngModule.sol) | None |
+| `retryRng()` (`0x5132993a`) | [DegenerusGameRngModule.retryRng](../contracts/modules/DegenerusGameRngModule.sol) | None |
+| `runFoilWork(uint256)` (`0x545778b9`) | [DegenerusGameFoilWorkerModule.runFoilWork](../contracts/modules/DegenerusGameFoilWorkerModule.sol) | [DegenerusGameDailyModule](#degenerusgamedailymodule).`payGoldenTicketGrand` |
+| `runJackpotTicketAwards((uint24,uint24,uint8,uint256,uint256,uint256,uint8[4],uint16[4],uint256[4],uint32[4]),uint256)` (`0x5feb9f41`) | [DegenerusGameTicketModule.runJackpotTicketAwards](../contracts/modules/DegenerusGameTicketModule.sol) | None |
+| `runTicketWork_g1150(uint24,uint256)` (`0x000269f2`) | [DegenerusGameTicketModule.runTicketWork_g1150](../contracts/modules/DegenerusGameTicketModule.sol) | [DegenerusGameDailyModule](#degenerusgamedailymodule).`payGoldenTicketGrand` |
+
+### DegenerusGameBoxModule
+
+Deployment aliases: `GAME_LOOTBOX_MODULE, GAME_BOON_MODULE, GAME_DEGENERETTE_MODULE, GAME_AFKING_MODULE`.
 
 | External entry (selector) | Implementing function | Direct delegate destinations |
 | --- | --- | --- |
 | `boonPacked(uint32)` (`0x401fe997`) | Compiler-generated getter | None |
-| `creditMiddayRng(address,uint256)` (`0xc319ce1a`) | [DegenerusGameRngModule.creditMiddayRng](../contracts/modules/DegenerusGameRngModule.sol) | None |
+| `cancelLiquidatedSubscription(uint32)` (`0x64ee6175`) | [GameAfkingModule.cancelLiquidatedSubscription](../contracts/modules/GameAfkingModule.sol) | None |
+| `checkAndClearExpiredBoon(uint32)` (`0x20ec0dea`) | [DegenerusGameBoonModule.checkAndClearExpiredBoon](../contracts/modules/DegenerusGameBoonModule.sol) | None |
+| `claimAfkingFlip(uint32[])` (`0xaadb9666`) | [GameAfkingModule.claimAfkingFlip](../contracts/modules/GameAfkingModule.sol) | None |
+| `creditRedemptionDirect(uint32,uint256)` (`0xca0519e7`) | [DegenerusGameLootboxModule.creditRedemptionDirect](../contracts/modules/DegenerusGameLootboxModule.sol) | None |
+| `decurse(uint32)` (`0x778b5824`) | [GameAfkingModule.decurse](../contracts/modules/GameAfkingModule.sol) | None |
 | `gameOver()` (`0xbdb337d1`) | Compiler-generated getter | None |
-| `mineRun(uint32)` (`0x03431f36`) | [GameMinerEntries.mineRun](../contracts/modules/GameMinerEntries.sol) | [Eip170Advance](#eip170advance).`applyDailyWord_g1652`; [Eip170Advance](#eip170advance).`runDailyPhase_g2582`; [Eip170Advance](#eip170advance).`runTerminalPhase`; [Eip170Advance](#eip170advance).`runLoanSeizureWork`; [Eip170Afking](#eip170afking).`runAfkingWork_g8553`; [Eip170Afking](#eip170afking).`runHumanBoxWork_g315`; [Eip170Afking](#eip170afking).`runSubscriberWork_g6352`; [Eip170Decimator](#eip170decimator).`runDecimatorWork`; [Eip170Degenerette](#eip170degenerette).`runDegeneretteWork_g670`; [Eip170DegenesisFoil](#eip170degenesisfoil).`runDegenesisWork_g1860`; [Eip170MinerRng](#eip170minerrng).`publishRng_g4514`; [Eip170MinerRng](#eip170minerrng).`requestMinerRng_g4954`; [Eip170MinerRng](#eip170minerrng).`requestDailyRng_g8190`; [Eip170TicketFoil](#eip170ticketfoil).`runTicketWork_g1150` |
-| `minerAction()` (`0x45af5e2d`) | [GameMinerEntries.minerAction](../contracts/modules/GameMinerEntries.sol) | None |
-| `publishRng_g4514()` (`0x00090a23`) | [DegenerusGameRngModule.publishRng_g4514](../contracts/modules/DegenerusGameRngModule.sol) | None |
-| `requestDailyRng_g8190(uint24)` (`0x000b6663`) | [DegenerusGameRngModule.requestDailyRng_g8190](../contracts/modules/DegenerusGameRngModule.sol) | [Eip170Advance](#eip170advance).`prepareRequestBoundary` |
-| `requestMinerRng_g4954()` (`0x000a48e4`) | [DegenerusGameRngModule.requestMinerRng_g4954](../contracts/modules/DegenerusGameRngModule.sol) | None |
-| `retryRng()` (`0x5132993a`) | [DegenerusGameRngModule.retryRng](../contracts/modules/DegenerusGameRngModule.sol) | None |
+| `initProtocolDeity()` (`0xc8ff239c`) | [DegenerusGameBoonModule.initProtocolDeity](../contracts/modules/DegenerusGameBoonModule.sol) | None |
+| `pullAfkingSteth(uint32,address,uint256)` (`0x1145ef7d`) | [GameAfkingModule.pullAfkingSteth](../contracts/modules/GameAfkingModule.sol) | None |
+| `recordCoverBox(uint32,uint256,uint16,bool,uint8)` (`0xbad18d5f`) | [DegenerusGameLootboxModule.recordCoverBox](../contracts/modules/DegenerusGameLootboxModule.sol) | None |
+| `resolveAfkingBox(uint32,uint256,uint256,uint16)` (`0x2571a1d1`) | [DegenerusGameLootboxModule.resolveAfkingBox](../contracts/modules/DegenerusGameLootboxModule.sol) | [DegenerusGameBoxModule](#degenerusgameboxmodule).`resolveLootboxDirect` |
+| `resolveEthSpinFromBox(uint32,uint256,uint16,uint256,uint8)` (`0x34a26246`) | [DegenerusGameDegeneretteModule.resolveEthSpinFromBox](../contracts/modules/DegenerusGameDegeneretteModule.sol) | [DegenerusGameBoxModule](#degenerusgameboxmodule).`resolveLootboxDirect` |
+| `resolveFlipSpinsFromBox(uint32,uint256,uint16,uint256,uint8)` (`0x72c23b93`) | [DegenerusGameDegeneretteModule.resolveFlipSpinsFromBox](../contracts/modules/DegenerusGameDegeneretteModule.sol) | None |
+| `resolveHumanBoxOrder(uint48,uint256,uint256,uint256,uint24)` (`0xb5de189f`) | [DegenerusGameLootboxModule.resolveHumanBoxOrder](../contracts/modules/DegenerusGameLootboxModule.sol) | [DegenerusGameBoxModule](#degenerusgameboxmodule).`resolveLootboxDirect` |
+| `resolveLootboxDirect(uint32,uint256,uint256,uint16)` (`0xf9bcbe56`) | [DegenerusGameLootboxModule.resolveLootboxDirect](../contracts/modules/DegenerusGameLootboxModule.sol) | [DegenerusGameBoxModule](#degenerusgameboxmodule).`resolveLootboxDirect` |
+| `resolveProtocolBoonDraws(uint24)` (`0x1584735e`) | [DegenerusGameBoonModule.resolveProtocolBoonDraws](../contracts/modules/DegenerusGameBoonModule.sol) | None |
+| `resolveRedemptionLootbox(uint32,uint256,uint256,uint16,uint32)` (`0x85e304f0`) | [DegenerusGameLootboxModule.resolveRedemptionLootbox](../contracts/modules/DegenerusGameLootboxModule.sol) | [DegenerusGameBoxModule](#degenerusgameboxmodule).`resolveLootboxDirect` |
+| `resolveWwxrpSpinFromBox(uint32,uint256,uint16,uint256,uint8)` (`0x0753b760`) | [DegenerusGameDegeneretteModule.resolveWwxrpSpinFromBox](../contracts/modules/DegenerusGameDegeneretteModule.sol) | None |
+| `rollBoxBoons(uint32,uint256,uint256,uint256,uint24,uint256,uint256)` (`0x46791e04`) | [DegenerusGameBoonModule.rollBoxBoons](../contracts/modules/DegenerusGameBoonModule.sol) | None |
+| `rollDegenesisBoons(uint32,uint256,uint256)` (`0xc2dd4718`) | [DegenerusGameBoonModule.rollDegenesisBoons](../contracts/modules/DegenerusGameBoonModule.sol) | None |
+| `runAfkingWork_g8553(uint256)` (`0x000007be`) | [GameAfkingModule.runAfkingWork_g8553](../contracts/modules/GameAfkingModule.sol) | [DegenerusGameBoxModule](#degenerusgameboxmodule).`resolveLootboxDirect` |
+| `runDegeneretteWork_g670(uint256)` (`0x000d3465`) | [DegenerusGameDegeneretteModule.runDegeneretteWork_g670](../contracts/modules/DegenerusGameDegeneretteModule.sol) | [DegenerusGameBoxModule](#degenerusgameboxmodule).`resolveLootboxDirect` |
+| `runHumanBoxWork_g315(uint256)` (`0x00024af5`) | [GameAfkingModule.runHumanBoxWork_g315](../contracts/modules/GameAfkingModule.sol) | [DegenerusGameBoxModule](#degenerusgameboxmodule).`resolveLootboxDirect` |
+| `runSubDraw_g1232(uint24)` (`0x0007e202`) | [GameAfkingModule.runSubDraw_g1232](../contracts/modules/GameAfkingModule.sol) | None |
+| `runSubscriberWork_g6352(uint24,uint256)` (`0x000e1558`) | [GameAfkingModule.runSubscriberWork_g6352](../contracts/modules/GameAfkingModule.sol) | [DegenerusGameEndgameModule](#degenerusgameendgamemodule).`topUpSdgnrsAfking_g318`; [DegenerusGamePassModule](#degenerusgamepassmodule).`purchaseWhalePassForSdgnrs_g470` |
+| `smite(uint256,uint32)` (`0xd470bfde`) | [GameAfkingModule.smite](../contracts/modules/GameAfkingModule.sol) | None |
+| `subscribe(uint32,bool,uint8,uint256)` (`0x4ee59ad5`) | [GameAfkingModule.subscribe](../contracts/modules/GameAfkingModule.sol) | None |
 
 ## Craps table, lifecycle and engine
 
 ### CrapsBattle
 
-Deployment aliases: `CRAPS, JACKPOT_BATTLE`.
-
-| External entry (selector) | Implementing function | Direct delegate destinations |
-| --- | --- | --- |
-| `admitCustom(uint64)` (`0x290b28a0`) | [CrapsLifecycleRouter.admitCustom](../contracts/modules/CrapsLifecycleRouter.sol) | [Eip170JackpotBattle](#eip170jackpotbattle).`admitCustom` |
-| `amendSlip(uint32,uint256,uint32)` (`0x547e3a1e`) | [CrapsBattleCore.amendSlip](../contracts/modules/CrapsBattleCore.sol) | None |
-| `appendJackpotBattle(uint256[],uint256,bool)` (`0x9889c3c0`) | [CrapsLifecycleRouter.appendJackpotBattle](../contracts/modules/CrapsLifecycleRouter.sol) | [Eip170JackpotBattle](#eip170jackpotbattle).`appendJackpotBattle` |
-| `applyCrapsPasses(uint32,uint24,uint8,bool,uint32)` (`0xa78ef42a`) | [CrapsBattleCore.applyCrapsPasses](../contracts/modules/CrapsBattleCore.sol) | None |
-| `buyFutureCrapsDays(uint32,uint24,uint8,bool,uint32)` (`0xf658fd3a`) | [CrapsBattleCore.buyFutureCrapsDays](../contracts/modules/CrapsBattleCore.sol) | None |
-| `convertNormalToHigh(uint32,uint32)` (`0xee3dac1b`) | [CrapsLifecycleRouter.convertNormalToHigh](../contracts/modules/CrapsLifecycleRouter.sol) | [Eip170JackpotBattle](#eip170jackpotbattle).`convertNormalToHigh` |
-| `createBattle(uint32,uint8,uint16,uint24,uint40,bool,uint16)` (`0x9ab26cb4`) | [CrapsLifecycleRouter.createBattle](../contracts/modules/CrapsLifecycleRouter.sol) | [Eip170JackpotBattle](#eip170jackpotbattle).`createBattle` |
-| `creditPasses(uint32,uint32,uint32)` (`0x83a9c5e9`) | [CrapsBattleCore.creditPasses](../contracts/modules/CrapsBattleCore.sol) | None |
-| `deliverPasses(uint32,uint32,uint32)` (`0x54e89742`) | [CrapsBattleCore.deliverPasses](../contracts/modules/CrapsBattleCore.sol) | None |
-| `donate(bool,uint256,uint24)` (`0x6435323d`) | [CrapsLifecycleRouter.donate](../contracts/modules/CrapsLifecycleRouter.sol) | [Eip170JackpotBattle](#eip170jackpotbattle).`donate` |
-| `enterBattle(uint32,uint64,uint32,uint16)` (`0x96781e21`) | [CrapsBattleCore.enterBattle](../contracts/modules/CrapsBattleCore.sol) | None |
-| `extsload(bytes32[])` (`0xdbd035ff`) | [CrapsBattleCore.extsload](../contracts/modules/CrapsBattleCore.sol) | None |
-| `extsload_g2807007(bytes32)` (`0x0000025f`) | [CrapsBattleCore.extsload_g2807007](../contracts/modules/CrapsBattleCore.sol) | None |
-| `finalizeBattle_g3665((bytes32,uint128,uint128,uint256,uint256,uint256,uint256,uint256,uint256,bool,uint48,uint32,uint64,uint32,uint32,uint256,uint256),uint256,uint256)` (`0x000b9195`) | [CrapsLifecycleRouter.finalizeBattle_g3665](../contracts/modules/CrapsLifecycleRouter.sol) | [Eip170JackpotBattle](#eip170jackpotbattle).`finalizeBattle_g3665` |
-| `jackpotProgress()` (`0xece0fe2e`) | [CrapsLifecycleViews.jackpotProgress](../contracts/modules/CrapsLifecycleViews.sol) | None |
-| `lockJackpotBattle(uint24,uint256,uint24)` (`0xd5bc13d9`) | [CrapsLifecycleRouter.lockJackpotBattle](../contracts/modules/CrapsLifecycleRouter.sol) | [Eip170JackpotBattle](#eip170jackpotbattle).`lockJackpotBattle` |
-| `minerMaintenancePending_g11976()` (`0x0003284a`) | [CrapsBattleCore.minerMaintenancePending_g11976](../contracts/modules/CrapsBattleCore.sol) | None |
-| `openBonusDay()` (`0x6d5b0ca1`) | [CrapsBattleCore.openBonusDay](../contracts/modules/CrapsBattleCore.sol) | None |
-| `payBattlePot(uint64,bytes32,uint256,uint256,uint256,uint256)` (`0x39f806fc`) | [CrapsLifecycleRouter.payBattlePot](../contracts/modules/CrapsLifecycleRouter.sol) | [Eip170JackpotBattle](#eip170jackpotbattle).`payBattlePot` |
-| `playCraps(uint32,uint32,uint16)` (`0x2879e121`) | [CrapsBattleCore.playCraps](../contracts/modules/CrapsBattleCore.sol) | None |
-| `prepareJackpotBattle(uint24,uint256)` (`0x446d0285`) | [CrapsLifecycleRouter.prepareJackpotBattle](../contracts/modules/CrapsLifecycleRouter.sol) | [Eip170JackpotBattle](#eip170jackpotbattle).`prepareJackpotBattle` |
-| `registerRngSlot_g709(uint48,uint64,bytes32)` (`0x000a1a10`) | [CrapsLifecycleRouter.registerRngSlot_g709](../contracts/modules/CrapsLifecycleRouter.sol) | [Eip170JackpotBattle](#eip170jackpotbattle).`registerRngSlot_g709` |
-| `resolveRngSlot_g1079(uint64,uint256)` (`0x000ca6e2`) | [CrapsBattleCore.resolveRngSlot_g1079](../contracts/modules/CrapsBattleCore.sol) | None |
-| `runCrapsMaintenance_g10712(uint256)` (`0x000a549c`) | [CrapsLifecycleRouter.runCrapsMaintenance_g10712](../contracts/modules/CrapsLifecycleRouter.sol) | [Eip170JackpotBattle](#eip170jackpotbattle).`runCrapsMaintenance_g10712` |
-| `runCrapsReadWork(uint48,uint256)` (`0x34b53453`) | [CrapsLifecycleRouter.runCrapsReadWork](../contracts/modules/CrapsLifecycleRouter.sol) | [Eip170JackpotBattle](#eip170jackpotbattle).`runCrapsReadWork` |
-| `runDailyBattleWork(uint256)` (`0x94ce3a4b`) | [CrapsLifecycleRouter.runDailyBattleWork](../contracts/modules/CrapsLifecycleRouter.sol) | [Eip170JackpotBattle](#eip170jackpotbattle).`runDailyBattleWork` |
-| `setBattleCreator(address,bool)` (`0x5a276aa5`) | [CrapsLifecycleRouter.setBattleCreator](../contracts/modules/CrapsLifecycleRouter.sol) | [Eip170JackpotBattle](#eip170jackpotbattle).`setBattleCreator` |
-| `setPreferredBoard(uint32,uint32)` (`0x1ead86c2`) | [CrapsBattleCore.setPreferredBoard](../contracts/modules/CrapsBattleCore.sol) | None |
-| `settleHighRollerReserve(uint64)` (`0xb28839e0`) | [CrapsLifecycleRouter.settleHighRollerReserve](../contracts/modules/CrapsLifecycleRouter.sol) | [Eip170JackpotBattle](#eip170jackpotbattle).`settleHighRollerReserve` |
-| `throwCraps(uint32,uint256,uint32,uint16)` (`0x02374dad`) | [CrapsBattleCore.throwCraps](../contracts/modules/CrapsBattleCore.sol) | None |
-| `upgradeDayWindows(uint32,uint24,uint8)` (`0x426f7ed2`) | [CrapsBattleCore.upgradeDayWindows](../contracts/modules/CrapsBattleCore.sol) | None |
-| `upgradeReservedDay(uint32,uint24)` (`0x2f04a86b`) | [CrapsLifecycleRouter.upgradeReservedDay](../contracts/modules/CrapsLifecycleRouter.sol) | [Eip170JackpotBattle](#eip170jackpotbattle).`upgradeReservedDay` |
-| `vaultComp(uint256)` (`0xe0bb3a28`) | [CrapsBattleCore.vaultComp](../contracts/modules/CrapsBattleCore.sol) | None |
-
-### Eip170JackpotBattle
-
-Deployment aliases: `CRAPS_LIFECYCLE_MODULE`.
+Deployment aliases: `CRAPS, CRAPS_ENGINE, JACKPOT_BATTLE, CRAPS_LIFECYCLE_MODULE`.
 
 | External entry (selector) | Implementing function | Direct delegate destinations |
 | --- | --- | --- |
 | `admitCustom(uint64)` (`0x290b28a0`) | [JackpotBattle.admitCustom](../contracts/JackpotBattle.sol) | None |
+| `amendSlip(uint32,uint256,uint32)` (`0x547e3a1e`) | [CrapsBattleCore.amendSlip](../contracts/modules/CrapsBattleCore.sol) | None |
 | `appendJackpotBattle(uint256[],uint256,bool)` (`0x9889c3c0`) | [JackpotBattle.appendJackpotBattle](../contracts/JackpotBattle.sol) | None |
+| `applyCrapsPasses(uint32,uint24,uint8,bool,uint32)` (`0xa78ef42a`) | [CrapsBattleCore.applyCrapsPasses](../contracts/modules/CrapsBattleCore.sol) | None |
+| `buyFutureCrapsDays(uint32,uint24,uint8,bool,uint32)` (`0xf658fd3a`) | [CrapsBattleCore.buyFutureCrapsDays](../contracts/modules/CrapsBattleCore.sol) | None |
 | `convertNormalToHigh(uint32,uint32)` (`0xee3dac1b`) | [JackpotBattle.convertNormalToHigh](../contracts/JackpotBattle.sol) | None |
 | `createBattle(uint32,uint8,uint16,uint24,uint40,bool,uint16)` (`0x9ab26cb4`) | [JackpotBattle.createBattle](../contracts/JackpotBattle.sol) | None |
+| `creditPasses(uint32,uint32,uint32)` (`0x83a9c5e9`) | [CrapsBattleCore.creditPasses](../contracts/modules/CrapsBattleCore.sol) | None |
+| `customDefinition(uint32,uint8,uint16,uint24,uint40,bool,uint16)` (`0xbd6c7232`) | [CrapsEngine.customDefinition](../contracts/CrapsEngine.sol) | None |
+| `deliverPasses(uint32,uint32,uint32)` (`0x54e89742`) | [CrapsBattleCore.deliverPasses](../contracts/modules/CrapsBattleCore.sol) | None |
 | `donate(bool,uint256,uint24)` (`0x6435323d`) | [JackpotBattle.donate](../contracts/JackpotBattle.sol) | None |
+| `enterBattle(uint32,uint64,uint32,uint16)` (`0x96781e21`) | [CrapsBattleCore.enterBattle](../contracts/modules/CrapsBattleCore.sol) | None |
+| `extsload(bytes32[])` (`0xdbd035ff`) | [CrapsBattleCore.extsload](../contracts/modules/CrapsBattleCore.sol) | None |
+| `extsload_g2807007(bytes32)` (`0x0000025f`) | [CrapsBattleCore.extsload_g2807007](../contracts/modules/CrapsBattleCore.sol) | None |
 | `finalizeBattle_g3665((bytes32,uint128,uint128,uint256,uint256,uint256,uint256,uint256,uint256,bool,uint48,uint32,uint64,uint32,uint32,uint256,uint256),uint256,uint256)` (`0x000b9195`) | [JackpotBattle.finalizeBattle_g3665](../contracts/JackpotBattle.sol) | None |
 | `jackpotProgress()` (`0xece0fe2e`) | [CrapsLifecycleViews.jackpotProgress](../contracts/modules/CrapsLifecycleViews.sol) | None |
 | `lockJackpotBattle(uint24,uint256,uint24)` (`0xd5bc13d9`) | [JackpotBattle.lockJackpotBattle](../contracts/JackpotBattle.sol) | None |
+| `minerMaintenancePending_g11976()` (`0x0003284a`) | [CrapsBattleCore.minerMaintenancePending_g11976](../contracts/modules/CrapsBattleCore.sol) | None |
+| `openBonusDay()` (`0x6d5b0ca1`) | [CrapsBattleCore.openBonusDay](../contracts/modules/CrapsBattleCore.sol) | None |
 | `payBattlePot(uint64,bytes32,uint256,uint256,uint256,uint256)` (`0x39f806fc`) | [JackpotBattle.payBattlePot](../contracts/JackpotBattle.sol) | None |
+| `playCraps(uint32,uint32,uint16)` (`0x2879e121`) | [CrapsBattleCore.playCraps](../contracts/modules/CrapsBattleCore.sol) | None |
 | `prepareJackpotBattle(uint24,uint256)` (`0x446d0285`) | [JackpotBattle.prepareJackpotBattle](../contracts/JackpotBattle.sol) | None |
 | `registerRngSlot_g709(uint48,uint64,bytes32)` (`0x000a1a10`) | [JackpotBattle.registerRngSlot_g709](../contracts/JackpotBattle.sol) | None |
+| `resolveRngSlot_g1079(uint64,uint256)` (`0x000ca6e2`) | [CrapsBattleCore.resolveRngSlot_g1079](../contracts/modules/CrapsBattleCore.sol) | None |
 | `runCrapsMaintenance_g10712(uint256)` (`0x000a549c`) | [JackpotBattle.runCrapsMaintenance_g10712](../contracts/JackpotBattle.sol) | None |
 | `runCrapsReadWork(uint48,uint256)` (`0x34b53453`) | [JackpotBattle.runCrapsReadWork](../contracts/JackpotBattle.sol) | None |
 | `runDailyBattleWork(uint256)` (`0x94ce3a4b`) | [JackpotBattle.runDailyBattleWork](../contracts/JackpotBattle.sol) | None |
 | `setBattleCreator(address,bool)` (`0x5a276aa5`) | [JackpotBattle.setBattleCreator](../contracts/JackpotBattle.sol) | None |
-| `settleHighRollerReserve(uint64)` (`0xb28839e0`) | [JackpotBattle.settleHighRollerReserve](../contracts/JackpotBattle.sol) | None |
-| `upgradeReservedDay(uint32,uint24)` (`0x2f04a86b`) | [JackpotBattle.upgradeReservedDay](../contracts/JackpotBattle.sol) | None |
-
-### Eip170CrapsEngine
-
-Deployment aliases: `CRAPS_ENGINE`.
-
-| External entry (selector) | Implementing function | Direct delegate destinations |
-| --- | --- | --- |
-| `customDefinition(uint32,uint8,uint16,uint24,uint40,bool,uint16)` (`0xbd6c7232`) | [CrapsEngine.customDefinition](../contracts/CrapsEngine.sol) | None |
+| `setPreferredBoard(uint32,uint32)` (`0x1ead86c2`) | [CrapsBattleCore.setPreferredBoard](../contracts/modules/CrapsBattleCore.sol) | None |
 | `settleBattle(uint256,uint256,uint256,uint256,uint256,uint48,uint256,uint256)` (`0x05abe21d`) | [CrapsEngine.settleBattle](../contracts/CrapsEngine.sol) | None |
 | `settleBattleCompact_g439244(uint256,uint256,uint256,uint256,uint256,uint48,uint256,uint256)` (`0x0000024e`) | [CrapsEngine.settleBattleCompact_g439244](../contracts/CrapsEngine.sol) | None |
+| `settleHighRollerReserve(uint64)` (`0xb28839e0`) | [JackpotBattle.settleHighRollerReserve](../contracts/JackpotBattle.sol) | None |
 | `settleSlip(uint256,uint256,uint256,uint256,bytes32,uint256,uint256,uint256,uint256)` (`0xf792bd99`) | [CrapsEngine.settleSlip](../contracts/CrapsEngine.sol) | None |
 | `settleSlipBounded(uint256,uint256,uint256,uint256,bytes32,uint256,uint256,uint256,uint256)` (`0x786c4e15`) | [CrapsEngine.settleSlipBounded](../contracts/CrapsEngine.sol) | None |
+| `throwCraps(uint32,uint256,uint32,uint16)` (`0x02374dad`) | [CrapsBattleCore.throwCraps](../contracts/modules/CrapsBattleCore.sol) | None |
+| `upgradeDayWindows(uint32,uint24,uint8)` (`0x426f7ed2`) | [CrapsBattleCore.upgradeDayWindows](../contracts/modules/CrapsBattleCore.sol) | None |
+| `upgradeReservedDay(uint32,uint24)` (`0x2f04a86b`) | [JackpotBattle.upgradeReservedDay](../contracts/JackpotBattle.sol) | None |
+| `vaultComp(uint256)` (`0xe0bb3a28`) | [CrapsBattleCore.vaultComp](../contracts/modules/CrapsBattleCore.sol) | None |
 
 ## Credits and side games
 
 ### Coinflip
 
-Deployment aliases: `COINFLIP`.
+Deployment aliases: `COINFLIP, AFFILIATE, QUESTS`.
 
 | External entry (selector) | Implementing function | Direct delegate destinations |
 | --- | --- | --- |
+| `affiliateBonusPointsBest_g3878(uint24,uint32)` (`0x0000c243`) | [DegenerusAffiliate.affiliateBonusPointsBest_g3878](../contracts/DegenerusAffiliate.sol) | None |
+| `affiliateCode(bytes32)` (`0x0d133122`) | [DegenerusAffiliate.affiliateCode](../contracts/DegenerusAffiliate.sol) | None |
+| `affiliateScore(uint24,uint32)` (`0x97254aaa`) | [DegenerusAffiliate.affiliateScore](../contracts/DegenerusAffiliate.sol) | None |
+| `affiliateScoreAndTotal_g4013(uint24,uint32)` (`0xfff3ab9b`) | [DegenerusAffiliate.affiliateScoreAndTotal_g4013](../contracts/DegenerusAffiliate.sol) | None |
+| `affiliateTop(uint24)` (`0xd4b88ae6`) | [DegenerusAffiliate.affiliateTop](../contracts/DegenerusAffiliate.sol) | None |
 | `armBafDraw(uint24)` (`0x0e0b46f4`) | [CoinflipCore.armBafDraw](../contracts/modules/CoinflipCore.sol) | None |
 | `armDiceRunRecord(uint32,uint256)` (`0xca744938`) | [CoinflipCore.armDiceRunRecord](../contracts/modules/CoinflipCore.sol) | None |
 | `armRecord(uint8,uint32,uint256)` (`0xf5b3660d`) | [CoinflipCore.armRecord](../contracts/modules/CoinflipCore.sol) | None |
+| `awardQuestStreakBonus(uint32,uint16,uint24)` (`0x9509f9f8`) | [DegenerusQuests.awardQuestStreakBonus](../contracts/DegenerusQuests.sol) | None |
+| `awardQuestStreakShield(uint32,uint16)` (`0x20be0bcb`) | [DegenerusQuests.awardQuestStreakShield](../contracts/DegenerusQuests.sol) | None |
 | `bafDrawEntryAt(uint24,uint32)` (`0xa7bc8a35`) | [CoinflipCore.bafDrawEntryAt](../contracts/modules/CoinflipCore.sol) | None |
 | `bafDrawInfo()` (`0x676271fc`) | [CoinflipCore.bafDrawInfo](../contracts/modules/CoinflipCore.sol) | None |
 | `bafDrawWinner(uint256)` (`0xe93f5eca`) | [CoinflipCore.bafDrawWinner](../contracts/modules/CoinflipCore.sol) | None |
+| `beginAfking(uint32,uint24)` (`0x571a031f`) | [DegenerusQuests.beginAfking](../contracts/DegenerusQuests.sol) | None |
 | `biggestBuyEver()` (`0xa0336fc0`) | Compiler-generated getter | None |
 | `biggestDiceRunEver()` (`0xd7c49d85`) | Compiler-generated getter | None |
 | `biggestFlipEver()` (`0xa391e7d7`) | Compiler-generated getter | None |
 | `biggestLuckboxEver()` (`0x14a6160d`) | Compiler-generated getter | None |
 | `biggestSpinEver()` (`0xfd08ba20`) | Compiler-generated getter | None |
+| `claim(uint32[])` (`0x2f85a4a0`) | [DegenerusAffiliate.claim](../contracts/DegenerusAffiliate.sol) | None |
 | `claimCoinflipCarry(uint32,uint256)` (`0x6d11aab9`) | [CoinflipCore.claimCoinflipCarry](../contracts/modules/CoinflipCore.sol) | None |
 | `claimCoinflips(uint32,uint256)` (`0x011cfdd7`) | [CoinflipCore.claimCoinflips](../contracts/modules/CoinflipCore.sol) | None |
 | `claimCoinflipsFromFlip(address,uint256)` (`0xe38d1a47`) | [CoinflipCore.claimCoinflipsFromFlip](../contracts/modules/CoinflipCore.sol) | None |
@@ -520,87 +374,64 @@ Deployment aliases: `COINFLIP`.
 | `coinflipAutoRebuyInfoById(uint32)` (`0x26f9ea34`) | [CoinflipCore.coinflipAutoRebuyInfoById](../contracts/modules/CoinflipCore.sol) | None |
 | `consumeCoinflipsForBurn(address,uint256)` (`0x0ff6b6fc`) | [CoinflipCore.consumeCoinflipsForBurn](../contracts/modules/CoinflipCore.sol) | None |
 | `consumeFlipBacking(address,uint256)` (`0xa26e0461`) | [CoinflipCore.consumeFlipBacking](../contracts/modules/CoinflipCore.sol) | None |
+| `createAffiliateCode(bytes32,uint8)` (`0x4d3d3168`) | [DegenerusAffiliate.createAffiliateCode](../contracts/DegenerusAffiliate.sol) | None |
 | `creditFlipBatch(uint32[],uint256[])` (`0xc7a80d4f`) | [CoinflipCore.creditFlipBatch](../contracts/modules/CoinflipCore.sol) | None |
 | `creditFlipPair_g578(uint32,uint256,uint32,uint256)` (`0x000fae5a`) | [CoinflipCore.creditFlipPair_g578](../contracts/modules/CoinflipCore.sol) | None |
 | `creditFlip_g317(uint32,uint256)` (`0x0003fb63`) | [CoinflipCore.creditFlip_g317](../contracts/modules/CoinflipCore.sol) | None |
 | `creditSdgnrsBacking(uint256)` (`0x5afd079c`) | [CoinflipCore.creditSdgnrsBacking](../contracts/modules/CoinflipCore.sol) | None |
+| `defaultCode(address)` (`0x4558bc7e`) | [DegenerusAffiliate.defaultCode](../contracts/DegenerusAffiliate.sol) | None |
+| `defaultCodeById(uint32)` (`0xc8a0ea88`) | [DegenerusAffiliate.defaultCodeById](../contracts/DegenerusAffiliate.sol) | None |
 | `degenerusGame()` (`0xf07efe3c`) | Compiler-generated getter | None |
-| `flip()` (`0xcde4efa9`) | Compiler-generated getter | None |
-| `flipResolvedToday()` (`0x3742ed77`) | [CoinflipCore.flipResolvedToday](../contracts/modules/CoinflipCore.sol) | None |
-| `fundRecordPool(uint256)` (`0x62d9d8c1`) | [CoinflipCore.fundRecordPool](../contracts/modules/CoinflipCore.sol) | None |
-| `getCoinflipDayResult(uint24)` (`0xa98f1009`) | [CoinflipCore.getCoinflipDayResult](../contracts/modules/CoinflipCore.sol) | None |
-| `jackpots()` (`0x77d70b1f`) | Compiler-generated getter | None |
-| `onDailyRequest(uint24)` (`0x07f8ef5d`) | [CoinflipCore.onDailyRequest](../contracts/modules/CoinflipCore.sol) | None |
-| `playCoinflip(uint32,uint256)` (`0x07d3289f`) | [CoinflipCore.playCoinflip](../contracts/modules/CoinflipCore.sol) | None |
-| `previewClaimCoinflips(address)` (`0x0e75a93e`) | [CoinflipCore.previewClaimCoinflips](../contracts/modules/CoinflipCore.sol) | None |
-| `previewClaimCoinflipsById(uint32)` (`0x936d6bf6`) | [CoinflipCore.previewClaimCoinflipsById](../contracts/modules/CoinflipCore.sol) | None |
-| `previewFlipBacking(address)` (`0xd42d9cd0`) | [CoinflipCore.previewFlipBacking](../contracts/modules/CoinflipCore.sol) | None |
-| `previewFlipBackingById(uint32)` (`0x7c41a917`) | [CoinflipCore.previewFlipBackingById](../contracts/modules/CoinflipCore.sol) | None |
-| `processCoinflipPayouts(uint8,uint256,uint24)` (`0xffa84f76`) | [CoinflipCore.processCoinflipPayouts](../contracts/modules/CoinflipCore.sol) | None |
-| `recordPool()` (`0xf7530e1a`) | Compiler-generated getter | None |
-| `redeemableFlipBacking()` (`0x39f3cf32`) | [CoinflipCore.redeemableFlipBacking](../contracts/modules/CoinflipCore.sol) | None |
-| `requestedDailyIdx()` (`0x79ab254f`) | Compiler-generated getter | None |
-| `setCoinflipAutoRebuy(uint32,bool,uint256)` (`0xfebdad87`) | [CoinflipCore.setCoinflipAutoRebuy](../contracts/modules/CoinflipCore.sol) | None |
-| `setCoinflipAutoRebuyTakeProfit(uint32,uint256)` (`0xd64053b0`) | [CoinflipCore.setCoinflipAutoRebuyTakeProfit](../contracts/modules/CoinflipCore.sol) | None |
-| `sweepAccountCoinflips(uint32)` (`0xe08b0751`) | [CoinflipCore.sweepAccountCoinflips](../contracts/modules/CoinflipCore.sol) | None |
-| `withdrawRedeemedFlip(uint256)` (`0x63f29eea`) | [CoinflipCore.withdrawRedeemedFlip](../contracts/modules/CoinflipCore.sol) | None |
-| `wwxrp()` (`0x89075b15`) | Compiler-generated getter | None |
-
-### Eip170Quests
-
-Deployment aliases: `QUESTS`.
-
-| External entry (selector) | Implementing function | Direct delegate destinations |
-| --- | --- | --- |
-| `awardQuestStreakBonus(uint32,uint16,uint24)` (`0x9509f9f8`) | [DegenerusQuests.awardQuestStreakBonus](../contracts/DegenerusQuests.sol) | None |
-| `awardQuestStreakShield(uint32,uint16)` (`0x20be0bcb`) | [DegenerusQuests.awardQuestStreakShield](../contracts/DegenerusQuests.sol) | None |
-| `beginAfking(uint32,uint24)` (`0x571a031f`) | [DegenerusQuests.beginAfking](../contracts/DegenerusQuests.sol) | None |
 | `effectiveBaseStreak(uint32)` (`0x736cadc0`) | [DegenerusQuests.effectiveBaseStreak](../contracts/DegenerusQuests.sol) | None |
 | `effectiveBaseStreakAndAfking_g1521(uint32,uint24)` (`0x000c1a8e`) | [DegenerusQuests.effectiveBaseStreakAndAfking_g1521](../contracts/DegenerusQuests.sol) | None |
 | `finalizeAfking(uint32,uint24,uint24)` (`0x2891ee09`) | [DegenerusQuests.finalizeAfking](../contracts/DegenerusQuests.sol) | None |
+| `flip()` (`0xcde4efa9`) | Compiler-generated getter | None |
+| `flipResolvedToday()` (`0x3742ed77`) | [CoinflipCore.flipResolvedToday](../contracts/modules/CoinflipCore.sol) | None |
+| `fundRecordPool(uint256)` (`0x62d9d8c1`) | [CoinflipCore.fundRecordPool](../contracts/modules/CoinflipCore.sol) | None |
 | `getActiveQuests()` (`0x029a8c58`) | [DegenerusQuests.getActiveQuests](../contracts/DegenerusQuests.sol) | None |
+| `getCoinflipDayResult(uint24)` (`0xa98f1009`) | [CoinflipCore.getCoinflipDayResult](../contracts/modules/CoinflipCore.sol) | None |
 | `getPlayerLevelQuestView(uint32)` (`0x325989fd`) | [DegenerusQuests.getPlayerLevelQuestView](../contracts/DegenerusQuests.sol) | None |
 | `getPlayerQuestView(uint32)` (`0x853a6d29`) | [DegenerusQuests.getPlayerQuestView](../contracts/DegenerusQuests.sol) | None |
+| `getReferrer(address)` (`0x4a9fefc7`) | [DegenerusAffiliate.getReferrer](../contracts/DegenerusAffiliate.sol) | None |
+| `getReferrerById(uint32)` (`0x1738a1bd`) | [DegenerusAffiliate.getReferrerById](../contracts/DegenerusAffiliate.sol) | None |
+| `getReferrerId(address)` (`0xbd4b77ee`) | [DegenerusAffiliate.getReferrerId](../contracts/DegenerusAffiliate.sol) | None |
+| `getReferrerIdById(uint32)` (`0x8551d245`) | [DegenerusAffiliate.getReferrerIdById](../contracts/DegenerusAffiliate.sol) | None |
 | `handleAffiliate_g2566281(uint32,uint256,uint24)` (`0x00000cdf`) | [DegenerusQuests.handleAffiliate_g2566281](../contracts/DegenerusQuests.sol) | None |
 | `handleDecimator(uint32,uint256)` (`0x8fb2877a`) | [DegenerusQuests.handleDecimator](../contracts/DegenerusQuests.sol) | None |
 | `handleDegenerette_g3(uint32,uint256,bool,uint256,uint24)` (`0x04b66367`) | [DegenerusQuests.handleDegenerette_g3](../contracts/DegenerusQuests.sol) | None |
 | `handleFlip_g217(uint32,uint256,uint24)` (`0x00b2999a`) | [DegenerusQuests.handleFlip_g217](../contracts/DegenerusQuests.sol) | None |
 | `handleFoilPurchase(uint32,uint256,uint32,uint256,uint256,uint256)` (`0x384a1bc8`) | [DegenerusQuests.handleFoilPurchase](../contracts/DegenerusQuests.sol) | None |
 | `handlePurchase_g23478(uint24,uint32,uint256,uint32,uint256,uint256,uint256)` (`0x0006beb0`) | [DegenerusQuests.handlePurchase_g23478](../contracts/DegenerusQuests.sol) | None |
+| `jackpots()` (`0x77d70b1f`) | Compiler-generated getter | None |
 | `marketBetGates(uint32,uint24)` (`0x1763307e`) | [DegenerusQuests.marketBetGates](../contracts/DegenerusQuests.sol) | None |
+| `onDailyRequest(uint24)` (`0x07f8ef5d`) | [CoinflipCore.onDailyRequest](../contracts/modules/CoinflipCore.sol) | None |
+| `payAffiliate(uint256,bytes32,uint32,uint256,bool,uint16)` (`0xbfbadbc7`) | [DegenerusAffiliate.payAffiliate](../contracts/DegenerusAffiliate.sol) | None |
+| `payAffiliateCombined_g3742656(bytes32,uint32,uint256,uint256,uint256,uint256,uint256,uint16)` (`0x00000005`) | [DegenerusAffiliate.payAffiliateCombined_g3742656](../contracts/DegenerusAffiliate.sol) | None |
+| `playCoinflip(uint32,uint256)` (`0x07d3289f`) | [CoinflipCore.playCoinflip](../contracts/modules/CoinflipCore.sol) | None |
 | `playerQuestStates(uint32)` (`0xbe62dca0`) | [DegenerusQuests.playerQuestStates](../contracts/DegenerusQuests.sol) | None |
+| `previewClaimCoinflips(address)` (`0x0e75a93e`) | [CoinflipCore.previewClaimCoinflips](../contracts/modules/CoinflipCore.sol) | None |
+| `previewClaimCoinflipsById(uint32)` (`0x936d6bf6`) | [CoinflipCore.previewClaimCoinflipsById](../contracts/modules/CoinflipCore.sol) | None |
+| `previewFlipBacking(address)` (`0xd42d9cd0`) | [CoinflipCore.previewFlipBacking](../contracts/modules/CoinflipCore.sol) | None |
+| `previewFlipBackingById(uint32)` (`0x7c41a917`) | [CoinflipCore.previewFlipBackingById](../contracts/modules/CoinflipCore.sol) | None |
+| `processCoinflipPayouts(uint8,uint256,uint24)` (`0xffa84f76`) | [CoinflipCore.processCoinflipPayouts](../contracts/modules/CoinflipCore.sol) | None |
 | `questCompletionToday(uint32)` (`0x5be3177d`) | [DegenerusQuests.questCompletionToday](../contracts/DegenerusQuests.sol) | None |
 | `recordCrapsAction_g14623(uint32,uint8)` (`0x000d8fdf`) | [DegenerusQuests.recordCrapsAction_g14623](../contracts/DegenerusQuests.sol) | None |
 | `recordGrowthBet(uint32,uint24,uint256)` (`0xbbba9e50`) | [DegenerusQuests.recordGrowthBet](../contracts/DegenerusQuests.sol) | None |
-| `rollDailyQuest(uint24,uint256,bool,bool,bool)` (`0x4738bb88`) | [DegenerusQuests.rollDailyQuest](../contracts/DegenerusQuests.sol) | None |
-| `rollLevelQuest(uint256)` (`0x5911b2a2`) | [DegenerusQuests.rollLevelQuest](../contracts/DegenerusQuests.sol) | None |
-| `shieldsOf(uint32)` (`0x18a7bf77`) | [DegenerusQuests.shieldsOf](../contracts/DegenerusQuests.sol) | None |
-
-### Eip170Affiliate
-
-Deployment aliases: `AFFILIATE`.
-
-| External entry (selector) | Implementing function | Direct delegate destinations |
-| --- | --- | --- |
-| `affiliateBonusPointsBest_g3878(uint24,uint32)` (`0x0000c243`) | [DegenerusAffiliate.affiliateBonusPointsBest_g3878](../contracts/DegenerusAffiliate.sol) | None |
-| `affiliateCode(bytes32)` (`0x0d133122`) | [DegenerusAffiliate.affiliateCode](../contracts/DegenerusAffiliate.sol) | None |
-| `affiliateScore(uint24,uint32)` (`0x97254aaa`) | [DegenerusAffiliate.affiliateScore](../contracts/DegenerusAffiliate.sol) | None |
-| `affiliateScoreAndTotal_g4013(uint24,uint32)` (`0xfff3ab9b`) | [DegenerusAffiliate.affiliateScoreAndTotal_g4013](../contracts/DegenerusAffiliate.sol) | None |
-| `affiliateTop(uint24)` (`0xd4b88ae6`) | [DegenerusAffiliate.affiliateTop](../contracts/DegenerusAffiliate.sol) | None |
-| `claim(uint32[])` (`0x2f85a4a0`) | [DegenerusAffiliate.claim](../contracts/DegenerusAffiliate.sol) | None |
-| `createAffiliateCode(bytes32,uint8)` (`0x4d3d3168`) | [DegenerusAffiliate.createAffiliateCode](../contracts/DegenerusAffiliate.sol) | None |
-| `defaultCode(address)` (`0x4558bc7e`) | [DegenerusAffiliate.defaultCode](../contracts/DegenerusAffiliate.sol) | None |
-| `defaultCodeById(uint32)` (`0xc8a0ea88`) | [DegenerusAffiliate.defaultCodeById](../contracts/DegenerusAffiliate.sol) | None |
-| `getReferrer(address)` (`0x4a9fefc7`) | [DegenerusAffiliate.getReferrer](../contracts/DegenerusAffiliate.sol) | None |
-| `getReferrerById(uint32)` (`0x1738a1bd`) | [DegenerusAffiliate.getReferrerById](../contracts/DegenerusAffiliate.sol) | None |
-| `getReferrerId(address)` (`0xbd4b77ee`) | [DegenerusAffiliate.getReferrerId](../contracts/DegenerusAffiliate.sol) | None |
-| `getReferrerIdById(uint32)` (`0x8551d245`) | [DegenerusAffiliate.getReferrerIdById](../contracts/DegenerusAffiliate.sol) | None |
-| `payAffiliate(uint256,bytes32,uint32,uint256,bool,uint16)` (`0xbfbadbc7`) | [DegenerusAffiliate.payAffiliate](../contracts/DegenerusAffiliate.sol) | None |
-| `payAffiliateCombined_g3742656(bytes32,uint32,uint256,uint256,uint256,uint256,uint256,uint16)` (`0x00000005`) | [DegenerusAffiliate.payAffiliateCombined_g3742656](../contracts/DegenerusAffiliate.sol) | None |
+| `recordPool()` (`0xf7530e1a`) | Compiler-generated getter | None |
+| `redeemableFlipBacking()` (`0x39f3cf32`) | [CoinflipCore.redeemableFlipBacking](../contracts/modules/CoinflipCore.sol) | None |
 | `referPlayer(bytes32)` (`0xfb0b2610`) | [DegenerusAffiliate.referPlayer](../contracts/DegenerusAffiliate.sol) | None |
 | `referrerIds(address)` (`0x06bb8ae6`) | [DegenerusAffiliate.referrerIds](../contracts/DegenerusAffiliate.sol) | None |
 | `referrerIdsById(uint32)` (`0xd7668d88`) | [DegenerusAffiliate.referrerIdsById](../contracts/DegenerusAffiliate.sol) | None |
+| `requestedDailyIdx()` (`0x79ab254f`) | Compiler-generated getter | None |
+| `rollDailyQuest(uint24,uint256,bool,bool,bool)` (`0x4738bb88`) | [DegenerusQuests.rollDailyQuest](../contracts/DegenerusQuests.sol) | None |
+| `rollLevelQuest(uint256)` (`0x5911b2a2`) | [DegenerusQuests.rollLevelQuest](../contracts/DegenerusQuests.sol) | None |
+| `setCoinflipAutoRebuy(uint32,bool,uint256)` (`0xfebdad87`) | [CoinflipCore.setCoinflipAutoRebuy](../contracts/modules/CoinflipCore.sol) | None |
+| `setCoinflipAutoRebuyTakeProfit(uint32,uint256)` (`0xd64053b0`) | [CoinflipCore.setCoinflipAutoRebuyTakeProfit](../contracts/modules/CoinflipCore.sol) | None |
+| `shieldsOf(uint32)` (`0x18a7bf77`) | [DegenerusQuests.shieldsOf](../contracts/DegenerusQuests.sol) | None |
+| `sweepAccountCoinflips(uint32)` (`0xe08b0751`) | [CoinflipCore.sweepAccountCoinflips](../contracts/modules/CoinflipCore.sol) | None |
 | `totalAffiliateScore(uint24)` (`0x2bc165f4`) | [DegenerusAffiliate.totalAffiliateScore](../contracts/DegenerusAffiliate.sol) | None |
+| `withdrawRedeemedFlip(uint256)` (`0x63f29eea`) | [CoinflipCore.withdrawRedeemedFlip](../contracts/modules/CoinflipCore.sol) | None |
+| `wwxrp()` (`0x89075b15`) | Compiler-generated getter | None |
 
 ### DegenerusJackpots
 

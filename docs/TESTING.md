@@ -1,6 +1,6 @@
 # Build, tests and gates
 
-Run commands from the repository root. [AUDIT.md](AUDIT.md) defines the EIP-170 audit target;
+Run commands from the repository root. [AUDIT.md](AUDIT.md) defines the build in scope;
 [source-sha256.txt](audit/source-sha256.txt) authenticates inputs, not test outcomes.
 
 ## Setup and sliced build
@@ -19,7 +19,8 @@ mkdir -p "$AUDIT_SCRATCH"
 export FOUNDRY_CACHE_PATH="$AUDIT_SCRATCH/cache"
 export FOUNDRY_OUT="$AUDIT_SCRATCH/out"
 export AUDIT_LOG_DIR="$AUDIT_SCRATCH/logs"
-PROFILE=eip170 node scripts/select-profile.js --no-pins
+export PROFILE=glamsterdam
+node scripts/select-profile.js --no-pins
 node scripts/select-profile.js --check
 python3 scripts/test-foundry-groups.py --file test/unit/EthLedgerProductionReplay.t.sol \
   --log-dir "$AUDIT_SCRATCH/logs/smoke" --threads 1
@@ -29,6 +30,9 @@ The Foundry runner compiles slices to bound memory. Both runners reject empty se
 original address pins and generated profile sources on completion, failure or handled interruption.
 Use one compiler at a time in a checkout. Raw Forge/Hardhat commands do not provide the runner's
 address-patching lifecycle. `--no-pins` selects the profile without changing deployment addresses.
+Keep `PROFILE` exported: both runners test the build it names, and `eip170` when it is unset. On
+Glamsterdam the Foundry runner skips the files in its `PROFILE_EXCLUDED` list, which replace the
+separate craps engine of the EIP-170 build.
 
 ## Production build and artifact gates
 
@@ -57,7 +61,12 @@ The size gate checks selected deployment hosts, share tokens and lenses, rejects
 artifacts and invokes the memory-guard gate. Storage checks compare top-level slots and recursively
 compare Game delegates and Craps lifecycle delegates with their respective storage hosts. Repeat
 deployment checks with the intended production addresses; fixture pins are not deployment addresses.
-The retained Glamsterdam files remain outside the contest target.
+
+As written, these commands check the `eip170` build: select it first with `export PROFILE=eip170` and
+`node scripts/select-profile.js --no-pins`. For the audit target, the CI step "Glamsterdam profile
+layout identity" in [ci.yml](../.github/workflows/ci.yml) selects `PROFILE=glamsterdam`, builds into its
+own output and runs the size and layout gates on it. CI runs the other gates and all tests on `eip170`
+only.
 
 ## Deployment verification
 
@@ -110,6 +119,10 @@ VERIFY_RECORD="$RECORD" VERIFY_CHAIN_ID=1 VERIFY_DEPLOYER=0x... \
   PROFILE=eip170 npx hardhat run scripts/verify-deployment.js --network mainnet
 git checkout contracts/ContractAddresses.sol
 ```
+
+The example is for that tag, which is generated for `eip170`. A Glamsterdam deployment needs
+`PROFILE=glamsterdam` and a commit whose generated files are already the Glamsterdam ones: the deploy
+script and check 0 refuse a tree that `select-profile.js` has changed.
 
 The script stops at the first failed check and exits non-zero. `VERIFY_ALL=1` runs every check and
 prints a PASS, FAIL or SKIP line for each; the exit status is the same either way. A skipped check

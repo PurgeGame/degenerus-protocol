@@ -63,11 +63,11 @@ The function calls only the Vault, with calldata selecting `playerAction` or `sp
 `playerAction` enforces its own target/selector allowlist ([Vault player
 actions](VAULT_PLAYER_ACTIONS.md)); `spendDegenesis(recipientId, whalePass, quantity, boxOrder,
 maxCost)` buys for any allocated account using the restricted budget; recipient 0 selects the Vault.
-Recipient approval is not required. Normal rewards and boons apply, but the spend adds no DeGenesis
-credit. All admin actions, including comp allowances, mints and sweeps, still need proposals.
-Independent holders without a common controller use proposals for gameplay too. Voting delegation
-grants no access to a holder's personal player account; a majority of delegated positions does
-authorize this Vault gameplay route.
+Recipient approval is not required, but a recipient's boosts and discounts are used only if it has
+approved the Vault. Normal rewards apply, and the spend adds no DeGenesis credit. All admin actions,
+including comp allowances, mints and sweeps, still need proposals. Independent holders without a
+common controller use proposals for gameplay too. Voting delegation grants no access to a holder's
+personal player account; a majority of delegated positions does authorize this Vault gameplay route.
 
 Direct gameplay changes no governance storage. It forwards the caller's `msg.value`, which
 `DirectAction` logs with the caller and Vault selector. For `playerAction`, the encoded `ethValue`
