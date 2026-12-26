@@ -273,6 +273,8 @@ contract DegenerusAffiliate {
     /// @dev Set on a player's first paid action when no valid code is supplied (none, unknown
     ///      or self-referral). Prevents gaming by trying multiple codes.
     bytes32 private constant REF_CODE_LOCKED = bytes32(uint256(1));
+    /// @dev Never a custom code, account code or ID text: it names no referrer and stores nothing.
+    bytes32 private constant GIFT_CODE = bytes32(type(uint256).max);
     bytes32 private constant AFFILIATE_CODE_VAULT = bytes32("VAULT");
     bytes32 private constant AFFILIATE_CODE_DGNRS = bytes32("DGNRS");
     bytes32 private constant AFFILIATE_CODE_GNRUS = bytes32("GNRUS");
@@ -784,6 +786,8 @@ contract DegenerusAffiliate {
                     _setReferral(senderId, word, code, uint32(ref));
                     return (ref, uint256(word) < DEFAULT_WORD_END ? word : code);
                 }
+                // A gift the recipient did not approve leaves its referral choice open.
+                if (code == GIFT_CODE) return (NO_REFERRER_REF, AFFILIATE_CODE_VAULT);
             }
             _setReferral(senderId, REF_CODE_LOCKED, REF_CODE_LOCKED, VAULT_ID);
             return (NO_REFERRER_REF, AFFILIATE_CODE_VAULT);

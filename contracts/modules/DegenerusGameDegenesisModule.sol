@@ -253,15 +253,16 @@ contract DegenerusGameDegenesisModule is DegenerusGameStorage {
     }
 
     /// @notice Spend the Vault's Degenesis budget on a recipient's tickets
-    ///         and lootboxes, or whale passes, at the recipient's price (its whale discount applies).
+    ///         and lootboxes, or whale passes. A recipient that has not approved the Vault pays with
+    ///         none of its boosts or discounts; an approved gift uses them as its own purchase would.
     /// @dev Vault-only, reached through the facade's delegatecall so msg.sender stays the Vault.
     ///      Moves `maxCost` from the budget into Vault claimable (a reclassification inside
     ///      claimablePool), runs the ordinary claimable-funded purchase in this frame, then moves
     ///      back what the purchase did not take. The purchase may lower the Vault's balance word
     ///      by at most `maxCost`, from claimable alone, so the net move is exactly the cost and
-    ///      none of the budget stays withdrawable. No explicit affiliate code: the recipient's
-    ///      stored referral applies, and a recipient without one is locked to no referrer, as by
-    ///      its own uncoded purchase.
+    ///      none of the budget stays withdrawable. The recipient's stored referral applies. A
+    ///      recipient without one keeps its choice open, unless it approved the Vault: then it is
+    ///      locked to no referrer, as by its own uncoded purchase.
     /// @param recipientId Allocated recipient account; 0 selects the Vault.
     /// @param whalePass True for whale passes, false for tickets and lootboxes.
     /// @param quantity Whale passes, or ticket purchase units (400 = one whole ticket).
@@ -275,17 +276,26 @@ contract DegenerusGameDegenesisModule is DegenerusGameStorage {
             revert E();
         }
         if (recipientId == 0) recipientId = VAULT_WALLET_ID;
-        _requireAllocated(recipientId);
+        (, , bool own) = _account(recipientId, msg.sender);
+        BoonPacked storage bp = boonPacked[recipientId];
+        uint256 boons;
+        // A recipient that has not approved the Vault keeps its boosts and its referral choice.
+        if (!own) {
+            boons = bp.slot0;
+            if (boons != 0) bp.slot0 = BP_SLOT0_RETAINED;
+        }
+        bytes32 code = own || recipientId == GNRUS_WALLET_ID ? bytes32(0) : bytes32(type(uint256).max);
         spend.funded = balancesPacked[VAULT_WALLET_ID] + maxCost;
         balancesPacked[VAULT_WALLET_ID] = spend.funded;
         if (whalePass) {
             (bool ok, bytes memory data) = ContractAddresses.GAME_WHALE_MODULE.delegatecall(abi.encodeWithSelector(
-                IDegenerusGameWhaleModule.purchaseWhalePassForDegenesis.selector, recipientId, quantity
+                IDegenerusGameWhaleModule.purchaseWhalePassForDegenesis.selector, recipientId, quantity, code
             ));
             if (!ok) _revertDegenesis(data);
         } else {
-            _degenesisPurchaseWith(recipientId, quantity, boxOrder);
+            _degenesisPurchaseWith(recipientId, quantity, boxOrder, code);
         }
+        if (boons != 0) bp.slot0 = boons;
         uint256 after_ = balancesPacked[VAULT_WALLET_ID];
         // A growing word underflows; an AFKing draw (upper half) exceeds maxCost.
         uint256 cost = spend.funded - after_;
@@ -297,9 +307,9 @@ contract DegenerusGameDegenesisModule is DegenerusGameStorage {
         emit DegenesisVaultSpent(recipientId, cost);
     }
 
-    function _degenesisPurchaseWith(uint32 recipientId, uint256 quantity, uint256 boxOrder) internal virtual {
+    function _degenesisPurchaseWith(uint32 recipientId, uint256 quantity, uint256 boxOrder, bytes32 code) internal virtual {
         (bool ok, bytes memory data) = ContractAddresses.GAME_MINT_MODULE.delegatecall(abi.encodeWithSelector(
-            IDegenerusGameMintModule.purchaseWith.selector, recipientId, quantity, boxOrder, bytes32(0),
+            IDegenerusGameMintModule.purchaseWith.selector, recipientId, quantity, boxOrder, code,
             MintPaymentKind.Claimable, uint256(0), VAULT_WALLET_ID
         ));
         if (!ok) _revertDegenesis(data);

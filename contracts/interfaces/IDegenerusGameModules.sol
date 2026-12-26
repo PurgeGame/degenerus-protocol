@@ -250,7 +250,7 @@ interface IDegenerusGameWhaleModule {
 
     /// @notice Vault-funded recipient purchase: Game-storage delegatecall from spendDegenesis,
     ///         VAULT caller only.
-    function purchaseWhalePassForDegenesis(uint32 recipientId, uint256 quantity) external;
+    function purchaseWhalePassForDegenesis(uint32 recipientId, uint256 quantity, bytes32 code) external;
 
     /// @notice sDGNRS's once-per-level automatic whale purchase (afking process STAGE only).
     /// @dev Delegatecall-only, nested from GameAfkingModule.runSubscriberWork; no facade

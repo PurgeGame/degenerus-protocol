@@ -84,10 +84,12 @@ SOURCES = (
 #   lengths, order and level tags read the same; no loan or price function changes.
 # Reviewed 2026-12-25 (fifth edit): a due level's loan count shares its word with the first seven account
 #   IDs. Principal, fees, prices and the order of the list stay the same, so the model is unaffected.
+# Reviewed 2026-12-25 (sixth edit): WhaleModule's Vault-funded gift passes on the referral code it is
+#   given. Prices, awards and the loan functions stay the same, so the model is unaffected.
 SOURCE_SHA256 = {
     "contracts/storage/DegenerusGameStorage.sol": "b1a0a4508cf71130c5b7ef54f98f40b4cf96de1a04fb458c2bde421508f0e68e",
     "contracts/modules/DegenerusGameMintStreakUtils.sol": "f5ba1d5ea08a1e8264bf23c1bc4db391bbb94227a9b6316b9151aefbf402521f",
-    "contracts/modules/DegenerusGameWhaleModule.sol": "44c48473204d081ec69d7bfd909f3573d09760b71e3bac438a7e0159f514207c",
+    "contracts/modules/DegenerusGameWhaleModule.sol": "c71e0c8eb1fbe23171483bde15d1bb1b826733f7b1aae736a04979c137f31dde",
     "contracts/libraries/PriceLookupLib.sol": "0bb11a64614fa8ed30a40a5847b7fb10e795de4e01ec1dc550fbd7f8ef460836",
 }
 

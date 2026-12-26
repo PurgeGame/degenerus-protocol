@@ -383,7 +383,7 @@ contract DegenesisVaultSpend is DegenesisFixture {
         Snap memory before = _snap();
         address[3] memory callers = [owner, address(vault), address(this)];
         for (uint256 i; i < callers.length; ++i) {
-            bytes memory data = abi.encodeCall(IDegenerusGameWhaleModule.purchaseWhalePassForDegenesis, (VAULT_ID, 1));
+            bytes memory data = abi.encodeCall(IDegenerusGameWhaleModule.purchaseWhalePassForDegenesis, (VAULT_ID, 1, bytes32(0)));
             vm.prank(callers[i]);
             (bool ok,) = address(game).call(data);
             assertFalse(ok, "Game has no gift whale facade");
@@ -397,8 +397,81 @@ contract DegenesisVaultSpend is DegenesisFixture {
         _assertExactSpend(before, 0);
     }
 
-    function test_RecipientWhaleAndBoxBoons_OnlyRecipientConsumed() public {
+    function _approveVault(address who) private {
+        vm.prank(who);
+        game.setOperatorApproval(0, address(vault), true);
+    }
+
+    /// @dev A gift nobody approved is a plain full-price purchase: every boost of the recipient
+    ///      stays exactly as it was, for its own next purchase.
+    function test_UnapprovedGiftKeepsEveryBoost() public {
         (address who, uint32 id) = _recipient();
+        uint256 day = game.currentDayView_g542950();
+        bytes32 boosts = bytes32((day << 200) | (uint256(3) << 248) | (day << 56) | (uint256(3) << 104)
+            | (day << 112) | (uint256(3) << 160));
+        vm.store(address(game), _boon(id), boosts);
+        Snap memory before = _snap();
+        _spendFor(id, true, 1, type(uint256).max, budget);
+        _assertExactSpend(before, 2.4 ether);
+        assertEq(vm.load(address(game), _boon(id)), boosts, "a whale pass gift");
+        assertEq(_lastBox(id).boBoostBps(), 0, "its box is not boosted");
+        uint256 entries = game.entriesOwedView(1, who);
+        before = _snap();
+        _spendFor(id, false, 4000, BoxOrderLib.boCustom(0.05 ether), before.budget);
+        _assertExactSpend(before, 10 * game.mintPrice() + 0.05 ether);
+        assertEq(vm.load(address(game), _boon(id)), boosts, "a ticket and box gift");
+        assertEq(_lastBox(id).boBoostBps(), 0, "nor is this one");
+        assertEq(game.entriesOwedView(1, who) - entries, 40, "ten plain tickets");
+    }
+
+    function _giftReferral(bool whale, bool approve) private returns (address who, uint32 id) {
+        who = _player("first-timer", 0);
+        id = game.walletIdOf_g3120(who);
+        if (approve) _approveVault(who);
+        Snap memory before = _snap();
+        uint256 cost = _spendFor(id, whale, whale ? 1 : 400, 0, budget);
+        _assertExactSpend(before, cost);
+    }
+
+    function _referrer() private returns (bytes32 code, uint32 id) {
+        id = game.walletIdOf_g3120(_player("gift-referrer", 0));
+        code = affiliate.defaultCodeById(id);
+    }
+
+    /// @dev A first purchase settles the referral for good, so a gift must not be that purchase.
+    function test_UnapprovedGiftLeavesTheReferralOpen() public {
+        (bytes32 code, uint32 referrer) = _referrer();
+        uint256 snap = vm.snapshotState();
+        for (uint256 i; i < 2; ++i) {
+            (address who,) = _giftReferral(i == 1, false);
+            vm.prank(who);
+            affiliate.referPlayer(code);
+            assertEq(affiliate.getReferrerId(who), referrer, "the player still chooses");
+            assertTrue(vm.revertToState(snap));
+        }
+    }
+
+    function test_ApprovedGiftSettlesTheReferral() public {
+        (bytes32 code,) = _referrer();
+        (address who,) = _giftReferral(false, true);
+        vm.prank(who);
+        vm.expectRevert();
+        affiliate.referPlayer(code);
+    }
+
+    function test_GiftToAReferredPlayerKeepsItsReferrer() public {
+        (bytes32 code, uint32 referrer) = _referrer();
+        address who = _player("first-timer", 0);
+        uint32 id = game.walletIdOf_g3120(who);
+        vm.prank(who);
+        affiliate.referPlayer(code);
+        _spendFor(id, false, 400, 0, budget);
+        assertEq(affiliate.getReferrerId(who), referrer);
+    }
+
+    function test_ApprovedWhaleAndBoxBoons_OnlyRecipientConsumed() public {
+        (address who, uint32 id) = _recipient();
+        _approveVault(who);
         uint256 day = game.currentDayView_g542950();
         // Whale tier 3 discounts 35%; box tier 3 boosts 25%.
         uint256 recipientBoon = (day << 200) | (uint256(3) << 248) | (day << 56) | (uint256(3) << 104);
@@ -419,6 +492,7 @@ contract DegenesisVaultSpend is DegenesisFixture {
 
     function test_TicketBoost_RecipientAndVaultDiffer() public {
         (address who, uint32 id) = _recipient();
+        _approveVault(who);
         vm.store(address(game), _boon(id), bytes32(uint256(3) << 160));
         vm.store(address(game), _boon(VAULT_ID), bytes32(uint256(1) << 160));
         bytes32 vaultBoon = vm.load(address(game), _boon(VAULT_ID));
@@ -493,7 +567,7 @@ contract DegenesisVaultSpend is DegenesisFixture {
     }
 
     function test_CenturyAndQuantityRules_RecipientBoonApplies() public {
-        (, uint32 id) = _recipient();
+        (address who, uint32 id) = _recipient();
         TQ.retireCompleted(address(game), 100);
         uint256 packed = _slot(GameSlots.LEVEL);
         uint256 shift = GameSlots.LEVEL_OFFSET * 8;
@@ -504,6 +578,9 @@ contract DegenesisVaultSpend is DegenesisFixture {
         vm.expectRevert(); vault.spendDegenesis(id, true, 1, 0, budget);
         vm.stopPrank();
         vm.store(address(game), _boon(id), bytes32((uint256(game.currentDayView_g542950()) << 200) | (uint256(3) << 248)));
+        vm.prank(ContractAddresses.OWNER_GOVERNANCE);
+        vm.expectRevert(); vault.spendDegenesis(id, true, 1, 0, budget);
+        _approveVault(who);
         Snap memory before = _snap();
         _spendFor(id, true, 1, 0, budget);
         _assertExactSpend(before, 2.6 ether);
@@ -530,7 +607,7 @@ contract DegenesisVaultSpend is DegenesisFixture {
         uint256 cost = 100 * game.mintPrice();
         Snap memory before = _snap();
         vm.expectCall(address(quests), abi.encodeWithSelector(IDegenerusQuests.handlePurchase_g23478.selector, _fixtureGameDay(), id));
-        vm.expectCall(address(affiliate), abi.encodeWithSelector(affiliate.payAffiliateCombined_g3742656.selector, bytes32(0), id));
+        vm.expectCall(address(affiliate), abi.encodeWithSelector(affiliate.payAffiliateCombined_g3742656.selector, bytes32(type(uint256).max), id));
         vm.expectCall(address(coinflip), abi.encodeWithSelector(coinflip.armRecord.selector, RECORD_KIND_BUY, id, uint256(100)));
         _spendFor(id, false, 40_000, 0, budget);
         assertGt(coinflip.coinflipAmount(who), stake, "normal FLIP reward retained");

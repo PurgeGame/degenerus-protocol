@@ -22,7 +22,7 @@ contract GlamsterdamEndgame is DegenerusGameGameOverModule, DegenerusGameDegenes
         _purchaseWith(buyerId, quantity, boxOrder, affiliateCode, payKind, fresh, 0);
     }
 
-    function _degenesisPurchaseWith(uint32 recipientId, uint256 quantity, uint256 boxOrder) internal override {
-        _purchaseWith(recipientId, quantity, boxOrder, bytes32(0), MintPaymentKind.Claimable, 0, VAULT_WALLET_ID);
+    function _degenesisPurchaseWith(uint32 recipientId, uint256 quantity, uint256 boxOrder, bytes32 code) internal override {
+        _purchaseWith(recipientId, quantity, boxOrder, code, MintPaymentKind.Claimable, 0, VAULT_WALLET_ID);
     }
 }

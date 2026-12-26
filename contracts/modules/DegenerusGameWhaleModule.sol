@@ -257,13 +257,13 @@ contract DegenerusGameWhaleModule is DegenerusGameMintStreakUtils {
     }
 
     /// @notice Buy a recipient's whale passes using the Vault's restricted Degenesis funding.
-    function purchaseWhalePassForDegenesis(uint32 recipientId, uint256 quantity) external {
+    function purchaseWhalePassForDegenesis(uint32 recipientId, uint256 quantity, bytes32 code) external {
         if (address(this) != ContractAddresses.GAME || msg.sender != ContractAddresses.VAULT) revert E();
         _requireAllocated(recipientId);
         (uint24 passLevel, uint256 totalPrice, bool hasValidBoon, uint256 s0) =
             _whalePurchaseQuote(recipientId, quantity, true);
         _consumeWhaleBoon(recipientId, hasValidBoon, s0);
-        _deliverWhalePass(recipientId, VAULT_WALLET_ID, passLevel, quantity, totalPrice, 0, bytes32(0));
+        _deliverWhalePass(recipientId, VAULT_WALLET_ID, passLevel, quantity, totalPrice, 0, code);
     }
 
     function _whalePurchaseQuote(uint32 buyerId, uint256 quantity, bool gift)

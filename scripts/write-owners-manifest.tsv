@@ -82,6 +82,7 @@ OWNER	balancesPacked	modules/DegenerusGameGameOverModule.sol	_handleGameOverDrai
 OWNER	balancesPacked	modules/GamePurchase.sol	_processMintPayment debits claimable and afking from one packed snapshot; preserves the low-half sentinel and checks high-half sufficiency; _purchaseForWithCached applies the matching combined claimablePool debit
 OWNER	boonPacked	modules/GameFacade.sol	NOT A STORAGE WRITE: deityBoonData declares a local uint32 boonPacked = deityBoonPacked[deity] in a view; label collision with the storage identifier
 OWNER	boonPacked	modules/DegenerusGameBoonModule.sol	NOT A STORAGE WRITE: giveBoon's local uint32 boonPacked caches deityBoonPacked[deity]; the real store is deityBoonPacked (separate row)
+OWNER	boonPacked	modules/DegenerusGameDegenesisModule.sol	spendDegenesis sets the word of a recipient that has not approved the Vault aside for the purchase in the same frame and writes the identical word back; the purchase reads no boon and grants none
 OWNER	boonPacked	modules/DegenerusGameWhaleModule.sol	Consumes the applicable box/pass boon field with its masked one-shot write; other packed boons are preserved.
 OWNER	boonPacked	modules/GameBoonActions.sol	Internalized component retains the reviewed writer role: NOT A STORAGE WRITE: giveBoon's local uint32 boonPacked caches deityBoonPacked[deity]; the real store is deityBoonPacked (separate row)
 OWNER	boonPacked	modules/GamePurchaseBoon.sol	Purchase boost consumes the same packed tier/day fields in Game storage; no other fields or call authority change.

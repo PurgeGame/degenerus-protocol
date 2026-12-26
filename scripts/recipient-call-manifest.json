@@ -7243,7 +7243,7 @@
     "path": "contracts/modules/DegenerusGameDegenesisModule.sol",
     "scope": "DegenerusGameDegenesisModule._degenesisPurchaseWith",
     "kind": "opcode-or-value",
-    "expression": "ContractAddresses.GAME_MINT_MODULE.delegatecall(abi.encodeWithSelector( IDegenerusGameMintModule.purchaseWith.selector, recipientId, quantity, boxOrder, bytes32(0), MintPaymentKind.Claimable, uint256(0), VAULT_WALLET_ID ))",
+    "expression": "ContractAddresses.GAME_MINT_MODULE.delegatecall(abi.encodeWithSelector( IDegenerusGameMintModule.purchaseWith.selector, recipientId, quantity, boxOrder, code, MintPaymentKind.Claimable, uint256(0), VAULT_WALLET_ID ))",
     "count": 1,
     "review": "P5: guarded Vault budget spend passes the allocated recipient into the explicit-value purchase hook. Standalone Degenesis delegates to Mint with Vault payer; Endgame overrides it internally. Whale purchases retain their Pass delegatecall."
   },
@@ -7323,7 +7323,7 @@
     "path": "contracts/modules/DegenerusGameDegenesisModule.sol",
     "scope": "DegenerusGameDegenesisModule.spendDegenesis",
     "kind": "opcode-or-value",
-    "expression": "ContractAddresses.GAME_WHALE_MODULE.delegatecall(abi.encodeWithSelector( IDegenerusGameWhaleModule.purchaseWhalePassForDegenesis.selector, recipientId, quantity ))",
+    "expression": "ContractAddresses.GAME_WHALE_MODULE.delegatecall(abi.encodeWithSelector( IDegenerusGameWhaleModule.purchaseWhalePassForDegenesis.selector, recipientId, quantity, code ))",
     "count": 1,
     "review": "Game-context, Vault-only restricted spending delegates to the fixed Whale gift entry; the allocated recipient receives normal benefits and the Vault ledger alone pays under the exact cap. P5 must re-point this edge."
   },
@@ -7331,7 +7331,7 @@
     "path": "contracts/modules/DegenerusGameDegenesisModule.sol",
     "scope": "DegenerusGameDegenesisModule.spendDegenesis",
     "kind": "recipient-helper",
-    "expression": "_degenesisPurchaseWith(recipientId, quantity, boxOrder)",
+    "expression": "_degenesisPurchaseWith(recipientId, quantity, boxOrder, code)",
     "count": 1,
     "review": "P5: guarded Vault budget spend passes the allocated recipient into the explicit-value purchase hook. Standalone Degenesis delegates to Mint with Vault payer; Endgame overrides it internally. Whale purchases retain their Pass delegatecall."
   },
@@ -9019,7 +9019,7 @@
     "path": "contracts/modules/DegenerusGameWhaleModule.sol",
     "scope": "DegenerusGameWhaleModule.purchaseWhalePassForDegenesis",
     "kind": "recipient-helper",
-    "expression": "_deliverWhalePass(recipientId, VAULT_WALLET_ID, passLevel, quantity, totalPrice, 0, bytes32(0))",
+    "expression": "_deliverWhalePass(recipientId, VAULT_WALLET_ID, passLevel, quantity, totalPrice, 0, code)",
     "count": 1,
     "review": "Validated entry uses the shared whale quote and delivery: the ordinary entry passes the same buyer and payer, while the Game-context Vault-only gift entry fixes the Vault payer and allocated recipient. Only the ordinary entry accrues DeGenesis credit; recipient benefits and token payee rules are shared."
   },
@@ -11339,7 +11339,7 @@
     "path": "contracts/profiles/glamsterdam/GlamsterdamEndgame.sol",
     "scope": "GlamsterdamEndgame._degenesisPurchaseWith",
     "kind": "recipient-helper",
-    "expression": "_purchaseWith(recipientId, quantity, boxOrder, bytes32(0), MintPaymentKind.Claimable, 0, VAULT_WALLET_ID)",
+    "expression": "_purchaseWith(recipientId, quantity, boxOrder, code, MintPaymentKind.Claimable, 0, VAULT_WALLET_ID)",
     "count": 1,
     "review": "P9_COMPONENT_ROUTE: Compile-time shell override calls the shared component directly with identical arguments. It introduces no storage or dynamic recipient selection; constructor bootstrap is the same five affiliate arrays in the combined Coinflip profile."
   },
