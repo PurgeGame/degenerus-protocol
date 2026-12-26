@@ -243,6 +243,9 @@ Claims and levels:
 - **The minimum affiliate score for a level's sDGNRS claim only filters out dust.**
 - **A box's ticket levels count from the level at which it is opened.** Anyone can open it, so its owner
   cannot hold it back.
+- **A buyer can put off choosing a referrer.** A purchase with no valid code normally locks the buyer to none.
+  One sent with the reserved code that marks a Vault gift (all bits set) locks nothing, but the buyer gets no
+  kickback and the whole commission goes to the Vault or sDGNRS.
 - **Auto-rebuy can be switched between a daily request and its result.** That moves only where the player's
   own win lands, not whether it wins or how much.
 

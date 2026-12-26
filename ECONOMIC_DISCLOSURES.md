@@ -249,10 +249,13 @@ referrer's referrer on 1, chosen by a public hash of the calendar day, buyer and
 purchase by one buyer under one code on one day lands on the same position in that chain, and
 nothing is paid when that recipient is the buyer. A buyer without a referrer pays the Vault or
 sDGNRS on even odds, and a buyer whose first affiliate-routed purchase carries no valid code keeps
-that route, since a stored referral never changes. AFKing subscription deliveries are the exception
-to these rates: they accrue a flat 70 FLIP per unit per day at every level, with no fresh or
-recycled rate, taper or kickback, split 75/20/5 between the referrer and its two uplines, or evenly
-between the Vault and sDGNRS when the subscriber has no referrer or was referred by the Vault.
+that route, since a stored referral never changes. The reserved code that marks a Vault gift (all
+bits set) is the one exception: any buyer may send it, and the purchase takes the same route but
+stores nothing, so the buyer can still choose a referrer later. AFKing subscription deliveries are
+the exception to these rates: they accrue a flat 70 FLIP per unit per day at every level, with no
+fresh or recycled rate, taper or kickback, split 75/20/5 between the referrer and its two uplines,
+or evenly between the Vault and sDGNRS when the subscriber has no referrer or was referred by the
+Vault.
 
 Game EV depends on the product, activity, timing, prices and other participants. Do not extend a
 claim about ticket-ETH routing into a claim of zero house edge for every side-game. Craps uses
