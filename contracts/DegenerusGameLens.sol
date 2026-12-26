@@ -929,14 +929,15 @@ contract DegenerusGameLens is DegenerusGameMintStreakUtils {
     function loansDue(address game, uint24 dueLevel) external view returns (uint32[] memory ids) {
         uint256 base;
         assembly { base := _loansDueCount.slot }
-        uint256 count = _sload(game, _mapSlot(uint256(dueLevel), base));
+        // The head word: the count, then the first seven IDs.
+        uint256 word = _sload(game, _mapSlot(uint256(dueLevel), base));
         assembly { base := _loansDue.slot }
         uint256 inner = uint256(_mapSlot(uint256(dueLevel), base));
-        ids = new uint32[](count);
-        uint256 word;
-        for (uint256 i; i < count; ++i) {
-            if (i & 7 == 0) word = _sload(game, _mapSlot(i >> 3, inner));
-            ids[i] = uint32(word >> ((i & 7) * 32));
+        ids = new uint32[](uint32(word));
+        for (uint256 i; i < ids.length; ++i) {
+            uint256 lane = i + 1;
+            if (lane & 7 == 0) word = _sload(game, _mapSlot(lane >> 3, inner));
+            ids[i] = uint32(word >> ((lane & 7) * 32));
         }
     }
 

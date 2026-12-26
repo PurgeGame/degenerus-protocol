@@ -9,7 +9,7 @@
 # Columns: CLASS  identifier  file  rationale
 CLASS	identifier	file	rationale
 # Decimator jackpot integration (2026-10-05)
-HELPER	_loansDue	storage/DegenerusGameStorage.sol	_setLoanDueAt writes one packed lane of a due level's ID list; borrow appends and repay swap-and-pops through it.
+HELPER	_loansDue	storage/DegenerusGameStorage.sol	_appendLoanDue and _removeLoanDue write one packed lane of a due level's ID list past its first seven entries; borrow appends and repay swap-and-pops through them.
 HELPER	_redemptionReserveStored	storage/DegenerusGameStorage.sol	_setRedemptionReserve writes amount + 1; _releaseRedemptionReserve reclassifies completed or terminal reserve into ordinary sDGNRS claimable without changing claimablePool.
 HELPER	_subMeta	storage/DegenerusGameStorage.sol	Reverse-lookup lane helpers; AFKing owns insertion, moves and removal
 HELPER	_subscribers	storage/DegenerusGameStorage.sol	Packed 85-bit lane helpers and logical membership root; AFKing owns insertion, section changes, lane rewrites and removal
@@ -67,7 +67,7 @@ OWNER	_afkingResetDay	modules/GameMiner.sol	Internalized component retains the r
 OWNER	_loans	modules/DegenerusGameAdvanceModule.sol	Auto-repayment replaces the completed loan with a principal-zero retained tombstone.
 OWNER	_loans	modules/DegenerusGameGameOverModule.sol	Seizure replaces the completed loan with a principal-zero retained tombstone.
 OWNER	_loans	modules/GamePurchase.sol	Borrow writes the packed loan; repay replaces it with principal-zero tombstone and updates the swapped due-index lane.
-OWNER	_loansDueCount	modules/GamePurchase.sol	borrow increments and repay decrements the due level's open-loan count (sole writer); settlement only reads it and leaves the count behind.
+HELPER	_loansDueCount	storage/DegenerusGameStorage.sol	_appendLoanDue and _removeLoanDue write the due level's head word (count and first seven IDs) for borrow and repay (sole writers); settlement only reads it and leaves it behind.
 OWNER	_pendingBoxCount	modules/GameAfkingModule.sol	runSubscriberWork batches stamped-box increments; the monotonic opener decrements each paid obligation exactly once
 OWNER	_sdgnrsBonusLevel	modules/GameAfkingModule.sol	runSubscriberWork latches the level at which SDGNRS's bonus box fired; sole writer
 OWNER	_subBoxCount	modules/GameAfkingModule.sol	Box-section membership maintained by insert, mode change and same-section removal

@@ -463,8 +463,7 @@ abstract contract GamePurchase is
         if (principal < LOAN_MIN_PRINCIPAL || principal - ticketWei < minEthOut) revert E();
         uint32 lender = _resolveLender(principal);
         if (lender == 0) revert Insolvent();
-        uint256 index = _loansDueCount[dueLevel]++;
-        _setLoanDueAt(dueLevel, index, id);
+        uint256 index = _appendLoanDue(dueLevel, id);
         _loans[id] = principal | (uint256(lender) << LOAN_LENDER_SHIFT) | (uint256(lvl) << LOAN_START_SHIFT)
             | (uint256(dueLevel) << LOAN_DUE_SHIFT) | (index << LOAN_INDEX_SHIFT);
         _debitLender(lender, principal);
@@ -496,10 +495,8 @@ abstract contract GamePurchase is
         uint256 fresh = msg.value < owed ? msg.value : owed;
 
         uint256 index = uint32(loan >> LOAN_INDEX_SHIFT);
-        uint256 last = --_loansDueCount[due];
-        if (index != last) {
-            uint32 moved = _loanDueAt(due, last);
-            _setLoanDueAt(due, index, moved);
+        uint32 moved = _removeLoanDue(due, index);
+        if (moved != 0) {
             uint256 indexMask = uint256(type(uint32).max) << LOAN_INDEX_SHIFT;
             _loans[moved] = (_loans[moved] & ~indexMask) | (index << LOAN_INDEX_SHIFT);
         }

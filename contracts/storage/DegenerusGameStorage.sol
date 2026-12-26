@@ -5118,11 +5118,13 @@ abstract contract DegenerusGameStorage {
 
     /// @dev Open loan by account ID; zero means none. Packed: principal wei (bits 0-95),
     ///      lender wallet ID (96-103; Vault or sDGNRS), level at borrowing (104-127), due level (128-151),
-    ///      index in `_loansDue[due]` (152-183).
+    ///      index in the due level's list (152-183).
     mapping(uint32 => uint256) internal _loans;
-    /// @dev Account IDs due at each level, eight packed uint32 lanes per word.
+    /// @dev Account IDs due at each level from the eighth on, eight packed uint32 lanes per word:
+    ///      entry i is lane (i + 1) % 8 of word (i + 1) / 8. Word 0 is `_loansDueCount[due]`.
     mapping(uint24 => mapping(uint256 => uint256)) internal _loansDue;
-    /// @dev Open loans due at each level; seizure leaves a level's count behind.
+    /// @dev Head word of each due level's list: open loans in bits 0-31, the first seven account
+    ///      IDs above. Zero once the last loan is repaid; seizure leaves a level's word behind.
     mapping(uint24 => uint256) internal _loansDueCount;
 
     /// @dev Close new loans after a whole missed day beyond the normal daily cadence.
@@ -5153,14 +5155,45 @@ abstract contract DegenerusGameStorage {
             + (uint24(loan >> LOAN_DUE_SHIFT) - start - used) * LOAN_EARLY_FEE_BPS_PER_LEVEL) / 10_000;
     }
 
-    function _loanDueAt(uint24 due, uint256 i) internal view returns (uint32) {
-        return uint32(_loansDue[due][i >> 3] >> ((i & 7) << 5));
+    /// @dev Open loans due at `due` (after its settlement: the loans it settled).
+    function _loansDueLength(uint24 due) internal view returns (uint256) {
+        return uint32(_loansDueCount[due]);
     }
 
-    function _setLoanDueAt(uint24 due, uint256 i, uint32 id) internal {
-        uint256 shift = (i & 7) << 5;
-        uint256 word = _loansDue[due][i >> 3];
-        _loansDue[due][i >> 3] = (word & ~(uint256(type(uint32).max) << shift)) | (uint256(id) << shift);
+    function _loanDueAt(uint24 due, uint256 i) internal view returns (uint32) {
+        uint256 lane = i + 1;
+        uint256 word = lane < 8 ? _loansDueCount[due] : _loansDue[due][lane >> 3];
+        return uint32(word >> ((lane & 7) << 5));
+    }
+
+    /// @dev Put `id` in lane `lane` (1-7, or 0-7 past the head word) of a due-list word.
+    function _withLoanLane(uint256 lanes, uint256 lane, uint32 id) private pure returns (uint256) {
+        uint256 shift = (lane & 7) << 5;
+        return (lanes & ~(uint256(type(uint32).max) << shift)) | (uint256(id) << shift);
+    }
+
+    /// @dev Append `id` to the loans due at `due` and return its index.
+    function _appendLoanDue(uint24 due, uint32 id) internal returns (uint256 index) {
+        uint256 head = _loansDueCount[due];
+        index = uint32(head);
+        uint256 lane = index + 1;
+        if (lane < 8) head = _withLoanLane(head, lane, id);
+        else _loansDue[due][lane >> 3] = _withLoanLane(_loansDue[due][lane >> 3], lane, id);
+        _loansDueCount[due] = head + 1;
+    }
+
+    /// @dev Drop entry `index` from the loans due at `due`: the last entry takes its place and is
+    ///      returned (zero when `index` was the last).
+    function _removeLoanDue(uint24 due, uint256 index) internal returns (uint32 moved) {
+        uint256 head = _loansDueCount[due];
+        uint256 last = uint32(head) - 1;
+        if (index != last) {
+            moved = _loanDueAt(due, last);
+            uint256 lane = index + 1;
+            if (lane < 8) head = _withLoanLane(head, lane, moved);
+            else _loansDue[due][lane >> 3] = _withLoanLane(_loansDue[due][lane >> 3], lane, moved);
+        }
+        _loansDueCount[due] = last == 0 ? 0 : head - 1;
     }
 
     /// @dev Ordinary account: address only. Acquired account: former borrower plus its lender's

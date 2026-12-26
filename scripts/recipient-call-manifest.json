@@ -1827,7 +1827,7 @@
     "path": "contracts/DegenerusGameLens.sol",
     "scope": "DegenerusGameLens.loansDue",
     "kind": "recipient-helper",
-    "expression": "_sload(game, _mapSlot(i >> 3, inner))",
+    "expression": "_sload(game, _mapSlot(lane >> 3, inner))",
     "count": 1,
     "review": "TRANSITIVE_BASELINE: existing protocol/library helper reaches a pinned recipient site; complete call and caller are reviewed checkpoint routes. Any new expression or multiplicity requires review."
   },

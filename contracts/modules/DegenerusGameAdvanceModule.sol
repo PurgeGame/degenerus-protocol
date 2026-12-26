@@ -341,7 +341,7 @@ abstract contract DegenerusGameAdvanceModule is GameDailyInternals, DegenerusGam
     function _settleLoans(uint24 due, uint256 i, MineFlipGas.Meter memory meter, MineFlipGas.Result memory result)
         private returns (uint256, bool)
     {
-        uint256 count = _loansDueCount[due];
+        uint256 count = _loansDueLength(due);
         while (i < count) {
             uint32 id = _loanDueAt(due, i);
             uint256 loan = _loans[id];
@@ -506,7 +506,7 @@ abstract contract DegenerusGameAdvanceModule is GameDailyInternals, DegenerusGam
             // Scores routed to lvl (= level + 1) during the purchase phase just ended.
             _rewardTopAffiliate(lvl);
             level = lvl;
-            if (_loansDueCount[lvl] != 0) {
+            if (_loansDueLength(lvl) != 0) {
                 _setLoansDuePending(true);
                 loanSeizeCursor = 0;
             }

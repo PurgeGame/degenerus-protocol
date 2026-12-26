@@ -207,9 +207,11 @@ it is repaid or collected: a batch that closes while sDGNRS loans are open is pr
 - `_loans` (slot 62): one word per account: principal (bits 0–95), lender ID (96–103), level at
   borrowing (104–127), due level (128–151), list index (152–183). A closed
   loan is rewritten to bit 255 alone, so principal 0 means no open loan.
-- `_loansDue` (slot 63) and `_loansDueCount` (slot 64): each due level's account IDs, eight per
-  word, and its count. Repayment swaps the last ID into the freed lane; settlement deletes the loan
-  and leaves the list behind as history.
+- `_loansDueCount` (slot 64) and `_loansDue` (slot 63): each due level's list. The count word holds
+  the count (bits 0–31) and the first seven account IDs above it; later IDs sit eight per word in
+  `_loansDue`, ID `i` in lane `(i + 1) % 8` of word `(i + 1) / 8`. Repayment swaps the last ID into
+  the freed lane and zeroes the count word with the last loan; settlement deletes the loan and
+  leaves the list behind as history.
 - `loanSeizeCursor`: slot 4, bytes 16–19. The pending flag is bit 2 of `decimatorFlags` in slot 0,
   which the engine's selector reads.
 - Game-over settlement: bits 64–71 of `gameOverStatePacked` (slot 14) hold the level offset being

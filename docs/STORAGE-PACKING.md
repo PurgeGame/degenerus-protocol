@@ -38,7 +38,8 @@ Source: [contracts/storage/DegenerusGameStorage.sol](../contracts/storage/Degene
 | `rngDayTags` | 0–23; 24–47 | Absolute day tags for the two RNG slots. |
 | `centuryBonusUsed[id]` | 0–223; 224–255 | Used bonus value; level stamp. |
 | `_loans[id]` | 0–95; 96–103; 104–127; 128–151; 152–183; 255 | Principal wei; lender ID; start level; due level; due-list index; retained. Bits 184–254 are unused. |
-| `_loansDue[due][i/8]` | 32k–32k+31, k=i%8 | Eight due account IDs. |
+| `_loansDueCount[due]` | 0–31; 32k–32k+31, k=1..7 | Open loans due; due account IDs 0–6. Zero once the last loan is repaid. |
+| `_loansDue[due][(i+1)/8]` | 32k–32k+31, k=(i+1)%8 | Due account IDs from i = 7 on; word 0 is unused (`_loansDueCount[due]` holds it). |
 | `degenesisActive` | 0–79; 80–159; 160–183; 184–215 | Q budget; paid sDGNRS; bound day; settlement cursor (`GA_*`). |
 | `degenesisDays[day]` | 0–47; 48–79; 80 | Volume in `DEGENESIS_UNIT`; order count; split flag. |
 | `degenesisOrders[key]` | Three 85-bit lanes at 85k | Lane: ID 0–31; amount units 32–69; seconds into day 70–84. Bit 255 unused. |
