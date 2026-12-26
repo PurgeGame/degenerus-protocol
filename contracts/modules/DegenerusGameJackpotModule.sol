@@ -461,7 +461,6 @@ abstract contract DegenerusGameJackpotModule is GameJackpotEvents, GameDailyInte
         }
         work.quadrant = 4;
         result.progressed = true;
-        MineFlipGas.markProgress(meter);
         result.done = true;
         ++result.rewardBasis;
     }
@@ -628,7 +627,6 @@ abstract contract DegenerusGameJackpotModule is GameJackpotEvents, GameDailyInte
                 }
                 _retireJackpotWork();
                 result.progressed = true;
-                MineFlipGas.markProgress(meter);
                 result.done = true;
             }
         }

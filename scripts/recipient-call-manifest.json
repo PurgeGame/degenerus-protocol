@@ -4563,14 +4563,6 @@
     "path": "contracts/WWXRP.sol",
     "scope": "WWXRP._enterDraw",
     "kind": "external",
-    "expression": "game.currentLvl()",
-    "count": 1,
-    "review": "PINNED: WWXRP uses Game header, activity cache, boon and level before the request increments the level; allocated ID 3, claimable-first burn, no recipient callback. Overflow-safe sizing leaves held tokens waiting when the sum cannot fit. Both uint32 entry counters are checked before any write or Game call: a full counter refuses a player (ScoreOverflow) and skips GNRUS's entry, so the Game's request completes."
-  },
-  {
-    "path": "contracts/WWXRP.sol",
-    "scope": "WWXRP._enterDraw",
-    "kind": "external",
     "expression": "game.extsload_g2807007(bytes32(0))",
     "count": 1,
     "review": "PINNED: WWXRP uses Game header, activity cache, boon and level before the request increments the level; allocated ID 3, claimable-first burn, no recipient callback. Overflow-safe sizing leaves held tokens waiting when the sum cannot fit. Both uint32 entry counters are checked before any write or Game call: a full counter refuses a player (ScoreOverflow) and skips GNRUS's entry, so the Game's request completes."
@@ -8427,7 +8419,7 @@
     "path": "contracts/modules/DegenerusGameLootboxModule.sol",
     "scope": "DegenerusGameLootboxModule.resolveAfkingBox",
     "kind": "recipient-helper",
-    "expression": "_localboxResolveAfkingBox(id, amount, day, rngWord, activityScore)",
+    "expression": "_localboxResolveAfkingBox(id, amount, rngWord, activityScore)",
     "count": 1,
     "review": "P9_COMPONENT_ROUTE: Local box implementation is reached through the reviewed compile-time hook; fixed recipient IDs, EV accounting, spin/boon inputs and the existing recirculation frame remain in the shared body."
   },
@@ -9427,7 +9419,7 @@
     "path": "contracts/modules/GameAfkingModule.sol",
     "scope": "GameAfkingModule._openAfkingBox",
     "kind": "recipient-helper",
-    "expression": "_boxResolveAfkingBox(element, amount, day, word, score)",
+    "expression": "_boxResolveAfkingBox(element, amount, word, score)",
     "count": 1,
     "review": "Guarded Box component helper in Game storage; ordinary forwarding is internal. Preserves original arguments, external recipient guards, draw ordering, and whole-parent failure bubbling."
   },
@@ -9443,7 +9435,7 @@
     "path": "contracts/modules/GameAfkingModule.sol",
     "scope": "GameAfkingModule._runAfkingWork",
     "kind": "recipient-helper",
-    "expression": "_openAfkingBox( element, unitPrice * _subQuantity(lane), stampDay, word, _decodeSubScore((lane >> SUB_SCORE_SHIFT) & SUB_SCORE_MASK) )",
+    "expression": "_openAfkingBox( element, unitPrice * _subQuantity(lane), word, _decodeSubScore((lane >> SUB_SCORE_SHIFT) & SUB_SCORE_MASK) )",
     "count": 1,
     "review": "TRANSITIVE_BASELINE: existing protocol/library helper reaches a pinned recipient site; complete call and caller are reviewed checkpoint routes. Any new expression or multiplicity requires review."
   },
@@ -9835,7 +9827,7 @@
     "path": "contracts/modules/GameBoxInternals.sol",
     "scope": "GameBoxInternals._boxResolveAfkingBox",
     "kind": "recipient-helper",
-    "expression": "_componentDelegate(ContractAddresses.GAME_LOOTBOX_MODULE, abi.encodeWithSelector(IDegenerusGameLootboxModule.resolveAfkingBox.selector, id, amount, day, rngWord, activityScore))",
+    "expression": "_componentDelegate(ContractAddresses.GAME_LOOTBOX_MODULE, abi.encodeWithSelector(IDegenerusGameLootboxModule.resolveAfkingBox.selector, id, amount, rngWord, activityScore))",
     "count": 1,
     "review": "P9_COMPONENT_ROUTE: Box component boundary passes the committed word/seed and frozen order inputs unchanged to its named module pin; same-group override executes the local implementation. The retained self-delegate rollback/recirculation frame is separate."
   },
@@ -11163,7 +11155,7 @@
     "path": "contracts/profiles/eip170/Eip170Lootbox.sol",
     "scope": "Eip170Lootbox._boxResolveAfkingBox",
     "kind": "recipient-helper",
-    "expression": "_localboxResolveAfkingBox(id, amount, day, rngWord, activityScore)",
+    "expression": "_localboxResolveAfkingBox(id, amount, rngWord, activityScore)",
     "count": 1,
     "review": "P9_COMPONENT_ROUTE: Compile-time shell override calls the shared component directly with identical arguments. It introduces no storage or dynamic recipient selection; constructor bootstrap is the same five affiliate arrays in the combined Coinflip profile."
   },
@@ -11195,7 +11187,7 @@
     "path": "contracts/profiles/glamsterdam/GlamsterdamBox.sol",
     "scope": "GlamsterdamBox._boxResolveAfkingBox",
     "kind": "recipient-helper",
-    "expression": "_localboxResolveAfkingBox(id, amount, day, rngWord, activityScore)",
+    "expression": "_localboxResolveAfkingBox(id, amount, rngWord, activityScore)",
     "count": 1,
     "review": "P9_COMPONENT_ROUTE: Compile-time shell override calls the shared component directly with identical arguments. It introduces no storage or dynamic recipient selection; constructor bootstrap is the same five affiliate arrays in the combined Coinflip profile."
   },

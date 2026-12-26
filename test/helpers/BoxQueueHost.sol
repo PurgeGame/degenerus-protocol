@@ -117,11 +117,10 @@ contract QueueHost is GamePurchaseBox, DegenerusGame {
         if (!ok) assembly ("memory-safe") { revert(add(data, 32), mload(data)) }
     }
 
-    function afkingBox(address player, uint32 id, uint256 amount, uint24 day, uint256 rngWord) external {
+    function afkingBox(address player, uint32 id, uint256 amount, uint256 rngWord) external {
         (bool ok, bytes memory data) = ContractAddresses.GAME_LOOTBOX_MODULE.delegatecall(
             abi.encodeWithSignature(
-                "resolveAfkingBox(uint32,uint256,uint24,uint256,uint16)", id, amount, day, rngWord,
-                uint16(0)
+                "resolveAfkingBox(uint32,uint256,uint256,uint16)", id, amount, rngWord, uint16(0)
             )
         );
         if (!ok) assembly ("memory-safe") { revert(add(data, 32), mload(data)) }

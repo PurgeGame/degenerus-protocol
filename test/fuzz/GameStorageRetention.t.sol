@@ -88,11 +88,13 @@ contract GameRetentionTest is Test {
         assertEq(boon.consumeCoinflipBoon_g2902(7), 2500);
         (uint256 s0,) = boon.boonPacked(7);
         assertEq(s0, RETAINED);
-        assertFalse(boon.checkAndClearExpiredBoon(7), "sentinel is not a live boon");
+        boon.checkAndClearExpiredBoon(7);
+        (s0,) = boon.boonPacked(7);
+        assertEq(s0, RETAINED, "the sweep keeps the sentinel");
         boon.seed(RETAINED | (uint256(day) << 200) | (uint256(3) << 248));
         vm.warp(block.timestamp + 5 days);
         boon.setDay(day + 5);
-        assertFalse(boon.checkAndClearExpiredBoon(7));
+        boon.checkAndClearExpiredBoon(7);
         (s0,) = boon.boonPacked(7);
         assertEq(s0, RETAINED, "whale expiry preserves bit 255");
     }

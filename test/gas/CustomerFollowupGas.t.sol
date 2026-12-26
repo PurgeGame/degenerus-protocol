@@ -18,9 +18,8 @@ contract CustomerFollowupSeeder is DegenerusGameStorage {
     }
     function sealToday() external { dailyIdx = _wallDay(); }
     function decimator() external { _setDecWindowOpen(true); decBattleRounds[level + 1].openedDay = _gameDay(); }
-    function decimatorBoon(uint32 id, bool expired) external {
-        boonPacked[id].slot0 = (uint256(3) << BP_DECIMATOR_TIER_SHIFT)
-            | (uint256(_gameDay() - (expired ? 3 : 0)) << BP_DEITY_DECIMATOR_DAY_SHIFT);
+    function decimatorBoon(uint32 id) external {
+        boonPacked[id].slot0 = uint256(3) << BP_DECIMATOR_TIER_SHIFT;
     }
     function seedBoon(uint32 id, bool craps, bool expired) external {
         uint256 day = _gameDay() - (expired ? 3 : 0);
@@ -224,11 +223,11 @@ contract CustomerFollowupGasTest is DeployProtocol {
         CustomerFollowupSeeder(address(game)).decimator();
         vm.etch(address(game), code);
     }
-    function _decBoon(bool expired) private {
+    function _decBoon() private {
         uint32 id = game.walletIdOf_g3120(PLAYER);
         bytes memory code = address(game).code;
         vm.etch(address(game), type(CustomerFollowupSeeder).runtimeCode);
-        CustomerFollowupSeeder(address(game)).decimatorBoon(id, expired);
+        CustomerFollowupSeeder(address(game)).decimatorBoon(id);
         vm.etch(address(game), code);
     }
     function _dec() private { vm.prank(PLAYER); coin.decimatorBurn(0, 2_000, 0); }
@@ -242,10 +241,7 @@ contract CustomerFollowupGasTest is DeployProtocol {
         _existingMint(); _prepareDecimator(); _dec(); _begin(); _dec(); _end("decimator_repeat");
     }
     function test_Gas_DecimatorBoon() public {
-        _prepareDecimator(); _decBoon(false); _begin(); _dec(); _end("decimator_boon");
-    }
-    function test_Gas_DecimatorExpiredBoon() public {
-        _prepareDecimator(); _decBoon(true); _begin(); _dec(); _end("decimator_expired_boon");
+        _prepareDecimator(); _decBoon(); _begin(); _dec(); _end("decimator_boon");
     }
     function test_Gas_EmptyDecimatorDispatch() public {
         uint32 id = game.walletIdOf_g3120(PLAYER);

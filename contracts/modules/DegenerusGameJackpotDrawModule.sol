@@ -334,15 +334,11 @@ abstract contract DegenerusGameJackpotDrawModule is GameJackpotEvents, Degenerus
             MineFlipGas.Result memory settled = IJackpotBattleMeter(ContractAddresses.CRAPS).runDailyBattleWork(childAllowance);
             result.done = settled.done;
             result.rewardBasis += settled.rewardBasis;
-            if (settled.progressed) {
-                result.progressed = true;
-                MineFlipGas.markProgress(meter);
-            }
+            if (settled.progressed) result.progressed = true;
         }
         if (result.done) {
             dailyTicketBudgetsPacked &= ~_JACKPOT_BATTLE_PENDING;
             result.progressed = true;
-            MineFlipGas.markProgress(meter);
         }
     }
 
@@ -555,7 +551,6 @@ abstract contract DegenerusGameJackpotDrawModule is GameJackpotEvents, Degenerus
             work.paid -= uint128(c.credited);
             work.winner = uint16(c.i);
             result.progressed = true;
-            MineFlipGas.markProgress(c.meter);
         }
         if (c.i == c.n) {
             uint256 residue = work.paid;
@@ -564,7 +559,6 @@ abstract contract DegenerusGameJackpotDrawModule is GameJackpotEvents, Degenerus
             _retireJackpotWork();
             result.done = true;
             result.progressed = true;
-            MineFlipGas.markProgress(c.meter);
         }
         MineFlipGas.finish(c.meter);
     }

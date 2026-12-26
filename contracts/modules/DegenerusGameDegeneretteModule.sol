@@ -278,6 +278,9 @@ abstract contract DegenerusGameDegeneretteModule is GameBoxInternals,
         c.rngWord = _lootboxWord(c.index);
         c.startPos = c.pos;
         _setActiveDegeneretteCursor(c.pos + 1);
+        // Each bet's memory is reused by the next; only the values in c outlive it.
+        uint256 free;
+        assembly ("memory-safe") { free := mload(0x40) }
         while (c.pos < c.qlen) {
             uint256 bet = _loadDegeneretteBet(c.index, c.pos);
             if (!MineFlipGas.canRun(c.meter, _betGasMaximum(bet), BET_TAIL_GAS)) break;
@@ -285,6 +288,7 @@ abstract contract DegenerusGameDegeneretteModule is GameBoxInternals,
             _setActiveDegeneretteCursor(c.pos + 1);
             ++result.rewardBasis;
             _resolveBet(bet, uint32(c.index), uint64(c.pos), c.rngWord, c.acc);
+            assembly ("memory-safe") { mstore(0x40, free) }
             MineFlipGas.markProgress(c.meter);
         }
         _flushOwner(c.acc);

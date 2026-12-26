@@ -14,9 +14,9 @@ abstract contract GameBoxInternals is GameComponentCall {
         _componentDelegate(ContractAddresses.GAME_LOOTBOX_MODULE, abi.encodeWithSelector(IDegenerusGameLootboxModule.resolveHumanBoxOrder.selector, buffer, position, entry, rngWord, currentLevel));
     }
 
-    function _boxResolveAfkingBox(uint32 id, uint256 amount, uint24 day, uint256 rngWord, uint16 activityScore)
+    function _boxResolveAfkingBox(uint32 id, uint256 amount, uint256 rngWord, uint16 activityScore)
         internal virtual {
-        _componentDelegate(ContractAddresses.GAME_LOOTBOX_MODULE, abi.encodeWithSelector(IDegenerusGameLootboxModule.resolveAfkingBox.selector, id, amount, day, rngWord, activityScore));
+        _componentDelegate(ContractAddresses.GAME_LOOTBOX_MODULE, abi.encodeWithSelector(IDegenerusGameLootboxModule.resolveAfkingBox.selector, id, amount, rngWord, activityScore));
     }
 
     function _boxResolveLootboxDirect(uint32 id, uint256 amount, uint256 rngWord, uint16 activityScore)

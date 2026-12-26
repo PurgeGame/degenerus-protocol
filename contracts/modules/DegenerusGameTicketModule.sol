@@ -509,7 +509,7 @@ contract DegenerusGameTicketModule is GameJackpotEvents, DegenerusGameJackpotDra
         (c.packed, c.owed, c.rem) = _readOwed(c.packed, c.snapDone, shift, rk, lvl, qi, ownerPos, entropy);
         c.stream = TicketEntropy.identity(rk, lvl, qi, ownerPos);
         {
-        uint256 available = MineFlipGas.available(meter);
+        uint256 available = MineFlipGas.remaining(meter);
         // A low-gas miner may commit a shorter aligned prefix. Never consume
         // any of the reserve needed to write its complete continuation state.
         uint256 overhead = MineFlipGas.scale(meter, TAIL + SOLO_BASE + MineFlipGas.CHECK_RESERVE);

@@ -689,16 +689,15 @@ abstract contract DegenerusGameLootboxModule is GameBoxInternals, GamePurchaseBo
     ///      the stamp-only box never records.
     /// @param id Box owner (resolved by the GameAfkingModule open leg from the subscription).
     /// @param amount The stamped spend in wei.
-    /// @param day The stamp's process day; neither the seed nor the event uses it.
     /// @param rngWord The active published session word, retained until all pending boxes finish.
     /// @param activityScore The stamped activity score in whole points (the FROZEN EV input).
-    function resolveAfkingBox(uint32 id, uint256 amount, uint24 day, uint256 rngWord, uint16 activityScore)
+    function resolveAfkingBox(uint32 id, uint256 amount, uint256 rngWord, uint16 activityScore)
         external
     {
-        _localboxResolveAfkingBox(id, amount, day, rngWord, activityScore);
+        _localboxResolveAfkingBox(id, amount, rngWord, activityScore);
     }
 
-    function _localboxResolveAfkingBox(uint32 id, uint256 amount, uint24 day, uint256 rngWord, uint16 activityScore)
+    function _localboxResolveAfkingBox(uint32 id, uint256 amount, uint256 rngWord, uint16 activityScore)
         internal
     {
         if (amount == 0) return;

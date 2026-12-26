@@ -42,7 +42,7 @@ contract EvOpenHost is QueueHost {
 
     function scoredSingle(uint32 id, uint256 amount, uint16 score, uint256 word, bool afk) external {
         _call(afk
-            ? abi.encodeWithSignature("resolveAfkingBox(uint32,uint256,uint24,uint256,uint16)", id, amount, uint24(1), word, score)
+            ? abi.encodeWithSignature("resolveAfkingBox(uint32,uint256,uint256,uint16)", id, amount, word, score)
             : abi.encodeWithSignature("resolveLootboxDirect(uint32,uint256,uint256,uint16)", id, amount, word, score));
     }
 

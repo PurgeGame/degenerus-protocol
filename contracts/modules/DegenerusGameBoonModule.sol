@@ -191,14 +191,13 @@ abstract contract DegenerusGameBoonModule is GameBoxInternals, GamePurchaseBoon,
     // Boon Maintenance
     // =========================================================================
 
-    /// @notice Clear all expired boons for a player and report if any remain active.
+    /// @notice Clear all expired boons for a player.
     /// @dev Called in Game context before a box-drawn or protocol-drawn boon is applied.
     ///      Loads both packed slots (2 SLOADs), checks all boon categories for deity
     ///      and time-based expiry, clears expired fields in memory, writes back only
     ///      changed slots (at most 2 SSTOREs).
     /// @param id Wallet ID of the player to check and clear expired boons for
-    /// @return hasAnyBoon True if the player has at least one active (non-expired) boon
-    function checkAndClearExpiredBoon(uint32 id) public payable returns (bool hasAnyBoon) {
+    function checkAndClearExpiredBoon(uint32 id) public payable {
         // Delegatecall-only: address(this) == GAME under the nested dispatch. A direct call on the
         // deployed module would trap the in-flight msg.value (empty local state returns silently).
         if (address(this) != ContractAddresses.GAME) revert OnlyDelegatecall();
@@ -277,7 +276,6 @@ abstract contract DegenerusGameBoonModule is GameBoxInternals, GamePurchaseBoon,
             if (deityDay != 0 && deityDay != currentDay) {
                 s0 = s0 & BP_DECIMATOR_CLEAR;
                 changed0 = true;
-                decimatorTierLocal = 0;
             }
         }
 
@@ -337,28 +335,20 @@ abstract contract DegenerusGameBoonModule is GameBoxInternals, GamePurchaseBoon,
         }
 
         // --- Slot 1: Craps (the low lane) ---
-        bool crapsLive;
         {
             uint256 lane = s1 & BP_LANE_MASK;
-            if (lane & BP_LANE_TIER_MASK != 0) {
-                if (_boonLaneLive(lane, currentDay)) {
-                    crapsLive = true;
-                } else {
-                    s1 = s1 & ~BP_LANE_MASK;
-                    changed1 = true;
-                }
+            if (lane & BP_LANE_TIER_MASK != 0 && !_boonLaneLive(lane, currentDay)) {
+                s1 = s1 & ~BP_LANE_MASK;
+                changed1 = true;
             }
         }
 
         // --- Slot 1: ETH / FLIP degenerette lanes and the WWXRP ecosystem lane. ---
-        bool currencyBoonLive;
         for (uint256 i; i < 3; ++i) {
             uint256 laneShift = BP_DEGEN_LANE0_SHIFT + i * 24;
             uint256 lane = (s1 >> laneShift) & BP_LANE_MASK;
             if (lane & BP_LANE_TIER_MASK == 0) continue;
-            if (_boonLaneLive(lane, currentDay)) {
-                currencyBoonLive = true;
-            } else {
+            if (!_boonLaneLive(lane, currentDay)) {
                 s1 = s1 & ~(BP_LANE_MASK << laneShift);
                 changed1 = true;
             }
@@ -367,16 +357,6 @@ abstract contract DegenerusGameBoonModule is GameBoxInternals, GamePurchaseBoon,
         // Write back only changed slots
         if (changed0) bp.slot0 = (s0) | BP_SLOT0_RETAINED;
         if (changed1) bp.slot1 = s1 | BP_SLOT1_RETAINED;
-
-        return (whaleDayLocal != 0 ||
-            lazyPassDayLocal != 0 ||
-            coinflipTierLocal != 0 ||
-            lootboxTierLocal != 0 ||
-            purchaseTierLocal != 0 ||
-            decimatorTierLocal != 0 ||
-            currencyBoonLive ||
-            crapsLive ||
-            deityPassTierLocal != 0);
     }
 
     /// @notice Emitted when a box-drawn boon is discarded rather than delivered — the

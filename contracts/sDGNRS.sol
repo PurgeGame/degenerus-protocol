@@ -431,12 +431,14 @@ contract sDGNRS {
     /// @return pull The batch's reserve, isolated from ordinary Game claimable (at most
     ///         `gameClaimable` − 1).
     function closeRedemptionBatch_g165517(uint256 gameClaimable) external onlyGame returns (uint256 pull) {
+        // The escrow is exactly the open batch's tokens: one word answers the usual empty close.
+        uint256 escrowed = _escrowedSupply - 1;
+        if (escrowed == 0 || _settlingBatch != 0) return 0;
         uint32 id = _openBatch;
         RedemptionBatch storage batch = _redemptionBatches[id & 1];
         uint256 tokens = batch.tokens;
-        if (batch.id != id || tokens == 0 || _settlingBatch != 0) return 0;
+        if (batch.id != id || tokens == 0) return 0;
 
-        uint256 escrowed = _escrowedSupply - 1;
         uint256 holderBase = _totalSupply + escrowed;
         uint256 claimable = gameClaimable > 1 ? gameClaimable - 1 : 0;
         // Live legs pay only from the Game reserve, so token custody waits for the ending.

@@ -161,6 +161,15 @@ contract ExternalDoorAccountsTest is DeployProtocol {
         return bytes32(uint256(GameSlotKeys.byId(id, GameSlots.BOON_PACKED)) + 1);
     }
 
+    /// @dev Puts the Game at level `lvl`, where the token reads it: Game slot 0.
+    function _setGameLevel(uint24 lvl) internal {
+        bytes32 slot = bytes32(GameSlots.LEVEL);
+        uint256 shift = GameSlots.LEVEL_OFFSET * 8;
+        uint256 word = uint256(vm.load(address(game), slot));
+        vm.store(address(game), slot, bytes32((word & ~(uint256(0xFFFFFF) << shift)) | (uint256(lvl) << shift)));
+        assertEq(game.currentLvl(), lvl);
+    }
+
     /// @dev A live, non-deity WWXRP lane of `tier` stamped today for wallet `id`.
     function _seedWwxrpLane(uint32 id, uint256 tier) internal {
         bytes32 s = _boonSlot1(id);
@@ -397,7 +406,7 @@ contract ExternalDoorAccountsTest is DeployProtocol {
     /// @notice At level x99 P's entry for A also enters the century incinerator as A.
     function test_Enter_X99Incinerator_CarriesAccount() public {
         _fundWwxrp(account, 1_000);
-        vm.mockCall(address(game), abi.encodeWithSignature("currentLvl()"), abi.encode(uint24(199)));
+        _setGameLevel(199);
         vm.recordLogs();
         vm.prank(operator);
         wwxrp.enterDraw(accountId, 100);

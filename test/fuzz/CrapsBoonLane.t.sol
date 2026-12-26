@@ -220,7 +220,7 @@ contract CrapsBoonLane is Test {
         uint256 wwxrpLane = _lane(3, false, d) << 232;
         gameModule.writeSlot1(PLAYER, wwxrpLane);
 
-        assertTrue(gameModule.checkAndClearExpiredBoon(PLAYER), "live WWXRP lane was ignored");
+        gameModule.checkAndClearExpiredBoon(PLAYER);
         assertEq(gameModule.slot1Of(PLAYER), wwxrpLane, "live WWXRP lane was cleared");
 
         // The coinflip and craps callers cannot reach the WWXRP lane.
@@ -233,14 +233,15 @@ contract CrapsBoonLane is Test {
         // An ETH bet spends only its own lane; the WWXRP boon stays live beside it.
         gameModule.writeSlot1(PLAYER, wwxrpLane | (_lane(1, false, d) << 184));
         assertEq(gameModule.consumeDegeneretteBoon(PLAYER, 0), 400);
-        assertTrue(gameModule.checkAndClearExpiredBoon(PLAYER), "WWXRP lane lost after ETH consume");
-        assertEq(gameModule.slot1Of(PLAYER), wwxrpLane | (1 << 24));
+        gameModule.checkAndClearExpiredBoon(PLAYER);
+        assertEq(gameModule.slot1Of(PLAYER), wwxrpLane | (1 << 24), "WWXRP lane lost after ETH consume");
 
         // The WWXRP caller spends it once at tier x 400.
         vm.prank(ContractAddresses.WWXRP);
         assertEq(gameModule.consumeCoinflipBoon_g2902(PLAYER), 1200, "WWXRP caller missed its lane");
         assertEq(gameModule.slot1Of(PLAYER), 1 << 24, "WWXRP lane not spent");
-        assertFalse(gameModule.checkAndClearExpiredBoon(PLAYER), "spent WWXRP lane still live");
+        gameModule.checkAndClearExpiredBoon(PLAYER);
+        assertEq(gameModule.slot1Of(PLAYER), 1 << 24, "spent WWXRP lane still live");
     }
 
     /// @dev WWXRP reaches only slot1 bits 232..255: every other boon (all of slot0 and the

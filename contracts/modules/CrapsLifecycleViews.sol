@@ -179,7 +179,6 @@ abstract contract CrapsLifecycleViews is CrapsBattleStorage {
             w.postedStake = (w.played / _BONUS_CHIPS) * _MAX_PICKED_CHIPS;
             w.bound = uint48(_jackpotSlotOf(day, period));
             w.highMult = highMult;
-            w.terms = w.stakeUnits | (highMult << _TERM_HIGH_SHIFT);
         }
         w.key = bytes32(uint256(w.bound));
         return w;

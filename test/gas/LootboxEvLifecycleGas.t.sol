@@ -21,8 +21,8 @@ contract EvLifecycleGasHost is QueueHost {
 
     function workWithAfk(address player, uint256 word) external returns (MineFlipGas.Result memory result) {
         (bool ok, bytes memory data) = ContractAddresses.GAME_LOOTBOX_MODULE.delegatecall(
-            abi.encodeWithSignature("resolveAfkingBox(uint32,uint256,uint24,uint256,uint16)",
-                _walletIdOf(player), uint256(1 ether), uint24(1), word, uint16(400)));
+            abi.encodeWithSignature("resolveAfkingBox(uint32,uint256,uint256,uint16)",
+                _walletIdOf(player), uint256(1 ether), word, uint16(400)));
         if (!ok) assembly ("memory-safe") { revert(add(data, 32), mload(data)) }
         (ok, data) = ContractAddresses.GAME_AFKING_MODULE.delegatecall(
             abi.encodeWithSignature("runHumanBoxWork_g315(uint256)", uint256(25_000_000)));

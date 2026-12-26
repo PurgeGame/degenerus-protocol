@@ -3914,7 +3914,8 @@ abstract contract DegenerusGameStorage {
     ///   [136-159] deityPurchaseDay     uint24   Deity-source day for ticket boost
     ///   [160-167] purchaseTier         uint8    0=none, 1=5%, 2=15%, 3=25%
     ///   [168-175] decimatorTier        uint8    0=none, 1=10%, 2=25%, 3=50%
-    ///   [176-199] deityDecimatorDay    uint24   Deity-source day for decimator
+    ///   [176-199] deityDecimatorDay    uint24   Deity-source day for decimator; stays zero (no
+    ///                                           deity menu offers decimator boons)
     ///   [200-223] whaleDay             uint24   Day whale boon was awarded
     ///   [224-247] deityWhaleDay        uint24   Deity-source day for whale boon
     ///   [248-249] whaleTier            uint2    0=none, 1=10%, 2=20%, 3=35%
@@ -3929,7 +3930,8 @@ abstract contract DegenerusGameStorage {
     ///                                           stats on award and hold no boon state
     ///   [72-79]   deityPassTier        uint8    0=none, 1=10%, 2=20%, 3=35%
     ///   [80-103]  deityPassDay         uint24   Day deity pass boon was awarded
-    ///   [104-127] deityDeityPassDay    uint24   Deity-granted deity pass boon day
+    ///   [104-127] deityDeityPassDay    uint24   Deity-granted deity pass boon day; stays zero (no
+    ///                                           deity menu offers deity-pass boons)
     ///   [128-151] lazyPassDay          uint24   Day lazy pass boon was awarded
     ///   [152-175] deityLazyPassDay     uint24   Deity-source day for lazy pass boon
     ///   [176-183] lazyPassTier         uint8    0=none, 1=10%, 2=25%, 3=50%
@@ -4055,7 +4057,7 @@ abstract contract DegenerusGameStorage {
         ~(uint256((1 << 56) - 1) << 128);
 
     // =========================================================================
-    // Boon Tier <-> BPS Decode/Encode Helpers
+    // Boon Tier -> BPS Decode Helpers
     // =========================================================================
 
     /// @dev Decode coinflip tier to BPS. Tier: 0=0, 1=500, 2=1000, 3=2500.
@@ -4130,46 +4132,6 @@ abstract contract DegenerusGameStorage {
         if (tier == 3) return 5000;
         if (tier == 2) return 2500;
         if (tier == 1) return 1000;
-        return 0;
-    }
-
-    /// @dev Encode coinflip BPS to tier. 500->1, 1000->2, 2500->3, else 0.
-    function _coinflipBpsToTier(uint16 bps) internal pure returns (uint8) {
-        if (bps >= 2500) return 3;
-        if (bps >= 1000) return 2;
-        if (bps >= 500) return 1;
-        return 0;
-    }
-
-    /// @dev Encode purchase BPS to tier. 500->1, 1500->2, 2500->3, else 0.
-    function _purchaseBpsToTier(uint16 bps) internal pure returns (uint8) {
-        if (bps >= 2500) return 3;
-        if (bps >= 1500) return 2;
-        if (bps >= 500) return 1;
-        return 0;
-    }
-
-    /// @dev Encode decimator BPS to tier. 1000->1, 2500->2, 5000->3, else 0.
-    function _decimatorBpsToTier(uint16 bps) internal pure returns (uint8) {
-        if (bps >= 5000) return 3;
-        if (bps >= 2500) return 2;
-        if (bps >= 1000) return 1;
-        return 0;
-    }
-
-    /// @dev Encode whale BPS to tier. 1000->1, 2000->2, 3500->3, else 0.
-    function _whaleBpsToTier(uint16 bps) internal pure returns (uint8) {
-        if (bps >= 3500) return 3;
-        if (bps >= 2000) return 2;
-        if (bps >= 1000) return 1;
-        return 0;
-    }
-
-    /// @dev Encode lazy pass BPS to tier. 1000->1, 2500->2, 5000->3, else 0.
-    function _lazyPassBpsToTier(uint16 bps) internal pure returns (uint8) {
-        if (bps >= 5000) return 3;
-        if (bps >= 2500) return 2;
-        if (bps >= 1000) return 1;
         return 0;
     }
 

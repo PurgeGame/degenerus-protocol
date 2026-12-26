@@ -88,6 +88,15 @@ contract WwxrpWalletIdsTest is DeployProtocol {
         return bytes32(uint256(GameSlotKeys.byId(id, GameSlots.BOON_PACKED)) + 1);
     }
 
+    /// @dev Puts the Game at level `lvl`, where the token reads it: Game slot 0.
+    function _setGameLevel(uint24 lvl) internal {
+        bytes32 slot = bytes32(GameSlots.LEVEL);
+        uint256 shift = GameSlots.LEVEL_OFFSET * 8;
+        uint256 word = uint256(vm.load(address(game), slot));
+        vm.store(address(game), slot, bytes32((word & ~(uint256(0xFFFFFF) << shift)) | (uint256(lvl) << shift)));
+        assertEq(game.currentLvl(), lvl);
+    }
+
     /// @dev A live, non-deity WWXRP lane of `tier` stamped today for wallet `id`.
     function _seedWwxrpLane(uint32 id, uint256 tier) internal {
         bytes32 s = _boonSlot1(id);
@@ -334,7 +343,7 @@ contract WwxrpWalletIdsTest is DeployProtocol {
     /// @notice An x99 burn writes ONE incinerator slot `cum | id << 192` (the next slot untouched);
     ///         resolve returns the reference winner's ID and credits it.
     function test_Incinerator_OneSlotEntry_ResolveReturnsAndCreditsId() public {
-        vm.mockCall(address(game), abi.encodeWithSignature("currentLvl()"), abi.encode(uint24(199)));
+        _setGameLevel(199);
         address p1 = makeAddr("incin_1");
         address p2 = makeAddr("incin_2");
         _fund(p1, 1_000);

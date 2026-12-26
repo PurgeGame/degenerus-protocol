@@ -590,6 +590,11 @@ contract JackpotBattle is CrapsLifecycleViews, CrapsProgressiveActions {
             // and the scoreboard floors the peak the same way, so every cutoff on the schedule
             // lands on an exact figure and the flooring can only discard sub-FLIP dust.
             uint256 score = (peakFlip * _BPS_DENOMINATOR) / (uint256(w.bankroll));
+            // The bounties and the house money, and NOTHING else. What the field busted away is
+            // deleted where it busted. Donations sit in the scoreboard's seed field and pay in
+            // full, outside the protocol-bonus rounding.
+            uint256 pot = (w.stakeUnits * (entrants + w.extraUnits) + boost + ((g >> _BG_SEED_SHIFT) & _BG_SEED_MASK))
+                * _BATTLE_STAKE_UNIT + w.extraPot;
             // The logged pot is the whole pot the field pays out, donations and boost included.
             emit CrapsBattleFinalized(
                 w.key,
@@ -598,7 +603,7 @@ contract JackpotBattle is CrapsLifecycleViews, CrapsProgressiveActions {
                 peakFlip,
                 endFlip,
                 score,
-                ((entrants + w.extraUnits) * w.stakeUnits + boost + ((g >> _BG_SEED_SHIFT) & _BG_SEED_MASK)) * _BATTLE_STAKE_UNIT + w.extraPot
+                pot
             );
             // THE COMP LANE'S SHARE: two percent of the bankroll this field actually ran, seat by
             // seat — a high seat runs `highMult` copies — and nothing else. Bounties, donations,
@@ -627,12 +632,6 @@ contract JackpotBattle is CrapsLifecycleViews, CrapsProgressiveActions {
             uint64 seat = uint64(uint32(g >> _BG_WINNER_SHIFT));
             uint256 winnerId = _jackpotSeatId(slot, seat, ownN, dayBase, dayN);
             uint256 winnerWord = _loadBet(winnerId);
-            // Donations sit in the scoreboard's seed field and pay in full, outside the
-            // protocol-bonus rounding.
-            uint256 donated = (g >> _BG_SEED_SHIFT) & _BG_SEED_MASK;
-            // The bounties and the house money, and NOTHING else. What the field busted away is
-            // deleted where it busted.
-            uint256 pot = (w.stakeUnits * (entrants + w.extraUnits) + boost + donated) * _BATTLE_STAKE_UNIT + w.extraPot;
             payBattlePot(
                 uint64(slot), w.key, winnerId, pot, boost * _BATTLE_STAKE_UNIT, word
             );

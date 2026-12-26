@@ -344,13 +344,11 @@ interface IDegenerusGameLootboxModule {
     ///      boxes). Called by the GameAfkingModule open leg.
     /// @param id The reward account's wallet ID.
     /// @param amount The stamped spend in wei (boons OFF ⇒ amount == spend)
-    /// @param day The stamp's process day; unused by the resolution.
     /// @param rngWord The active published session word, passed by the caller
     /// @param activityScore The stamped activity score in whole points (the frozen EV input)
     function resolveAfkingBox(
         uint32 id,
         uint256 amount,
-        uint24 day,
         uint256 rngWord,
         uint16 activityScore
     ) external;
@@ -392,8 +390,7 @@ interface IDegenerusGameBoonModule {
 
     /// @notice Clear all expired boons for a player
     /// @param id Wallet ID of the player (boon state key)
-    /// @return hasAnyBoon True if any active boon remains
-    function checkAndClearExpiredBoon(uint32 id) external payable returns (bool hasAnyBoon);
+    function checkAndClearExpiredBoon(uint32 id) external payable;
 }
 
 /// @title IDegenerusGameDegeneretteModule

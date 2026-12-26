@@ -409,8 +409,12 @@ abstract contract CrapsBattleStorage is LootboxCraps, CrapsCustomTerms {
         /// @dev The ten-chip round this window plays — what the match key is built on.
         uint256 played;
         /// @dev The FLIP value of the seven chips an entrant may place; the dice scatter the rest.
+        ///      Filled by the schedule decoders for the opening announcement; custom decoding
+        ///      leaves it zero and a started jackpot round does not reprice it.
         uint256 postedStake;
         uint256 stakeUnits;
+        /// @dev A custom battle's bounty and high multiple as its match key packs them; only
+        ///      custom decoding sets it.
         uint256 terms;
         uint256 tier;
         /// @dev The multiple THIS field's high-roller lane runs at, or zero where it has none. A

@@ -38,9 +38,9 @@ contract WwxrpRecyclingGameMock {
         return playerActivityScore[id];
     }
     function setLevel(uint24 value) external { level = value; }
-    function currentLvl() external view returns (uint24) { return level; }
     function extsload_g2807007(bytes32 slot) external view returns (bytes32) {
-        if (slot == bytes32(0)) return bytes32(uint256(currentDayView_g542950) << 24);
+        // Slot 0: the requested day in bits 24..47, the level in bits 96..119.
+        if (slot == bytes32(0)) return bytes32((uint256(currentDayView_g542950) << 24) | (uint256(level) << 96));
         return bytes32(0);
     }
 }

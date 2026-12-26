@@ -139,9 +139,6 @@ interface IDrawGame {
     function resolveAccount_g7029(uint32 id, address caller)
         external view returns (address key, address payee, bool authorized);
 
-    /// @notice DegenerusGame's current level.
-    function currentLvl() external view returns (uint24);
-
     /// @notice Consume wallet `id`'s WWXRP boon through the caller-specific Game dispatch
     ///         (0 returns 0).
     function consumeCoinflipBoon_g2902(uint32 id) external returns (uint16);
@@ -809,15 +806,16 @@ contract WWXRP {
     }
 
     function _enterDraw(uint32 id, address payee, uint256 amount) private {
-        // The requested logical day lives in Game slot 0 bits 24..47.
-        uint24 day = uint24(uint256(game.extsload_g2807007(bytes32(0))) >> 24);
+        // The requested logical day lives in Game slot 0 bits 24..47, the level in bits 96..119.
+        uint256 gameWord = uint256(game.extsload_g2807007(bytes32(0)));
+        uint24 day = uint24(gameWord >> 24);
         uint8 bucket = _bucketOf(day, id);
         uint256 header = _readDrawHeader(day, bucket);
         uint256 count = uint32(header >> 192);
         // Level-x99 burns double as century BAF-incinerator entries: the same
         // burn and weight also arm the next x00 bracket's skip draw, against its
         // uint192 accumulator.
-        uint24 lvl = game.currentLvl();
+        uint24 lvl = uint24(gameWord >> 96);
         bool century = lvl % 100 == 99;
         // Both entry counters are checked before anything is written or consumed. GNRUS enters
         // inside the Game's daily request, so a full counter skips its burn (its WWXRP waits)

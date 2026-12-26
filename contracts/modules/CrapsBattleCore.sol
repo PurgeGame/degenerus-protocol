@@ -239,7 +239,6 @@ abstract contract CrapsBattleCore is CrapsBattleStorage {
                         w.bankroll = r.bankroll;
                         w.goal = uint128(uint256(r.bankroll) * _SCHED_GOAL);
                         w.played = _schedRound(r.bankroll);
-                        w.postedStake = w.played / _BONUS_CHIPS * _MAX_PICKED_CHIPS;
                         w.stakeUnits = r.bountyUnits;
                         w.drawn = r.drawnCount;
                         w.extraUnits = r.drawnUnits - r.drawnCount;
@@ -667,8 +666,6 @@ abstract contract CrapsBattleCore is CrapsBattleStorage {
             w.played = (c & _CB_PLAYED_MASK);
             w.bankroll = uint128(w.played * ((c >> _CB_BANK_SHIFT) & _CB_BANK_MASK));
             w.goal = uint128(uint256(w.bankroll) * ((c >> _CB_GOAL_SHIFT) & _CB_GOAL_MASK));
-            // The maximum a player may place directly: seven of the ten chips.
-            w.postedStake = (w.played / _BONUS_CHIPS) * _MAX_PICKED_CHIPS;
             w.stakeUnits = (c >> _CB_STAKE_SHIFT) & _BSTAKE_MAX;
             // Fixed at creation, and no day's draw can move it: a custom battle's high lane is a
             // term its creator named, not a thing the protocol rolls.
@@ -861,7 +858,6 @@ abstract contract CrapsBattleCore is CrapsBattleStorage {
             w.postedStake = (w.played / _BONUS_CHIPS) * _MAX_PICKED_CHIPS;
             w.bound = uint48(_slotOf(day, period));
             w.highMult = highMult;
-            w.terms = w.stakeUnits | (highMult << _TERM_HIGH_SHIFT);
         }
         w.key = bytes32(uint256(w.bound));
         return w;

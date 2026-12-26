@@ -609,7 +609,6 @@ contract DegenerusGameWhaleModule is DegenerusGameMintStreakUtils {
         // Levels 3+: baseCost, boon applies discount to baseCost
         // benefitValue = undiscounted package value; derives totalPrice + the level 0-2 bonus
         // tickets. Degenesis credit, lootbox, and pool splits all scale on totalPrice (paid).
-        uint256 totalPrice;
         uint256 benefitValue;
         uint32 bonusEntries;
         // priceForLevel(startLevel) is pure; compute once so both the level-0-2 bonus-entry calc
@@ -619,24 +618,13 @@ contract DegenerusGameWhaleModule is DegenerusGameMintStreakUtils {
         if (currentLevel <= 2) {
             benefitValue = 0.24 ether;
             uint256 balance = benefitValue - baseCost;
-            if (balance != 0) {
-                bonusEntries = uint32((balance * 4) / startLevelPrice);
-            }
-            if (hasValidBoon) {
-                totalPrice =
-                    (benefitValue * (10_000 - boonDiscountBps)) /
-                    10_000;
-            } else {
-                totalPrice = benefitValue;
-            }
+            bonusEntries = uint32((balance * 4) / startLevelPrice);
         } else {
             benefitValue = baseCost;
-            if (hasValidBoon) {
-                totalPrice = (baseCost * (10_000 - boonDiscountBps)) / 10_000;
-            } else {
-                totalPrice = baseCost;
-            }
         }
+        uint256 totalPrice = hasValidBoon
+            ? (benefitValue * (10_000 - boonDiscountBps)) / 10_000
+            : benefitValue;
         if (hasValidBoon) {
             // Clear lazy pass fields (consumed)
             bpLazy.slot1 = (s1 & BP_LAZY_PASS_CLEAR) | BP_SLOT1_RETAINED;

@@ -89,12 +89,6 @@ abstract contract GameBoonActions is GamePurchaseBoon {
         uint8 tier = uint8(s0 >> BP_DECIMATOR_TIER_SHIFT);
         if (tier == 0) return 0;
 
-        uint24 currentDay = uint24(_gameDay());
-        uint24 deityDay = uint24(s0 >> BP_DEITY_DECIMATOR_DAY_SHIFT);
-        if (deityDay != 0 && deityDay != currentDay) {
-            bp.slot0 = (s0 & BP_DECIMATOR_CLEAR) | BP_SLOT0_RETAINED;
-            return 0;
-        }
         boostBps = _decimatorTierToBps(tier);
         bp.slot0 = (s0 & BP_DECIMATOR_CLEAR) | BP_SLOT0_RETAINED;
         emit BoonConsumed(id, 3, boostBps);
@@ -156,20 +150,6 @@ abstract contract GameBoonActions is GamePurchaseBoon {
         uint8 boonType
     );
 
-    /// @dev Whale boon discount tiers 1/2/3 (10%, 20%, 35%).
-    uint16 internal constant LOOTBOX_WHALE_BOON_DISCOUNT_10_BPS = 1000;
-
-    uint16 internal constant LOOTBOX_WHALE_BOON_DISCOUNT_20_BPS = 2000;
-
-    uint16 internal constant LOOTBOX_WHALE_BOON_DISCOUNT_35_BPS = 3500;
-
-    /// @dev Lazy pass boon discount tiers (10%, 25%, 50%).
-    uint16 internal constant LOOTBOX_LAZY_PASS_DISCOUNT_10_BPS = 1000;
-
-    uint16 internal constant LOOTBOX_LAZY_PASS_DISCOUNT_25_BPS = 2500;
-
-    uint16 internal constant LOOTBOX_LAZY_PASS_DISCOUNT_50_BPS = 5000;
-
     /// @dev Tier identifier for 10% deity pass discount boon (1000 bps)
     uint8 internal constant DEITY_PASS_BOON_TIER_10 = 1;
 
@@ -178,33 +158,6 @@ abstract contract GameBoonActions is GamePurchaseBoon {
 
     /// @dev Tier identifier for the tier-3 deity pass discount boon (35%, 3500 bps)
     uint8 internal constant DEITY_PASS_BOON_TIER_35 = 3;
-
-    /// @dev 5% bonus in basis points for coinflip boon
-    uint16 internal constant LOOTBOX_BOON_BONUS_BPS = 500;
-
-    /// @dev 10% bonus in basis points for coinflip boon
-    uint16 internal constant LOOTBOX_COINFLIP_10_BONUS_BPS = 1000;
-
-    /// @dev 25% bonus in basis points for coinflip boon
-    uint16 internal constant LOOTBOX_COINFLIP_25_BONUS_BPS = 2500;
-
-    /// @dev 5% ticket boost in basis points
-    uint16 internal constant LOOTBOX_PURCHASE_BOOST_5_BONUS_BPS = 500;
-
-    /// @dev 15% ticket boost in basis points
-    uint16 internal constant LOOTBOX_PURCHASE_BOOST_15_BONUS_BPS = 1500;
-
-    /// @dev 25% ticket boost in basis points
-    uint16 internal constant LOOTBOX_PURCHASE_BOOST_25_BONUS_BPS = 2500;
-
-    /// @dev 10% decimator boost in basis points
-    uint16 internal constant LOOTBOX_DECIMATOR_10_BONUS_BPS = 1000;
-
-    /// @dev 25% decimator boost in basis points
-    uint16 internal constant LOOTBOX_DECIMATOR_25_BONUS_BPS = 2500;
-
-    /// @dev 50% decimator boost in basis points
-    uint16 internal constant LOOTBOX_DECIMATOR_50_BONUS_BPS = 5000;
 
     /// @dev Activity award: +10 to the mint-level count and quest streak
     uint24 internal constant LOOTBOX_ACTIVITY_BOON_10_BONUS = 10;
@@ -406,13 +359,10 @@ abstract contract GameBoonActions is GamePurchaseBoon {
         // storage slot once (a pointer, not a cached value — reads stay live). The two
         // slot-less branches (quest-shield, whale-pass) simply never touch it.
         BoonPacked storage bp = boonPacked[id];
-        // Coinflip boons (types 1-3) — slot0
+        // Coinflip boons (types 1-3) — slot0; the type is the tier
         if (boonType <= BOON_COINFLIP_25) {
-            uint16 bps = boonType == BOON_COINFLIP_25
-                ? LOOTBOX_COINFLIP_25_BONUS_BPS
-                : (boonType == BOON_COINFLIP_10 ? LOOTBOX_COINFLIP_10_BONUS_BPS : LOOTBOX_BOON_BONUS_BPS);
             uint256 s0 = bp.slot0;
-            uint8 newTier = _coinflipBpsToTier(bps);
+            uint8 newTier = boonType;
             uint8 existingTier = uint8(s0 >> BP_COINFLIP_TIER_SHIFT);
             if (!_heldBoonLive(uint24(s0 >> BP_COINFLIP_DAY_SHIFT), uint24(s0 >> BP_DEITY_COINFLIP_DAY_SHIFT),
                 COINFLIP_BOON_EXPIRY_DAYS, currentDay)) existingTier = 0;
@@ -426,7 +376,7 @@ abstract contract GameBoonActions is GamePurchaseBoon {
                 s0 = (s0 & ~(uint256(BP_MASK_24) << BP_DEITY_COINFLIP_DAY_SHIFT)) | (uint256(deityDayVal) << BP_DEITY_COINFLIP_DAY_SHIFT);
                 bp.slot0 = (s0) | BP_SLOT0_RETAINED;
             }
-            if (!isDeity) emit LootBoxReward(id, 2, originalAmount, bps);
+            if (!isDeity) emit LootBoxReward(id, 2, originalAmount, _coinflipTierToBps(newTier));
             return;
         }
 
@@ -454,11 +404,8 @@ abstract contract GameBoonActions is GamePurchaseBoon {
 
         // Ticket boost boons (types 7, 8, 9) — slot0
         if (boonType == BOON_PURCHASE_5 || boonType == BOON_PURCHASE_15 || boonType == BOON_PURCHASE_25) {
-            uint16 bps = boonType == BOON_PURCHASE_25
-                ? LOOTBOX_PURCHASE_BOOST_25_BONUS_BPS
-                : (boonType == BOON_PURCHASE_15 ? LOOTBOX_PURCHASE_BOOST_15_BONUS_BPS : LOOTBOX_PURCHASE_BOOST_5_BONUS_BPS);
             uint256 s0 = bp.slot0;
-            uint8 newTier = _purchaseBpsToTier(bps);
+            uint8 newTier = boonType - BOON_PURCHASE_5 + 1;
             uint8 existingTier = uint8(s0 >> BP_PURCHASE_TIER_SHIFT);
             if (!_heldBoonLive(uint24(s0 >> BP_PURCHASE_DAY_SHIFT), uint24(s0 >> BP_DEITY_PURCHASE_DAY_SHIFT),
                 PURCHASE_BOOST_EXPIRY_DAYS, currentDay)) existingTier = 0;
@@ -471,48 +418,36 @@ abstract contract GameBoonActions is GamePurchaseBoon {
                 s0 = (s0 & ~(uint256(BP_MASK_24) << BP_DEITY_PURCHASE_DAY_SHIFT)) | (uint256(deityDayVal) << BP_DEITY_PURCHASE_DAY_SHIFT);
                 bp.slot0 = (s0) | BP_SLOT0_RETAINED;
             }
-            if (!isDeity) emit LootBoxReward(id, 14 + newTier, originalAmount, bps);
+            if (!isDeity) emit LootBoxReward(id, 14 + newTier, originalAmount, _purchaseTierToBps(newTier));
             return;
         }
 
-        // Decimator boost boons (types 13, 14, 15) — slot0 (no award day, only tier + deity day)
+        // Decimator boost boons (types 13, 14, 15) — slot0 (tier only: no award day, and no
+        // deity menu offers these types)
         if (boonType == BOON_DECIMATOR_10 || boonType == BOON_DECIMATOR_25 || boonType == BOON_DECIMATOR_50) {
-            uint16 bps = boonType == BOON_DECIMATOR_50
-                ? LOOTBOX_DECIMATOR_50_BONUS_BPS
-                : (boonType == BOON_DECIMATOR_25 ? LOOTBOX_DECIMATOR_25_BONUS_BPS : LOOTBOX_DECIMATOR_10_BONUS_BPS);
             uint256 s0 = bp.slot0;
-            uint8 newTier = _decimatorBpsToTier(bps);
+            uint8 newTier = boonType - BOON_DECIMATOR_10 + 1;
             uint8 existingTier = uint8(s0 >> BP_DECIMATOR_TIER_SHIFT);
-            // Only a genuine tier upgrade applies the boon and (re)sets its deity-day; an
-            // ignored lower/equal-tier roll is a no-op and must not zero a held deity boon.
+            // Only a genuine tier upgrade applies the boon.
             if (newTier > existingTier) {
                 s0 = (s0 & ~(uint256(BP_MASK_8) << BP_DECIMATOR_TIER_SHIFT)) | (uint256(newTier) << BP_DECIMATOR_TIER_SHIFT);
-                uint24 deityDayVal = isDeity ? uint24(day) : uint24(0);
-                s0 = (s0 & ~(uint256(BP_MASK_24) << BP_DEITY_DECIMATOR_DAY_SHIFT)) | (uint256(deityDayVal) << BP_DEITY_DECIMATOR_DAY_SHIFT);
                 bp.slot0 = (s0) | BP_SLOT0_RETAINED;
             }
-            if (!isDeity) emit LootBoxReward(id, 8, originalAmount, bps);
+            if (!isDeity) emit LootBoxReward(id, 8, originalAmount, _decimatorTierToBps(newTier));
             return;
         }
 
         // Whale discount boons (types 16, 23, 24) — slot0
         if (boonType == BOON_WHALE_10 || boonType == BOON_WHALE_20 || boonType == BOON_WHALE_35) {
-            uint16 bps = boonType == BOON_WHALE_35
-                ? LOOTBOX_WHALE_BOON_DISCOUNT_35_BPS
-                : (boonType == BOON_WHALE_20 ? LOOTBOX_WHALE_BOON_DISCOUNT_20_BPS : LOOTBOX_WHALE_BOON_DISCOUNT_10_BPS);
             uint256 s0 = bp.slot0;
-            uint8 newTier = _whaleBpsToTier(bps);
+            uint8 newTier = boonType == BOON_WHALE_35 ? uint8(3) :
+                            (boonType == BOON_WHALE_20 ? uint8(2) : uint8(1));
             uint8 existingTier = uint8(s0 >> BP_WHALE_TIER_SHIFT) & 3;
             // A dead lane never blocks a fresh award: the deity gift path applies without the
             // box-roll expiry sweep, so liveness is re-checked here — a deity-stamped lane lives
             // only on its day, a lootbox-rolled one for the same four days purchaseWhalePass honours.
-            {
-                uint24 heldDay = uint24(s0 >> BP_WHALE_DAY_SHIFT);
-                uint24 heldDeityDay = uint24(s0 >> BP_DEITY_WHALE_DAY_SHIFT);
-                bool live = heldDay != 0 &&
-                    (heldDeityDay != 0 ? heldDeityDay == currentDay : currentDay <= heldDay + 4);
-                if (!live) existingTier = 0;
-            }
+            if (!_heldBoonLive(uint24(s0 >> BP_WHALE_DAY_SHIFT), uint24(s0 >> BP_DEITY_WHALE_DAY_SHIFT),
+                4, currentDay)) existingTier = 0;
             // Only a genuine tier upgrade applies the boon and (re)sets its expiry; an
             // ignored lower/equal-tier roll is a no-op and must not refresh the timer.
             if (newTier > existingTier) {
@@ -523,7 +458,7 @@ abstract contract GameBoonActions is GamePurchaseBoon {
                 s0 = (s0 & ~(uint256(BP_MASK_24) << BP_DEITY_WHALE_DAY_SHIFT)) | (uint256(deityDayVal) << BP_DEITY_WHALE_DAY_SHIFT);
                 bp.slot0 = (s0) | BP_SLOT0_RETAINED;
             }
-            if (!isDeity) emit LootBoxReward(id, 9, originalAmount, bps);
+            if (!isDeity) emit LootBoxReward(id, 9, originalAmount, _whaleTierToBps(newTier));
             return;
         }
 
@@ -561,8 +496,6 @@ abstract contract GameBoonActions is GamePurchaseBoon {
             if (tier > existingTier) {
                 s1 = (s1 & ~(uint256(BP_MASK_8) << BP_DEITY_PASS_TIER_SHIFT)) | (uint256(tier) << BP_DEITY_PASS_TIER_SHIFT);
                 s1 = (s1 & ~(uint256(BP_MASK_24) << BP_DEITY_PASS_DAY_SHIFT)) | (uint256(uint24(currentDay)) << BP_DEITY_PASS_DAY_SHIFT);
-                uint24 deityDayVal = isDeity ? uint24(day) : uint24(0);
-                s1 = (s1 & ~(uint256(BP_MASK_24) << BP_DEITY_DEITY_PASS_DAY_SHIFT)) | (uint256(deityDayVal) << BP_DEITY_DEITY_PASS_DAY_SHIFT);
                 bp.slot1 = s1 | BP_SLOT1_RETAINED;
             }
             if (!isDeity) {
@@ -586,15 +519,17 @@ abstract contract GameBoonActions is GamePurchaseBoon {
             return;
         }
 
-        // ETH / FLIP stake boons (32-37) and WWXRP ecosystem boons (38-40) use
-        // independent 24-bit lanes. A roll competes only within its own lane.
-        // ETH / FLIP consume on a bet; WWXRP consumes through the token's actions.
-        if (boonType >= BOON_DEGEN_ETH_4 && boonType <= BOON_WWXRP_12) {
-            // 32/33/34 -> ETH, 35/36/37 -> FLIP, 38/39/40 -> WWXRP.
-            // within a lane the three types map to tier 1/2/3 (+4/8/12%).
+        // ETH / FLIP stake boons (32-37), WWXRP ecosystem boons (38-40) and craps stake boons
+        // (41-43) use independent 24-bit lanes. A roll competes only within its own lane.
+        // ETH / FLIP consume on a bet; WWXRP consumes through the token's actions; the craps
+        // lane is spent by the next paid craps burn, its tier riding the coinflip family's wire
+        // values, which the craps table pays at 5/10/15%.
+        if (boonType >= BOON_DEGEN_ETH_4 && boonType <= BOON_CRAPS_15) {
+            // 32/33/34 -> ETH, 35/36/37 -> FLIP, 38/39/40 -> WWXRP, 41/42/43 -> craps (slot1's
+            // low lane); within a lane the three types map to tier 1/2/3.
             uint8 offset = boonType - BOON_DEGEN_ETH_4;
             uint8 newTier = (offset % 3) + 1;
-            uint256 laneShift = BP_DEGEN_LANE0_SHIFT + uint256(offset / 3) * 24;
+            uint256 laneShift = boonType >= BOON_CRAPS_5 ? 0 : BP_DEGEN_LANE0_SHIFT + uint256(offset / 3) * 24;
             uint256 s1 = bp.slot1;
             uint256 lane = (s1 >> laneShift) & BP_LANE_MASK;
             // A dead lane never blocks a fresh award: the deity gift path applies without
@@ -612,48 +547,18 @@ abstract contract GameBoonActions is GamePurchaseBoon {
                     newTier;
                 bp.slot1 = ((s1 & ~(BP_LANE_MASK << laneShift)) | (fresh << laneShift)) | BP_SLOT1_RETAINED;
             }
+            // The value field is the rolled boonType itself (32-43): unlike bps —
+            // identical across currencies — it identifies both the lane and size.
             if (!isDeity) {
-                // The value field is the rolled boonType itself (32-40): unlike bps —
-                // identical across currencies — it identifies both the currency and size.
-                emit LootBoxReward(id, 13, originalAmount, boonType);
+                emit LootBoxReward(id, boonType >= BOON_CRAPS_5 ? uint8(14) : uint8(13), originalAmount, boonType);
             }
-            return;
-        }
-
-        // Craps stake boons (types 41-43) — slot1's LOW lane, the same 24-bit encoding a
-        // degenerette lane uses. One lane, spent by the next paid craps burn; the tier rides the
-        // coinflip family's wire values and the craps table pays it at 5/10/15%.
-        if (boonType >= BOON_CRAPS_5) {
-            uint8 newTier = boonType - BOON_CRAPS_5 + 1;
-            uint256 s1 = bp.slot1;
-            uint256 lane = s1 & BP_LANE_MASK;
-            // A dead lane never blocks a fresh award: the deity gift path applies without
-            // the box-roll expiry sweep, so liveness is re-checked here, not assumed swept.
-            uint8 heldTier = _boonLaneLive(lane, uint24(currentDay))
-                ? uint8(lane & BP_LANE_TIER_MASK)
-                : 0;
-            // Only a genuine tier upgrade applies the boon and (re)sets its expiry; an
-            // ignored lower/equal-tier roll is a no-op and must not refresh the timer.
-            if (newTier > heldTier) {
-                uint256 stamp = (isDeity ? uint256(uint24(day)) : uint256(uint24(currentDay))) &
-                    BP_LANE_DAY_MASK;
-                bp.slot1 = ((s1 & ~BP_LANE_MASK) |
-                    (stamp << BP_LANE_DAY_SHIFT) |
-                    (isDeity ? BP_LANE_DEITY_BIT : 0) |
-                    newTier) | BP_SLOT1_RETAINED;
-            }
-            // The value field is the rolled boonType (41-43), which names the tier directly.
-            if (!isDeity) emit LootBoxReward(id, 14, originalAmount, boonType);
             return;
         }
 
         // Lazy pass discount boons (types 29, 30, 31) — slot1
         if (boonType == BOON_LAZY_PASS_10 || boonType == BOON_LAZY_PASS_25 || boonType == BOON_LAZY_PASS_50) {
-            uint16 bps = boonType == BOON_LAZY_PASS_50
-                ? LOOTBOX_LAZY_PASS_DISCOUNT_50_BPS
-                : (boonType == BOON_LAZY_PASS_25 ? LOOTBOX_LAZY_PASS_DISCOUNT_25_BPS : LOOTBOX_LAZY_PASS_DISCOUNT_10_BPS);
             uint256 s1 = bp.slot1;
-            uint8 newTier = _lazyPassBpsToTier(bps);
+            uint8 newTier = boonType - BOON_LAZY_PASS_10 + 1;
             uint8 existingTier = uint8(s1 >> BP_LAZY_PASS_TIER_SHIFT);
             if (!_heldBoonLive(uint24(s1 >> BP_LAZY_PASS_DAY_SHIFT), uint24(s1 >> BP_DEITY_LAZY_PASS_DAY_SHIFT),
                 4, currentDay)) existingTier = 0;
@@ -667,7 +572,7 @@ abstract contract GameBoonActions is GamePurchaseBoon {
                 s1 = (s1 & ~(uint256(BP_MASK_24) << BP_DEITY_LAZY_PASS_DAY_SHIFT)) | (uint256(deityDayVal) << BP_DEITY_LAZY_PASS_DAY_SHIFT);
                 bp.slot1 = s1 | BP_SLOT1_RETAINED;
             }
-            if (!isDeity) emit LootBoxReward(id, 11, originalAmount, bps);
+            if (!isDeity) emit LootBoxReward(id, 11, originalAmount, _lazyPassTierToBps(newTier));
         }
     }
 

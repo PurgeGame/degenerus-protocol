@@ -873,17 +873,16 @@ abstract contract GameAfkingModule is GameBoxInternals, DegenerusGameMintStreakU
     }
 
     /// @dev Materialize ONE subscriber's stamped afking box. The box uses the published active
-    ///      session word and subscriber ID; the stamp day identifies the cohort, not the seed.
+    ///      session word and subscriber ID.
     ///      The level reads live inside `resolveAfkingBox`. Each stamp opens exactly once
     ///      because the opener walks the box section in order and its cursor only moves
     ///      forward. `resolveLootboxDirect` uses a different action tag.
     /// @param element The subscriber ID whose stamped box is materialized.
     /// @param amount The box spend in wei: the cohort's unit price times the member's quantity.
-    /// @param day The cohort's stamp day.
     /// @param word The published active session word, read once by the caller.
     /// @param score The member's frozen activity score.
-    function _openAfkingBox(uint32 element, uint256 amount, uint24 day, uint256 word, uint16 score) private {
-        _boxResolveAfkingBox(element, amount, day, word, score);
+    function _openAfkingBox(uint32 element, uint256 amount, uint256 word, uint16 score) private {
+        _boxResolveAfkingBox(element, amount, word, score);
     }
 
     /// @notice Open stamped boxes belonging to the unlocked active session.
@@ -907,12 +906,14 @@ abstract contract GameAfkingModule is GameBoxInternals, DegenerusGameMintStreakU
         // Preparation for this day stamped every paid box; the next preparation waits for
         // pending to reach zero, so the reset day, the cohort price and the protocol BOUGHT
         // bits still describe this cohort.
-        uint24 stampDay = _afkingResetDay;
         uint256 unitPrice = _unpackMilliEthToWei(_afkingCohortPriceMilli);
         uint8 protocolFlags = _afkingProtocolFlags;
         uint256 word = _lootboxWord(_rngReadBuffer());
         // Cache three lanes at a time. Membership cannot change until pending is zero.
         uint256 lanes = _subscriberWordAt(cursor) >> ((cursor % 3) * SUB_LANE_BITS);
+        // Each box commits before its memory is reused; nothing it allocates outlives it.
+        uint256 free;
+        assembly ("memory-safe") { free := mload(0x40) }
         while (true) {
             uint256 lane = lanes & SUB_LANE_MASK;
             uint32 element = uint32(lane);
@@ -927,11 +928,11 @@ abstract contract GameAfkingModule is GameBoxInternals, DegenerusGameMintStreakU
                 _openAfkingBox(
                     element,
                     unitPrice * _subQuantity(lane),
-                    stampDay,
                     word,
                     _decodeSubScore((lane >> SUB_SCORE_SHIFT) & SUB_SCORE_MASK)
                 );
                 ++result.rewardBasis;
+                assembly ("memory-safe") { mstore(0x40, free) }
             }
             ++cursor;
             MineFlipGas.markProgress(meter);
@@ -969,6 +970,9 @@ abstract contract GameAfkingModule is GameBoxInternals, DegenerusGameMintStreakU
         uint256 cur = boxCursor;
         uint256 qlen = boxReadCount;
         uint24 currentLevel = level + 1;
+        // Each entry commits before its memory is reused; nothing it allocates outlives it.
+        uint256 free;
+        assembly ("memory-safe") { free := mload(0x40) }
         while (cur < qlen) {
             uint256 entry = _boxEntryAt(idx, cur);
             uint256 boxes = _boxEntryCount(entry);
@@ -979,6 +983,7 @@ abstract contract GameAfkingModule is GameBoxInternals, DegenerusGameMintStreakU
             result.progressed = true;
             MineFlipGas.markProgress(meter);
             result.rewardBasis += boxes;
+            assembly ("memory-safe") { mstore(0x40, free) }
         }
         if (cur == qlen && MineFlipGas.canRun(meter, 0, HUMAN_TAIL_GAS)) {
             humanReadComplete = true;

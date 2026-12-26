@@ -456,6 +456,20 @@ abstract contract DegenerusGameMintStreakUtils is DegenerusGameStorage {
             levelUnitsAfter = BitPackingLib.MASK_16;
         }
 
+        // Every exit below writes the level units pair.
+        data = BitPackingLib.setPacked(
+            prevData,
+            BitPackingLib.LEVEL_UNITS_SHIFT,
+            BitPackingLib.MASK_16,
+            levelUnitsAfter
+        );
+        data = BitPackingLib.setPacked(
+            data,
+            BitPackingLib.LEVEL_UNITS_LEVEL_SHIFT,
+            BitPackingLib.MASK_24,
+            lvl
+        );
+
         // ---------------------------------------------------------------------
         // Early exit: new level below one whole ticket's worth of units
         // (4 * QTY_SCALE = 1 ticket) — not counted as "minted": no mint-day
@@ -464,18 +478,6 @@ abstract contract DegenerusGameMintStreakUtils is DegenerusGameStorage {
         // ---------------------------------------------------------------------
 
         if (!sameLevel && levelUnitsAfter < 4 * QTY_SCALE) {
-            data = BitPackingLib.setPacked(
-                prevData,
-                BitPackingLib.LEVEL_UNITS_SHIFT,
-                BitPackingLib.MASK_16,
-                levelUnitsAfter
-            );
-            data = BitPackingLib.setPacked(
-                data,
-                BitPackingLib.LEVEL_UNITS_LEVEL_SHIFT,
-                BitPackingLib.MASK_24,
-                lvl
-            );
             if (data != prevData) {
                 mintPacked_[player] = data;
                 emit MintRecorded(player, data);
@@ -489,29 +491,17 @@ abstract contract DegenerusGameMintStreakUtils is DegenerusGameStorage {
 
         uint24 day = _currentMintDay();
         data = _setMintDay(
-            prevData,
+            data,
             day,
             BitPackingLib.DAY_SHIFT,
             BitPackingLib.MASK_24
         );
 
         // ---------------------------------------------------------------------
-        // Same level: Just update units
+        // Same level: units and mint day only
         // ---------------------------------------------------------------------
 
         if (sameLevel) {
-            data = BitPackingLib.setPacked(
-                data,
-                BitPackingLib.LEVEL_UNITS_SHIFT,
-                BitPackingLib.MASK_16,
-                levelUnitsAfter
-            );
-            data = BitPackingLib.setPacked(
-                data,
-                BitPackingLib.LEVEL_UNITS_LEVEL_SHIFT,
-                BitPackingLib.MASK_24,
-                lvl
-            );
             if (data != prevData) {
                 mintPacked_[player] = data;
                 emit MintRecorded(player, data);
@@ -573,18 +563,6 @@ abstract contract DegenerusGameMintStreakUtils is DegenerusGameStorage {
             BitPackingLib.LEVEL_COUNT_SHIFT,
             BitPackingLib.MASK_24,
             total
-        );
-        data = BitPackingLib.setPacked(
-            data,
-            BitPackingLib.LEVEL_UNITS_SHIFT,
-            BitPackingLib.MASK_16,
-            levelUnitsAfter
-        );
-        data = BitPackingLib.setPacked(
-            data,
-            BitPackingLib.LEVEL_UNITS_LEVEL_SHIFT,
-            BitPackingLib.MASK_24,
-            lvl
         );
         // A pass freeze/type clearance above is already in data
 

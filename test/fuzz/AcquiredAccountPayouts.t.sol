@@ -331,7 +331,7 @@ contract AcquiredAccountPayoutsTest is AccountFixture {
                 lootbox,
                 abi.encodeCall(
                     DegenerusGameLootboxModule.resolveAfkingBox,
-                    (id, 10 ether, game.currentDayView_g542950(), word, uint16(0))
+                    (id, 10 ether, word, uint16(0))
                 )
             );
         } else if (kind == Box.Redemption) {

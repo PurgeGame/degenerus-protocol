@@ -660,7 +660,7 @@ contract BoonPackedWalletIds is DeployProtocol {
         assertEq(ext.x_consumeDecimatorBoost(0), 0);
         assertEq(ext.x_consumeDegeneretteBoon(0, 0), 0);
         assertEq(ext.x_consumeDegeneretteBoon(0, 1), 0);
-        assertFalse(abi.decode(ext.x_delegate(boon, abi.encodeCall(DegenerusGameBoonModule.checkAndClearExpiredBoon, (0))), (bool)));
+        ext.x_delegate(boon, abi.encodeCall(DegenerusGameBoonModule.checkAndClearExpiredBoon, (0)));
 
         _assertNoWritesTo(s0Slot, s1Slot);
         _assertIdZeroEmpty();

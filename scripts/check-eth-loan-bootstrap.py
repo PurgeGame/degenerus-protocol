@@ -86,10 +86,13 @@ SOURCES = (
 #   IDs. Principal, fees, prices and the order of the list stay the same, so the model is unaffected.
 # Reviewed 2026-12-25 (sixth edit): WhaleModule's Vault-funded gift passes on the referral code it is
 #   given. Prices, awards and the loan functions stay the same, so the model is unaffected.
+# Reviewed 2026-12-25 (seventh edit): Storage drops unused boost encoders, MintStreakUtils writes the
+#   level units once for all exits, WhaleModule states the lazy pass price in one expression. Loan
+#   quote, collateral rates, prices and whale-pass awards stay the same, so the model is unaffected.
 SOURCE_SHA256 = {
-    "contracts/storage/DegenerusGameStorage.sol": "b1a0a4508cf71130c5b7ef54f98f40b4cf96de1a04fb458c2bde421508f0e68e",
-    "contracts/modules/DegenerusGameMintStreakUtils.sol": "f5ba1d5ea08a1e8264bf23c1bc4db391bbb94227a9b6316b9151aefbf402521f",
-    "contracts/modules/DegenerusGameWhaleModule.sol": "c71e0c8eb1fbe23171483bde15d1bb1b826733f7b1aae736a04979c137f31dde",
+    "contracts/storage/DegenerusGameStorage.sol": "f9a3d47b22a3946d8247952a5564f3484bf4642c92f012d1f7df294031a68b48",
+    "contracts/modules/DegenerusGameMintStreakUtils.sol": "23a841bb8b8dd73259b33640aaa7845c371a2b0e719824aa79af6432bf1ac75b",
+    "contracts/modules/DegenerusGameWhaleModule.sol": "f890989c01ccec71ef46e6f2247799021afb66125458fa205b30fdd5fc925e70",
     "contracts/libraries/PriceLookupLib.sol": "0bb11a64614fa8ed30a40a5847b7fb10e795de4e01ec1dc550fbd7f8ef460836",
 }
 

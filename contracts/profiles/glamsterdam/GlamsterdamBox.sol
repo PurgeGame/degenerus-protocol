@@ -18,9 +18,9 @@ contract GlamsterdamBox is
         _localboxResolveHumanBoxOrder(buffer, position, entry, rngWord, currentLevel);
     }
 
-    function _boxResolveAfkingBox(uint32 id, uint256 amount, uint24 day, uint256 rngWord, uint16 activityScore)
+    function _boxResolveAfkingBox(uint32 id, uint256 amount, uint256 rngWord, uint16 activityScore)
         internal virtual override {
-        _localboxResolveAfkingBox(id, amount, day, rngWord, activityScore);
+        _localboxResolveAfkingBox(id, amount, rngWord, activityScore);
     }
 
     function _boxResolveLootboxDirect(uint32 id, uint256 amount, uint256 rngWord, uint16 activityScore)

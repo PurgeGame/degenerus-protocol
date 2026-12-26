@@ -39,7 +39,7 @@ contract SeedInputSeeder is DegenerusGame, WalletSeed {
 
     function afking(address player, uint256 amount, uint256 word) external {
         (bool ok, bytes memory result) = ContractAddresses.GAME_LOOTBOX_MODULE.delegatecall(
-            abi.encodeCall(IDegenerusGameLootboxModule.resolveAfkingBox, (_seedWallet(player), amount, uint24(100), word, uint16(0)))
+            abi.encodeCall(IDegenerusGameLootboxModule.resolveAfkingBox, (_seedWallet(player), amount, word, uint16(0)))
         );
         if (!ok) assembly { revert(add(result, 32), mload(result)) }
     }

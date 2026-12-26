@@ -537,6 +537,9 @@ contract DegenerusJackpots is IDegenerusJackpots {
         uint8 len;
         if (uint24(bafTopLevels >> shift) == lvl) len = bafLevel[lvl].topLen;
         else bafTopLevels = uint96((uint256(bafTopLevels) & ~(uint256(type(uint24).max) << shift)) | (uint256(lvl) << shift));
+        // A full board is sorted: a score at or below the fourth moves nothing, also for a
+        // wallet already on it, whose stored score is at least the fourth's.
+        if (len == 4 && score <= uint96(_topEntry(board, 3))) return;
         uint256 entry = uint256(score) | (uint256(id) << 96);
 
         // Check if the wallet is already on the leaderboard
@@ -585,8 +588,7 @@ contract DegenerusJackpots is IDegenerusJackpots {
             return;
         }
 
-        // Case 3: Board full - replace bottom if score is higher
-        if (score <= uint96(_topEntry(board, 3))) return; // Not good enough
+        // Case 3: Board full - replace bottom (its score is lower, checked above)
         uint8 idx2 = 3;
         while (idx2 > 0) {
             uint256 above = _topEntry(board, idx2 - 1);

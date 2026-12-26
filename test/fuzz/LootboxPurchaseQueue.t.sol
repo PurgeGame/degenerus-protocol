@@ -695,7 +695,6 @@ contract LootboxPurchaseQueueTest is DeployProtocol {
         assertEq(seen[0], target, "direct seed = hash2(16, word)");
 
         // AFKing stamped box.
-        uint24 day = 7;
         uint256 aw;
         for (uint256 k = 1; ; ++k) {
             aw = uint256(keccak256(abi.encode("afk", k)));
@@ -703,7 +702,7 @@ contract LootboxPurchaseQueueTest is DeployProtocol {
             if (emits) break;
         }
         vm.recordLogs();
-        host.afkingBox(alice, id, 1 ether, day, aw);
+        host.afkingBox(alice, id, 1 ether, aw);
         (seen, n) = _openedTargets(vm.getRecordedLogs(), 0);
         (, target) = _rollOf(EntropyLib.hash3(AFKING_BOX_TAG, aw, uint256(id)), cur);
         assertEq(n, 1);

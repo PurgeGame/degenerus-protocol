@@ -45,7 +45,6 @@ REVIEWED = {
         "unpaidAttemptGas = MineFlipGas.consumed(beforeCall, gasleft());",
         "unpaidAttemptGas = MineFlipGas.consumed(beforeCall, gasleft());",
         "uint256 used = MineFlipGas.consumed(rewardStart, gasleft());"],
-    ("libraries/MineFlipGas.sol", "available"): ["uint256 actual = gasleft();"],
     # Pinned lifecycle worker: uncapped forwarding, with exact return/revert propagation.
     # Read-only raw-slot reader of the pinned Game; forwards all gas into a pure SLOAD.
     ("LootboxCraps.sol", "_extsload"): [
