@@ -425,7 +425,7 @@ contract JackpotSetupAndTicketGlamsterdamTest is JackpotGlamsterdamUnits {
     }
 
     /// @dev A one-ticket leg over one seeded quadrant: its single winner's award writes the most new
-    ///      slots one award can, its pending word and the never-used queue's first word and header.
+    ///      slots one award can, its pending word and the never-used queue's header with its first entry.
     function test_GlamsterdamTicketSingleFreshAward() public {
         DeployedJackpotHost host = new DeployedJackpotHost();
         host.seed(LVL, WORD, true);
@@ -439,7 +439,7 @@ contract JackpotSetupAndTicketGlamsterdamTest is JackpotGlamsterdamUnits {
         assertEq(abi.decode(runOut, (MineFlipGas.Result)).rewardBasis, 1, "the mandatory unit is the single award");
         GlamsterdamReprice.Result memory refused = _replayed(address(host), refusedCall, refusedGas, refusedOut);
         GlamsterdamReprice.Result memory run = _replayed(address(host), runCall, runGas, runOut);
-        assertEq(run.newSlots - refused.newSlots, 3, "pending word, queue word and queue header are new");
+        assertEq(run.newSlots - refused.newSlots, 2, "the pending word and the queue header are new");
         uint256 bound = Bounds.JACKPOT_TICKET_DRAW_GAS_MAX + Bounds.JACKPOT_TICKET_AWARD_GAS_MAX;
         emit log_named_uint("one-award admission without its tail (DRAW + AWARD)", bound);
         // The unit holds the draw, the award and the checkpoint write the tail reserves.

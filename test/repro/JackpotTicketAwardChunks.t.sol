@@ -557,11 +557,13 @@ contract JackpotTicketChunkGasTest is ReproGlamsterdam {
         _checkGlamsterdamDrawAndAward(snap, draw, deep, deepGroup, groupAward);
     }
 
-    /// @dev Glamsterdam, no reservoir. On a never-used queue one award writes three new slots: the
-    ///      winner's pending word, the queue word and the queue header; each further winner of a
-    ///      group adds its own new pending word. Production awards wallet IDs and never registers
-    ///      an owner, so the harness's new-owner case is not repriced. Starts on the deep bucket;
-    ///      the cold figures come from the Osaka checks above or are taken here before recording.
+    /// @dev Glamsterdam, no reservoir. On a never-used queue one award writes two new slots: the
+    ///      winner's pending word and the queue header, which also holds the first six entries;
+    ///      each further winner of a group adds its own new pending word, and the seventh entry
+    ///      moves the queue's first word into its own slot. Production awards wallet IDs and never
+    ///      registers an owner, so the harness's new-owner case is not repriced. Starts on the deep
+    ///      bucket; the cold figures come from the Osaka checks above or are taken here before
+    ///      recording.
     function _checkGlamsterdamDrawAndAward(uint256 snap, uint256 draw, uint256 deep, uint256 deepGroup,
         uint256 groupAward) private
     {
@@ -590,7 +592,7 @@ contract JackpotTicketChunkGasTest is ReproGlamsterdam {
         emit log_named_uint("Glamsterdam one-award group (deep draw + fresh award)", deepOne + total);
         assertLe(deepOne + total, GasBounds.JACKPOT_TICKET_DRAW_GAS_MAX + GasBounds.JACKPOT_TICKET_AWARD_GAS_MAX
             + GasBounds.JACKPOT_TAIL_GAS, "Glamsterdam one-award group within DRAW + AWARD + TAIL");
-        assertEq(g.newSlots, 3, "pending word, queue word and queue header are new");
+        assertEq(g.newSlots, 2, "the pending word and the queue header, which holds the first entries, are new");
 
         (g, total) = _reprice(groupAward, _awardAccesses(_holders(CHUNK)), address(h));
         _glamLog("award of one group, never-used queue", g, total, CHUNK * GasBounds.JACKPOT_TICKET_AWARD_GAS_MAX);
