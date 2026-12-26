@@ -1731,7 +1731,7 @@
     "path": "contracts/DegenerusGameLens.sol",
     "scope": "DegenerusGameLens.findQueueEntry",
     "kind": "recipient-helper",
-    "expression": "_findPackedIndex(game, _mapSlot(uint256(physical), base), targets, offset, maxWords, false)",
+    "expression": "_findPackedIndex(game, _mapSlot(uint256(physical), base), targets, offset, maxWords, 56)",
     "count": 1,
     "review": "TRANSITIVE_BASELINE: existing protocol/library helper reaches a pinned recipient site; complete call and caller are reviewed checkpoint routes. Any new expression or multiplicity requires review."
   },
@@ -1747,7 +1747,7 @@
     "path": "contracts/DegenerusGameLens.sol",
     "scope": "DegenerusGameLens.findTraitEntry",
     "kind": "recipient-helper",
-    "expression": "_findPackedIndex(game, slot, ownerIndices, offset, maxWords, true)",
+    "expression": "_findPackedIndex(game, slot, ownerIndices, offset, maxWords, 32)",
     "count": 1,
     "review": "TRANSITIVE_BASELINE: existing protocol/library helper reaches a pinned recipient site; complete call and caller are reviewed checkpoint routes. Any new expression or multiplicity requires review."
   },

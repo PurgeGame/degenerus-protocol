@@ -31,11 +31,7 @@ contract TicketQueueCodecHarness is DegenerusGameStorage, WalletSeed {
     function length(uint24 key) external view returns (uint256) { return _ticketQueueLength(key); }
     function release(uint24 key) external { _releaseTicketQueue(key); }
     function word(uint24 key, uint256 w) external view returns (uint256 value) {
-        uint256[] storage q = ticketQueue[_ticketQueueStorageKey(key)];
-        assembly ("memory-safe") {
-            mstore(0, q.slot)
-            value := sload(add(keccak256(0, 32), w))
-        }
+        value = _tqWordAt(ticketQueue[_ticketQueueStorageKey(key)], w << 3);
     }
     function seedWord(uint24 key, uint256 value) external {
         (uint256[] storage q, uint256 header) = _bindTicketQueue(key);

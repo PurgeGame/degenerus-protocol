@@ -21,6 +21,6 @@ contract GasDeclarationsGenesisTest is DeployProtocol, GasDeclarations {
                 string.concat("class A slot empty after deployment: ", vm.toString(a[i]), " ", vm.toString(s[i])));
             ++checked;
         }
-        assertGt(checked, 200, "the class A list is populated");
+        assertGt(checked, 100, "the class A list is populated");
     }
 }

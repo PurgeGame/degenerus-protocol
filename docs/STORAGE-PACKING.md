@@ -73,7 +73,7 @@ Source: [contracts/storage/DegenerusGameStorage.sol](../contracts/storage/Degene
 | `boxQueue[buffer]` | Three 85-bit lanes at 85k | Lane: ID 0–31, value units 32–52, score code 53–64, boost 65–76, quantity 77–83, distress 84. Bit 255 unused. |
 | `boxOrder (input)` | 0–6; 7–8; 9–29 | Quantity; kind; custom units (`BO_*`). |
 | `degeneretteQueue[buffer]` | Two 128-bit lanes at 128k | Lane: ID 0–31; symbol 32–36; spins 37–41; currency 42; record 43; activity 44–59; stake 60–123; reserved 124–127. |
-| `ticketQueue[key] header` | 0–31; 32–55 | Queued-owner count; exact level. Array payload is eight uint32 IDs per word, not eight Solidity elements. |
+| `ticketQueue[key] header` | 0–31; 32–55; six 32-bit lanes from 56 | Queued-owner count; exact level; the last word's IDs while it has fewer than seven. Array payload is eight uint32 IDs per word, not eight Solidity elements. |
 | `ticketPending[id]` | Four 42-bit lanes at 0, 42, 84, 126 | Even A/B then odd A/B: remainder 0–7; owed 8–39; snap 40; present 41. |
 | `ticketPending[id]` | 168–191; 192–215; 255 | Even/odd exact level tags; retained sentinel. |
 | `farFutureOwed[id]` | Eight 32-bit lanes per word, 100 circular levels | Lane: owed 0–29; snap 30; present 31. Thirteen words hold the ring; queue tags authenticate the cycle. |

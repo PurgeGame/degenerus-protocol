@@ -163,9 +163,12 @@ async function measureLevelOneAdvance(prevPoolEth, expectedAwards) {
   for (let lvl = 2n; lvl <= 100n; ++lvl) {
     const owners = Array.from({ length: FF_HOLDERS }, (_, i) => holder(0xb00000000n + lvl * 0x100n + BigInt(i + 1)));
     owners.forEach((owner) => fieldOwners.add(owner.toLowerCase()));
-    await writeLanes(gameAddr, mapSlot(lvl | FF_BIT, queueRoot), await registerFixtureOwners(lvl, owners));
-    // Queue header: owner count in bits 0..31, occupying level tag in bits 32..55.
-    await setSlot(gameAddr, mapSlot(lvl | FF_BIT, queueRoot), BigInt(FF_HOLDERS) | (lvl << 32n));
+    const ids = await registerFixtureOwners(lvl, owners);
+    await writeLanes(gameAddr, mapSlot(lvl | FF_BIT, queueRoot), ids);
+    // Queue header: owner count in bits 0..31, occupying level tag in bits 32..55 and, from bit 56,
+    // the last word's lanes while it has fewer than seven.
+    const tail = ids.slice(FF_HOLDERS & ~7).reduce((word, id, lane) => word | (id << BigInt(32 * lane)), 0n);
+    await setSlot(gameAddr, mapSlot(lvl | FF_BIT, queueRoot), BigInt(FF_HOLDERS) | (lvl << 32n) | (tail << 56n));
   }
   const recordedPool = ethers.parseEther(prevPoolEth);
   await setSlot(gameAddr, poolRoot, (1n << 128n) | recordedPool);

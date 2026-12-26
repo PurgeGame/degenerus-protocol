@@ -30,13 +30,22 @@ library TicketQueueStorage {
         return keccak256(abi.encode(uint256(id), PENDING));
     }
     /// @dev Queue header: owner count in bits 0..31, occupying level tag in bits 32..55
-    ///      (zero: the physical slot's own level).
+    ///      (zero: the physical slot's own level), up to six tail lanes from bit 56.
     function _header(address host, uint24 physical) private view returns (uint256) {
         return uint256(vm.load(host, keccak256(abi.encode(uint256(physical), QUEUE))));
     }
     function _occupying(uint256 header, uint24 physical) private pure returns (uint24 occupying) {
         occupying = uint24(header >> 32);
         if (occupying == 0) occupying = physical & 0x3fffff;
+    }
+    /// @dev Word holding queue position `index`: the header's tail while the last word has fewer
+    ///      than seven lanes, else its data word.
+    function _wordAt(address host, uint24 physical, uint256 index) private view returns (uint256) {
+        bytes32 queue = keccak256(abi.encode(uint256(physical), QUEUE));
+        uint256 header = uint256(vm.load(host, queue));
+        uint256 count = uint32(header);
+        if (index / 8 == count / 8 && count % 8 != 7) return header >> 56;
+        return uint256(vm.load(host, bytes32(uint256(keccak256(abi.encode(queue))) + index / 8)));
     }
     function length(address host, uint24 key) internal view returns (uint256) {
         uint24 physical = queueKey(key);
@@ -60,16 +69,15 @@ library TicketQueueStorage {
                     uint32 id = ownerIdAt(host, key, i);
                     if (owedById(host, key, id) != 0) setOwedById(host, key, id, 0);
                 }
-                vm.store(host, keccak256(abi.encode(uint256(root), QUEUE)), bytes32(header & ~uint256(type(uint32).max)));
+                vm.store(host, keccak256(abi.encode(uint256(root), QUEUE)), bytes32(header & (uint256(0xffffff) << 32)));
             }
         }
     }
     function assertQueue(address host, uint24 key) internal view {
         uint256 n = length(host, key);
         uint256 count = uint256(vm.load(host, bytes32(OWNERS)));
-        bytes32 queue = keccak256(abi.encode(uint256(queueKey(key)), QUEUE));
         for (uint256 i; i < n; ++i) {
-            uint256 word = uint256(vm.load(host, bytes32(uint256(keccak256(abi.encode(queue))) + i / 8)));
+            uint256 word = _wordAt(host, queueKey(key), i);
             uint32 id = uint32(word / (2 ** (32 * (i % 8))));
             require(id != 0 && id < count, "invalid owner ID");
             _assertRootOwner(host, id, _ownerWord(host, id), count);
@@ -109,11 +117,18 @@ library TicketQueueStorage {
         bytes32 queue = keccak256(abi.encode(uint256(physical), QUEUE));
         uint256 header = uint256(vm.load(host, queue));
         index = _occupying(header, physical) == lvl ? uint32(header) : 0;
-        bytes32 slot = bytes32(uint256(keccak256(abi.encode(queue))) + index / 8);
-        uint256 factor = 2 ** (32 * (index % 8));
-        uint256 word = uint256(vm.load(host, slot));
-        vm.store(host, slot, bytes32((word & ~(uint256(type(uint32).max) * factor)) | (uint256(id) * factor)));
-        vm.store(host, queue, bytes32((index + 1) | (uint256(lvl) << 32)));
+        uint256 tail = index == 0 ? 0 : header >> 56;
+        uint256 fill = index % 8;
+        if (fill < 6) {
+            tail |= uint256(id) << (32 * fill);
+        } else {
+            // The seventh lane moves the word to data storage; the eighth completes it there.
+            bytes32 slot = bytes32(uint256(keccak256(abi.encode(queue))) + index / 8);
+            if (fill == 7) tail = uint256(vm.load(host, slot)) & ((uint256(1) << 224) - 1);
+            vm.store(host, slot, bytes32(tail | (uint256(id) << (32 * fill))));
+            tail = 0;
+        }
+        vm.store(host, queue, bytes32((index + 1) | (uint256(lvl) << 32) | (tail << 56)));
     }
     function owed(address host, uint24 key, address player) internal view returns (uint80) {
         return owedById(host, key, _id(host, player));
@@ -176,9 +191,7 @@ library TicketQueueStorage {
     }
     function ownerIdAt(address host, uint24 key, uint256 index) internal view returns (uint32 id) {
         require(index < length(host, key));
-        bytes32 queue = keccak256(abi.encode(uint256(queueKey(key)), QUEUE));
-        uint256 word = uint256(vm.load(host, bytes32(uint256(keccak256(abi.encode(queue))) + index / 8)));
-        id = uint32(word >> (32 * (index % 8)));
+        id = uint32(_wordAt(host, queueKey(key), index) >> (32 * (index % 8)));
         require(id != 0);
     }
     function ownerAt(address host, uint24 key, uint24, uint256 index) internal view returns (address) {

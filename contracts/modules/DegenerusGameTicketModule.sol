@@ -609,7 +609,7 @@ contract DegenerusGameTicketModule is GameJackpotEvents, DegenerusGameJackpotDra
         uint24 lvl;
         uint24 rk;
         // Queue lanes are read-only during the call; adjacent seats share this cached word.
-        uint256 queueBase;
+        uint256 queueSlot;
         uint256 queueWordIndex;
         uint256 queueWord;
         uint256 queueStart;
@@ -708,12 +708,9 @@ contract DegenerusGameTicketModule is GameJackpotEvents, DegenerusGameJackpotDra
         st.cur = idx;
         st.queueStart = TicketEntropy.queueStart(rk, total, entropy);
         st.queueTotal = total;
-        uint256 queueBase;
-        assembly ("memory-safe") {
-            mstore(0, queue.slot)
-            queueBase := keccak256(0, 32)
-        }
-        st.queueBase = queueBase;
+        uint256 queueSlot;
+        assembly ("memory-safe") { queueSlot := queue.slot }
+        st.queueSlot = queueSlot;
         st.queueWordIndex = type(uint256).max;
         st.snapDone = shift == 0 ? 0 : SNAP_DONE_BIT;
         st.live = _traitBitmap(lvl);
@@ -768,10 +765,10 @@ contract DegenerusGameTicketModule is GameJackpotEvents, DegenerusGameJackpotDra
         uint256 physical = TicketEntropy.queueIndex(qi, st.queueStart, st.queueTotal);
         uint256 wordIndex = physical >> 3;
         if (wordIndex != st.queueWordIndex) {
-            uint256 queueBase = st.queueBase;
-            uint256 lanes;
-            assembly ("memory-safe") { lanes := sload(add(queueBase, wordIndex)) }
-            st.queueWord = lanes;
+            uint256 queueSlot = st.queueSlot;
+            uint256[] storage queue;
+            assembly ("memory-safe") { queue.slot := queueSlot }
+            st.queueWord = _tqWordAt(queue, physical);
             st.queueWordIndex = wordIndex;
         }
         uint32 ownerPos = uint32(st.queueWord >> ((physical & 7) << 5));

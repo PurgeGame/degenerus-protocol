@@ -128,16 +128,18 @@ async function seedTicketQueue(addr, key, holders) {
   const level = BigInt(key) & ((1n << 22n) - 1n);
   const physical = queueStorageKey(key);
   const lengthSlot = mapSlot(physical, QUEUE_SLOT);
-  // Queue header: owner count in bits 0..31, occupying level tag in bits 32..55.
-  await setStorage(addr, lengthSlot, BigInt(holders.length) | (level << 32n));
+  // Queue header: owner count in bits 0..31, occupying level tag in bits 32..55 and, from bit 56,
+  // the last word's lanes while it has fewer than seven.
+  let tail = 0n;
   const base = dataBase(lengthSlot);
   for (let w = 0; w * 8 < lanes.length; ++w) {
     let word = 0n;
-    for (let j = 0; j < 8 && w * 8 + j < lanes.length; ++j) {
-      word |= lanes[w * 8 + j] << BigInt(j * 32);
-    }
-    await setStorage(addr, base + BigInt(w), word);
+    const used = Math.min(8, lanes.length - w * 8);
+    for (let j = 0; j < used; ++j) word |= lanes[w * 8 + j] << BigInt(j * 32);
+    if (used < 7) tail = word;
+    else await setStorage(addr, base + BigInt(w), word);
   }
+  await setStorage(addr, lengthSlot, BigInt(holders.length) | (level << 32n) | (tail << 56n));
 }
 
 async function ownerIdOf(addr, player) {

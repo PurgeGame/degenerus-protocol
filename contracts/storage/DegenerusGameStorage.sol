@@ -751,13 +751,15 @@ abstract contract DegenerusGameStorage {
     ///      double-buffer write/read half (ticketWriteSlot); tickets targeting > level+1 use the
     ///      disjoint far-future key space (bit 22). Raw-level indices above hold only when
     ///      ticketWriteSlot is false.
-    ///      The length word is a HEADER: bits 0..31 count QUEUED OWNERS and bits 32..55 tag the
-    ///      occupying absolute level (zero: the physical slot's own level, `physical & 0x7f`).
-    ///      Release clears only the count, so a reused root keeps a nonzero header. Data word w
-    ///      holds eight uint32 lanes for positions 8w..8w+7, low lane first, each holding a
-    ///      nonzero wallet ID (the wallet table position). Never use Solidity array indexing,
-    ///      length, push, pop or delete on this mapping. Readers are length-gated; append
-    ///      overwrites the selected lane after queue reuse.
+    ///      The length word is a HEADER: bits 0..31 count QUEUED OWNERS, bits 32..55 tag the
+    ///      occupying absolute level (zero: the physical slot's own level, `physical & 0x7f`) and
+    ///      bits 56..247 hold up to six tail lanes. Release keeps only the tag, so a reused root
+    ///      keeps a nonzero header. Data word w holds eight uint32 lanes for positions 8w..8w+7, low
+    ///      lane first, each a nonzero wallet ID (the wallet table position). The unfinished last
+    ///      word stays in the header until its seventh lane, which moves it to data storage; the
+    ///      eighth completes it there. Never use Solidity array indexing, length, push, pop or
+    ///      delete on this mapping. Readers are length-gated; append overwrites data words left
+    ///      by an earlier queue.
     mapping(uint24 => uint256[]) internal ticketQueue;
 
     /// @dev Wallet table: an account stores its key (the registering address) in [0:160) and,
@@ -1942,8 +1944,9 @@ abstract contract DegenerusGameStorage {
     }
 
     /// @dev Bind only an empty queue. A collision must preserve every paid obligation.
-    ///      Returns the header the caller's append writes back: the live count under an
-    ///      explicit tag for `key`'s level, so the first append also materializes the tag.
+    ///      Returns the header the caller's append writes back: the live count and tail lanes under
+    ///      an explicit tag for `key`'s level, so the first append also materializes the tag. An
+    ///      empty queue starts with no tail lane.
     function _bindTicketQueue(uint24 key) internal view returns (uint256[] storage q, uint256 header) {
         uint24 physical = _ticketQueueStorageKey(key);
         assembly ("memory-safe") {
@@ -1961,7 +1964,8 @@ abstract contract DegenerusGameStorage {
                     revert(28, 4)
                 }
             }
-            header := or(len, shl(32, lvl))
+            if iszero(len) { header := 0 }
+            header := or(header, shl(32, lvl))
         }
     }
 
@@ -2309,60 +2313,79 @@ abstract contract DegenerusGameStorage {
     // Ticket Queue Key Encoding
     // =========================================================================
 
-    /// @dev Append a nonzero wallet ID. The length counts lanes, like a
-    ///      trait bucket. A mask replaces stale lanes after queue release; lane zero
-    ///      starts a whole word so the fresh tail has no inherited upper lanes.
+    /// @dev Append a nonzero wallet ID. The length counts lanes, like a trait bucket. Six of eight
+    ///      appends write the header alone: the seventh lane moves the header's tail to its data
+    ///      word (a whole-word write, so nothing stale survives queue reuse), the eighth completes it.
     function _tqAppend(uint24 key, uint32 ownerPos) internal {
         if (ownerPos == 0) revert E();
         (uint256[] storage q, uint256 header) = _bindTicketQueue(key);
         assembly ("memory-safe") {
-            let len := and(header, 0xffffffff)
-            mstore(0x00, q.slot)
-            let slot := add(keccak256(0x00, 0x20), shr(3, len))
-            let shift := shl(5, and(len, 7))
             let value := and(ownerPos, 0xffffffff)
-            if shift {
-                value := or(and(sload(slot), not(shl(shift, 0xffffffff))), shl(shift, value))
+            let fill := and(header, 7)
+            switch lt(fill, 6)
+            case 1 { header := or(header, shl(add(56, shl(5, fill)), value)) }
+            default {
+                mstore(0x00, q.slot)
+                let slot := add(keccak256(0x00, 0x20), shr(3, and(header, 0xffffffff)))
+                switch fill
+                case 6 { value := or(shr(56, header), shl(192, value)) }
+                default { value := or(and(sload(slot), sub(shl(224, 1), 1)), shl(224, value)) }
+                sstore(slot, value)
+                header := and(header, 0xffffffffffffff)
             }
-            sstore(slot, value)
             sstore(q.slot, add(header, 1))
         }
     }
 
-    /// @dev Append up to eight nonzero wallet IDs packed low-lane first. Overwrite
-    ///      stale tail lanes after queue reuse; preserve only the live prefix. Used by
-    ///      deity renewal to update the queue length once per packed group.
+    /// @dev Append one to eight nonzero wallet IDs packed low-lane first, as `_tqAppend` would one
+    ///      by one but with each touched word written once. Used by the deity tickets.
     function _tqAppendLanes(uint24 key, uint256 lanes, uint256 count) internal {
         (uint256[] storage q, uint256 header) = _bindTicketQueue(key);
         assembly ("memory-safe") {
+            // Lanes past the count would survive in the header's tail.
+            lanes := and(lanes, sub(shl(shl(5, count), 1), 1))
             let len := and(header, 0xffffffff)
+            let fill := and(len, 7)
             mstore(0, q.slot)
             let slot := add(keccak256(0, 32), shr(3, len))
-            let fill := and(len, 7)
-            let shift := shl(5, fill)
-            let prefix := and(sload(slot), sub(shl(shift, 1), 1))
-            sstore(slot, or(prefix, shl(shift, lanes)))
-            let room := sub(8, fill)
-            if gt(count, room) { sstore(add(slot, 1), shr(shl(5, room), lanes)) }
-            sstore(q.slot, add(header, count))
+            // Seven lanes already sit in data storage; fewer are in the header.
+            let word := shr(56, header)
+            if eq(fill, 7) { word := and(sload(slot), sub(shl(224, 1), 1)) }
+            word := or(word, shl(shl(5, fill), lanes))
+            let used := add(fill, count)
+            if gt(used, 7) {
+                sstore(slot, word)
+                slot := add(slot, 1)
+                word := shr(shl(5, sub(8, fill)), lanes)
+                used := sub(used, 8)
+            }
+            if eq(used, 7) {
+                sstore(slot, word)
+                word := 0
+            }
+            sstore(q.slot, or(add(and(header, 0xffffffffffffff), count), shl(56, word)))
         }
     }
 
-    /// @dev Read the packed queue word holding logical entry index `index` (eight lanes per word).
+    /// @dev Read the packed queue word holding logical entry index `index` (eight lanes per word),
+    ///      from the header while the queue's last word is unfinished there. Callers gate `index` on
+    ///      the logical queue length.
     function _tqWordAt(uint256[] storage q, uint256 index) internal view returns (uint256 word) {
         assembly ("memory-safe") {
-            mstore(0x00, q.slot)
-            word := sload(add(keccak256(0x00, 0x20), shr(3, index)))
+            let header := sload(q.slot)
+            let w := shr(3, index)
+            switch and(eq(w, shr(3, and(header, 0xffffffff))), lt(and(header, 7), 7))
+            case 1 { word := shr(56, header) }
+            default {
+                mstore(0x00, q.slot)
+                word := sload(add(keccak256(0x00, 0x20), w))
+            }
         }
     }
 
     /// @dev Read one full-width uint32 lane. Callers gate k on the logical queue length.
     function _tqPositionAt(uint256[] storage q, uint256 k) internal view returns (uint32 pos) {
-        assembly ("memory-safe") {
-            mstore(0x00, q.slot)
-            let word := sload(add(keccak256(0x00, 0x20), shr(3, k)))
-            pos := and(shr(shl(5, and(k, 7)), word), 0xffffffff)
-        }
+        return uint32(_tqWordAt(q, k) >> ((k & 7) << 5));
     }
 
     /// @dev Compute the ticket queue key for the write slot.
@@ -2385,7 +2408,7 @@ abstract contract DegenerusGameStorage {
         return lvl | TICKET_FAR_FUTURE_BIT;
     }
 
-    /// @dev Release a drained ticket queue in O(1): clear only the header's count, keeping
+    /// @dev Release a drained ticket queue in O(1): clear the header's count and tail lanes, keeping
     ///      the level tag. Element slots stay behind; they are unreachable because every
     ///      read is length-gated and an append overwrites lanes from index 0 upward. A
     ///      stale release (another level now occupies the root) changes nothing.
@@ -2401,7 +2424,7 @@ abstract contract DegenerusGameStorage {
             if iszero(occupying) { occupying := and(physical, 0x7f) }
             if eq(occupying, and(rk, 0x3fffff)) {
                 matched := 1
-                if and(header, 0xffffffff) { sstore(slot, and(header, not(0xffffffff))) }
+                if and(header, 0xffffffff) { sstore(slot, and(header, 0xffffff00000000)) }
             }
         }
         if (!matched) return;

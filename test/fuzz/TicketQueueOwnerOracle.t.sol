@@ -18,8 +18,7 @@ contract TicketQueueOwnerOracleTest is Test {
         _root(2, SDGNRS);
         _root(4, SELLER);
         bytes32 queue = keccak256(abi.encode(uint256(TQ.queueKey(LEVEL)), TQ.QUEUE));
-        vm.store(HOST, queue, bytes32(uint256(1) | uint256(LEVEL) << 32));
-        vm.store(HOST, keccak256(abi.encode(queue)), bytes32(uint256(4)));
+        vm.store(HOST, queue, bytes32(uint256(1) | uint256(LEVEL) << 32 | uint256(4) << 56));
     }
 
     function _word(uint32 id, uint256 word) private {

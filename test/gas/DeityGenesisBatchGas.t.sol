@@ -57,12 +57,13 @@ contract DeityGenesisBatchGasTest is DeployProtocol {
                 if (writes[i] == firstRecord) ++firstRecordWrites;
                 if (writes[i] == secondRecord) ++secondRecordWrites;
             }
-            assertEq(lengthWrites, 1, "one queue length write for both owners");
-            assertEq(wordWrites, 1, "one packed queue word write for both owners");
+            assertEq(lengthWrites, 1, "one queue header write for both owners");
+            assertEq(wordWrites, 0, "both owners sit in the header");
             assertEq(firstRecordWrites, owedWrites, "Vault updates each covered lane");
             assertEq(secondRecordWrites, owedWrites, "sDGNRS updates each covered lane");
-            assertEq(uint256(vm.load(address(game), lengthSlot)), 2 | (uint256(lvl) << 32), "count and level tag");
-            assertEq(uint256(vm.load(address(game), wordSlot)), 1 | (uint256(2) << 32));
+            assertEq(uint256(vm.load(address(game), lengthSlot)),
+                2 | (uint256(lvl) << 32) | (uint256(1) << 56) | (uint256(2) << 88), "count, level tag and owners");
+            assertEq(uint256(vm.load(address(game), wordSlot)), 0);
             assertEq(uint32(TQ.owed(address(game), key, address(vault)) >> 8), 4);
             assertEq(uint32(TQ.owed(address(game), key, address(sdgnrs)) >> 8), 4);
         }

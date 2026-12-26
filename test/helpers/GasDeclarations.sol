@@ -142,17 +142,13 @@ abstract contract GasDeclarations is Test {
         // (_handleGameOverDrain).
         (a[n], s[n], k[n++]) = (game, bytes32(GameSlots.PRIZE_POOL_PENDING_PACKED), DECL_B);
         // Queue roots: the genesis protocol deities queue levels 1..100 (initProtocolDeity),
-        // level 1 on root 1 and levels 2..100 on far-future roots 2..100. A release clears only the
-        // length and keeps the occupying level (_releaseTicketQueue); data words are never cleared.
-        {
-            bytes32 root = _mapSlot(1, GameSlots.TICKET_QUEUE);
-            (a[n], s[n], k[n++]) = (game, root, DECL_A);
-            (a[n], s[n], k[n++]) = (game, _arrayData(root), DECL_A);
-        }
+        // level 1 on root 1 and levels 2..100 on far-future roots 2..100. A release clears the
+        // count and tail lanes and keeps the occupying level (_releaseTicketQueue). Both deities fit
+        // in the header, so genesis writes no data word.
+        (a[n], s[n], k[n++]) = (game, _mapSlot(1, GameSlots.TICKET_QUEUE), DECL_A);
         for (uint256 lvl = 2; lvl <= 100; ++lvl) {
             bytes32 root = _mapSlot(GameSlots.TICKET_FAR_FUTURE_KEY_BIT | lvl, GameSlots.TICKET_QUEUE);
             (a[n], s[n], k[n++]) = (game, root, DECL_A);
-            (a[n], s[n], k[n++]) = (game, _arrayData(root), DECL_A);
         }
         // farFutureOwed[1] and [2]: the genesis deities write lanes for levels 2..100 in all 13
         // words (initProtocolDeity); a drained lane stores 0x40000000 (_setEntryOwed) and a top-up

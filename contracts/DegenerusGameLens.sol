@@ -801,7 +801,7 @@ contract DegenerusGameLens is DegenerusGameMintStreakUtils {
         assembly { bitmapBase := traitBucketLive.slot }
         if (_sload(game, bytes32(bitmapBase + (lvl & 1))) & (uint256(1) << trait) == 0) return (false, 0, 0, 0);
         bytes32 slot = bytes32(_traitBufferBase(lvl) + trait);
-        return _findPackedIndex(game, slot, ownerIndices, offset, maxWords, true);
+        return _findPackedIndex(game, slot, ownerIndices, offset, maxWords, 32);
     }
 
     /// @notice Current default gameplay wallet ID; zero before registration or after its sale.
@@ -990,11 +990,14 @@ contract DegenerusGameLens is DegenerusGameMintStreakUtils {
         if (occupying != key & ~(TICKET_SLOT_BIT | TICKET_FAR_FUTURE_BIT)) return (false, 0, 0, 0);
         uint32[] memory targets = new uint32[](1);
         targets[0] = ownerPosition;
-        return _findPackedIndex(game, _mapSlot(uint256(physical), base), targets, offset, maxWords, false);
+        return _findPackedIndex(game, _mapSlot(uint256(physical), base), targets, offset, maxWords, 56);
     }
 
+    /// @dev The unfinished last word sits in the header from bit `tailShift`: 32 for a trait bucket
+    ///      (up to seven lanes), 56 for a ticket queue (up to six; its seventh lane moves the word
+    ///      to data storage).
     function _findPackedIndex(
-        address game, bytes32 slot, uint32[] memory targets, uint32 offset, uint16 maxWords, bool headerTail
+        address game, bytes32 slot, uint32[] memory targets, uint32 offset, uint16 maxWords, uint8 tailShift
     ) private view returns (bool found, uint32 position, uint32 nextOffset, uint32 total) {
         require(maxWords > 0 && maxWords <= 2048, "page");
         uint256 header = _sload(game, slot);
@@ -1004,10 +1007,11 @@ contract DegenerusGameLens is DegenerusGameMintStreakUtils {
         if (end > total) end = total;
         uint256 data = uint256(keccak256(abi.encode(slot)));
         uint256 packed;
+        bool headerTail = tailShift == 32 || total & 7 != 7;
         for (uint256 i = offset; i < end; ++i) {
             if (i == offset || (i & 7) == 0) {
                 packed = headerTail && (i >> 3) == (uint256(total) >> 3)
-                    ? header >> 32 : _sload(game, bytes32(data + (i >> 3)));
+                    ? header >> tailShift : _sload(game, bytes32(data + (i >> 3)));
             }
             uint32 value = uint32(packed >> ((i & 7) * 32));
             uint256 lo;

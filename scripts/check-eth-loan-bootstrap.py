@@ -80,8 +80,10 @@ SOURCES = (
 #   the ticket worker calls; no loan, price or queue function changes.
 # Reviewed 2026-12-25 (third edit): `_farFutureLane` reads the owner's lane before the queue tag and
 #   returns the same lane in every state, so the loan model is unaffected.
+# Reviewed 2026-12-25 (fourth edit): the ticket queue keeps its unfinished last word in the header. Queue
+#   lengths, order and level tags read the same; no loan or price function changes.
 SOURCE_SHA256 = {
-    "contracts/storage/DegenerusGameStorage.sol": "de79b1ed8d8a7667b52f4a1897efa155dd6f3ed82df33f51b00fd37ef3c541b5",
+    "contracts/storage/DegenerusGameStorage.sol": "9c302b432bf97d637bad7672c401e841d17e356d664005f981765993a24b7231",
     "contracts/modules/DegenerusGameMintStreakUtils.sol": "f5ba1d5ea08a1e8264bf23c1bc4db391bbb94227a9b6316b9151aefbf402521f",
     "contracts/modules/DegenerusGameWhaleModule.sol": "44c48473204d081ec69d7bfd909f3573d09760b71e3bac438a7e0159f514207c",
     "contracts/libraries/PriceLookupLib.sol": "0bb11a64614fa8ed30a40a5847b7fb10e795de4e01ec1dc550fbd7f8ef460836",

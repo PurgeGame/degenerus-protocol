@@ -64,30 +64,12 @@ contract LoanAccountingSeeder is DegenerusGameStorage {
 
     function _drain(uint24 rk) private {
         uint256 lvl = rk & 0x3fffff;
-        uint256 len;
-        uint256 base;
-        {
-            uint24 physical = _ticketQueueStorageKey(rk);
-            uint256 header;
-            assembly ("memory-safe") {
-                mstore(0, physical)
-                mstore(32, ticketQueue.slot)
-                let slot := keccak256(0, 64)
-                header := sload(slot)
-                mstore(0, slot)
-                base := keccak256(0, 32)
-            }
-            uint256 occupying = (header >> 32) & 0xffffff;
-            if (occupying == 0) occupying = physical & 0x7f;
-            if (occupying != lvl) return;
-            len = header & 0xffffffff;
-        }
+        uint256 len = _ticketQueueLength(rk);
+        uint256[] storage q = ticketQueue[_ticketQueueStorageKey(rk)];
         uint256 tagShift = 168 + (lvl & 1) * 24;
         uint256 clear = ~((((uint256(1) << 84) - 1) << ((lvl & 1) * 84)) | (uint256(0xffffff) << tagShift));
         for (uint256 i; i < len; ++i) {
-            uint256 word;
-            assembly ("memory-safe") { word := sload(add(base, shr(3, i))) }
-            uint32 id = uint32(word >> ((i & 7) * 32));
+            uint32 id = _tqPositionAt(q, i);
             uint256 w = ticketPending[id];
             if ((w >> tagShift) & 0xffffff == lvl) ticketPending[id] = w & clear;
         }

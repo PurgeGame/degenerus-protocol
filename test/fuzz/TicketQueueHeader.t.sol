@@ -54,7 +54,7 @@ contract TicketQueueHeaderTest is Test {
         uint24 key = FF | 7;
         h.append(key, a);
         h.append(key, b);
-        assertEq(h.header(h.physical(key)), 2 | (uint256(7) << 32));
+        assertEq(h.header(h.physical(key)), 2 | (uint256(7) << 32) | (uint256(a) << 56) | (uint256(b) << 88));
         assertEq(h.length(key), 2);
         assertEq(h.at(key, 0), a);
         assertEq(h.at(key, 1), b);
@@ -65,7 +65,7 @@ contract TicketQueueHeaderTest is Test {
         uint24 key = FF | 5;
         assertEq(h.header(h.physical(key)), 0);
         h.append(key, a);
-        assertEq(h.header(h.physical(key)), 1 | (uint256(5) << 32), "first append writes the tag");
+        assertEq(h.header(h.physical(key)), 1 | (uint256(5) << 32) | (uint256(a) << 56), "first append writes the tag");
         h.release(key);
         assertEq(h.header(h.physical(key)), uint256(5) << 32, "release keeps a nonzero header");
         assertEq(h.length(key), 0);
@@ -79,7 +79,7 @@ contract TicketQueueHeaderTest is Test {
         h.append(key, b);
         assertEq(h.length(key), 1);
         assertEq(h.at(key, 0), b, "append restarts at lane zero");
-        assertEq(h.header(h.physical(key)), 1 | (uint256(9) << 32));
+        assertEq(h.header(h.physical(key)), 1 | (uint256(9) << 32) | (uint256(b) << 56));
     }
 
     function test_LaterLevelRebindsAnEmptyRootAndOldLevelReadsEmpty() public {
@@ -89,7 +89,7 @@ contract TicketQueueHeaderTest is Test {
         h.append(oldKey, a);
         h.release(oldKey);
         h.append(newKey, b);
-        assertEq(h.header(h.physical(newKey)), 1 | (uint256(112) << 32));
+        assertEq(h.header(h.physical(newKey)), 1 | (uint256(112) << 32) | (uint256(b) << 56));
         assertEq(h.length(oldKey), 0, "a reused root never reports the old level");
         assertEq(h.length(newKey), 1);
     }
@@ -107,13 +107,13 @@ contract TicketQueueHeaderTest is Test {
         h.append(FF | 112, b);
         h.release(FF | 12);
         assertEq(h.length(FF | 112), 1);
-        assertEq(h.header(h.physical(FF | 112)), 1 | (uint256(112) << 32));
+        assertEq(h.header(h.physical(FF | 112)), 1 | (uint256(112) << 32) | (uint256(b) << 56));
     }
 
     function test_PackedLaneAppendPreservesTag() public {
         uint24 key = FF | 40;
         h.appendLanes(key, uint256(a) | (uint256(b) << 32), 2);
-        assertEq(h.header(h.physical(key)), 2 | (uint256(40) << 32));
+        assertEq(h.header(h.physical(key)), 2 | (uint256(40) << 32) | (uint256(a) << 56) | (uint256(b) << 88));
         h.appendLanes(key, uint256(b), 1);
         assertEq(h.length(key), 3);
         assertEq(h.at(key, 2), b);

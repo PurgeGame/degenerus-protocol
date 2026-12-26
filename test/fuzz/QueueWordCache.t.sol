@@ -156,21 +156,23 @@ abstract contract QueueWordCacheBase is Test {
 
     /// @dev Uncached replay of the walk's visiting order (reloaded seats in lane order, then the
     ///      newly walked logical range, each mapped through the canonical rotation): the queue
-    ///      words it touches, and the loads a one-word cache needs, one per change of word.
+    ///      words it touches, and the loads a one-word cache needs, one per change of word. An
+    ///      unfinished last word of fewer than seven lanes comes from the header, not a data word.
     function _expectedWords(uint24 key, uint256 n, uint256 entropy, uint256 seatsBefore, uint256 idx, uint256 nextIdx)
         internal pure returns (uint256 bitmap, uint256 loads)
     {
         uint256 start = TicketEntropy.queueStart(key, n, entropy);
         uint256 last = type(uint256).max;
+        uint256 headerWord = n & 7 == 7 ? type(uint256).max : n >> 3;
         for (uint256 s = seatsBefore; s != 0; s >>= 32) {
             uint256 w = TicketEntropy.queueIndex((s & 0xffffffff) - 1, start, n) >> 3;
-            bitmap |= uint256(1) << w;
-            if (w != last) { ++loads; last = w; }
+            if (w != last && w != headerWord) { ++loads; bitmap |= uint256(1) << w; }
+            last = w;
         }
         for (uint256 q = idx; q < nextIdx; ++q) {
             uint256 w = TicketEntropy.queueIndex(q, start, n) >> 3;
-            bitmap |= uint256(1) << w;
-            if (w != last) { ++loads; last = w; }
+            if (w != last && w != headerWord) { ++loads; bitmap |= uint256(1) << w; }
+            last = w;
         }
     }
 

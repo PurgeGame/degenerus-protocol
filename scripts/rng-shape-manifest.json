@@ -1095,13 +1095,6 @@
     },
     {
       "file": "modules/DegenerusGameTicketModule.sol",
-      "function": "_roundPhase",
-      "expression": "keccak256(0,32)",
-      "class": "NON-RNG",
-      "reason": "Storage addressing, commitment, serial/assignment identity or checkpoint fingerprint; no VRF input"
-    },
-    {
-      "file": "modules/DegenerusGameTicketModule.sol",
       "function": "_runRound",
       "expression": "EntropyLib.hash4(RngTags.TICKET_ROUND,entropy,lvl,round)",
       "class": "RNG",
@@ -1271,13 +1264,6 @@
     {
       "file": "storage/DegenerusGameStorage.sol",
       "function": "_tqWordAt",
-      "expression": "keccak256(0x00,0x20)",
-      "class": "NON-RNG",
-      "reason": "Storage addressing, commitment, serial/assignment identity or checkpoint fingerprint; no VRF input"
-    },
-    {
-      "file": "storage/DegenerusGameStorage.sol",
-      "function": "_tqPositionAt",
       "expression": "keccak256(0x00,0x20)",
       "class": "NON-RNG",
       "reason": "Storage addressing, commitment, serial/assignment identity or checkpoint fingerprint; no VRF input"
