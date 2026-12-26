@@ -934,7 +934,7 @@ MUTANTS = [
      [(ST, "            if (!ticketsFullyProcessed) return MinerAction.Tickets;\n",
        "            if (deityPassSales == 7) return MinerAction.Wait;\n            if (!ticketsFullyProcessed) return MinerAction.Tickets;\n")],
      ["deityPassSales"]),
-    ("PD", "the Craps slot registration passes a computed (not literal) pending flag to the Game: both arms of setCrapsRngPending stay reachable from closeBattle, so the completion arm's writes (dailyComplete) keep closeBattle as a writer",
+    ("PD", "the Craps slot registration passes a computed (not literal) pending flag to the Game: both arms of setCrapsRngPending stay reachable from registerRngSlot_g709, so the completion arm's writes (dailyComplete) keep it as a writer",
      [("contracts/JackpotBattle.sol", "            IGameCrapsPending(ContractAddresses.GAME).setCrapsRngPending_g1406(index, true);\n",
        "            IGameCrapsPending(ContractAddresses.GAME).setCrapsRngPending_g1406(index, slot != 0);\n")],
      ["setCrapsRngPending_g1406"]),

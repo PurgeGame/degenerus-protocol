@@ -527,7 +527,7 @@ def main(argv=None):
     dm.add_argument("--dir", default=str(DEFAULT_DIR))
     dm.add_argument("--out")
     wy = sub.add_parser("why", help="call chain by which an entry writes a location")
-    wy.add_argument("pairs", nargs="+", help="ENTRY=CONTAINER.label, e.g. 'CRAPS.closeBattle(uint64)=GAME.dailyComplete'")
+    wy.add_argument("pairs", nargs="+", help="ENTRY=CONTAINER.label, e.g. 'GAME.mineRun(uint32)=GAME.dailyComplete'")
     wy.add_argument("--profile", choices=PROFILES, default="eip170")
     wy.add_argument("--out")
     cl = sub.add_parser("closure", help="outgoing protocol-call closure of a function")

@@ -59,7 +59,7 @@ contract LogicalCrapsRefundGasTest is CrapsPins {
         assertGt(table.slotIndexOf(elapsed), 0, "the elapsed window is armed, not skipped");
         assertGe(table.battleOf(bytes32(uint256(elapsed))).entrants, SEATS, "every prepaid seat plays the window");
         assertEq(flip.compLane(), beforeLane, "nothing is refunded to the comp lane");
-        assertLe(used, GasBounds.CRAPS_MAINTENANCE_GAS_MAX, "arming stays inside the maintenance bound");
+        assertLe(used, GasBounds.CRAPS_ARM_GAS_MAX, "arming stays inside the maintenance bound");
         emit log_named_uint("late_window_arm_cold", used);
     }
 }

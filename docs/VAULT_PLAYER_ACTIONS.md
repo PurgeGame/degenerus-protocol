@@ -37,7 +37,7 @@ Wallet-wide functions without an account-ID argument still act on the Vault wall
 | Game | Tickets, boxes, foil packs, FLIP tickets, Degenesis boxes, whale/lazy/deity pass purchases, Degenerette, mining, reverseFlip, decurse, smite, deity boons, operator approvals, acquired-account sweeps |
 | Game subscriptions and claims | AFKing pause/resume/quantity and funding; full/partial ETH claims or stETH-first claims; AFKing FLIP, Bingo, dead-VRF, foil matches, golden tickets, whale passes, affiliate DGNRS |
 | Coinflip / FLIP | Deposits, banked winnings, partial carry withdrawal, auto-rebuy and take-profit settings, decimator burns |
-| Craps | Boards, custom battle creation/entry/closing, slip amendments, bonus window/day entries, pass reservations, future days, normal-to-high conversion, reserved-day/window upgrades |
+| Craps | Boards, custom battle creation/entry, slip amendments, bonus window/day entries, pass reservations, future days, normal-to-high conversion, reserved-day/window upgrades |
 | Parimutuel | Growth bets |
 | WWXRP | Reward withdrawals, acquired-account collection, burn-game entries and claims |
 | sDGNRS / DGNRS | Native/wrapped burns, redemption claims, vesting and year sweep |
@@ -92,7 +92,8 @@ Destination restrictions that apply:
   denominator. The DGVE executor retains the Admin owner proposal path. Holders retain community
   voting rights from their personal eligible sDGNRS holdings.
 - Craps custom battle creation requires creator authorization. An owner proposal can grant that to
-  the Vault with `CrapsBattle.setBattleCreator(VAULT, true)`.
+  the Vault with `CrapsBattle.setBattleCreator(VAULT, true)`. A custom battle has no closing call:
+  the mining step that closes the next scheduled window closes it too, on the same random word.
 - Normal RNG/day locks, game-over restrictions, prices, quotas, balances, claim existence and voting
   eligibility are enforced at the destination.
 

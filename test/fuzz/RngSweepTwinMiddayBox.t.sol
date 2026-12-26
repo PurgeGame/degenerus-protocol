@@ -41,12 +41,10 @@ contract RngSweepTwinMiddayBox is RngSweepTwin {
     }
 
 
-    /// @dev The standing guards only: a mid-day request takes no lock. The closing battle the
-    ///      fixture leaves is still running, so closeBattle meets its own guard.
+    /// @dev The standing guards only: a mid-day request takes no lock.
     function _pinDoors(uint8 point) internal override {
         point;
         bytes4[DOOR_COUNT] memory e = _standingGuards();
-        e[D_CRAPS_CLOSE_BATTLE] = _err("BonusStillRunning()");
         _pinTable(e);
     }
 

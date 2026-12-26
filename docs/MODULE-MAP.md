@@ -427,7 +427,6 @@ Deployment aliases: `CRAPS, JACKPOT_BATTLE`.
 | `appendJackpotBattle(uint256[],uint256,bool)` (`0x9889c3c0`) | [CrapsLifecycleRouter.appendJackpotBattle](../contracts/modules/CrapsLifecycleRouter.sol) | [Eip170JackpotBattle](#eip170jackpotbattle).`appendJackpotBattle` |
 | `applyCrapsPasses(uint32,uint24,uint8,bool,uint32)` (`0xa78ef42a`) | [CrapsBattleCore.applyCrapsPasses](../contracts/modules/CrapsBattleCore.sol) | None |
 | `buyFutureCrapsDays(uint32,uint24,uint8,bool,uint32)` (`0xf658fd3a`) | [CrapsBattleCore.buyFutureCrapsDays](../contracts/modules/CrapsBattleCore.sol) | None |
-| `closeBattle(uint64)` (`0x0d995e31`) | [CrapsLifecycleRouter.closeBattle](../contracts/modules/CrapsLifecycleRouter.sol) | [Eip170JackpotBattle](#eip170jackpotbattle).`closeBattle` |
 | `convertNormalToHigh(uint32,uint32)` (`0xee3dac1b`) | [CrapsLifecycleRouter.convertNormalToHigh](../contracts/modules/CrapsLifecycleRouter.sol) | [Eip170JackpotBattle](#eip170jackpotbattle).`convertNormalToHigh` |
 | `createBattle(uint32,uint8,uint16,uint24,uint40,bool,uint16)` (`0x9ab26cb4`) | [CrapsLifecycleRouter.createBattle](../contracts/modules/CrapsLifecycleRouter.sol) | [Eip170JackpotBattle](#eip170jackpotbattle).`createBattle` |
 | `creditPasses(uint32,uint32,uint32)` (`0x83a9c5e9`) | [CrapsBattleCore.creditPasses](../contracts/modules/CrapsBattleCore.sol) | None |
@@ -465,7 +464,6 @@ Deployment aliases: `CRAPS_LIFECYCLE_MODULE`.
 | --- | --- | --- |
 | `admitCustom(uint64)` (`0x290b28a0`) | [JackpotBattle.admitCustom](../contracts/JackpotBattle.sol) | None |
 | `appendJackpotBattle(uint256[],uint256,bool)` (`0x9889c3c0`) | [JackpotBattle.appendJackpotBattle](../contracts/JackpotBattle.sol) | None |
-| `closeBattle(uint64)` (`0x0d995e31`) | [JackpotBattle.closeBattle](../contracts/JackpotBattle.sol) | None |
 | `convertNormalToHigh(uint32,uint32)` (`0xee3dac1b`) | [JackpotBattle.convertNormalToHigh](../contracts/JackpotBattle.sol) | None |
 | `createBattle(uint32,uint8,uint16,uint24,uint40,bool,uint16)` (`0x9ab26cb4`) | [JackpotBattle.createBattle](../contracts/JackpotBattle.sol) | None |
 | `donate(bool,uint256,uint24)` (`0x6435323d`) | [JackpotBattle.donate](../contracts/JackpotBattle.sol) | None |

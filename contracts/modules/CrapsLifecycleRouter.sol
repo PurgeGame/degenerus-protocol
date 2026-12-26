@@ -19,10 +19,6 @@ abstract contract CrapsLifecycleRouter is CrapsLifecycleViews {
         _delegateLifecycle();
     }
 
-    function closeBattle(uint64 slot) external returns (uint48 index) {
-        _delegateLifecycle();
-    }
-
     function donate(bool custom, uint256 index, uint24 granules) external returns (uint256 amount) {
         _delegateLifecycle();
     }

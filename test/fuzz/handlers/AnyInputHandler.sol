@@ -791,10 +791,6 @@ contract AnyInputHandler is Test {
             played, bankMult, goalMult, stakeUnits, closeTime, multiEntry, highRollerMult));
     }
 
-    function cr_closeBattle(uint256 a, uint64 slot) external act(a) {
-        _call(70, CRAPS, 0, abi.encodeWithSignature("closeBattle(uint64)", slot));
-    }
-
     // =====================================================================================
     // AFKing seat token
     // =====================================================================================
@@ -1070,12 +1066,6 @@ contract AnyInputHandler is Test {
     function gd_referPlayer(uint256 a, uint256 oSeed) external act(a) {
         address other = actors[oSeed % actors.length];
         _call(98, AFFILIATE, 0, abi.encodeWithSignature("referPlayer(bytes32)", bytes32(uint256(uint160(other)))));
-    }
-
-    function gd_closeBattle(uint256 a) external act(a) {
-        (bool ok, bytes memory r) = CRAPS.staticcall(abi.encodeWithSignature("customBattleCount()"));
-        uint64 n = ok && r.length >= 32 ? abi.decode(r, (uint64)) : 0;
-        _call(99, CRAPS, 0, abi.encodeWithSignature("closeBattle(uint64)", (uint64(1) << 40) + (n == 0 ? 1 : n)));
     }
 
     function gd_setOwnSeatTraits(uint256 a, uint8 sym, uint24 bg, uint24 trim) external act(a) {
@@ -1588,14 +1578,14 @@ contract AnyInputHandler is Test {
             "wx_enter", "wx_claim", "cr_setPreferredBoard", "cr_enterBattle",
             "cr_enterBonusBattle", "cr_enterBonusDay", "cr_amendSlip", "cr_buyFutureCrapsDays",
             "cr_applyCrapsPasses", "cr_convertNormalToHigh", "cr_upgradeReservedDay", "cr_upgradeDayWindows",
-            "cr_donate", "cr_createBattle", "cr_closeBattle", "st_transferFrom",
+            "cr_donate", "cr_createBattle", "unused_70", "st_transferFrom",
             "st_safeTransferFrom", "st_approve", "st_setApprovalForAll", "unused_75",
             "st_setSeatTraits", "prog_buy", "prog_bigBuy", "prog_mineFlip",
             "prog_fulfillVrf", "prog_warp", "prog_driveDay", "prog_topUp",
             "gd_borrow", "gd_issueDeityBoon", "gd_placeDegeneretteBet", "gd_enterBonusBattle",
             "gd_enterBonusDay", "gd_createBattle", "gd_enterBattle", "gd_amendSlip",
             "gd_reverseFlip", "gd_transferOwnSeat", "gd_claimFoilMatch", "gd_smite",
-            "gd_sdgnrsBurn", "gd_burnWrapped", "gd_referPlayer", "gd_closeBattle",
+            "gd_sdgnrsBurn", "gd_burnWrapped", "gd_referPlayer", "unused_99",
             "gd_setOwnSeatTraits", "prog_driveDayAligned", "prog_deadman", "gd_buyDegenesisBox",
             "gd_claimRedemption", "gd_decimatorBurn", "gd_gnrusVote", "gd_gnrusBurn",
             "gd_vaultClaimStethFirst", "gd_wwxrpEnter", "gd_wwxrpClaim", "gd_claimDeadVrf",

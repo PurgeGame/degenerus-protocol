@@ -346,7 +346,7 @@ contract CrapsWalletIdsGasTest is DeployProtocol {
             crapsBattle.enterBattle(slot, BOARD, 1);
         }
         vm.warp(block.timestamp + 1 hours);
-        uint48 index = JackpotBattle(address(crapsBattle)).closeBattle(slot);
+        uint48 index = crapsBattle.closeBattle(slot);
         RecyclingState.seedWord(address(game), index, bytes32(uint256(keccak256("gas-settle-word"))));
         crapsBattle.settleSlot(slot, 0);
         _gas("settle a six-seat custom field");

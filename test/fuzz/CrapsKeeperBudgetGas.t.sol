@@ -52,7 +52,7 @@ contract CrapsKeeperBudgetGasTest is DeployProtocol {
             vm.prank(player); crapsBattle.enterBattle(slot, board, i == 0 ? 255 : 1);
         }
         vm.warp(vm.getBlockTimestamp() + 60);
-        index = JackpotBattle(address(crapsBattle)).closeBattle(slot);
+        index = crapsBattle.closeBattle(slot);
         uint256 prior = mockVRF.lastRequestId();
         for (uint256 i; i < 100 && mockVRF.lastRequestId() == prior; ++i) game.mineRun{gas: 15_000_000}(0);
         assertGt(mockVRF.lastRequestId(), prior, "real request seals the custom field");
@@ -228,7 +228,7 @@ contract CrapsKeeperBudgetGasTest is DeployProtocol {
             | uint32(1) << 12 | uint32(1) << 15 | uint32(1) << 18;
         vm.prank(player); crapsBattle.enterBattle(nextSlot, board, 1);
         vm.warp(vm.getBlockTimestamp() + 60);
-        JackpotBattle(address(crapsBattle)).closeBattle(nextSlot);
+        crapsBattle.closeBattle(nextSlot);
         uint256 prior = mockVRF.lastRequestId();
         for (uint256 i; i < 100 && mockVRF.lastRequestId() == prior; ++i) game.mineRun{gas: 15_000_000}(0);
         request = mockVRF.lastRequestId();

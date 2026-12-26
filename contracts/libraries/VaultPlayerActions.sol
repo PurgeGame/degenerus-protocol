@@ -76,7 +76,6 @@ library VaultPlayerActions {
                 || selector == CrapsBattle.amendSlip.selector
                 || selector == JackpotBattle.createBattle.selector
                 || selector == CrapsBattle.enterBattle.selector
-                || selector == JackpotBattle.closeBattle.selector
                 || selector == CrapsBattle.applyCrapsPasses.selector
                 || selector == CrapsBattle.buyFutureCrapsDays.selector
                 || selector == JackpotBattle.convertNormalToHigh.selector

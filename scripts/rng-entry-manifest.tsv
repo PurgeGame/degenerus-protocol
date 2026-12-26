@@ -70,7 +70,6 @@ CRAPS.amendSlip(uint32,uint256,uint32)	PLAYER	doors:test/fuzz/handlers/AnyInputH
 CRAPS.appendJackpotBattle(uint256[],uint256,bool)	CONTRACT:GAME	restricted	
 CRAPS.applyCrapsPasses(uint32,uint24,uint8,bool,uint32)	PLAYER	doors:test/fuzz/handlers/AnyInputHandler.sol::cr_applyCrapsPasses	
 CRAPS.buyFutureCrapsDays(uint32,uint24,uint8,bool,uint32)	PLAYER	doors:test/fuzz/handlers/AnyInputHandler.sol::cr_buyFutureCrapsDays	
-CRAPS.closeBattle(uint64)	PLAYER	doors:test/fuzz/handlers/AnyInputHandler.sol::cr_closeBattle;test/fuzz/handlers/AnyInputHandler.sol::gd_closeBattle	
 CRAPS.convertNormalToHigh(uint32,uint32)	PLAYER	doors:test/fuzz/handlers/AnyInputHandler.sol::cr_convertNormalToHigh	
 CRAPS.createBattle(uint32,uint8,uint16,uint24,uint40,bool,uint16)	ROLE:IVaultOwnership(ContractAddresses.VAULT).isVaultOwner+ROLE:_battleCreator	restricted	
 CRAPS.creditPasses(uint32,uint32,uint32)	CONTRACT:GAME	restricted	

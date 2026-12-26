@@ -3,8 +3,6 @@ pragma solidity 0.8.38;
 
 import {Vm} from "forge-std/Vm.sol";
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
-import {JackpotBattle} from "../../contracts/JackpotBattle.sol";
-import {Craps} from "../../contracts/Craps.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
@@ -13,17 +11,15 @@ import {RecyclingState} from "../helpers/RecyclingState.sol";
 
 /// @title RngFlagWritersAfterRequest -- the writers of the flag word after a request.
 /// @notice The game's flag word holds the nudge count, the redemption-window bit, the buffer
-///         index and the completion state. Three player-reachable writers touch it: the Craps
-///         table's `closeBattle`, `reverseFlip` and `redeemFlip`. After a request none of them
-///         moves what that request's word selects: every protocol log of the session (Craps
-///         settlements included) equals the twin's. The tests do not show where the tickets a
+///         index and the completion state. Two player-reachable writers touch it: `reverseFlip` and
+///         `redeemFlip`. After a request neither moves what that request's word selects: every
+///         protocol log of the session (Craps settlements included) equals the twin's. The tests do not show where the tickets a
 ///         redemption queues are rolled.
 contract RngFlagWritersAfterRequest is DeployProtocol {
     bytes32 private constant MINER_WORK_SIG = keccak256("MinerWork(address,uint8,uint256,uint256)");
     uint256 private constant FLAG_BIT_REDEEM_OPEN = 1 << 9;
     uint256 private constant FLAG_NUDGES = 0xff;
     uint256 private constant PRIZE_POOLS_SLOT = GameSlots.PRIZE_POOLS_PACKED;
-    uint256 private constant CRAPS_PENDING_SHIFT = 250;
 
     error NoWork();
     error RngNotReady();
@@ -45,8 +41,6 @@ contract RngFlagWritersAfterRequest is DeployProtocol {
     address private constant KEEPER = address(0xC0FFEE);
     address private constant ALICE = address(0xA11CE);
     address private constant BOB = address(0xB0B);
-    address private constant DAVE = address(0xDA7E);
-    bytes32 private constant BET_SETTLED_SIG = keccak256("CrapsBetSettled(uint256,uint32,uint256,uint256)");
     bytes32 private constant DEGENERETTE_RESOLVED_SIG =
         keccak256("DegeneretteResolved(uint32,uint32,uint64,uint256,uint32,bytes)");
 
@@ -66,10 +60,6 @@ contract RngFlagWritersAfterRequest is DeployProtocol {
         _completeCurrentWork();
     }
 
-    // ------------------------------------------------------------------------------------------
-    // closeBattle after a request
-    // ------------------------------------------------------------------------------------------
-
     struct Obs {
         uint16 flags;
         uint8 dailyComplete;
@@ -83,30 +73,6 @@ contract RngFlagWritersAfterRequest is DeployProtocol {
         o.completedAt = uint48(uint256(vm.load(address(game), bytes32(GameSlots.LAST_DAILY_COMPLETED_AT))) >> (8 * GameSlots.LAST_DAILY_COMPLETED_AT_OFFSET));
         o.lootbox = uint256(vm.load(address(game), bytes32(GameSlots.LOOTBOX_RNG_PACKED)));
     }
-
-    function _crapsBit(Obs memory o, uint256 index) private pure returns (bool) {
-        return (o.lootbox >> (CRAPS_PENDING_SHIFT + index)) & 1 != 0;
-    }
-
-    /// @dev A custom battle with one entrant, closing one second after creation.
-    function _battleWithEntrant(address player) private returns (uint64 slot) {
-        Craps.Bets memory board;
-        board.passLine = 3;
-        board.place8 = 3;
-        board.place9 = 1;
-        uint128 bankroll = 6000;
-        vm.prank(ContractAddresses.GAME);
-        coin.mintForGame_g152734(player, uint256(bankroll) * 105 / 100);
-        uint16 goal = uint16(crapsBattle.MIN_BATTLE_GOAL_MULT());
-        vm.prank(ContractAddresses.OWNER_GOVERNANCE);
-        slot = JackpotBattle(address(crapsBattle)).createBattle(
-            600, 10, goal, 0, uint40(block.timestamp + 1), false, 0
-        );
-        vm.prank(player);
-        lastBet = crapsBattle.enterBattle(slot, board, 1);
-    }
-
-    uint256 private lastBet;
 
     function _midDayRequest() private {
         _completeCurrentWork();
@@ -126,126 +92,11 @@ contract RngFlagWritersAfterRequest is DeployProtocol {
         assertFalse(game.rngLocked(), "a mid-day request takes no daily lock");
     }
 
-    /// A battle closed while a mid-day request is in flight binds the buffer that request did not
-    /// seal: its stored index is the write buffer plus one, the word that session delivers does not
-    /// reach it, and it settles only once a later request seals that buffer.
-    function test_closeBattleDuringInFlightRequestBindsTheNextBuffer() public pricedBlock {
-        uint64 slot = _battleWithEntrant(ALICE);
-        uint256 bet = lastBet;
-        vm.warp(block.timestamp + 2);
-        _midDayRequest();
-        uint256 write = (_obs().flags >> 12) & 1;
-        uint48 index = JackpotBattle(address(crapsBattle)).closeBattle(slot);
-        assertEq(index, write, "the close takes the write buffer");
-        assertEq(crapsBattle.slotIndexOf(slot), write + 1, "the stored index is the write buffer plus one");
-
-        _deliver(0x51D);
-        _finishDay();
-        assertEq(crapsBattle.wordAt(index), 0, "the session's word did not reach the write buffer");
-        assertEq(crapsBattle.bonusCursorOf(slot), 0, "the read stage did not settle the field");
-        assertFalse(crapsBattle.betOf(bet).settled, "the entrant is not settled by that session");
-
-        // A later request seals the buffer; its word settles the field.
-        vm.warp(block.timestamp + 1 days);
-        _mineToDailyRequest();
-        _deliver(0x7E57);
-        _finishDay();
-        assertTrue(crapsBattle.betOf(bet).settled, "the next request's word settles the entrant");
-    }
-
-
-    /// A battle closed before the daily request is settled by that request's word. Closing two more
-    /// between the request and the end of its cohort arms the write buffer: the flag word, the
-    /// completion state and the certificate time are untouched and only the write-side Craps
-    /// pending bit is set. The session's protocol logs, the earlier battle's settlement among them,
-    /// equal the twin's; the write buffer gets no word and the two later battles stay unsettled.
-    function testCloseBattleAfterRequestLeavesGameFlagsUnchanged() public pricedBlock {
-        uint64 slotP = _battleWithEntrant(DAVE);
-        uint256 betP = lastBet;
-        uint64 slotA = _battleWithEntrant(ALICE);
-        uint256 betA = lastBet;
-        uint64 slotB = _battleWithEntrant(BOB);
-        uint256 betB = lastBet;
-        uint64 slotC = _battleWithEntrant(KEEPER);
-
-        vm.warp(block.timestamp + 1 days);
-        uint48 indexP = JackpotBattle(address(crapsBattle)).closeBattle(slotP);
-        _mineToDailyRequest();
-        assertTrue(game.rngLocked(), "the daily request is out");
-        Obs memory atRequest = _obs();
-        uint256 write = (atRequest.flags >> 12) & 1;
-        assertEq(indexP, write ^ 1, "the battle closed before the request is in the buffer the request sealed");
-        uint256 snap = vm.snapshotState();
-
-        // Twin A: nothing is closed after the request.
-        vm.recordLogs();
-        _deliver(0xD1CE);
-        bytes32 quietDigest = _fold(bytes32(0), vm.getRecordedLogs());
-        vm.recordLogs();
-        _finishDay();
-        quietDigest = _fold(quietDigest, vm.getRecordedLogs());
-        Obs memory quiet = _obs();
-        uint256 settledP = _countLogs(address(crapsBattle), BET_SETTLED_SIG, bytes32(betP));
-        assertGt(settledP, 0, "the battle closed before the request settles in the session");
-        assertTrue(crapsBattle.betOf(betP).settled, "the earlier battle's entrant is settled");
-        uint256 wordP = crapsBattle.wordAt(indexP);
-
-        // Twin B: one battle closes with the word outstanding, one after it is delivered and before
-        // any mining call. The closes' own records are not part of the session.
-        assertTrue(vm.revertToState(snap));
-        delete _trail;
-        delete _heads;
-        delete _datas;
-        delete _emitters;
-        delete _t1s;
-        uint48 index = JackpotBattle(address(crapsBattle)).closeBattle(slotA);
-        assertEq(index, write, "the battle arms the write buffer");
-        _assertOnlyWriteBitMoved(atRequest, _obs(), write);
-
-        vm.recordLogs();
-        _deliver(0xD1CE);
-        bytes32 closedDigest = _fold(bytes32(0), vm.getRecordedLogs());
-        Obs memory delivered = _obs();
-        uint48 second = JackpotBattle(address(crapsBattle)).closeBattle(slotB);
-        assertEq(second, write, "the second battle also arms the write buffer");
-        _assertOnlyWriteBitMoved(delivered, _obs(), write);
-        vm.recordLogs();
-        _finishDay();
-        closedDigest = _fold(closedDigest, vm.getRecordedLogs());
-        Obs memory closed = _obs();
-        assertEq(_countLogs(address(crapsBattle), BET_SETTLED_SIG, bytes32(betP)), settledP, "the earlier battle settles the same");
-        assertEq(closedDigest, quietDigest, "every protocol log of the session equals the twin's");
-        assertEq(crapsBattle.wordAt(indexP), wordP, "the sealed buffer has the same word");
-        assertEq(crapsBattle.wordAt(uint48(write)), 0, "the session's word did not reach the write buffer");
-        assertEq(crapsBattle.bonusCursorOf(slotA), 0, "the first later battle is not settled");
-        assertEq(crapsBattle.bonusCursorOf(slotB), 0, "the second later battle is not settled");
-        assertFalse(crapsBattle.betOf(betA).settled, "the first later entrant is not settled");
-        assertFalse(crapsBattle.betOf(betB).settled, "the second later entrant is not settled");
-        assertEq(closed.flags, quiet.flags, "the flag word ends as the twin's");
-        assertEq(closed.dailyComplete, quiet.dailyComplete, "dailyComplete ends as the twin's");
-        assertEq(closed.completedAt, quiet.completedAt, "the certificate time is the twin's");
-
-        // A mid-day session: the same close arms the buffer the session did not seal.
-        _midDayRequest();
-        Obs memory mid = _obs();
-        uint48 third = JackpotBattle(address(crapsBattle)).closeBattle(slotC);
-        assertEq(third, (mid.flags >> 12) & 1, "the battle arms the write buffer in a session");
-        _assertOnlyWriteBitMoved(mid, _obs(), third);
-    }
-
     /// @dev Folded logs of the current trace from `emitter` with this event and first topic.
     function _countLogs(address emitter, bytes32 sig, bytes32 t1) private view returns (uint256 n) {
         for (uint256 i; i < _heads.length; ++i) {
             if (_emitters[i] == emitter && _heads[i] == sig && _t1s[i] == t1) ++n;
         }
-    }
-
-    function _assertOnlyWriteBitMoved(Obs memory before, Obs memory after_, uint256 write) private pure {
-        assertEq(after_.flags, before.flags, "the flag word is unchanged");
-        assertEq(after_.dailyComplete, before.dailyComplete, "dailyComplete is unchanged");
-        assertEq(after_.completedAt, before.completedAt, "the certificate time is unchanged");
-        assertTrue(_crapsBit(after_, write), "the write-side pending bit is set");
-        assertEq(_crapsBit(after_, write ^ 1), _crapsBit(before, write ^ 1), "the read-side pending bit is unchanged");
     }
 
     // ------------------------------------------------------------------------------------------

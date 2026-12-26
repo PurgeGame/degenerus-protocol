@@ -41,6 +41,8 @@ contract JackpotBattle is CrapsLifecycleViews, CrapsProgressiveActions {
     /// @dev The creator role is checked FIRST so a granted creator never pays for the
     ///      cross-contract call; the DGVE governance executor always qualifies, so the authority
     ///      behind the grant can never be locked out of its own table.
+    ///      Entry ends at `closeTime`. The next scheduled window to close arms the battle with its
+    ///      own field, so naming that window's close is what settles both on one word at once.
     function createBattle(
         uint32 played,
         uint8 bankMult,
@@ -59,19 +61,6 @@ contract JackpotBattle is CrapsLifecycleViews, CrapsProgressiveActions {
         unchecked { slot = uint64(_CUSTOM_SLOT_BASE + ++_customBattleCount); }
         _customBattle[slot] = terms;
         emit CrapsBattleCreated(slot, msg.sender, terms);
-    }
-
-    function closeBattle(uint64 slot) external returns (uint48 index) {
-        uint256 c = _customBattle[slot];
-        if (c == 0) revert NoSuchBattle();
-        if (block.timestamp < ((c >> _CB_CLOSE_SHIFT) & _CB_CLOSE_MASK)) revert BonusStillRunning();
-        if (_slotIndexOf(slot) != 0) revert BonusPeriodSpent();
-        bytes32 key = _rngBattleKey(slot);
-        if (_loadBattle(key) == 0) revert BonusPeriodSpent();
-        index = _writeBuffer();
-        _setSlotIndex(slot, index + 1);
-        IReadCohortLifecycle(address(this)).registerRngSlot_g709(index, slot, key);
-        emit CrapsBonusArmed(key, uint48(slot), index);
     }
 
     function donate(bool custom, uint256 index, uint24 granules) external returns (uint256 amount) {
@@ -756,8 +745,18 @@ contract JackpotBattle is CrapsLifecycleViews, CrapsProgressiveActions {
             if (cur % _BONUS_SLOTS_PER_DAY > _BONUS_PERIODS_PER_DAY) { ++cur; continue; }
             if (_slotIndexOf(cur) == 0) {
                 if (cur >= open || _jackpotIsJackpotSlot(cur)) { result.done = true; break; }
+                if (!MineFlipGas.canRun(meter, _ARM_GAS_MAX, _WORK_TAIL_GAS)) break;
                 Window memory w = _jackpotWindowTerms(day, (uint256(cur) % _BONUS_SLOTS_PER_DAY) - 1);
                 _jackpotArmSlot(cur, w, read ^ 1);
+                // Custom battles past their entry close ride this window's word: none ever asks for
+                // a word of its own. At most four are funded at a time.
+                for (uint256 i; i < 4; ++i) {
+                    uint64 custom = _fundedCustomSlots[i];
+                    if (custom == 1 || _slotIndexOf(custom) != 0
+                        || block.timestamp < ((_customBattle[custom] >> _CB_CLOSE_SHIFT) & _CB_CLOSE_MASK)) continue;
+                    w.key = _rngBattleKey(custom);
+                    _jackpotArmSlot(custom, w, read ^ 1);
+                }
                 result.progressed = true;
                 MineFlipGas.markProgress(meter);
                 // Re-examine the armed slot: a field ends maintenance (done) so the same miner

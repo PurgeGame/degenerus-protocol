@@ -736,6 +736,24 @@ contract CrapsViews is CrapsSeedViews, CrapsBattle, JackpotBattleViews {
         MineFlipGas.finish(meter);
     }
 
+    /// @dev The window's or battle's entry has not ended yet, so there is nothing to shut.
+    error BonusStillRunning();
+
+    /// @dev Test-only: arm one ended custom battle by itself. Production arms it with the next
+    ///      scheduled window to close, inside the same maintenance step.
+    function closeBattle(uint64 slot) external returns (uint48 index) {
+        uint256 c = _customBattle[slot];
+        if (c == 0) revert NoSuchBattle();
+        if (block.timestamp < ((c >> _CB_CLOSE_SHIFT) & _CB_CLOSE_MASK)) revert BonusStillRunning();
+        if (_slotIndexOf(slot) != 0) revert BonusPeriodSpent();
+        bytes32 key = _rngBattleKey(slot);
+        if (_loadBattle(key) == 0) revert BonusPeriodSpent();
+        index = _writeBuffer();
+        _setSlotIndex(slot, index + 1);
+        IReadCohortLifecycle(address(this)).registerRngSlot_g709(index, slot, key);
+        emit CrapsBonusArmed(key, uint48(slot), index);
+    }
+
     /// @dev Test-only arm door, so the suite can shut and bind one chosen window directly.
     ///      Production arms scheduled windows only in order, through the maintenance cursor
     ///      mineFlip drives.

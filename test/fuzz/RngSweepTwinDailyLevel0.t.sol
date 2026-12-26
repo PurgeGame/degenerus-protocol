@@ -42,8 +42,7 @@ contract RngSweepTwinDailyLevel0 is RngSweepTwin {
         k[9] = _kind("CrapsBattleFinalized(bytes32,uint8,uint64,uint256,uint256,uint256,uint256)");
     }
 
-    /// @dev The standing guards and the daily window's guards for the state at the sweep. The
-    ///      closing battle the fixture leaves has closed a day earlier, so closeBattle lands.
+    /// @dev The standing guards and the daily window's guards for the state at the sweep.
     function _pinDoors(uint8 point) internal override {
         point;
         bytes4[DOOR_COUNT] memory e = _standingGuards();

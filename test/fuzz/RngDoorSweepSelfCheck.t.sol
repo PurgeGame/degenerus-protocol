@@ -75,13 +75,6 @@ contract RngDoorSweepSelfCheck is RngDoorSweep {
         vm.warp(start + 1 days + 60);
     }
 
-    /// @dev Opens a battle that closes a second later, then moves the clock past its close, so
-    ///      the closeBattle door has a closed, unarmed battle.
-    function _closingBattle() internal {
-        _sweepCreateClosingBattle();
-        vm.warp(block.timestamp + 2);
-    }
-
     function _driveDay(uint256 salt) internal {
         vm.warp(block.timestamp + 1 days);
         _settleIdle(salt);
@@ -254,19 +247,16 @@ contract RngDoorSweepSelfCheck is RngDoorSweep {
     /// The sweep's arguments are valid: outside any lock each door lands or meets its documented
     /// guard; in the daily-request window and the mid-day window each door's outcome is pinned.
     function test_sweepOutcomesInEveryWindow() public {
-        _closingBattle();
         _sweepDoors();
         _check("open", _expectOpen());
 
         _settleIdle(200);
         _toDailyRequest();
-        _closingBattle();
         _sweepDoors();
         _check("daily request", _expectDaily());
 
         _settleIdle(300);
         _toMiddayRequest();
-        _closingBattle();
         _sweepDoors();
         _check("mid-day request", _expectMidday());
     }

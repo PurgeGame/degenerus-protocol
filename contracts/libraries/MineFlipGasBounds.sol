@@ -274,6 +274,9 @@ library MineFlipGasBounds {
     uint256 internal constant CRAPS_WORK_TAIL_GAS = 60_000;
     // Cold maintenance: 515.9k.
     uint256 internal constant CRAPS_MAINTENANCE_GAS_MAX = 650_000;
+    // Cold arming of a scheduled window and four ended custom battles: 810.8k Glamsterdam, 1.300M
+    // with every written slot priced at its dearest prior value.
+    uint256 internal constant CRAPS_ARM_GAS_MAX = 1_600_000;
     // Cold refund.
     uint256 internal constant CRAPS_REFUND_GAS_MAX = 220_000;
     // At most one cursor write follows an admission; sized at two fresh cursor words (220.1k) plus

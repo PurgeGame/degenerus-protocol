@@ -43,8 +43,6 @@ abstract contract CrapsBattleStorage is LootboxCraps, CrapsCustomTerms {
     /// @notice The requested slot is not open for the attempted action.
     error BonusPeriodSpent();
 
-    /// @notice The open window's period has not run out yet, so there is nothing to shut.
-    error BonusStillRunning();
     /// @notice One seat per player in a seeded window — the entry is already taken.
     error AlreadyInBonus();
     /// @notice A donation would carry the battle's seed past its 31-bit field.
@@ -165,6 +163,7 @@ abstract contract CrapsBattleStorage is LootboxCraps, CrapsCustomTerms {
     uint256 internal constant _SETTLE_TAIL_GAS = GasBounds.CRAPS_SETTLE_TAIL_GAS;
     uint256 internal constant _WORK_TAIL_GAS = GasBounds.CRAPS_WORK_TAIL_GAS;
     uint256 internal constant _MAINTENANCE_GAS_MAX = GasBounds.CRAPS_MAINTENANCE_GAS_MAX;
+    uint256 internal constant _ARM_GAS_MAX = GasBounds.CRAPS_ARM_GAS_MAX;
     uint256 internal constant _REFUND_GAS_MAX = GasBounds.CRAPS_REFUND_GAS_MAX;
     uint256 internal constant _SWEEP_TAIL_GAS = GasBounds.CRAPS_SWEEP_TAIL_GAS;
 

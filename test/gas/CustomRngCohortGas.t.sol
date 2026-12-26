@@ -46,7 +46,7 @@ contract CustomRngCohortGasTest is DeployProtocol {
         // write buffer and makes no request of its own; the ordinary mid-day request, for which a
         // closed window on the write buffer is work that waives the pending-value gates, seals it.
         uint256 requestBefore = mockVRF.lastRequestId();
-        uint48 buffer = JackpotBattle(address(crapsBattle)).closeBattle(slot);
+        uint48 buffer = crapsBattle.closeBattle(slot);
         assertEq(mockVRF.lastRequestId(), requestBefore, "the close makes no request of its own");
         assertEq(buffer, RecyclingState.writeBuffer(address(game)), "the shut field binds the write buffer");
         game.mineRun(0);

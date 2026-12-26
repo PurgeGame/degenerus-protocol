@@ -2153,7 +2153,7 @@ contract CrapsBattleTest is CrapsPins {
 
         // A window still taking bets cannot be shut, by anyone.
         uint64 here = _slotAt(PER);
-        vm.expectRevert(CrapsBattleStorage.BonusStillRunning.selector);
+        vm.expectRevert(CrapsViews.BonusStillRunning.selector);
         craps.armWindow(here);
 
         // Once it stops, it takes the live table — the one whose word cannot exist yet — and
@@ -2173,7 +2173,7 @@ contract CrapsBattleTest is CrapsPins {
         uint64 eventSlot = _slotAt(periods - 2);
         uint256 lead = craps.EVENT_LEAD();
         vm.warp(_dayStart() + 1 days - lead - 1);
-        vm.expectRevert(CrapsBattleStorage.BonusStillRunning.selector);
+        vm.expectRevert(CrapsViews.BonusStillRunning.selector);
         craps.armWindow(eventSlot);
 
         vm.warp(_dayStart() + 1 days - lead);

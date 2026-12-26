@@ -103,7 +103,7 @@ library MineFlipAdmission {
             return GasBounds.CRAPS_SEAT_GAS_MAX + GasBounds.CRAPS_SETTLE_TAIL_GAS + GasBounds.CRAPS_CREDIT_GAS_MAX
                 + GasBounds.CRAPS_WORK_TAIL_GAS;
         }
-        if (action == MAINTENANCE) return GasBounds.CRAPS_MAINTENANCE_GAS_MAX + GasBounds.CRAPS_WORK_TAIL_GAS;
+        if (action == MAINTENANCE) return GasBounds.CRAPS_ARM_GAS_MAX + GasBounds.CRAPS_WORK_TAIL_GAS;
         // Publish and growth settlement: small fixed work.
         return 1_000_000;
     }

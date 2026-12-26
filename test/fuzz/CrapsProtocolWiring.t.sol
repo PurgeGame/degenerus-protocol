@@ -158,7 +158,7 @@ contract CrapsProtocolWiringTest is DeployProtocol {
         assertEq(crapsBattle.betOf(betId).slot, slot, "the slip bound to the wrong slot");
 
         vm.warp(block.timestamp + 1);
-        uint48 index = JackpotBattle(address(crapsBattle)).closeBattle(slot);
+        uint48 index = crapsBattle.closeBattle(slot);
 
         uint256 paid;
         for (uint256 nonce = 1; nonce <= 64; ++nonce) {

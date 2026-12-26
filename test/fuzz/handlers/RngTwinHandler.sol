@@ -3425,7 +3425,6 @@ contract RngTwinHandler is AnyInputHandler {
         _setDoor("cr_upgradeDayWindows(uint256,uint24,uint8)", "u31", 67, 1);
         _setDoor("cr_donate(uint256,bool,uint256,uint24)", "ubu3", 68, 1);
         _setDoor("cr_createBattle(uint256,uint32,uint8,uint16,uint24,uint40,bool,uint16)", "u41235b2", 69, 1);
-        _setDoor("cr_closeBattle(uint256,uint64)", "u6", 70, 1);
         _setDoor("st_transferFrom(uint256,uint256,uint256,uint256)", "uuuu", 71, 1);
         _setDoor("st_safeTransferFrom(uint256,uint256,uint256,uint256)", "uuuu", 72, 1);
         _setDoor("st_approve(uint256,uint256,uint256)", "uuu", 73, 1);
@@ -3448,7 +3447,6 @@ contract RngTwinHandler is AnyInputHandler {
         _setDoor("gd_sdgnrsBurn(uint256,uint256)", "uu", 96, 3);
         _setDoor("gd_burnWrapped(uint256,uint256)", "uu", 97, 2);
         _setDoor("gd_referPlayer(uint256,uint256)", "uu", 98, 3);
-        _setDoor("gd_closeBattle(uint256)", "u", 99, 3);
         _setDoor("gd_setOwnSeatTraits(uint256,uint8,uint24,uint24)", "u133", 100, 3);
         _setDoor("gd_buyDegenesisBox(uint256,uint256)", "uu", 103, 3);
         _setDoor("gd_claimRedemption(uint256)", "u", 104, 3);

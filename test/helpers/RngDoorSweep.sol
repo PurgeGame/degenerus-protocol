@@ -53,7 +53,7 @@ abstract contract RngDoorSweep is DeployProtocol {
     uint256 internal constant D_CF_AUTO_REBUY = 19;
     uint256 internal constant D_CF_TAKE_PROFIT = 20;
     uint256 internal constant D_CF_CLAIM_CARRY = 21;
-    uint256 internal constant D_CRAPS_CLOSE_BATTLE = 22;
+    uint256 internal constant D_GAME_PURCHASE_FOIL = 22;
     uint256 internal constant D_CRAPS_DONATE = 23;
     uint256 internal constant D_CRAPS_CONVERT = 24;
     uint256 internal constant D_CRAPS_UPGRADE_RESERVED = 25;
@@ -136,8 +136,7 @@ abstract contract RngDoorSweep is DeployProtocol {
     uint256 internal constant D_WWXRP_WITHDRAW_ACQUIRED = 102;
     uint256 internal constant D_WWXRP_ENTER_DRAW = 103;
     uint256 internal constant D_WWXRP_CLAIM = 104;
-    uint256 internal constant D_GAME_PURCHASE_FOIL = 105;
-    uint256 internal constant DOOR_COUNT = 106;
+    uint256 internal constant DOOR_COUNT = 105;
 
     /// @dev Doors that run the mining crank: a window test that must not mine skips them.
     uint256 internal constant SWEEP_CRANK_DOORS = uint256(1) << D_SDGNRS_ADVANCE;
@@ -155,7 +154,6 @@ abstract contract RngDoorSweep is DeployProtocol {
     uint256 internal sweepSeatB;
     uint8 internal sweepDeitySymbol;
     uint64 internal sweepBattle;
-    uint64 internal sweepClosingBattle;
     address internal sweepDgve;
     address internal sweepDgvf;
     bool internal sweepPrepared;
@@ -264,7 +262,6 @@ abstract contract RngDoorSweep is DeployProtocol {
             okC;
         }
         sweepBattle = _sweepCreateBattle(uint40(block.timestamp + 7 days));
-        _sweepCreateClosingBattle();
 
         // Coinflip auto-rebuy, so the carry and take-profit doors have a subject; a foil pack and a
         // WWXRP draw entry, so the foil and draw claims can find a claim once a word lands.
@@ -297,23 +294,6 @@ abstract contract RngDoorSweep is DeployProtocol {
             sdgnrs.transferFromPool_g106128(sDGNRS.Pool.Reward, f, 1000e12);
             GameFunding.credit(fid, 0.5 ether);
         }
-    }
-
-    /// @notice SWEEP_A (a battle creator) opens a custom battle that closes one second later, for
-    ///      the closeBattle door. The crank arms a closed battle itself, so the door lands only
-    ///      when no mining call runs between this and the door; a test that wants it to land
-    ///      calls this right before the sweep and moves the clock one second.
-    function _sweepCreateClosingBattle() internal {
-        sweepClosingBattle = _sweepCreateBattle(uint40(block.timestamp + 1));
-        // A battle nobody entered has nothing to arm; SWEEP_B takes a seat in it.
-        vm.prank(SWEEP_B);
-        (bool ok,) = address(crapsBattle)
-            .call(
-                abi.encodeWithSignature(
-                    "enterBattle(uint32,uint64,uint32,uint16)", uint32(0), sweepClosingBattle, uint32(1), uint16(1)
-                )
-            );
-        require(ok, "sweep: closing battle entry");
     }
 
     function _sweepCreateBattle(uint40 closeTime) private returns (uint64 slot) {
@@ -473,7 +453,6 @@ abstract contract RngDoorSweep is DeployProtocol {
         if (d == D_CF_AUTO_REBUY) return (address(coinflip), keccak256("CoinflipAutoRebuyToggled(uint32,bool)"), 0);
         if (d == D_CF_TAKE_PROFIT) return (address(coinflip), keccak256("CoinflipAutoRebuyStopSet(uint32,uint256)"), 0);
         address craps = address(crapsBattle);
-        if (d == D_CRAPS_CLOSE_BATTLE) return (craps, keccak256("CrapsBonusArmed(bytes32,uint48,uint48)"), 0);
         if (d == D_CRAPS_DONATE) return (craps, keccak256("CrapsBonusDonated(bytes32,address,uint256,uint256)"), 0);
         if (d == D_CRAPS_CONVERT) return (craps, keccak256("CrapsNormalPassesConverted(uint32,uint256,uint256)"), 0);
         if (d == D_CRAPS_UPGRADE_RESERVED || d == D_CRAPS_UPGRADE_WINDOWS) {
@@ -1009,14 +988,6 @@ abstract contract RngDoorSweep is DeployProtocol {
             address(crapsBattle),
             0,
             abi.encodeWithSignature("convertNormalToHigh(uint32,uint32)", uint32(0), uint32(1))
-        );
-        _door(
-            skip,
-            D_CRAPS_CLOSE_BATTLE,
-            SWEEP_C,
-            address(crapsBattle),
-            0,
-            abi.encodeWithSignature("closeBattle(uint64)", sweepClosingBattle)
         );
     }
 
@@ -1812,7 +1783,7 @@ abstract contract RngDoorSweep is DeployProtocol {
             "COINFLIP:setCoinflipAutoRebuy(uint32,bool,uint256)",
             "COINFLIP:setCoinflipAutoRebuyTakeProfit(uint32,uint256)",
             "COINFLIP:claimCoinflipCarry(uint32,uint256)",
-            "CRAPS:closeBattle(uint64)",
+            "GAME:purchaseOrderFor(foil pack, affiliate code)",
             "CRAPS:donate(bool,uint256,uint24)",
             "CRAPS:convertNormalToHigh(uint32,uint32)",
             "CRAPS:upgradeReservedDay(uint32,uint24)",
@@ -1894,8 +1865,7 @@ abstract contract RngDoorSweep is DeployProtocol {
             "WWXRP:withdraw(uint32,uint256)",
             "WWXRP:withdrawAcquired(uint32)",
             "WWXRP:enterDraw(uint32,uint256)",
-            "WWXRP:claim(uint24,uint32)",
-            "GAME:purchaseOrderFor(foil pack, affiliate code)"
+            "WWXRP:claim(uint24,uint32)"
         ];
         return n[d];
     }

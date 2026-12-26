@@ -13,10 +13,12 @@ import {ColdFirstReprice} from "../helpers/ColdFirstReprice.sol";
 contract CrapsMaintenanceNativeGasTest is CrapsScheduledCursorTest, ColdFirstReprice {
     uint256 private constant ALLOWANCE = 900_000;
 
-    function _measureMaintenance() private returns (MineFlipGas.Result memory result) {
+    uint256 private constant ARM_ALLOWANCE = 1_800_000;
+
+    function _measureMaintenance(uint256 allowance) private returns (MineFlipGas.Result memory result) {
         vm.cool(address(craps));
         vm.prank(ContractAddresses.GAME);
-        result = craps.runCrapsMaintenance_g10712{gas: ALLOWANCE}(ALLOWANCE);
+        result = craps.runCrapsMaintenance_g10712{gas: allowance}(allowance);
         assertTrue(result.progressed, "cold maintenance commits work");
     }
 
@@ -25,7 +27,7 @@ contract CrapsMaintenanceNativeGasTest is CrapsScheduledCursorTest, ColdFirstRep
         vm.warp(vm.getBlockTimestamp() - ((vm.getBlockTimestamp() - 82_620) % 1 days) + 1);
         _openDay();
         vm.warp(vm.getBlockTimestamp() + 1 hours);
-        _measureMaintenance();
+        _measureMaintenance(ARM_ALLOWANCE);
         assertGt(craps.slotIndexOf(craps.minerSlot()), 0, "closed field registered");
     }
 
@@ -46,7 +48,7 @@ contract CrapsMaintenanceNativeGasTest is CrapsScheduledCursorTest, ColdFirstRep
         _setDailyWord(craps.currentDayIndex(), PLAIN_WORD);
         vm.prank(ContractAddresses.GAME);
         craps.openBonusDay();
-        _measureMaintenance();
+        _measureMaintenance(ALLOWANCE);
         uint256 refunded;
         for (uint256 i; i < count; ++i) {
             (uint256 normal, uint256 higher) = craps.passCreditsOf(owners[i]);

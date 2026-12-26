@@ -177,7 +177,7 @@ contract AnyInputSafety is DeployProtocol {
             require(okC, "fixture: battle creator");
         }
         vm.stopPrank();
-        // One long-lived custom battle, so enterBattle/donate/closeBattle have a live target early.
+        // One long-lived custom battle, so enterBattle/donate have a live target early.
         vm.prank(actors[0]);
         (bool okB,) = address(crapsBattle).call(abi.encodeWithSignature(
             "createBattle(uint32,uint8,uint16,uint24,uint40,bool,uint16)",
@@ -717,7 +717,7 @@ contract AnyInputSafety is DeployProtocol {
     }
 
     function _selectors() internal pure virtual returns (bytes4[] memory s) {
-        s = new bytes4[](137);
+        s = new bytes4[](135);
         uint256 i;
         s[i++] = AnyInputHandler.cf_deposit.selector;
         s[i++] = AnyInputHandler.cf_claim.selector;
@@ -786,7 +786,6 @@ contract AnyInputSafety is DeployProtocol {
         s[i++] = AnyInputHandler.cr_upgradeDayWindows.selector;
         s[i++] = AnyInputHandler.cr_donate.selector;
         s[i++] = AnyInputHandler.cr_createBattle.selector;
-        s[i++] = AnyInputHandler.cr_closeBattle.selector;
         s[i++] = AnyInputHandler.st_transferFrom.selector;
         s[i++] = AnyInputHandler.st_safeTransferFrom.selector;
         s[i++] = AnyInputHandler.st_approve.selector;
@@ -815,7 +814,6 @@ contract AnyInputSafety is DeployProtocol {
         s[i++] = AnyInputHandler.gd_sdgnrsBurn.selector;
         s[i++] = AnyInputHandler.gd_burnWrapped.selector;
         s[i++] = AnyInputHandler.gd_referPlayer.selector;
-        s[i++] = AnyInputHandler.gd_closeBattle.selector;
         s[i++] = AnyInputHandler.gd_setOwnSeatTraits.selector;
         for (uint256 w; w < 2; ++w) s[i++] = AnyInputHandler.prog_driveDayAligned.selector;
         s[i++] = AnyInputHandler.prog_deadman.selector;
@@ -835,7 +833,7 @@ contract AnyInputSafety is DeployProtocol {
         for (uint256 w; w < 2; ++w) s[i++] = AnyInputHandler.gd_claimFoilMatchOpen.selector;
         s[i++] = AnyInputHandler.gd_claimFoilMatchMany.selector;
         s[i++] = AnyInputHandler.gd_claimWhalePass.selector;
-        require(i == 137, "selector table size");
+        require(i == 135, "selector table size");
     }
 
     // =====================================================================================

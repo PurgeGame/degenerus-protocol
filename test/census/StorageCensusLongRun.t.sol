@@ -479,8 +479,7 @@ contract StorageCensusLongRunTest is StorageCensus {
 
     function _closeCustomBattle() internal {
         if (openCustomSlot == 0) return;
-        _act("crapsCloseBattle", 0, address(crapsBattle), 0, abi.encodeWithSignature("closeBattle(uint64)", openCustomSlot));
-        openCustomSlot = 0;
+        openCustomSlot = 0; // the next scheduled window to close arms it
     }
 
     /// @dev Keep a craps player's wallet FLIP above the burn sizes (outside the census).

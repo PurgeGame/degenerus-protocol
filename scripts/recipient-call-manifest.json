@@ -4075,6 +4075,14 @@
     "path": "contracts/JackpotBattle.sol",
     "scope": "JackpotBattle._keepScheduled",
     "kind": "recipient-helper",
+    "expression": "_jackpotArmSlot(custom, w, read ^ 1)",
+    "count": 1,
+    "review": "Same internal helper as the scheduled arm, on the same unsealed buffer, for at most four funded custom slots past their stored entry close: one slot-record write, the table's own FIFO registration and an event. The Game pending-bit call is the scheduled arm's; no recipient call, payout or user-code callback."
+  },
+  {
+    "path": "contracts/JackpotBattle.sol",
+    "scope": "JackpotBattle._keepScheduled",
+    "kind": "recipient-helper",
     "expression": "_jackpotArmSlot(cur, w, read ^ 1)",
     "count": 1,
     "review": "DAYS_EFF: bounded internal helper reuses the exact packed Game header or Coinflip resolved frontier. Existing calls remain pinned; cached fields cannot change through the intervening storage-only work or pending-bit notification. No user-code callback or new destination."
@@ -4214,22 +4222,6 @@
     "expression": "_append(field, cursor, last)",
     "count": 1,
     "review": "TRANSITIVE_BASELINE: existing protocol/library helper reaches a pinned recipient site; complete call and caller are reviewed checkpoint routes. Any new expression or multiplicity requires review."
-  },
-  {
-    "path": "contracts/JackpotBattle.sol",
-    "scope": "JackpotBattle.closeBattle",
-    "kind": "external",
-    "expression": "IReadCohortLifecycle(address(this)).registerRngSlot_g709(index, slot, key)",
-    "count": 1,
-    "review": "Interface-bound selector call. Review target authorization, argument forwarding, caller/value context and rollback at the implementation. The selected-profile dispatch is listed in docs/MODULE-MAP.md; this site inventory does not prove ABI preservation."
-  },
-  {
-    "path": "contracts/JackpotBattle.sol",
-    "scope": "JackpotBattle.closeBattle",
-    "kind": "recipient-helper",
-    "expression": "_writeBuffer()",
-    "count": 1,
-    "review": "MOVED: verbatim lane-C code move (reviewed checkpoint); same target, calldata and reachability as the removed CrapsBattle donate/closeBattle site."
   },
   {
     "path": "contracts/JackpotBattle.sol",
@@ -6266,14 +6258,6 @@
   {
     "path": "contracts/modules/CrapsLifecycleRouter.sol",
     "scope": "CrapsLifecycleRouter.appendJackpotBattle",
-    "kind": "recipient-helper",
-    "expression": "_delegateLifecycle()",
-    "count": 1,
-    "review": "P9_COMPONENT_ROUTE: Table entry forwards unchanged calldata to the pinned lifecycle worker using terminal delegatecall assembly; table storage/caller and exact return/revert bytes are preserved. Authorization remains in the shared lifecycle implementation."
-  },
-  {
-    "path": "contracts/modules/CrapsLifecycleRouter.sol",
-    "scope": "CrapsLifecycleRouter.closeBattle",
     "kind": "recipient-helper",
     "expression": "_delegateLifecycle()",
     "count": 1,

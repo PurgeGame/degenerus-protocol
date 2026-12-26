@@ -93,7 +93,7 @@ contract AnyInputSafetyDegenesis is AnyInputSafety, DegenesisWeekOpening {
             require(okC, "fixture: battle creator");
         }
         vm.stopPrank();
-        // One long-lived custom battle, so enterBattle/donate/closeBattle have a live target early.
+        // One long-lived custom battle, so enterBattle/donate have a live target early.
         vm.prank(actors[0]);
         (bool okB,) = address(crapsBattle).call(abi.encodeWithSignature(
             "createBattle(uint32,uint8,uint16,uint24,uint40,bool,uint16)",
