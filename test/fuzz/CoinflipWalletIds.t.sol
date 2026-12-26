@@ -166,6 +166,13 @@ contract CoinflipWalletIdsTest is DeployProtocol {
     }
 
 
+    /// @dev On glamsterdam Quests is part of the Coinflip, so the hop is internal; QaTrace.questId checks
+    ///      the credited wallet on both builds.
+    function _expectQuestCall(uint32 id) private {
+        if (address(quests) == address(coinflip)) return;
+        vm.expectCall(address(quests), abi.encodeCall(DegenerusQuests.handleFlip_g217, (id, 1_000, _fixtureGameDay())), 1);
+    }
+
     // =====================================================================
     //                         deposits and admission
     // =====================================================================
@@ -179,7 +186,7 @@ contract CoinflipWalletIdsTest is DeployProtocol {
         assertEq(_gameId(p), 0);
 
         vm.expectCall(GAME, abi.encodeCall(GameFacade.registerWallet_g9539, (p, true)), 1);
-        vm.expectCall(address(quests), abi.encodeCall(DegenerusQuests.handleFlip_g217, (expectedId, 1_000, _fixtureGameDay())), 1);
+        _expectQuestCall(expectedId);
         vm.recordLogs();
         vm.startStateDiffRecording();
         vm.prank(p);
@@ -217,7 +224,7 @@ contract CoinflipWalletIdsTest is DeployProtocol {
 
         vm.expectCall(GAME, abi.encodeWithSelector(GameFacade.registerWallet_g9539.selector), 0);
         vm.expectCall(GAME, abi.encodeCall(GameFacade.resolveAccount_g7029, (expectedId, o)), 1);
-        vm.expectCall(address(quests), abi.encodeCall(DegenerusQuests.handleFlip_g217, (expectedId, 1_000, _fixtureGameDay())), 1);
+        _expectQuestCall(expectedId);
         vm.recordLogs();
         vm.startStateDiffRecording();
         vm.prank(o);
@@ -259,7 +266,7 @@ contract CoinflipWalletIdsTest is DeployProtocol {
         vm.expectCall(GAME, abi.encodeCall(GameFacade.resolveAccount_g7029, (rid, f)), 1);
         vm.expectCall(GAME, abi.encodeWithSelector(GameFacade.registerWallet_g9539.selector, r), 0);
         vm.expectCall(GAME, abi.encodeCall(GameFacade.registerWallet_g9539, (f, true)), 1);
-        vm.expectCall(address(quests), abi.encodeCall(DegenerusQuests.handleFlip_g217, (fid, 1_000, _fixtureGameDay())), 1);
+        _expectQuestCall(fid);
         vm.recordLogs();
         vm.startStateDiffRecording();
         vm.prank(f);

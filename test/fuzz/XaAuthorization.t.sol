@@ -26,14 +26,16 @@ contract XaAuthorizationTest is DeployProtocol {
                 vm.prank(callers[j]);
                 (bool ok, bytes memory result) = target.call(data);
                 bytes4 err = result.length >= 4 ? bytes4(result) : bytes4(0);
-                if (allowed & (1 << j) == 0) { assertFalse(ok, "unauthorized success"); assertEq(err, denied, "wrong denial"); }
+                if (!_authorized(callers, allowed, callers[j])) { assertFalse(ok, "unauthorized success"); assertEq(err, denied, "wrong denial"); }
                 else { assertTrue(ok || err != denied, "valid caller denied"); }
                 assertTrue(vm.revertToState(snap));
             }
-            for (uint256 nonce=11; nonce<=15; nonce+=4) {
-                vm.prank(vm.computeCreateAddress(address(this),nonce));
-                (bool retiredOk,bytes memory retiredResult)=target.call(data);
-                assertFalse(retiredOk,"retired address authorized");assertEq(bytes4(retiredResult),denied);
+            // Module code runs in the Game's context, so a module's own address has no authority.
+            address[2] memory modules = [ContractAddresses.GAME_WHALE_MODULE, ContractAddresses.GAME_DEGENERETTE_MODULE];
+            for (uint256 j; j < modules.length; ++j) {
+                vm.prank(modules[j]);
+                (bool moduleOk, bytes memory moduleResult) = target.call(data);
+                assertFalse(moduleOk, "module address authorized"); assertEq(bytes4(moduleResult), denied);
             }
             vm.prank(address(0xBAD));
             (bool ok, bytes memory result) = target.call(data);
@@ -48,6 +50,14 @@ contract XaAuthorizationTest is DeployProtocol {
                 assertTrue(err == bytes4(keccak256("DegenerusQuestsForeignContext()")) || err == bytes4(keccak256("DegenerusAffiliateForeignContext()")), "foreign context denial");
             }
         }
+    }
+    /// @dev Authority belongs to an address: on glamsterdam the Coinflip, Quests and Affiliate roles
+    ///      share one.
+    function _authorized(address[13] memory callers, uint256 allowed, address caller) private pure returns (bool) {
+        for (uint256 k; k < callers.length; ++k) {
+            if (allowed & (1 << k) != 0 && callers[k] == caller) return true;
+        }
+        return false;
     }
     /// @dev The eip170 profile deploys Quests (entries 0-13) and Affiliate (14-15) as their own contracts;
     ///      only the Coinflip entries (16-30) land on the Coinflip.

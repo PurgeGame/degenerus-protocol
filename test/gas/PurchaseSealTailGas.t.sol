@@ -16,7 +16,7 @@ import {GlamsterdamReprice} from "../helpers/GlamsterdamReprice.sol";
 import {PessimalRaise} from "../helpers/PessimalRaise.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
 import {PeripheralSlots} from "../helpers/PeripheralSlots.sol";
-import {Coinflip} from "../../contracts/Coinflip.sol";
+import {CoinflipStakeSetter} from "../helpers/CoinflipStakeSetter.sol";
 
 /// @dev The daily leg's child. Returns a finished leg the way the jackpot module returns it; with
 ///      the burn switch on it first spends the whole allowance it is handed (the last word of its
@@ -40,7 +40,7 @@ contract SealTailChild {
 
 /// @dev Occupies a wallet's ring word for the next credit's page with a live later page, so the
 ///      next credit spills into a fresh overflow word and re-flags the ring word.
-contract SealTailSpillSeed is Coinflip {
+contract SealTailSpillSeed is CoinflipStakeSetter {
     function occupy(uint32 id) external returns (uint256 index) {
         uint24 page = (requestedDailyIdx + 1) / 7;
         index = page % 15;

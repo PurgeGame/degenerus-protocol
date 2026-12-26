@@ -4,6 +4,7 @@ import {GameMiner} from "../../contracts/modules/GameMiner.sol";
 
 import "forge-std/Test.sol";
 import {MinerHarness} from "../helpers/MinerHarness.sol";
+import {ProfileModules} from "../helpers/ProfileModules.sol";
 import {DegenerusGameDailyModule} from "../../contracts/modules/DegenerusGameDailyModule.sol";
 import {DegenerusGameRngModule} from "../../contracts/modules/DegenerusGameRngModule.sol";
 import {DegenerusGameAdvanceModule} from "../../contracts/modules/DegenerusGameAdvanceModule.sol";
@@ -102,6 +103,10 @@ contract FSMEmptyDependencies {
         result.done = true;
     }
     function openBonusDay() external pure {}
+
+    /// @dev JACKPOTS: the request that enters an x0 level begins its BAF.
+    uint256 public bafBegins;
+    function beginBafOn(uint24) external { ++bafBegins; }
 
     function pickCharity(uint24) external {
         ++charityPicks;
@@ -217,6 +222,8 @@ contract GameFSMProductionTransitionTest is Test {
         // boxes on its own path (60d31f775); both run production bytecode.
         vm.etch(ContractAddresses.GAME_TICKET_MODULE, type(DegenerusGameTicketModule).runtimeCode);
         vm.etch(ContractAddresses.GAME_AFKING_MODULE, type(DegenerusGameBoxModule).runtimeCode);
+        // On glamsterdam these modules share addresses, so the writes above replace each other there.
+        if (ContractAddresses.GAME_RNG_MODULE == ContractAddresses.GAME_TICKET_MODULE) ProfileModules.installGame(vm);
         bytes memory deps = type(FSMEmptyDependencies).runtimeCode;
         vm.etch(ContractAddresses.VRF_COORDINATOR, deps);
         vm.etch(ContractAddresses.VAULT, deps);
@@ -229,6 +236,7 @@ contract GameFSMProductionTransitionTest is Test {
         vm.etch(ContractAddresses.COINFLIP, deps);
         vm.etch(ContractAddresses.CRAPS, deps);
         vm.etch(ContractAddresses.QUESTS, deps);
+        vm.etch(ContractAddresses.JACKPOTS, deps);
         // This FSM abstracts purchase dependencies; the dedicated GNRUS suite runs the real buy.
         vm.mockCall(ContractAddresses.GAME_MINT_MODULE,
             abi.encodeWithSignature("redeemGnrusFlip()"), "");
@@ -275,6 +283,8 @@ contract GameFSMProductionTransitionTest is Test {
         assert(FSMEmptyDependencies(ContractAddresses.VRF_COORDINATOR).requests() == 1);
         assert(FSMEmptyDependencies(ContractAddresses.GNRUS).charityPicks() == 1);
         assert(FSMEmptyDependencies(ContractAddresses.CRAPS).battleLocks() == 1);
+        uint256 bafs = (uint256(initialLevel) + 1) % 10 == 0 ? 1 : 0;
+        assert(FSMEmptyDependencies(ContractAddresses.JACKPOTS).bafBegins() == bafs);
 
         vm.warp(block.timestamp + 20 hours + 2);
         vm.prank(ContractAddresses.ADMIN);
@@ -287,6 +297,7 @@ contract GameFSMProductionTransitionTest is Test {
         assert(machine.sealedDay() == 31);
         assert(FSMEmptyDependencies(ContractAddresses.GNRUS).charityPicks() == 1);
         assert(FSMEmptyDependencies(ContractAddresses.CRAPS).battleLocks() == 1);
+        assert(FSMEmptyDependencies(ContractAddresses.JACKPOTS).bafBegins() == bafs);
     }
 
     /// @notice Explicit finite reset-delay scenarios with exactly one logical request.

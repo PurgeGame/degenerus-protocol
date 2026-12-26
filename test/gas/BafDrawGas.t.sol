@@ -219,12 +219,18 @@ contract BafDrawGas is DeployProtocol {
     uint256 internal constant HEADER_SLOT = 5;
     uint256 internal constant ENTRY_SLOT = 8;
 
+    /// @dev Installed without its constructor, which on one build registers wallets as the pinned Coinflip.
+    function _slotProbe() private returns (BafDrawSlotProbe probe) {
+        probe = BafDrawSlotProbe(payable(address(0xBAF51070)));
+        vm.etch(address(probe), type(BafDrawSlotProbe).runtimeCode);
+    }
+
     function test_CoinflipHeaderSlotMatchesCompiler() public {
-        (uint256 header,) = (new BafDrawSlotProbe()).roots();
+        (uint256 header,) = _slotProbe().roots();
         assertEq(header, HEADER_SLOT);
     }
     function test_CoinflipEntrySlotMatchesCompiler() public {
-        (,uint256 entry) = (new BafDrawSlotProbe()).roots();
+        (,uint256 entry) = _slotProbe().roots();
         assertEq(entry, ENTRY_SLOT);
     }
 

@@ -5,6 +5,7 @@ import {CoinflipStorage} from "../helpers/CoinflipStorage.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {DegenesisDeployProtocol} from "./helpers/DeployProtocol.sol";
 import {Coinflip} from "../../contracts/Coinflip.sol";
+import {CoinflipCopy} from "../helpers/CoinflipCopy.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 
 /// @title CoinflipSeedWindow — the VAULT / sDGNRS deploy seed as a fixed day window
@@ -235,6 +236,7 @@ contract CoinflipSeedWindowTest is DegenesisDeployProtocol {
             assertEq(_rawStake(d, SDGNRS), 0, "no sDGNRS lane written at deploy");
         }
 
+        CoinflipCopy.admit();
         vm.recordLogs();
         Coinflip fresh = Coinflip(payable(deployCode("Coinflip.sol:Coinflip", abi.encode(new address[](0), new bytes32[](0), new uint8[](0), new address[](0), new bytes32[](0)))));
         Vm.Log[] memory logs = vm.getRecordedLogs();

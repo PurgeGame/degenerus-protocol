@@ -16,22 +16,11 @@ import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 import {Craps} from "../../contracts/Craps.sol";
 import {CrapsBattle} from "../../contracts/CrapsBattle.sol";
 import {SelectedCrapsEngine} from "../../contracts/profiles/Selected.sol";
+import {CrapsEngine} from "../../contracts/CrapsEngine.sol";
 import {DegenerusGameWhaleModule} from "../../contracts/modules/DegenerusGameWhaleModule.sol";
 import {CrapsPreferenceLib} from "../../contracts/libraries/CrapsPreferenceLib.sol";
 import {WalletSeed} from "../helpers/WalletSeed.sol";
 import {CrapsSlots} from "../helpers/GameSlots.sol";
-
-contract DecimatorJackpotEngineProbe {
-    function settleSlipBounded(uint256 chips, uint256 chip, uint256 board, uint256 scatter, bytes32,
-        uint256 bankroll, uint256, uint256 boost, uint256 bounds) external pure returns (Craps.SlipResult memory r)
-    {
-        uint256 named;
-        for (uint256 i; i < 30; i += 3) named += (chips >> i) & 7;
-        require(chip == 60 && scatter == 10 - named && bankroll == 3000e18 && bounds == (511 << 16 | 48));
-        require(boost == (0x050c070c0a0c0e0c120c140c190c1e0c >> (named << 4)) & 0xffff);
-        r.peakBankroll = bankroll + board % (1_000_000e18);
-    }
-}
 
 contract DecimatorJackpotPreferenceProbe {
     function set(address owner, uint32 chips) external {
@@ -50,6 +39,23 @@ contract DecimatorJackpotPreferenceProbe {
         (chips,) = CrapsPreferenceLib.decode(word);
     }
 }
+
+/// @dev Also answers the table's reads: where the engine shares the table's address, this code replaces the
+///      preference stand-in there and keeps its storage.
+contract DecimatorJackpotEngineProbe is DecimatorJackpotPreferenceProbe {
+    function settleSlipBounded(uint256 chips, uint256 chip, uint256 board, uint256 scatter, bytes32,
+        uint256 bankroll, uint256, uint256 boost, uint256 bounds) external pure returns (Craps.SlipResult memory r)
+    {
+        uint256 named;
+        for (uint256 i; i < 30; i += 3) named += (chips >> i) & 7;
+        require(chip == 60 && scatter == 10 - named && bankroll == 3000e18 && bounds == (511 << 16 | 48));
+        require(boost == (0x050c070c0a0c0e0c120c140c190c1e0c >> (named << 4)) & 0xffff);
+        r.peakBankroll = bankroll + board % (1_000_000e18);
+    }
+}
+
+/// @dev The real engine with the preference stand-in's reads, for a shared address.
+contract DecimatorJackpotRealEngineProbe is CrapsEngine, DecimatorJackpotPreferenceProbe {}
 
 contract DecimatorJackpotHarness is DegenerusGameDecimatorModule, WalletSeed {
     function seedProtocolWallets() external { _seedProtocolWallets(); }
@@ -533,7 +539,8 @@ contract DecimatorJackpotIntegrationTest is Test {
     }
 
     function test_RealEnginePreferredBoardsAndCallerPartitionsKeepTranscript() public {
-        vm.etch(ContractAddresses.CRAPS_ENGINE, type(SelectedCrapsEngine).runtimeCode);
+        vm.etch(ContractAddresses.CRAPS_ENGINE, ContractAddresses.CRAPS_ENGINE == ContractAddresses.CRAPS
+            ? type(DecimatorJackpotRealEngineProbe).runtimeCode : type(SelectedCrapsEngine).runtimeCode);
         for (uint160 q; q < 4; ++q) {
             uint32 chips = q == 0 ? 0 : q == 1 ? 1 : q == 2 ? 4 << 27 | 3 << 9 : 5 << 27;
             DecimatorJackpotPreferenceProbe(ContractAddresses.CRAPS).set(address(0xa100 + q), chips);

@@ -166,8 +166,14 @@ contract MineFlipHumanBudgetTest is DeployProtocol {
         uint256 beforeOrder = host.order();
         bytes memory code = ContractAddresses.GAME_BOON_MODULE.code;
         vm.etch(ContractAddresses.GAME_BOON_MODULE, hex"fe");
-        // BOON aliases Box: invalid code fails at the worker boundary with the precise EmptyRevert error.
-        vm.expectRevert(MineFlipGas.EmptyRevert.selector); host.workHuman(HUMAN_WORK_ALLOWANCE);
+        // Where the box worker is another module, it names a nested module's empty revert. Where the boon code
+        // is the worker itself, the empty revert reaches this host unnamed. The Game's miner reports both alike.
+        if (ContractAddresses.GAME_BOON_MODULE == ContractAddresses.GAME_AFKING_MODULE) vm.expectRevert(bytes(""));
+        else vm.expectRevert(MineFlipGas.EmptyRevert.selector);
+        host.workHuman(HUMAN_WORK_ALLOWANCE);
+        assertEq(host.order(), beforeOrder);
+        vm.expectRevert(MineFlipGas.InsufficientExecutionGas.selector);
+        game.mineRun{gas: ROUTER_CALL_GAS}(0);
         assertEq(host.order(), beforeOrder);
         assertEq(host.cursor(), 0);
         vm.etch(ContractAddresses.GAME_BOON_MODULE, code);

@@ -7,6 +7,7 @@ import {Vm} from "forge-std/Vm.sol";
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
 import {Coinflip} from "../../contracts/Coinflip.sol";
 import {CoinflipStakeSetter} from "../helpers/CoinflipStakeSetter.sol";
+import {CoinflipCopy} from "../helpers/CoinflipCopy.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {GameTimeLib} from "../../contracts/libraries/GameTimeLib.sol";
 
@@ -52,6 +53,7 @@ contract CoinflipPackedStake is DeployProtocol {
 
     function setUp() public {
         _deployProtocol();
+        CoinflipCopy.admit();
         codec = new CoinflipCodecHarness();
         player = makeAddr("packed_player");
         operator = makeAddr("packed_operator");

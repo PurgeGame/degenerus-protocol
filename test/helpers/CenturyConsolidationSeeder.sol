@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 
-import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
 import {BucketSeed} from "./BucketSeed.sol";
 import {BafBoardSeed} from "./BafBoardSeed.sol";
 
@@ -17,7 +16,7 @@ function centuryMove(uint256 nextPool) pure returns (uint256) {
 
 /// @dev Controlled, committed resolver state, not a replay of the first 99 levels.
 ///      Production bytecode is restored before the real request and measured advance.
-contract CenturyConsolidationSeeder is DegenerusGame, BucketSeed {
+contract CenturyConsolidationSeeder is BucketSeed {
     /// @dev The century state for the 48-round schedule (pools below 500 ETH).
     function seed(uint256 word, uint128 nextPool, uint128 futurePool) external {
         seedRounds(word, nextPool, futurePool, 48);

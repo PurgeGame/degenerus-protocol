@@ -156,6 +156,8 @@ contract MinerNoProgressTest is Test {
     uint256 private start;
 
     function setUp() public {
+        // The pinned module addresses are this test's own first creations; keep its deployments clear of them.
+        vm.setNonce(address(this), vm.getNonce(address(this)) + 1024);
         start = (uint256(ContractAddresses.DEPLOY_DAY_BOUNDARY) + DAY - 1) * 1 days + 82_620;
         vm.warp(start + 1 hours);
         vm.fee(1 gwei);

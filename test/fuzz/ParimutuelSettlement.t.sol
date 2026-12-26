@@ -12,6 +12,7 @@ import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {DegenerusParimutuel} from "../../contracts/DegenerusParimutuel.sol";
 import {IDegenerusParimutuel} from "../../contracts/interfaces/IDegenerusParimutuel.sol";
 import {Coinflip} from "../../contracts/Coinflip.sol";
+import {CoinflipCopy} from "../helpers/CoinflipCopy.sol";
 import {GameTimeLib} from "../../contracts/libraries/GameTimeLib.sol";
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 import {PriceLookupLib} from "../../contracts/libraries/PriceLookupLib.sol";
@@ -165,6 +166,7 @@ contract ParimutuelSettlementMarketTest is Test, PariSettlementSlots {
         vm.etch(ContractAddresses.GAME, address(new PariSettleMockGame()).code);
         vm.etch(ContractAddresses.QUESTS, address(new PariSettleMockQuests()).code);
         vm.etch(ContractAddresses.COIN, address(new PariSettleMockCoin()).code);
+        CoinflipCopy.admit();
         Coinflip builtFlip = Coinflip(payable(deployCode("Coinflip.sol:Coinflip", abi.encode(new address[](0), new bytes32[](0), new uint8[](0), new address[](0), new bytes32[](0)))));
         vm.etch(ContractAddresses.COINFLIP, address(builtFlip).code);
         vm.copyStorage(address(builtFlip), ContractAddresses.COINFLIP);

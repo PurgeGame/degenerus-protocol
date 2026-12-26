@@ -247,7 +247,7 @@ contract JackpotMergeAdvanceTest is DeployProtocol {
     }
     /// @dev 42 paid seats and a large award field drawn over one low byte, driven to completion:
     ///      whole 50-entry groups per draw call, metered settle calls. Each call succeeds and makes
-    ///      progress; the field never settles before it seals, and the sealing call settles nothing.
+    ///      progress; the field never settles before it seals.
     function _driveChunks(uint256 pool) private returns (uint256 maxDraw, uint256 draws, uint256 settles, uint64 sealCursor) {
         _prepare(false,false,false,40,8);
         bytes memory code = address(game).code;
@@ -305,14 +305,16 @@ contract JackpotMergeAdvanceTest is DeployProtocol {
         assertGt(settles, 0, "metered settle calls");
         // 500 awards settle at most 32 seats per call, plus the finishing call.
         assertLe(settles, uint256(500 + 31) / 32 + 1, "metered settle calls at 10.5M");
-        // The sealing draw returns before settlement; metered calls settle afterwards
-        // (was: the sealing call settled on its unused 1,500-unit budget).
-        assertEq(sealCursor, 0, "the sealing call settles nothing");
+        assertEq(sealCursor, _sealSettles(), "the sealing call settles only what its leftover gas admits");
     }
-    /// @dev Was test_SealingCallSettlesExactlyWhatItsDrawLeft (1,500-unit settle budget, gone with
-    ///      the metered engine). Settlement is now a pure function of the allowance: the sealing
-    ///      call settles nothing, and replaying the first settle call at the same allowance from
-    ///      the same state settles the same prefix.
+    /// @dev Seats the sealing call settles at `DRAW_GAS` after a full 50-entry group: it goes on to settle
+    ///      while its leftover gas admits a seat. The table that contains its engine leaves room for one.
+    function _sealSettles() private pure returns (uint64) {
+        return ContractAddresses.CRAPS_ENGINE == ContractAddresses.CRAPS ? 1 : 0;
+    }
+
+    /// @dev Settlement is a pure function of the allowance: replaying the sealing call, or the first
+    ///      settle call, at the same allowance from the same state settles the same prefix.
     function test_SealingCallSettlesExactlyWhatItsDrawLeft() public {
         _prepare(false,false,false,40,8);
         bytes memory code = address(game).code;
@@ -320,19 +322,26 @@ contract JackpotMergeAdvanceTest is DeployProtocol {
         JackpotMergeSeeder(payable(address(game))).widen(20, 30_000 ether);
         vm.etch(address(game), code);
         _requestAndApply();
+        uint256 beforeSeal;
         for (uint256 i; i < 10; ++i) {
             (,, bool sealedField,) = api.jackpotProgress();
             if (sealedField) break;
+            beforeSeal = vm.snapshotState();
             _step(DRAW_GAS);
         }
         (,, bool started,) = api.jackpotProgress();
         (,,uint64 cursor) = CrapsLensReader.jackpotBattleOf(address(reader), slot);
         assertTrue(started, "the draw calls seal within ten checkpoints");
-        assertEq(cursor, 0, "the sealing call settles nothing");
+        assertEq(cursor, _sealSettles(), "the sealing call settles only what its leftover gas admits");
+        uint64 settledBySeal = cursor;
+        assertTrue(vm.revertToState(beforeSeal));
+        _step(DRAW_GAS);
+        (,,cursor) = CrapsLensReader.jackpotBattleOf(address(reader), slot);
+        assertEq(cursor, settledBySeal, "the sealing call's settled prefix depends only on the allowance");
         uint256 snap = vm.snapshotState();
         _step(SETTLE_GAS);
         (,,uint64 first) = CrapsLensReader.jackpotBattleOf(address(reader), slot);
-        assertGt(first, 0, "the first metered call settles");
+        assertGt(first, settledBySeal, "the first metered call settles");
         assertTrue(vm.revertToState(snap));
         _step(SETTLE_GAS);
         (,,cursor) = CrapsLensReader.jackpotBattleOf(address(reader), slot);

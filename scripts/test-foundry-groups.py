@@ -95,13 +95,16 @@ INVARIANT_COST_MINUTES = {
     "test/fuzz/invariant/WalletIdTruthDegenesis.inv.t.sol": 4,
     "test/fuzz/invariant/RngTwinWorldDegenesis.inv.t.sol": 3,
 }
-# Sources that only build against one profile's packaging. The Craps outcome-injection mock
-# overrides the external dice engine hook, which glamsterdam compiles inline; it and the
-# suites that use it are skipped (never compiled) under that profile.
+# Sources that only build against one profile's packaging. The Craps outcome-injection mocks
+# override the external dice engine hook, which glamsterdam compiles inline; they and the
+# suites that import them are skipped (never compiled) under that profile.
 PROFILE_EXCLUDED = {
     "glamsterdam": {
+        "test/craps/CrapsHighReserve.t.sol",
         "test/craps/MockableCrapsViews.sol",
+        "test/craps/MockableJackpotTableHarness.sol",
         "test/craps/RngCohortRecycling.t.sol",
+        "test/gas/CrapsReserveNativeGas.t.sol",
         "test/repro/UnpushedSidegameRngSafety.t.sol",
     },
 }

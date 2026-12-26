@@ -73,6 +73,10 @@ contract CoinflipSeedWindowGas is DegenesisDeployProtocol {
 
     /// @dev Deploying Coinflip, constructor included.
     function test_DeployGas() public {
+        // Where the affiliate shares Coinflip's address its constructor registers GNRUS, which the Game
+        // accepts only from the pinned address; this measuring copy gets the ID already registered.
+        vm.mockCall(GAME, abi.encodeWithSignature("registerWallet_g9539(address,bool)", ContractAddresses.GNRUS, true),
+            abi.encode(game.walletIdOf_g3120(ContractAddresses.GNRUS)));
         uint256 g0 = gasleft();
         deployCode("Coinflip.sol:Coinflip", abi.encode(new address[](0), new bytes32[](0), new uint8[](0), new address[](0), new bytes32[](0)));
         uint256 used = g0 - gasleft();

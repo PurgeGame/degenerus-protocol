@@ -234,7 +234,7 @@ contract PlainBafSeeder is DegenerusGame, BucketSeed {
 /// @dev The century seeder fills the trait buckets the 48-round schedule samples. A larger round
 ///      count samples a quarter of its rounds at each of levels 100 and 101; this fills every
 ///      bucket those rounds select with 2048 distinct wallets.
-contract CenturyTraitRoundSeeder is DegenerusGame, BucketSeed {
+contract CenturyTraitRoundSeeder is BucketSeed {
     function seed(uint256 word, uint256 rounds) external {
         uint256 board = BafBoardSeed.context(100, word, rounds);
         for (uint256 round; round < rounds / 2; ++round) {

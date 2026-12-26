@@ -550,6 +550,8 @@ contract DecimatorJackpotGasTest is GlamsterdamMeterReplay {
             uint64 id = Sample.at(word, 5, uint256(n) * 2, 999);
             assertGt(id, n);
             assertGt(id - n, uint256(n) * 384 / 416, "last non-solo bucket exercises cumulative allocation");
+            // The flat engine below replaces the table where they share an address.
+            vm.etch(ContractAddresses.CRAPS, type(CrapsBattle).runtimeCode);
             for (uint160 i; i < 1000; ++i) {
                 vm.prank(address(0xb000 + i));
                 CrapsBattle(ContractAddresses.CRAPS).setPreferredBoard(0, 3 << 27 | 3 << 9 | 1 << 24);
@@ -650,7 +652,10 @@ contract DecimatorJackpotGasTest is GlamsterdamMeterReplay {
     }
 
     function _engineCeiling() private returns (uint256 engine, uint256 seed) {
-        vm.etch(ContractAddresses.CRAPS_ENGINE, type(CrapsEngine).runtimeCode);
+        // A table that contains the engine is already installed.
+        if (ContractAddresses.CRAPS_ENGINE != ContractAddresses.CRAPS) {
+            vm.etch(ContractAddresses.CRAPS_ENGINE, type(CrapsEngine).runtimeCode);
+        }
         address meterAddress = address(0xDEC17);
         vm.etch(meterAddress, type(DecimatorGeneratedEngineMeter).runtimeCode);
         DecimatorGeneratedEngineMeter meter = DecimatorGeneratedEngineMeter(meterAddress);

@@ -10,7 +10,7 @@ import {MintPaymentKind} from "../../../contracts/interfaces/IDegenerusGame.sol"
 import {BoxOrderLib} from "../../helpers/BoxOrderLib.sol";
 import {GameFunding} from "../../helpers/GameFunding.sol";
 import {ContractAddresses} from "../../../contracts/ContractAddresses.sol";
-import {Coinflip} from "../../../contracts/Coinflip.sol";
+import {CoinflipStakeSetter} from "../../helpers/CoinflipStakeSetter.sol";
 import {RngTwinHandler} from "../handlers/RngTwinHandler.sol";
 import {DegenerusGame} from "../../../contracts/DegenerusGame.sol";
 import {MockVRFCoordinator} from "../../../contracts/mocks/MockVRFCoordinator.sol";
@@ -74,7 +74,7 @@ contract MineFlipHostile {
 }
 
 /// @dev The production Coinflip, used only for the storage locations of one wallet's stake lanes.
-contract MineFlipStakeSlots is Coinflip {
+contract MineFlipStakeSlots is CoinflipStakeSetter {
     function ringBase(uint32 id) external view returns (bytes32 s) {
         uint256[15] storage r = coinflipStakeRing[id];
         assembly ("memory-safe") { s := r.slot }

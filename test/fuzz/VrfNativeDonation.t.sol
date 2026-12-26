@@ -113,7 +113,7 @@ contract NativeSwapOrderingTest is Test {
     function testLiveSwapRetainsRefundAndFundsBeforeReissue() public {
         deployCodeTo("MockVRFCoordinator.sol:MockVRFCoordinator", ContractAddresses.VRF_COORDINATOR);
         vm.etch(ContractAddresses.GAME, type(NativeSwapGameProbe).runtimeCode);
-        vm.setNonce(address(this), 10);
+        vm.setNonce(address(this), 1024); // Past every pinned CREATE address on either build.
         NativeSwapAdminHarness a = new NativeSwapAdminHarness();
         a.donateVrf{value: 1 ether}();
         NativeSwapGameProbe g = NativeSwapGameProbe(ContractAddresses.GAME);

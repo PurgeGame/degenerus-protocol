@@ -173,12 +173,13 @@ abstract contract BafAwardGroupFixture is DeployProtocol, GlamsterdamFrameProbe 
 
         vm.etch(address(game), type(CenturyConsolidationSeeder).runtimeCode);
         CenturyConsolidationSeeder(payable(address(game))).seed(word, 100 ether, 100 ether);
+        // The seeder only writes storage; the scores below register wallets through the Game.
+        vm.etch(address(game), type(BafGroupGasHost).runtimeCode);
         // Every queue through level 100 has drained at a level-100 BAF; the recycled roots for
         // levels 101..200 are free to bind.
         TQ.retireCompleted(address(game), 100);
         CenturyBafScores.seedCandidates(address(jackpots), address(game));
         _seedHead();
-        vm.etch(address(game), type(BafGroupGasHost).runtimeCode);
         host = BafGroupGasHost(payable(address(game)));
         uint256 reserved = BafSchedule.ethTermsR(_pool(), start, positions, _rounds()) + _residue();
         host.seedBafStage(word, _pool(), uint32(positions), uint16(start), uint128(reserved));

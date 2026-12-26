@@ -4,7 +4,7 @@ import {IDegenerusGameFoilWorkerModule} from "../../contracts/interfaces/IDegene
 
 import {Test, Vm} from "forge-std/Test.sol";
 import {VmSafe} from "forge-std/Vm.sol";
-import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
+import {IDegenerusGame} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
 import {DegenerusGameGameOverModule} from "../../contracts/modules/DegenerusGameGameOverModule.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
@@ -14,11 +14,11 @@ import {DeadTallyCheckpointHarness} from "../repro/DeadTallyGasCheckpoints.t.sol
 import {GlamsterdamReprice} from "../helpers/GlamsterdamReprice.sol";
 import {ProfileModules} from "../helpers/ProfileModules.sol";
 
-/// @dev DegenerusGame is the deployed Game (Eip170Game). `bufferBase` and `bucketRead` measure internal layout
+/// @dev Storage and layout helpers only. `bufferBase` and `bucketRead` measure internal layout
 ///      helpers (`_traitBufferBase`, `_bucketLength`, `_bucketIdAtUnchecked`) that the deployed Game does not
 ///      expose, so those two stay on this harness. `sampleTraitEntries` is external on the deployed Game; its
 ///      tests re-etch the deployed Game runtime over the seeded harness (storage is kept) before measuring.
-contract TraitLayoutReadHarness is DegenerusGame, BucketSeed {
+contract TraitLayoutReadHarness is BucketSeed {
     function bufferBase(uint24 lvl) external pure returns (uint256) { return _traitBufferBase(lvl); }
     function seed(uint24 lvl) external { _seedBucketDistinct(lvl, 7, 64, 0x10000); }
     function bucketRead(uint24 lvl, uint8 trait, uint256 index) external view returns (uint256, uint32) {
@@ -165,12 +165,12 @@ contract TraitLayoutComparisonTest is Test {
     function test_Layout_SampleEven() public {
         reader.seed(42);
         _deployedGame(address(reader));
-        _measure("sample_even", address(reader), abi.encodeCall(reader.sampleTraitEntries, (false, 7, 23 << 40)));
+        _measure("sample_even", address(reader), abi.encodeCall(IDegenerusGame.sampleTraitEntries, (false, 7, 23 << 40)));
     }
     function test_Layout_SampleOdd() public {
         reader.seed(43);
         _deployedGame(address(reader));
-        _measure("sample_odd", address(reader), abi.encodeCall(reader.sampleTraitEntries, (true, 7, 23 << 40)));
+        _measure("sample_odd", address(reader), abi.encodeCall(IDegenerusGame.sampleTraitEntries, (true, 7, 23 << 40)));
     }
     function _ticket(uint24 lvl, bool reused) private {
         ticket.seedViaPurchase(lvl, 8, 800, 0x70000, false);

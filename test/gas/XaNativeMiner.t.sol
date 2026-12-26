@@ -3,7 +3,7 @@ pragma solidity 0.8.38;
 
 import {Vm, VmSafe} from "forge-std/Vm.sol";
 import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
-import {Coinflip} from "../../contracts/Coinflip.sol";
+import {CoinflipStakeSetter} from "../helpers/CoinflipStakeSetter.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {ActivityCurveLib} from "../../contracts/libraries/ActivityCurveLib.sol";
 import {MineFlipGasBounds as Bounds} from "../../contracts/libraries/MineFlipGasBounds.sol";
@@ -87,7 +87,7 @@ contract EngineStubWorker {
 
 /// @dev Occupies a wallet's ring word for the next credit's page with a live later page, so the
 ///      next credit spills into a fresh overflow word and re-flags the ring word.
-contract XaStakeSpillSeed is Coinflip {
+contract XaStakeSpillSeed is CoinflipStakeSetter {
     function occupy(uint32 id) external returns (uint256 index) {
         uint24 page = (requestedDailyIdx + 1) / 7;
         index = page % 15;

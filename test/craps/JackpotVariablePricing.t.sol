@@ -5,7 +5,7 @@ import {JackpotBattleFieldLib} from "../../contracts/libraries/JackpotBattleFiel
 
 import {CrapsLensReader} from "../../contracts/CrapsLens.sol";
 
-import {JackpotTableHarness} from "./JackpotBattle.t.sol";
+import {JackpotTableHarness} from "./JackpotTableHarness.sol";
 import {CrapsPins} from "./CrapsPins.sol";
 import {JackpotBattle} from "../../contracts/JackpotBattle.sol";
 import {CrapsBattleStorage} from "../../contracts/storage/CrapsBattleStorage.sol";

@@ -3,6 +3,7 @@ pragma solidity 0.8.38;
 
 import {Test} from "forge-std/Test.sol";
 import {CoinflipStakeSetter} from "../helpers/CoinflipStakeSetter.sol";
+import {CoinflipCopy} from "../helpers/CoinflipCopy.sol";
 import {Coinflip} from "../../contracts/Coinflip.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {CoinflipReuseReference} from "../../scripts/audit/fixtures/CoinflipReuseReference.sol";
@@ -45,6 +46,7 @@ contract CoinflipStorageReuseTest is Test {
     uint24 private bafCutoff;
 
     function setUp() public {
+        CoinflipCopy.admit();
         r = new CoinflipReuseHarness();
         oracle = new CoinflipReuseReference();
         oracle.setSeedWindow(2, 21); // twenty requested flips; bootstrap index 1 has no word

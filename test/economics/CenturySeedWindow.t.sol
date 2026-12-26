@@ -4,6 +4,7 @@ pragma solidity 0.8.38;
 import {Vm} from "forge-std/Vm.sol";
 import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
 import {Coinflip} from "../../contracts/Coinflip.sol";
+import {CoinflipCopy} from "../helpers/CoinflipCopy.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 
 /// @title CenturySeedWindow — the deploy seed is the only seed; x00 levels add none.
@@ -67,6 +68,7 @@ contract CenturySeedWindow is DeployProtocol {
     }
 
     function testDeployAnnouncesTheWindowOnce() public {
+        CoinflipCopy.admit();
         vm.recordLogs();
         Coinflip fresh = Coinflip(payable(deployCode("Coinflip.sol:Coinflip", abi.encode(new address[](0), new bytes32[](0), new uint8[](0), new address[](0), new bytes32[](0)))));
         Vm.Log[] memory logs = vm.getRecordedLogs();
