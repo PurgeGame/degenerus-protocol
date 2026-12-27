@@ -175,8 +175,10 @@ inactivity or a pre-existing unhealthy state.
 The completion assumption does not excuse an execution failure: an actor-induced gas/revert brick,
 stall or premature game-over remains eligible when caused from those healthy conditions.
 Catastrophic loss, diversion or permanent lock of terminal distributions is also eligible, even
-after game-over or during VRF failure. Other findings outside these assumptions should state their
-prerequisites and be assessed below High under this project's criteria.
+after game-over or during VRF failure. From the same healthy conditions, rigging a draw in any way is
+High, and so is creating tokens, tickets or rewards that the rules do not give. Other findings outside
+these assumptions should state their prerequisites and be assessed below High under this project's
+criteria.
 
 ## Vault-owner attacks — Medium
 
