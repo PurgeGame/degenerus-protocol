@@ -1,0 +1,91 @@
+name: Bounty check
+
+# Runs strangers' code. It gets no secrets and a read-only token, and must stay on pull_request, never
+# pull_request_target. A pull request can change this file for its own run, so the run that counts is the one the owner
+# starts by hand: it uses this file, the checker and the contracts from the main branch.
+
+on:
+  pull_request:
+    paths: ['bounty/breaks/**']
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number to judge
+        required: true
+        type: number
+      real:
+        description: Second look, on a copy of mainnet with the real Lido and Chainlink
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  # The owner's run has a group of its own, so no pull request can cancel it.
+  group: bounty-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.event.pull_request.number }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  AUDIT_FOUNDRY_VERSION: nightly-c07d504b4ae67754584f4e05ff0c547a43c50f7b
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: The game and the checker, from the main branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          submodules: recursive
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Take the one new file from the pull request
+        id: take
+        env:
+          PR: ${{ github.event.pull_request.number || inputs.pr }}
+        run: |
+          [[ "$PR" =~ ^[0-9]+$ ]]
+          git fetch --no-tags origin "refs/pull/$PR/head"
+          HEAD=$(git rev-parse FETCH_HEAD)
+          BASE=$(git merge-base HEAD "$HEAD")
+          git diff --no-renames --name-status "$BASE" "$HEAD" > /tmp/changes
+          cat /tmp/changes
+          if [ "$(wc -l < /tmp/changes)" != 1 ] || ! grep -Eq $'^A\tbounty/breaks/[A-Za-z][A-Za-z0-9_]{0,63}\\.sol$' /tmp/changes; then
+            echo "A break adds exactly one file, bounty/breaks/<Name>.sol, and changes nothing else." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          FILE=$(cut -f2 /tmp/changes)
+          MODE=$(git ls-tree "$HEAD" -- "$FILE" | cut -d' ' -f1)
+          [ "$MODE" = 100644 ]
+          git show "$HEAD:$FILE" > "$FILE"
+          echo "file=$FILE" >> "$GITHUB_OUTPUT"
+          echo "Judged: $FILE at $HEAD, against $(git rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: ${{ env.AUDIT_FOUNDRY_VERSION }}
+
+      - name: Add swap space for the compiler
+        run: |
+          sudo swapoff -a || true
+          sudo rm -f /swapfile
+          sudo fallocate -l 14G /swapfile
+          sudo chmod 600 /swapfile
+          sudo mkswap /swapfile
+          sudo swapon /swapfile
+
+      - run: bash bounty/setup.sh
+
+      - name: Does it break the game?
+        env:
+          FILE: ${{ steps.take.outputs.file }}
+          # Mainnet is read through the public server, never through a key: this runs a stranger's code.
+          REAL: ${{ inputs.real && '--real' || '' }}
+        run: python3 bounty/check.py $REAL "$FILE"

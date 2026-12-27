@@ -8,6 +8,8 @@ on:
   push:
     branches: [main]
   pull_request:
+    # A bounty hunter's file has its own check, bounty.yml.
+    paths-ignore: ['bounty/breaks/**']
   workflow_dispatch:
   schedule:
     # Weekly (Mon 06:00 UTC) strong-but-slow guarantees that per-PR CI skips:

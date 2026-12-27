@@ -9,6 +9,7 @@
 
 # ── Source ──────────────────────────────────────────────────────────────
 !/contracts
+!/bounty/
 
 # ── Build & reproducibility (pinned toolchain) ──────────────────────────
 !/foundry.toml
