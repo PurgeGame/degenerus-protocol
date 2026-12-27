@@ -286,5 +286,6 @@ Endings and stETH:
   few tickets that share is large, which makes a terminal ticket worth far more than it costs, so players have
   every reason to buy until nearly every trait is held.
 - **Game over drops all unfinished Craps work**, including the jackpot battle and refunds of unplayed seats.
-- **A paused or failing Lido is out of scope**, with one exception: after game over, ETH must still be
-  able to leave when stETH does not respond.
+- **A paused or failing Lido is out of scope, and so is any drop in the stETH balance** (a negative
+  rebase, such as a validator slashing), with one exception: after game over, ETH must still be able to
+  leave when stETH does not respond.
