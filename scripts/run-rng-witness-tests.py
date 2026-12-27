@@ -621,7 +621,7 @@ def _evidence_cases():
         r3env = {"FOUNDRY_BLOCK_TIMESTAMP": "5", "FOUNDRY_BLOCK_NUMBER": "7", "FOUNDRY_ETH_RPC_URL": "http://x",
                  "FOUNDRY_SENDER": "0x" + "00" * 19 + "aa", "FOUNDRY_FUZZ_DEPTH": "1", "DAPP_TEST_TIMESTAMP": "1",
                  "ETH_RPC_URL": "http://y", "HOME": "/h"}
-        rc_ = lambda env, v=fv, cfg="c" * 64, pins="0" * 64: {"run_config": g.run_config(env, v, cfg, pins)}  # noqa: E731
+        rc_ = lambda env, v=fv, cfg="c" * 64, pins="0" * 64: {"run_config": g.run_config({"PROFILE": "eip170", **env}, v, cfg, pins)}  # noqa: E731
         d0 = g.sources_digest(r_)
         (r_ / "foundry.toml").write_text("[profile.default]\nvia_ir = true\n")
         g._DIGESTS.pop(str(r_.resolve()), None)
@@ -631,9 +631,11 @@ def _evidence_cases():
         g._DIGESTS.pop(str(r_.resolve()), None)
         d2 = g.sources_digest(r_)
         cases += [
-            ("run environment: the pinned Foundry build with no overrides is credited", g.run_config_problem(rc_({}), r_) is None),
-            ("run environment: the default deployment profile named explicitly is credited",
-             g.run_config_problem(rc_({"PROFILE": "eip170", "FOUNDRY_PROFILE": "default"}), r_) is None),
+            ("run environment: the pinned Foundry build with the analysed deployment profile is credited", g.run_config_problem(rc_({}), r_) is None),
+            ("run environment: the default Foundry profile named explicitly is credited",
+             g.run_config_problem(rc_({"FOUNDRY_PROFILE": "default"}), r_) is None),
+            ("run environment: a run that names no deployment profile fails",
+             g.run_config_problem({"run_config": g.run_config({}, fv, "c" * 64, "0" * 64)}, r_) is not None),
             ("run environment: another Foundry build fails",
              g.run_config_problem(rc_({}, fv.replace("c07d504b", "deadbeef")), r_) is not None),
             ("run environment: the lite profile (no via-IR: other gas, other stops) fails",
@@ -645,7 +647,7 @@ def _evidence_cases():
             ("run environment: evidence without one fails", g.run_config_problem({}, r_) is not None),
             ("the sources digest covers foundry.toml and forge-std", len({d0, d1, d2}) == 3),
             ("R3 run environment: FOUNDRY_* keys outside the old list (block timestamp, sender, RPC) are recorded",
-             set(rc_(r3env)["run_config"]["env"]) == set(r3env) - {"HOME"}
+             set(rc_(r3env)["run_config"]["env"]) == set(r3env) - {"HOME"} | {"PROFILE"}
              and rc_(r3env)["run_config"]["env"]["FOUNDRY_ETH_RPC_URL"] == "<redacted>"),
             ("R3 run environment: an overridden block timestamp (or any recorded FOUNDRY_* key) fails",
              g.run_config_problem(rc_({"FOUNDRY_BLOCK_TIMESTAMP": "5"}), r_) is not None),
@@ -821,6 +823,8 @@ def main():
     args = ap.parse_args()
     if args.self_test:
         return self_test()
+    # the group runner builds the profile PROFILE names; the manifest describes this one
+    os.environ.setdefault("PROFILE", rng_gates.ANALYSIS_PROFILE)
     root = Path(args.root).resolve() if args.root else ROOT
     tests = witnesses(args.manifest or (root / "scripts" / "rng-input-manifest.tsv"))
     if args.list:

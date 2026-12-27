@@ -98,7 +98,7 @@ when to claim.
   - Record claim share, computed inside the claiming call rather than by a mining call:
     `test/fuzz/RecordShareLiveReads.t.sol::test_ClaimShareIgnoresBalancesAWalletCanMove` ("the claim
     share read a balance a wallet can move")
-  - Whole-source gates over the SlithIR of the deployed profile: `scripts/check-rng-entries.py` (every
+  - Whole-source gates over the SlithIR of the `eip170` build: `scripts/check-rng-entries.py` (every
     state-changing entry, including the Vault's share tokens, with its derived caller class; each
     player entry that writes an identity input names its twin-world doors or a test) and
     `scripts/check-rng-inputs.py` (every decision the word reaches, including stores and the
@@ -609,8 +609,8 @@ before a day-`(d+3)` entry can reuse day `d`'s storage bank.
     for packed and nested member changes)
   - `test/fuzz/StorageSlotPins.t.sol::test_ProductionGameSlotConstants`;
     `test/fuzz/StorageFoundation.t.sol::testSlot0FieldOffsets`
-  - Hosted CI, `.github/workflows/ci.yml` job `foundry-build`, step "Glamsterdam profile layout
-    identity": selects the `glamsterdam` profile, builds `contracts/`, checks the Glamsterdam size
+  - Hosted CI, `.github/workflows/ci.yml` job `foundry-build`, step "EIP-170 profile sizes and layout
+    identity": selects the `eip170` profile, builds `contracts/`, checks the EIP-170 size
     limits, runs both layout gates on that build, and runs
     `check_recursive_layout.py --baseline forge-out-production`, which fails on any layout
     difference between the two profiles' builds for every contract they share

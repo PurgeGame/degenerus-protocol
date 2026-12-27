@@ -43,9 +43,8 @@ contract DeityTransitionDrainGasTest is BoundaryGasFixture {
     uint160 private constant SURVIVOR_BASE = 0xF0100000;
 
     function setUp() public {
-        // _deployProtocol builds the deployed EIP-170 profile (the Eip170 shells at every module address). The
-        // seeder runtimes below are etched over the Game only to write state; the deployed runtime is
-        // restored before the measured call.
+        // _deployProtocol deploys the selected build. The seeder runtimes below are etched over the Game
+        // only to write state; the deployed runtime is restored before the measured call.
         _deployProtocol();
         TQ.retireCompleted(address(game), LVL);
         bytes memory original = address(game).code;
@@ -111,8 +110,7 @@ contract DeityFrozenPoolDrainGasTest is Test {
     function setUp() public {
         h = new ChunkHarness();
         // The harness delegates runTicketWork_g1150 to the ticket module at its pinned address: install
-        // the deployed EIP-170 shells (Eip170TicketFoil at GAME_TICKET_MODULE, Eip170DegenesisFoil at
-        // GAME_FOILPACK_MODULE), not the raw modules.
+        // the contracts the selected build deploys, not the raw modules.
         ProfileModules.installGame(vm);
         // 1,000,000 entries each = 100,000,000 scaled. Cold start: no marker, cursor 0.
         h.seedFrozenPool(POOL_LVL, 8, 100_000_000, BASE, false);

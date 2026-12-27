@@ -296,7 +296,7 @@ def main():
         files, support, selected = groups()
     except (ValueError, OSError, TypeError) as error:
         parser.error(str(error))
-    excluded = {Path(p) for p in PROFILE_EXCLUDED.get(os.environ.get("PROFILE", "eip170"), ())}
+    excluded = {Path(p) for p in PROFILE_EXCLUDED.get(os.environ.get("PROFILE", "glamsterdam"), ())}
     if excluded:
         support = support - excluded
         selected = {name: keep - excluded for name, keep in selected.items()}

@@ -9,7 +9,7 @@ import {FlipRoundLib} from "./libraries/FlipRoundLib.sol";
 import {CrapsCustomTerms} from "./CrapsCustomTerms.sol";
 
 /// @notice Stateless engine component: inherited by CrapsBattle in the combined (Glamsterdam) profile,
-///         deployed separately in the default EIP-170 profile.
+///         deployed separately in the EIP-170 profile.
 /// @dev External entry points remain pure/view for independent STATICCALL consumers.
 contract CrapsEngine is Craps, CrapsCustomTerms {
     /// @notice Validate and pack a custom table's immutable definition.

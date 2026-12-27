@@ -12,12 +12,12 @@ A finding counts only if it exists in this build. The repository also keeps an `
 emergency launch before the upgrade. It groups the same components into smaller deployments and is out of
 scope.
 
-`PROFILE` selects a build, and the committed tree is generated for `eip170`. Check the identity manifest
-first, with the commands at the end of this section, then select the audit target, which rewrites the
-generated files:
+The committed tree is generated for this build, and the build and test tools use it unless `PROFILE`
+names the other one. Check the identity manifest first, with the commands at the end of this section;
+this confirms that the generated files match the build:
 
 ```sh
-PROFILE=glamsterdam node scripts/select-profile.js --no-pins
+node scripts/select-profile.js --check
 ```
 
 **No audit tag covers this build yet.** The tag `audit-2026-12-17`, the

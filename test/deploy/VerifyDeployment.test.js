@@ -129,7 +129,7 @@ describe("Deployment verifier", function () {
     expect(results.filter((r) => r.status === "SKIP").map((r) => r.id)).to.deep.equal(["0", "5.real"]);
     // every distinct deployed address is compared, and the immutable values are printed
     expect(lines.some((l) => /immutables [1-9]\d* \d+\+\d+=0x/.test(l))).to.equal(true);
-    expect(lines.filter((l) => l.startsWith("INFO") && l.includes(" | 0x")).length).to.be.greaterThan(30);
+    expect(lines.filter((l) => l.startsWith("INFO") && l.includes(" | 0x")).length).to.be.greaterThan(DEPLOY_ORDER.length);
     expect(lines.join("\n")).to.not.match(/https?:\/\//);
   });
 
@@ -229,41 +229,41 @@ describe("Deployment verifier", function () {
 
   it("fails when one byte of a contract's runtime code is changed", async function () {
     const f = await fresh();
-    const address = f.deployedAddrs.get("GAME_BOON_MODULE");
+    const address = f.deployedAddrs.get("GAME_LOOTBOX_MODULE");
     const code = await hre.ethers.provider.getCode(address);
     const flipped = (offset) => `0x${code.slice(2, 2 + 2 * offset)}${(parseInt(code.slice(2 + 2 * offset, 4 + 2 * offset), 16) ^ 1).toString(16).padStart(2, "0")}${code.slice(4 + 2 * offset)}`;
 
     await hre.network.provider.send("hardhat_setCode", [address, flipped(0)]);
     let run = await verify(f, { all: true });
-    expect(run.failed).to.deep.equal(["4.GAME_BOON_MODULE"]);
+    expect(run.failed).to.deep.equal(["4.GAME_LOOTBOX_MODULE"]);
     expect(run.results.find((r) => r.status === "FAIL").detail).to.contain("first difference at offset 0");
 
     // a byte of the middle of the code, and an extra byte at the end
     await hre.network.provider.send("hardhat_setCode", [address, flipped(code.length / 2 - 60)]);
     run = await verify(f, { all: true });
-    expect(run.failed).to.deep.equal(["4.GAME_BOON_MODULE"]);
+    expect(run.failed).to.deep.equal(["4.GAME_LOOTBOX_MODULE"]);
     await hre.network.provider.send("hardhat_setCode", [address, `${code}00`]);
     run = await verify(f, { all: true });
-    expect(run.failed).to.deep.equal(["4.GAME_BOON_MODULE"]);
+    expect(run.failed).to.deep.equal(["4.GAME_LOOTBOX_MODULE"]);
 
     // no code at all
     await hre.network.provider.send("hardhat_setCode", [address, "0x"]);
     run = await verify(f, { all: true });
-    expect(run.failed).to.deep.equal(["4.GAME_BOON_MODULE"]);
+    expect(run.failed).to.deep.equal(["4.GAME_LOOTBOX_MODULE"]);
     expect(run.results.find((r) => r.status === "FAIL").detail).to.contain("no code");
 
     // a different metadata hash alone is not a difference in code
     await hre.network.provider.send("hardhat_setCode", [address, flipped(code.length / 2 - 8)]);
     run = await verify(f, { all: true });
     expect(run.failed).to.deep.equal([]);
-    expect(run.results.find((r) => r.id === "4.GAME_BOON_MODULE").detail).to.contain("differs (stripped)");
+    expect(run.results.find((r) => r.id === "4.GAME_LOOTBOX_MODULE").detail).to.contain("differs (stripped)");
 
     // bytes hidden inside a longer trailer that still parses: the code part is unchanged
     const length = parseInt(code.slice(-4), 16);
     const longer = `${code.slice(0, -4)}deadbeef${(length + 4).toString(16).padStart(4, "0")}`;
     await hre.network.provider.send("hardhat_setCode", [address, longer]);
     run = await verify(f, { all: true });
-    expect(run.failed).to.deep.equal(["4.GAME_BOON_MODULE"]);
+    expect(run.failed).to.deep.equal(["4.GAME_LOOTBOX_MODULE"]);
     expect(run.results.find((r) => r.status === "FAIL").detail).to.contain("metadata trailer length");
   });
 

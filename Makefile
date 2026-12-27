@@ -58,7 +58,7 @@ check-eth-loan-bootstrap:
 # forge inspect has fresh ABI data.
 # CHECK_ARTIFACTS may name a fresh standard-JSON artifact set from a separately gated build.
 check-interfaces:
-	@if [ -z "$(CHECK_ARTIFACTS)" ]; then FOUNDRY_DISABLE_NIGHTLY_WARNING=1 forge build --skip test >/dev/null; fi
+	@if [ -z "$(CHECK_ARTIFACTS)" ]; then FOUNDRY_DISABLE_NIGHTLY_WARNING=1 forge build contracts --skip test >/dev/null; fi
 	@CHECK_ARTIFACTS="$(CHECK_ARTIFACTS)" scripts/check-interface-coverage.sh
 	@python3 scripts/check-profile-routes.py
 
@@ -143,7 +143,7 @@ check-compiler-bugs:
 
 .PHONY: check-memory-guard
 check-memory-guard:
-	@if [ -z "$(CHECK_ARTIFACTS)" ]; then FOUNDRY_DISABLE_NIGHTLY_WARNING=1 forge build --skip test >/dev/null; fi
+	@if [ -z "$(CHECK_ARTIFACTS)" ]; then FOUNDRY_DISABLE_NIGHTLY_WARNING=1 forge build contracts --skip test >/dev/null; fi
 	@python3 scripts/check-memory-guard.py $(CHECK_ARTIFACTS)
 
 # Compiler-AST source gate: every external, value, hook and assembly call is reviewed.

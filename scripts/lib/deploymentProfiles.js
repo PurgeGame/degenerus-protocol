@@ -676,5 +676,5 @@ export const PROFILES = {
   ]
 };
 
-export const PROFILE = process.env.PROFILE || "eip170";
+export const PROFILE = process.env.PROFILE || "glamsterdam";
 if (!Object.hasOwn(PROFILES, PROFILE)) throw new Error(`Unknown deployment profile: ${PROFILE}`);

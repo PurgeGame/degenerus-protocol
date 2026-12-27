@@ -399,9 +399,8 @@ contract RoundDrainChunkGas is TicketChunkProbe {
     function setUp() public {
         h = new ChunkHarness();
         repricer = new TicketChunkRepricer();
-        // The harness delegatecalls the ticket worker at its pinned address: install the deployed
-        // EIP-170 shells (Eip170TicketFoil at GAME_TICKET_MODULE, Eip170DegenesisFoil at
-        // GAME_FOILPACK_MODULE), not the raw modules.
+        // The harness delegatecalls the ticket worker at its pinned address: install the contracts
+        // the selected build deploys, not the raw modules.
         ProfileModules.installGame(vm);
     }
 

@@ -340,7 +340,7 @@ describe("Deployment guards and verifier helpers", function () {
 
   describe("settings screen", function () {
     const settings = () => ({
-      network: "mainnet", chainId: "1", deployer: addr(0xabc), profile: "eip170", commit: "c".repeat(40),
+      network: "mainnet", chainId: "1", deployer: addr(0xabc), profile: "glamsterdam", commit: "c".repeat(40),
       external: { STETH_TOKEN: addr(0x111), VRF_COORDINATOR: addr(0x222), CREATOR: addr(0xabc), ENS_REVERSE_REGISTRAR: addr(0x333) },
       vrfKeyHash: ETHEREUM_VRF_KEY,
       nativeVrfSeed: "493520000000000000",
@@ -357,7 +357,7 @@ describe("Deployment guards and verifier helpers", function () {
     it("shows every setting, without a warning when nothing is missing", function () {
       const text = screen();
       for (const part of [
-        "mainnet (chain 1)", addr(0xabc), "starting nonce 7", "eip170", "c".repeat(40), "began 2026-12-23 22:57 UTC", "23 h 45 min",
+        "mainnet (chain 1)", addr(0xabc), "starting nonce 7", "glamsterdam", "c".repeat(40), "began 2026-12-23 22:57 UTC", "23 h 45 min",
         addr(0x111), addr(0x222), ETHEREUM_VRF_KEY, "0.49352 ETH", `ALICE: owner ${addr(0xa1)}, kickback 10%`,
         `${addr(0xb1)} referred by ALICE`, "Icons locked      no", addr(0x333), "ETH needed", "about 1053 million",
       ]) expect(text, part).to.contain(part);
@@ -370,8 +370,8 @@ describe("Deployment guards and verifier helpers", function () {
       expect(screen({ affiliates: { owners: [], codes: [], kickbacks: [] } })).to.contain("WARNING: no affiliate list");
       expect(screen({ nativeVrfSeed: "987040000000000000" })).to.not.contain("WARNING");
       expect(screen({ nativeVrfSeed: "4935200000000000000" })).to.contain("WARNING: the Chainlink deposit is 4.9352 ETH, more than twice the default");
-      expect(screen({ profile: "glamsterdam" })).to.contain("WARNING: glamsterdam is not the audited profile");
-      expect(screen({ profile: "eip170" })).to.not.contain("WARNING");
+      expect(screen({ profile: "eip170" })).to.contain("WARNING: eip170 is not the audited profile");
+      expect(screen({ profile: "glamsterdam" })).to.not.contain("WARNING");
       expect(screen({}, { dirty: true })).to.contain("WARNING: the tree is not a clean commit");
       expect(screen({ icons32Finalize: true })).to.contain("Icons locked      YES, for good");
     });

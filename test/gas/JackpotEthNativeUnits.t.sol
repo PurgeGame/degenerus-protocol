@@ -187,7 +187,7 @@ contract JackpotEthNativeUnitsTest is JackpotGlamsterdamUnits {
     uint256 private constant PLAN_ONLY = 320_000;
 
     function setUp() public {
-        // Deployed EIP-170 shells at every module address (jackpot, ticket, foil, whale, ...), not the raw modules.
+        // The contracts the selected build deploys at every module address, not the raw modules.
         ProfileModules.installGame(vm);
         h = new DeployedJackpotHost();
         h.seed(LVL, WORD, false);

@@ -48,9 +48,9 @@ contract TraitLayoutFoilSeeder is BucketSeed {
     }
 }
 
-/// @dev DeadTallyCheckpointHarness only seeds storage. The measured entry delegatecalls the deployed game-over
-///      shell at GAME_GAMEOVER_MODULE (Eip170Endgame, etched by ProfileModules.installGame) in the harness
-///      storage, the way the Game dispatches the terminal stage.
+/// @dev DeadTallyCheckpointHarness only seeds storage. The measured entry delegatecalls the deployed contract
+///      at GAME_GAMEOVER_MODULE (etched by ProfileModules.installGame) in the harness storage, the way the
+///      Game dispatches the terminal stage.
 contract TraitLayoutTallyHost is DeadTallyCheckpointHarness {
     function runGameOverAdvanceDeployed(uint24 day, uint24 lvl, uint256 allowance)
         external returns (bool, uint8, bool, bool)
@@ -102,8 +102,7 @@ contract TraitLayoutComparisonTest is Test {
         reader = new TraitLayoutReadHarness();
         ticket = new ChunkHarness();
         tally = new TraitLayoutTallyHost();
-        // Deployed EIP-170 shells at every module address (Eip170TicketFoil at GAME_TICKET_MODULE,
-        // Eip170Endgame at GAME_GAMEOVER_MODULE, ...), not the raw modules.
+        // The contracts the selected build deploys at every module address, not the raw modules.
         ProfileModules.installGame(vm);
     }
 

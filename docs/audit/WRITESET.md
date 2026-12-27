@@ -317,7 +317,7 @@ module addresses, so this is test code at those addresses. The fixture's CRAPS i
 artifact (immutables masked); that excludes CrapsViews too.
 
 Not established dynamically: the 49 killed tests; entries the sample never calls (614 of 736); the glamsterdam
-profile (the sample runs the default eip170 fixture).
+profile (the sample runs the eip170 fixture).
 
 Reproduce the dynamic run: in a scratch copy of the tree (node_modules and lib/forge-std linked,
 `node scripts/lib/patchForFoundry.js`), `forge build`, then per test

@@ -13,7 +13,7 @@ function option(flag, fallback) {
   if (!argv[i + 1] || argv[i + 1].startsWith('--')) throw new Error(`Missing ${flag} value`);
   return argv.splice(i, 2)[1];
 }
-const schedule = option('--schedule', 'eip170');
+const schedule = option('--schedule', 'glamsterdam');
 const file = option('--arguments', null);
 const limits = { eip170: [24576, 49152], osaka: [24576, 49152], glamsterdam: [65536, 131072] }[schedule];
 if (!limits) throw new Error(`Unknown schedule: ${schedule}`);

@@ -236,11 +236,14 @@ describe("scripts/deploy.js end to end", function () {
       return forward();
     };
 
-    // the 22nd transaction is refused
-    let step = await run(refuse(22));
+    const creations = DEPLOY_ORDER.length;
+    const vault = DEPLOY_ORDER.indexOf("VAULT");
+
+    // the third creation before the Vault is refused
+    let step = await run(refuse(vault - 2));
     expect(step.result.error.message).to.contain("stopped by the test");
     expect(step.text).to.contain("RESUME=1");
-    expect(Object.keys(recorded().contracts)).to.deep.equal(DEPLOY_ORDER.slice(0, 21));
+    expect(Object.keys(recorded().contracts)).to.deep.equal(DEPLOY_ORDER.slice(0, vault - 3));
     expect(readdirSync(deploymentsDir)).to.have.length(1);
 
     // neither a plain start nor other settings send anything
@@ -251,7 +254,7 @@ describe("scripts/deploy.js end to end", function () {
     step = await run();
     expect(step.result.error.message).to.contain("icons32Finalize: started with false, now true");
     delete process.env.ICONS32_FINALIZE;
-    expect(await deployer.getNonce()).to.equal(startingNonce + 21);
+    expect(await deployer.getNonce()).to.equal(startingNonce + vault - 3);
 
     // the fourth transaction, the Vault's creation, is sent but answered with an error
     step = await run(async (forward, n) => {
@@ -260,9 +263,8 @@ describe("scripts/deploy.js end to end", function () {
       return hash;
     });
     expect(step.result.error.message).to.contain("request timed out");
-    expect(DEPLOY_ORDER[24]).to.equal("VAULT");
     expect(recorded().contracts.VAULT).to.equal(undefined);
-    expect(await deployer.getNonce()).to.equal(startingNonce + 25);
+    expect(await deployer.getNonce()).to.equal(startingNonce + vault + 1);
 
     // with the Game and the Vault but no sDGNRS on chain, a passed boundary ends the launch
     const provider = hre.network.provider;
@@ -272,11 +274,11 @@ describe("scripts/deploy.js end to end", function () {
     step = await run();
     expect(step.result.error.message).to.contain("The 22:57 UTC boundary passed between the Game and sDGNRS");
     await provider.send("evm_revert", [snapshot]);
-    expect(await deployer.getNonce()).to.equal(startingNonce + 25);
+    expect(await deployer.getNonce()).to.equal(startingNonce + vault + 1);
 
-    // 12 creations and the funding land, the genesis call is refused
-    step = await run(refuse(14));
-    expect(step.text).to.contain("25 of 37 contracts are on chain");
+    // the remaining creations and the funding land, the genesis call is refused
+    step = await run(refuse(creations - vault + 1));
+    expect(step.text).to.contain(`${vault + 1} of ${creations} contracts are on chain`);
     expect(recorded().contracts.VAULT.txHash).to.match(/^0x[0-9a-f]{64}$/);
     expect(recorded().steps.funding).to.match(/^0x[0-9a-f]{64}$/);
     expect(recorded().steps.genesis).to.equal(undefined);
@@ -292,8 +294,8 @@ describe("scripts/deploy.js end to end", function () {
     const { manifest, archiveDir } = step.result;
     expect(manifest.startingNonce).to.equal(startingNonce);
     expect(Object.keys(manifest.deploymentBlocks)).to.deep.equal(DEPLOY_ORDER);
-    // 37 creations, one funding, one genesis call, 7 icon uploads: nothing was sent twice
-    expect(await deployer.getNonce()).to.equal(startingNonce + 46);
+    // every creation, one funding, one genesis call, 7 icon uploads: nothing was sent twice
+    expect(await deployer.getNonce()).to.equal(startingNonce + creations + 9);
     const affiliate = await hre.ethers.getContractAt("DegenerusAffiliate", manifest.contracts.AFFILIATE);
     expect(await affiliate.getReferrer(player.address)).to.equal(promoter.address);
 
@@ -305,6 +307,6 @@ describe("scripts/deploy.js end to end", function () {
 
     step = await run();
     expect(step.result.error.message).to.contain("has finished a launch");
-    expect(await deployer.getNonce()).to.equal(startingNonce + 46);
+    expect(await deployer.getNonce()).to.equal(startingNonce + creations + 9);
   });
 });

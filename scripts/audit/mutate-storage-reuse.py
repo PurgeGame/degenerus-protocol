@@ -239,7 +239,7 @@ def main():
     # Do not inherit profile/source/test overrides from the caller's shell.
     env = {k: v for k, v in os.environ.items()
            if not k.startswith("FOUNDRY_") and k not in ("PROFILE", "CONSOLIDATION_CANDIDATE")}
-    env.update(PROFILE="eip170", FOUNDRY_PROFILE="default", FOUNDRY_ISOLATE="false",
+    env.update(PROFILE="glamsterdam", FOUNDRY_PROFILE="default", FOUNDRY_ISOLATE="false",
                FOUNDRY_DISABLE_NIGHTLY_WARNING="1",
                FOUNDRY_TEST=".audit-test-logs/storage-reuse/mutation-test")
     selected = work / env["FOUNDRY_TEST"]
@@ -274,7 +274,7 @@ def main():
         if source_test == VAULT_TEST:
             # DeployProtocol creates profile shells by artifact name; importing
             # its Solidity helpers alone no longer builds all dynamic targets.
-            shells = sorted((work / "contracts/profiles/eip170").glob("*.sol"))
+            shells = sorted((work / "contracts/profiles/glamsterdam").glob("*.sol"))
             (selected / "ProfileDeployables.sol").write_text(
                 'pragma solidity 0.8.38;\n' + ''.join(
                     f'import * as Profile{i} from "{path.relative_to(work).as_posix()}";\n'

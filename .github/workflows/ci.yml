@@ -62,7 +62,7 @@ jobs:
         run: npx mocha test/deploy/OptionalConfig.test.js
 
       - name: Build production contracts
-        run: forge build --skip test --threads 4 --out forge-out-production --cache-path .foundry-cache-production
+        run: forge build contracts --skip test --threads 4 --out forge-out-production --cache-path .foundry-cache-production
 
       # The recipient-call gate self-tests need the pinned solc binary, installed
       # in ~/.svm by the production build above; Foundry alone does not install it.
@@ -72,8 +72,8 @@ jobs:
           python3 -m pip install -r requirements-ci.txt
           make test-assurance-tools
 
-      - name: Contract size ceilings (EIP-170, 24,576 runtime / 49,152 initcode)
-        run: node scripts/check-deployment-sizes.js --schedule eip170 forge-out-production
+      - name: Contract size ceilings (Glamsterdam, 65,536 runtime / 131,072 initcode)
+        run: node scripts/check-deployment-sizes.js --schedule glamsterdam forge-out-production
 
       - name: Owner and Vault player action coverage
         run: |
@@ -106,23 +106,23 @@ jobs:
       - name: Source-drift gates
         run: make CHECK_ARTIFACTS=forge-out-production check-interfaces check-delegatecall check-raw-selectors check-rng-window check-pool-writes check-array-delete check-advance-calls check-rng-taint check-rng-shape check-unchecked check-write-owners check-gasleft check-memory-guard check-recipient-calls check-eth-loan-bootstrap check-compiler-bugs
 
-      # Cross-profile storage identity. Regenerates the glamsterdam profile files, builds the
-      # production contracts only (contracts/; the test helpers target the default profile), checks
-      # every deployment against the Glamsterdam size limits (65,536 runtime / 131,072 initcode),
-      # then runs both layout gates on that build. The recursive check's --baseline compares every
-      # contract layout the two builds share (DegenerusGame, every Game and Craps delegate,
-      # Coinflip and the standalone state contracts) with the eip170 build above and fails on
-      # any difference. Last in the job: the working tree stays on glamsterdam afterwards.
-      - name: Glamsterdam profile layout identity
+      # The fallback build for a launch before the Glamsterdam upgrade. Regenerates the eip170
+      # profile files, builds the production contracts, checks every deployment against the EIP-170
+      # size limits (24,576 runtime / 49,152 initcode), then runs both layout gates on that build.
+      # The recursive check's --baseline compares every contract layout the two builds share
+      # (DegenerusGame, every Game and Craps delegate, Coinflip and the standalone state contracts)
+      # with the glamsterdam build above and fails on any difference. Last in the job: the working
+      # tree stays on eip170 afterwards.
+      - name: EIP-170 profile sizes and layout identity
         env:
-          PROFILE: glamsterdam
+          PROFILE: eip170
         run: |
           node scripts/select-profile.js
           node scripts/select-profile.js --check
-          forge build contracts --skip test --threads 4 --out forge-out-glamsterdam --cache-path .foundry-cache-glamsterdam
-          node scripts/check-deployment-sizes.js --schedule glamsterdam forge-out-glamsterdam
-          CHECK_ARTIFACTS=forge-out-glamsterdam bash scripts/layout/storage_layout_oracle.sh
-          python3 scripts/layout/check_recursive_layout.py --out forge-out-glamsterdam --baseline forge-out-production --report .audit-test-logs/foundry/recursive-layout-glamsterdam.json
+          forge build contracts --skip test --threads 4 --out forge-out-eip170 --cache-path .foundry-cache-eip170
+          node scripts/check-deployment-sizes.js --schedule eip170 forge-out-eip170
+          CHECK_ARTIFACTS=forge-out-eip170 bash scripts/layout/storage_layout_oracle.sh
+          python3 scripts/layout/check_recursive_layout.py --out forge-out-eip170 --baseline forge-out-production --report .audit-test-logs/foundry/recursive-layout-eip170.json
 
       - name: Preserve structural evidence
         if: always()
@@ -199,6 +199,43 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: foundry-${{ matrix.group }}-evidence
+          path: .audit-test-logs/foundry/
+          include-hidden-files: true
+          if-no-files-found: ignore
+
+  # Tests of the fallback build's packaging: the sources glamsterdam excludes (PROFILE_EXCLUDED in
+  # the runner) and JackpotBattle, whose separate-engine tests skip themselves there.
+  foundry-eip170:
+    name: Foundry tests that need the EIP-170 build
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      PROFILE: eip170
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - uses: ./.github/actions/install-foundry
+        with:
+          version: ${{ env.AUDIT_FOUNDRY_VERSION }}
+      - run: npm ci
+      - name: Add swap space for bounded via-IR compilations
+        uses: ./.github/actions/add-swap
+      - name: Run the EIP-170 sources
+        run: |
+          FOUNDRY_ISOLATE=true python3 scripts/test-foundry-groups.py --threads 1 \
+            --file test/craps/CrapsHighReserve.t.sol --file test/craps/RngCohortRecycling.t.sol \
+            --file test/craps/JackpotBattle.t.sol --file test/gas/CrapsReserveNativeGas.t.sol
+          FOUNDRY_ISOLATE=false python3 scripts/test-foundry-groups.py --threads 1 \
+            --file test/repro/SidegameRngSafety.t.sol
+      - name: Preserve evidence, including failed batches
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: foundry-eip170-evidence
           path: .audit-test-logs/foundry/
           include-hidden-files: true
           if-no-files-found: ignore
@@ -306,7 +343,7 @@ jobs:
 
   foundry:
     name: Foundry build + tests
-    needs: [foundry-build, foundry-tests]
+    needs: [foundry-build, foundry-tests, foundry-eip170]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -314,7 +351,8 @@ jobs:
         env:
           BUILD_RESULT: ${{ needs.foundry-build.result }}
           TEST_RESULT: ${{ needs.foundry-tests.result }}
-        run: test "$BUILD_RESULT" = success && test "$TEST_RESULT" = success
+          EIP170_RESULT: ${{ needs.foundry-eip170.result }}
+        run: test "$BUILD_RESULT" = success && test "$TEST_RESULT" = success && test "$EIP170_RESULT" = success
 
   hardhat:
     name: Hardhat tests in bounded batches
@@ -354,6 +392,10 @@ jobs:
     name: Slither integrity and detector report
     runs-on: ubuntu-latest
     timeout-minutes: 240
+    env:
+      # The randomness gates' reviewed manifest and baseline describe this build
+      # (docs/audit/RNG-GATE-STATUS.md). The compiler still parses every source of both builds.
+      PROFILE: eip170
     steps:
       - uses: actions/checkout@v4
         with:
@@ -371,6 +413,8 @@ jobs:
       - run: python3 -m pip install -r requirements-ci.txt
       - name: Add swap space for compiler and analysis
         uses: ./.github/actions/add-swap
+      - name: Select the build the randomness review covers
+        run: node scripts/select-profile.js
       # contracts/ only: the integrity check covers scope.txt, and test helpers would only add
       # analysis memory on the hosted runner.
       - name: Fresh production build with complete compiler inputs
@@ -455,6 +499,9 @@ jobs:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 330
+    env:
+      # The symbolic harnesses and the ETH proof inputs are written for this build.
+      PROFILE: eip170
     steps:
       - uses: actions/checkout@v4
         with:
@@ -481,6 +528,8 @@ jobs:
         # (test/solver-queries); the Halmos steps below use scripts/halmos-xsolver.sh, which answers only when
         # two of bitwuzla, Yices 2.8.0 and cvc5 agree and none contradicts.
         run: python3 scripts/test-halmos-xsolver.py
+      - name: Select the build the harnesses cover
+        run: node scripts/select-profile.js --no-pins
       - name: Exact split arithmetic proofs and gate sensitivity
         run: |
           python3 scripts/test-split-arithmetic.py
@@ -671,7 +720,7 @@ jobs:
   # the Slither detector step are reports that need review, not gates.
   release-gate:
     name: Release gate (every assurance job on this commit)
-    needs: [foundry-build, foundry-tests, foundry-fork, hardhat, slither, deep-guarantees, deep-selection,
+    needs: [foundry-build, foundry-tests, foundry-eip170, foundry-fork, hardhat, slither, deep-guarantees, deep-selection,
       deep-lifecycles, deep-invariants]
     if: always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest

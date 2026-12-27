@@ -1559,9 +1559,9 @@ _LAYOUTS: dict = {}
 
 
 def _default_contracts(root, key):
-    """The contracts the default deployment profile deploys at key (rng_gates.default_profile_text),
+    """The contracts the analysed deployment profile deploys at key (rng_gates.analysis_profile_text),
     else [key]."""
-    text = rng_gates.default_profile_text(root)
+    text = rng_gates.analysis_profile_text(root)
     return sorted({m_.group(2) for m_ in re.finditer(r'"key":\s*"(\w+)",\s*"contract":\s*"(\w+)",\s*"aliases":\s*\[([^\]]*)\]', text)
                    if key == m_.group(1) or f'"{key}"' in m_.group(3)}) or [key]
 
@@ -1607,7 +1607,7 @@ def _layout_rows(root, c):
 
 def storage_var(root, key, slot_hex):
     """`KEY.variable` of the root slot a write marker names, from the golden storage layout of the
-    contract the default deployment profile deploys at key (scripts/layout/golden/<contract>.json):
+    contract the analysed deployment profile deploys at key (scripts/layout/golden/<contract>.json):
     a plain variable whose slots hold it (structs and fixed arrays span theirs), a mapping's
     declared slot, a dynamic array's length slot or a data slot keccak(slot) + i (i < 2^32). None
     when no layout or no single variable holds it (an ERC-7201 namespaced root has no layout row:

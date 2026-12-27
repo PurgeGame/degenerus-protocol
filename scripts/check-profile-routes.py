@@ -59,4 +59,4 @@ def walk(node, source, function=None):
 for source, unit in output['sources'].items():
     walk(unit['ast'], source)
 assert checked, 'No selector-preserving routes checked'
-print(json.dumps({'profile': os.environ.get('PROFILE', 'eip170'), 'forwardedRoutes': checked}, indent=2))
+print(json.dumps({'profile': os.environ.get('PROFILE', 'glamsterdam'), 'forwardedRoutes': checked}, indent=2))

@@ -4,6 +4,7 @@ import { TASK_TEST_GET_TEST_FILES } from "hardhat/builtin-tasks/task-names.js";
 import { subtask } from "hardhat/config.js";
 import { glob } from "hardhat/internal/util/glob.js";
 import path from "node:path";
+import { PROFILE } from "./scripts/lib/deploymentProfiles.js";
 
 // Override default test file discovery to control ordering.
 const TEST_DIR_ORDER = [
@@ -64,7 +65,8 @@ const config = {
   },
   networks: {
     hardhat: {
-      allowUnlimitedContractSize: process.env.CONSOLIDATION_CANDIDATE === "true",
+      // Glamsterdam's larger size limit; Hardhat knows only EIP-170's.
+      allowUnlimitedContractSize: PROFILE === "glamsterdam" || process.env.CONSOLIDATION_CANDIDATE === "true",
       accounts: { count: 310 },
     },
     localhost: {

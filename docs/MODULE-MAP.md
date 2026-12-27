@@ -9,14 +9,11 @@ Game delegates retain Game storage; Craps lifecycle delegates retain CrapsBattle
 Ordinary external calls (including the stateless Craps engine) are separate call contexts.
 An exposed worker selector does not imply permission to call that worker directly; inspect guards.
 
-The map covers the Glamsterdam build, the audit target. The committed tree is generated for the
-EIP-170 build, so select Glamsterdam first and restore the tree afterwards.
+The map covers the Glamsterdam build, the audit target and the one the committed tree is generated for.
 
 ```sh
-PROFILE=glamsterdam node scripts/select-profile.js --no-pins
 python3 scripts/generate-audit-references.py --output-dir "$AUDIT_SCRATCH/references"
 python3 scripts/generate-audit-references.py --output-dir "$AUDIT_SCRATCH/references" --check
-PROFILE=eip170 node scripts/select-profile.js --no-pins
 ```
 
 Set `AUDIT_SCRATCH` as in [Testing](TESTING.md). The compiler output stays in that directory.

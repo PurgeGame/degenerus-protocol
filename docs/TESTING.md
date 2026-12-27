@@ -19,8 +19,6 @@ mkdir -p "$AUDIT_SCRATCH"
 export FOUNDRY_CACHE_PATH="$AUDIT_SCRATCH/cache"
 export FOUNDRY_OUT="$AUDIT_SCRATCH/out"
 export AUDIT_LOG_DIR="$AUDIT_SCRATCH/logs"
-export PROFILE=glamsterdam
-node scripts/select-profile.js --no-pins
 node scripts/select-profile.js --check
 python3 scripts/test-foundry-groups.py --file test/unit/EthLedgerProductionReplay.t.sol \
   --log-dir "$AUDIT_SCRATCH/logs/smoke" --threads 1
@@ -29,10 +27,9 @@ python3 scripts/test-foundry-groups.py --file test/unit/EthLedgerProductionRepla
 The Foundry runner compiles slices to bound memory. Both runners reject empty selections and restore
 original address pins and generated profile sources on completion, failure or handled interruption.
 Use one compiler at a time in a checkout. Raw Forge/Hardhat commands do not provide the runner's
-address-patching lifecycle. `--no-pins` selects the profile without changing deployment addresses.
-Keep `PROFILE` exported: both runners test the build it names, and `eip170` when it is unset. On
+address-patching lifecycle. Both runners test the Glamsterdam build unless `PROFILE` names `eip170`. On
 Glamsterdam the Foundry runner skips the files in its `PROFILE_EXCLUDED` list, which replace the
-separate craps engine of the EIP-170 build.
+separate craps engine of the EIP-170 build; CI runs those in a job of their own.
 
 ## Production build and artifact gates
 
@@ -43,7 +40,7 @@ builds. Choose an empty pair if these paths contain unrelated artifacts. Exporte
 the peripheral check's probe build below unset them.
 
 ```sh
-env -u FOUNDRY_OUT -u FOUNDRY_CACHE_PATH forge build --skip test --threads 1 \
+env -u FOUNDRY_OUT -u FOUNDRY_CACHE_PATH forge build contracts --skip test --threads 1 \
   --out "$AUDIT_SCRATCH/production-out" --cache-path "$AUDIT_SCRATCH/production-cache"
 node scripts/check-deployment-sizes.js "$AUDIT_SCRATCH/production-out"
 CHECK_ARTIFACTS="$AUDIT_SCRATCH/production-out" bash scripts/layout/storage_layout_oracle.sh
@@ -62,11 +59,10 @@ artifacts and invokes the memory-guard gate. Storage checks compare top-level sl
 compare Game delegates and Craps lifecycle delegates with their respective storage hosts. Repeat
 deployment checks with the intended production addresses; fixture pins are not deployment addresses.
 
-As written, these commands check the `eip170` build: select it first with `export PROFILE=eip170` and
-`node scripts/select-profile.js --no-pins`. For the audit target, the CI step "Glamsterdam profile
-layout identity" in [ci.yml](../.github/workflows/ci.yml) selects `PROFILE=glamsterdam`, builds into its
-own output and runs the size and layout gates on it. CI runs the other gates and all tests on `eip170`
-only.
+These commands check the audit target. [CI](../.github/workflows/ci.yml) runs the same gates and the
+tests on it. The step "EIP-170 profile sizes and layout identity" then selects `PROFILE=eip170`, builds
+into its own output and runs the size and layout gates on that build. The Slither job with the
+randomness gates and the Halmos job still analyse `eip170`.
 
 ## Deployment verification
 
@@ -120,9 +116,9 @@ VERIFY_RECORD="$RECORD" VERIFY_CHAIN_ID=1 VERIFY_DEPLOYER=0x... \
 git checkout contracts/ContractAddresses.sol
 ```
 
-The example is for that tag, which is generated for `eip170`. A Glamsterdam deployment needs
-`PROFILE=glamsterdam` and a commit whose generated files are already the Glamsterdam ones: the deploy
-script and check 0 refuse a tree that `select-profile.js` has changed.
+The example is for that tag, which is generated for `eip170`. Later commits are generated for
+Glamsterdam and need no `PROFILE`. The deploy script and check 0 refuse a tree that
+`select-profile.js` has changed, so an `eip170` deployment needs its own commit of the generated files.
 
 The script stops at the first failed check and exits non-zero. `VERIFY_ALL=1` runs every check and
 prints a PASS, FAIL or SKIP line for each; the exit status is the same either way. A skipped check
@@ -535,7 +531,9 @@ liveness of the gas-metered state machine. The complete symbolic campaign and it
 
 ```sh
 python3 -m pip install slither-analyzer==0.11.5
-env -u FOUNDRY_OUT -u FOUNDRY_CACHE_PATH forge build --skip test --build-info --force --threads 1 \
+export PROFILE=eip170
+node scripts/select-profile.js
+env -u FOUNDRY_OUT -u FOUNDRY_CACHE_PATH forge build contracts --skip test --build-info --force --threads 1 \
   --out "$AUDIT_SCRATCH/slither-out" --cache-path "$AUDIT_SCRATCH/slither-cache"
 python3 scripts/check-slither.py "$AUDIT_SCRATCH/slither-out"
 slither . --compile-force-framework foundry --ignore-compile \
@@ -543,7 +541,9 @@ slither . --compile-force-framework foundry --ignore-compile \
   --exclude-informational --exclude-optimization --json "$AUDIT_SCRATCH/slither.json"
 ```
 
-The integrity check rejects stale compiler inputs, missing scoped ASTs and partial IR construction.
+The reviewed randomness manifest describes the `eip170` build, so these commands and the randomness gates
+below run on it. Afterwards `unset PROFILE` and run `node scripts/select-profile.js` to restore the
+committed files. The integrity check rejects stale compiler inputs, missing scoped ASTs and partial IR construction.
 Detector output requires review; a clean parser exit is not a clean security report. CI also runs
 Aderyn as a non-blocking report.
 
@@ -578,8 +578,8 @@ memory struct or array the callee fills through a reference, included). Each dec
 windows: the guard facts that hold on every path to it (the daily lock set or clear, the game-over
 latch, the read-consumer stage, the request transaction).
 
-`check-rng-entries` requires every externally callable state-changing function of the deployed
-profile, including the share tokens the Vault constructor deploys, in
+`check-rng-entries` requires every externally callable state-changing function of the `eip170`
+build, including the share tokens the Vault constructor deploys, in
 `scripts/rng-entry-manifest.tsv`, with the caller class derived from the sender checks that
 dominate its effects. A player entry that writes an identity input names the twin-world handler
 doors that send it, or a test that calls it.

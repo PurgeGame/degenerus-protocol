@@ -84,7 +84,7 @@ export function settingsScreen({ settings, startingNonce, deployDayBoundary, dir
   row("ETH needed", `${formatEther(cost.needed)} = deposit ${formatEther(cost.deposit)} + twice the gas at ${formatUnits(cost.gasPrice, "gwei")} gwei`);
   row("ETH in the wallet", formatEther(balance));
   if (dirty) lines.push("  WARNING: the tree is not a clean commit.");
-  if (settings.profile !== "eip170") lines.push(`  WARNING: ${settings.profile} is not the audited profile, eip170.`);
+  if (settings.profile !== "glamsterdam") lines.push(`  WARNING: ${settings.profile} is not the audited profile, glamsterdam.`);
   if (deposit > 2n * defaultDeposit) lines.push(`  WARNING: the Chainlink deposit is ${formatEther(deposit)} ETH, more than twice the default.`);
   if (affiliates.codes.length === 0) lines.push("  WARNING: no affiliate list. Only the built-in codes VAULT, DGNRS and GNRUS are created.");
   if (!ens) lines.push("  WARNING: no ENS registrar. The contracts get no ENS name, and it can only be set at creation.");

@@ -56,9 +56,9 @@ selector. The suffix encodes no authorization: check each implementation's guard
 callers must use the full name. [Module map](docs/MODULE-MAP.md) maps entry points to their
 implementations; [storage packing](docs/STORAGE-PACKING.md) maps slots and bit ranges.
 
-Profile selection happens at build time, and the committed tree is generated for EIP-170. Select the
-Glamsterdam build before reading `DegenerusGame.sol`, `Coinflip.sol`, `CrapsBattle.sol` or
-`profiles/Selected.sol`, as the quickstart below does.
+Profile selection happens at build time, and the committed tree is generated for Glamsterdam, so
+`DegenerusGame.sol`, `Coinflip.sol`, `CrapsBattle.sol` and `profiles/Selected.sol` show the audited
+build. `PROFILE=eip170 node scripts/select-profile.js` rewrites them for the other one.
 
 ## Audit reading
 
@@ -88,8 +88,6 @@ mkdir -p "$AUDIT_SCRATCH"
 export FOUNDRY_CACHE_PATH="$AUDIT_SCRATCH/cache"
 export FOUNDRY_OUT="$AUDIT_SCRATCH/out"
 sha256sum -c docs/audit/source-sha256.txt
-export PROFILE=glamsterdam
-node scripts/select-profile.js --no-pins
 node scripts/select-profile.js --check
 python3 scripts/test-foundry-groups.py --file test/unit/EthLedgerProductionReplay.t.sol \
   --log-dir "$AUDIT_SCRATCH/logs/smoke" --threads 1

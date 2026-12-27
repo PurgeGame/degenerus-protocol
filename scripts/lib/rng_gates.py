@@ -27,6 +27,8 @@ def load_facts(args) -> dict:
         return json.loads(Path(args.facts).read_text())
     if not getattr(args, "out", None):
         sys.exit("give a Foundry build directory (forge build --skip test --build-info) or --facts")
+    if "Eip170Game" not in (ROOT / "contracts/DegenerusGame.sol").read_text():
+        sys.exit("Select the reviewed build first: PROFILE=eip170 node scripts/select-profile.js --no-pins, then rebuild")
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import rng_flow  # noqa: E402  (imports Slither)
 
@@ -452,7 +454,7 @@ def facts_digest(root: Path) -> str:
 
 
 # the run environment a witness run records (run_config) and the gate requires: the pinned
-# Foundry build, the default Foundry profile, the default deployment profile, no environment
+# Foundry build, the default Foundry profile, the analysed deployment profile, no environment
 # override of what foundry.toml sets (the digest covers foundry.toml), and the effective Foundry
 # configuration (`forge config --json`) the gate's own clean environment gives
 RUN_ENV_KEYS = ("PROFILE", "FOUNDRY_PROFILE", "FOUNDRY_ISOLATE", "FOUNDRY_FUZZ_RUNS", "FOUNDRY_FUZZ_SEED",
@@ -460,7 +462,9 @@ RUN_ENV_KEYS = ("PROFILE", "FOUNDRY_PROFILE", "FOUNDRY_ISOLATE", "FOUNDRY_FUZZ_R
                 "FOUNDRY_SOLC_VERSION", "FOUNDRY_VIA_IR", "FOUNDRY_OPTIMIZER", "FOUNDRY_OPTIMIZER_RUNS",
                 "FOUNDRY_EVM_VERSION", "FOUNDRY_GAS_LIMIT", "FOUNDRY_BLOCK_GAS_LIMIT", "FOUNDRY_CONFIG",
                 "FOUNDRY_ROOT", "NATIVE_PAID_MULTIPLIER", "DAPP_ROOT", "DAPP_CONFIG")
-DEFAULT_DEPLOY_PROFILE = "eip170"
+# the build the reviewed facts, manifest and baseline describe; not the repository's default build, so
+# a witness run must name it (run-rng-witness-tests.py sets PROFILE when it is unset)
+ANALYSIS_PROFILE = "eip170"
 # every variable of these families is recorded (RPC values redacted) and any but the two defaults
 # rejected: Foundry reads FOUNDRY_* / DAPP_* for every config key (block timestamp, sender, ..)
 RUN_ENV_PREFIXES = ("FOUNDRY_", "DAPP_", "ETH_RPC", "MAINNET_RPC")
@@ -511,7 +515,7 @@ def run_config(env=None, forge_version=None, config_sha=None, patched_pins=None)
 def run_config_problem(ev: dict, root: Path):
     """None when the evidence's run environment is the one the gate credits: the Foundry build
     CI pins (toolchain_pin), no environment override of the profile, fuzz seed, compiler or
-    gas settings, and the default deployment profile."""
+    gas settings, and the analysed deployment profile (ANALYSIS_PROFILE) by name."""
     rc = ev.get("run_config")
     if not isinstance(rc, dict):
         return "the evidence records no run environment (run_config)"
@@ -525,7 +529,9 @@ def run_config_problem(ev: dict, root: Path):
     env = rc.get("env")
     if not isinstance(env, dict):
         return "the evidence records no run environment (run_config.env)"
-    ok_ = {("PROFILE", DEFAULT_DEPLOY_PROFILE), ("FOUNDRY_PROFILE", "default")}
+    if env.get("PROFILE") != ANALYSIS_PROFILE:
+        return f"the evidence run did not select the analysed build (PROFILE={ANALYSIS_PROFILE})"
+    ok_ = {("PROFILE", ANALYSIS_PROFILE), ("FOUNDRY_PROFILE", "default")}
     bad = sorted(k for k in env if (k, env[k]) not in ok_)
     if bad:
         return f"the evidence run overrode {bad} in its environment (profile, fuzz seed, compiler, block or gas settings)"
@@ -1159,13 +1165,13 @@ MAX_STRUCT_WORDS = 8
 MAX_VALUE_WORDS = 64          # the widest mapping value a seeded or marked slot is matched within
 
 
-def default_profile_text(root) -> str:
-    """The default deployment profile's section (DEFAULT_DEPLOY_PROFILE) of
+def analysis_profile_text(root) -> str:
+    """The analysed deployment profile's section (ANALYSIS_PROFILE) of
     scripts/lib/deploymentProfiles.js: what the credited witness run deploys (another profile's
     aliases, e.g. Coinflip hosting QUESTS, never name a layout here); '' when not found."""
     pf = Path(root) / "scripts/lib/deploymentProfiles.js"
     text = pf.read_text() if pf.is_file() else ""
-    m_ = re.search(r'\n  "' + re.escape(DEFAULT_DEPLOY_PROFILE) + r'":\s*\[', text)
+    m_ = re.search(r'\n  "' + re.escape(ANALYSIS_PROFILE) + r'":\s*\[', text)
     if not m_:
         return ""
     nxt = re.search(r'\n  "\w+":\s*\[', text[m_.end():])
@@ -1243,7 +1249,7 @@ def golden_rows(root, key):
     (scripts/lib/deploymentProfiles.js; else a layout named like the key), or None."""
     k_ = (str(Path(root).resolve()), key)
     if k_ not in _GOLDEN:
-        text = default_profile_text(root)
+        text = analysis_profile_text(root)
         names = sorted({m_.group(2) for m_ in re.finditer(r'"key":\s*"(\w+)",\s*"contract":\s*"(\w+)",\s*"aliases":\s*\[([^\]]*)\]', text)
                         if key == m_.group(1) or f'"{key}"' in m_.group(3)}) or [key]
         rows = None
@@ -1850,7 +1856,7 @@ def matched_frame(k: int) -> dict:
 def synth_run_config(root: Path) -> dict:
     """A run_config the gate credits for root (self-tests)."""
     pin = toolchain_pin(root) or "0"
-    return run_config({}, f"forge Version: 1.6.0-nightly\nCommit SHA: {pin}\n", _FORGE_CONFIG.get(str(Path(root).resolve())),
+    return run_config({"PROFILE": ANALYSIS_PROFILE}, f"forge Version: 1.6.0-nightly\nCommit SHA: {pin}\n", _FORGE_CONFIG.get(str(Path(root).resolve())),
                       "0" * 64)
 
 

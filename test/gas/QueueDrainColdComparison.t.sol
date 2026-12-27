@@ -30,8 +30,7 @@ abstract contract QueueDrainColdFixture is TicketChunkProbe {
 
     function setUp() public {
         h = new ChunkHarness();
-        // Deployed EIP-170 shells at every module address (Eip170TicketFoil at GAME_TICKET_MODULE,
-        // Eip170DegenesisFoil at GAME_FOILPACK_MODULE), not the raw modules.
+        // The contracts the selected build deploys at every module address, not the raw modules.
         ProfileModules.installGame(vm);
         (uint256 n, uint32 scaled) = _shape();
         // warm = true: FF marker + cursor 1, so the chunk resumes mid-pool.

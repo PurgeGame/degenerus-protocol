@@ -120,9 +120,8 @@ contract AdvanceStageWorstCaseGas is Test {
     function setUp() public {
         jp = new JackpotStageHarness();
         tb = new TicketBatchStageHarness();
-        // Both harnesses delegatecall the module at its pinned address. Install the deployed
-        // EIP-170 shells there (the jackpot shell at GAME_JACKPOT_MODULE, Eip170TicketFoil at
-        // GAME_TICKET_MODULE, Eip170DegenesisFoil at GAME_FOILPACK_MODULE), not the raw modules.
+        // Both harnesses delegatecall the module at its pinned address. Install the contracts the
+        // selected build deploys there, not the raw modules.
         ProfileModules.installGame(vm);
     }
 

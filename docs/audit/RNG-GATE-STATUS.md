@@ -115,7 +115,7 @@ under-approximate dependence or over-state a guard:
 - A seal later in the request transaction counts when the request dominates its call, including a call
   that runs on only some paths after the request (dominance, not post-dominance).
 - One deployment profile. The analysis builds the `eip170` profile; the `glamsterdam` profile, the launch
-  build and the only one in audit scope, is size- and layout-checked in CI but not analysed.
+  build and the only one in audit scope, is built and tested in CI but not analysed.
 
 ## Owner rulings the gate cites
 
