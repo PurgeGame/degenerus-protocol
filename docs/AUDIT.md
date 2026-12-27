@@ -165,20 +165,23 @@ Hosted CI and the final audit commit/tag require their own validation; see [Test
 
 ## Project High-severity criteria
 
-A High finding must demonstrate substantial impact that one actor can cause unilaterally without
-vault-owner privileges (the executor authorized by >50.1% of DGVE, initially held by CREATOR, and
-its comp delegates and battle creators), from a healthy live-game state: the game has not ended, VRF
-is functional, and the mining chain is called to completion every game day unless the chain itself
-cannot complete. The finding must not require an unrelated service outage, prolonged miner
-inactivity or a pre-existing unhealthy state.
+A High finding breaks a rule in one of these ways: it takes ETH, stETH, tokens or tickets that the actor
+has no right to, leaves the protocol owing more than it holds, predicts or rigs a draw, creates tokens,
+tickets or rewards that the rules do not give, freezes the game or anyone's winnings for good, or ends
+the game early. There is no minimum amount. The only exception is wei-level stETH rounding, which later
+interest covers.
+
+One actor must be able to cause it unilaterally without vault-owner privileges (the executor authorized
+by >50.1% of DGVE, initially held by CREATOR, and its comp delegates and battle creators), from a healthy
+live-game state: the game has not ended, VRF is functional, and the mining chain is called to completion
+every game day unless the chain itself cannot complete. The finding must not require an unrelated
+service outage, prolonged miner inactivity or a pre-existing unhealthy state.
 
 The completion assumption does not excuse an execution failure: an actor-induced gas/revert brick,
 stall or premature game-over remains eligible when caused from those healthy conditions.
-Catastrophic loss, diversion or permanent lock of terminal distributions is also eligible, even
-after game-over or during VRF failure. From the same healthy conditions, rigging a draw in any way is
-High, and so is creating tokens, tickets or rewards that the rules do not give. Other findings outside
-these assumptions should state their prerequisites and be assessed below High under this project's
-criteria.
+Theft, diversion or permanent lock of terminal distributions is also eligible, for any amount, even
+after game-over or during VRF failure. Other findings outside these assumptions should state their
+prerequisites and be assessed below High under this project's criteria.
 
 ## Vault-owner attacks — Medium
 
