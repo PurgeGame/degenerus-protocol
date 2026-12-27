@@ -285,8 +285,8 @@ contract BafBoardPackingTest is Test {
 }
 
 /// @title BafConsolationWalletIds -- skipped-bracket consolation by wallet ID on the real protocol
-/// @notice The score is keyed by the owner's Game wallet ID; the claim is permissionless and the
-///         WWXRP mint goes to the owner's address; an address with no ID has nothing to claim.
+/// @notice The score is keyed by the owner's Game wallet ID; an address with no ID has nothing to
+///         claim.
 contract BafConsolationWalletIdsTest is DeployProtocol {
     bytes32 private constant CONSOLATION_CLAIMED = keccak256("BafConsolationClaimed(uint32,uint24,uint256,uint256)");
     uint24 private constant BRACKET = 10;

@@ -89,6 +89,7 @@ abstract contract ColdTerminalFixture is DeployProtocol {
             _coolTerminal();
             vm.recordLogs();
             uint256 before = gasleft();
+            // This fixture chooses an 11.5M transaction envelope; the protocol caps steps, not transactions.
             game.mineRun{gas: 11_500_000 - 21_192}(0);
             uint256 used = before - gasleft() + 21_192;
             Vm.Log[] memory logs = vm.getRecordedLogs();

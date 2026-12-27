@@ -80,7 +80,7 @@ describe("GameLifecycle", function () {
   ) {
     return game.connect(player).purchaseOrderFor(
       0,  // buyer
-      quantity,        // ticketQuantity (100 = 1 full ticket at TICKET_SCALE)
+      quantity,        // ticketQuantity (100 = 1 entry; 400 = 1 full ticket)
       0,               // lootBoxAmount (0 = skip)
       ZERO_BYTES32,    // affiliateCode
       0,               // MintPaymentKind.DirectEth
@@ -521,7 +521,7 @@ describe("GameLifecycle", function () {
   });
 
   // ---------------------------------------------------------------------------
-  // Mint data tracking
+  // Coinflip deposits during the RNG lock
   // ---------------------------------------------------------------------------
 
   describe("mint data tracking", function () {
@@ -550,7 +550,7 @@ describe("GameLifecycle", function () {
         minterAddr,
       ]);
 
-      // Trigger RNG lock (level 0, purchaseLevel = 1 → 1 % 10 != 0)
+      // Trigger the RNG lock
       await advanceToNextDay();
       await game.connect(deployer).mineRun(0, { gasLimit: 16_777_216 });
       expect(await game.rngLocked()).to.equal(true);

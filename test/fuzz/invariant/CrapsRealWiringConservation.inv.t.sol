@@ -25,7 +25,7 @@ import {RunFloors} from "../helpers/RunFloors.sol";
 ///
 /// @dev Test-only. Same handler as the RNG seal campaign (real lifecycle); credits are measured
 ///      in isolation around each settling call so the coinflip's own daily resolution never
-///      pollutes the figure. The burned / subsidy / pass-seat ghosts are kept as surveillance.
+///      pollutes the figure. The burned / subsidy ghosts are kept as surveillance.
 contract CrapsRealWiringConservation is DeployProtocol {
     CrapsRngSealHandler public handler;
 
@@ -36,7 +36,7 @@ contract CrapsRealWiringConservation is DeployProtocol {
         mockVRF.fundSubscription(1, 100e18);
 
         handler = new CrapsRngSealHandler(game, mockVRF, coin, crapsBattle, 5);
-        // The engine settles a delivered cohort's read-bound fields inside its own crank (60d31f775),
+        // The engine settles a delivered cohort's read-bound fields inside its own crank,
         // where the table's credits mix with the crank's other coinflip effects. This campaign has
         // the handler settle that stage through the measured Craps step (the read-cohort worker,
         // called as the Game) instead.

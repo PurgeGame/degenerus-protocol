@@ -46,20 +46,16 @@ contract CrapsBoonViewerHarness is DeityBoonViewer {
 }
 
 /// @title CrapsBoonLane -- the craps stake boon's table position and its slot1 low lane
-/// @notice Four things this owns, none of which another suite covers:
+/// @notice Three things this owns, none of which another suite covers:
 ///
-///         1. TREE PARITY. The module and viewer walk separately maintained comparison trees.
-///            They are independent transcriptions of one table, and a deity's
-///            published menu must be the menu that gets issued, so they are compared exhaustively
-///            rather than sampled.
-///         2. DEITY BAND COMPOSITION. The deity roll skips the decimator and deity-pass bands
+///         1. DEITY BAND COMPOSITION. The deity roll skips the decimator and deity-pass bands
 ///            arithmetically. Appending craps at the TAIL must leave that skip intact -- and the
 ///            craps types must be reachable through it, since a deity gift of a craps boon is a
 ///            live award.
-///         3. LANE DECODE. The lane shares its 24-bit encoding with a degenerette lane but decodes
+///         2. LANE DECODE. The lane shares its 24-bit encoding with a degenerette lane but decodes
 /// 5/10/15% off the coinflip table, not tier x 400. A slip here silently pays the wrong
 ///            bonus, which no weight-table test would catch.
-///         4. LANE DISJOINTNESS. One selector serves three lanes and the caller names which.
+///         3. LANE DISJOINTNESS. One selector serves three lanes and the caller names which.
 ///            COINFLIP, COIN and WWXRP each reach only the coinflip, craps and WWXRP lane.
 contract CrapsBoonLane is Test {
     CrapsBoonModuleHarness private module_;
@@ -93,7 +89,7 @@ contract CrapsBoonLane is Test {
     }
 
     // ---------------------------------------------------------------------
-    // 1. Tree parity
+    // 1. Deity band composition
     // ---------------------------------------------------------------------
 
     function testModuleAndViewerTreesAgreeOnEveryReachableRoll() public view {
@@ -111,10 +107,6 @@ contract CrapsBoonLane is Test {
         assertEq(module_.tree(2848), 43, "craps 15% band start");
         assertEq(module_.tree(W_TOTAL - 1), 43, "table does not end on craps 15%");
     }
-
-    // ---------------------------------------------------------------------
-    // 2. Deity band composition
-    // ---------------------------------------------------------------------
 
     function testDeityCompositionSkipsLootboxOnlyBandsAndReachesCraps() public view {
         uint256 reduced = W_TOTAL - W_DECIMATOR_ALL - W_DEITY_PASS_ALL;
@@ -135,7 +127,7 @@ contract CrapsBoonLane is Test {
     }
 
     // ---------------------------------------------------------------------
-    // 3. Lane decode
+    // 2. Lane decode
     // ---------------------------------------------------------------------
 
     function testConsumeDecodesCoinflipTiersAndClearsTheLane() public {
@@ -189,7 +181,7 @@ contract CrapsBoonLane is Test {
     }
 
     // ---------------------------------------------------------------------
-    // 4. Lane disjointness -- one selector, two lanes, named by the caller
+    // 3. Lane disjointness -- one selector, three lanes, named by the caller
     // ---------------------------------------------------------------------
 
     function testCoinflipCallerCannotReachTheCrapsLane() public {

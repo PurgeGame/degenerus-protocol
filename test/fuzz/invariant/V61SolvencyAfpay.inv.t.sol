@@ -14,7 +14,8 @@ import {RunFloors} from "../helpers/RunFloors.sol";
 
 /// @title V61SolvencyAfpay — solvency proof: the claimablePool identity holds across the afking spend paths.
 ///
-/// @notice Two invariants, both computed from the REAL slots (no parallel mirror that could drift green):
+/// @notice Five invariants, computed from the REAL slots (no parallel mirror that could drift green). The two
+///         solvency invariants:
 ///
 ///   invariant_v61PoolEqualsSumOfHalves — the master identity (`DegenerusGameStorage.claimablePool`):
 ///     `claimablePool == Σ over all tracked addresses of (claimable low half + afking high half of
@@ -37,6 +38,11 @@ import {RunFloors} from "../helpers/RunFloors.sol";
 ///     ETH+stETH to cover the claim liability after any afking-funded buy / packed credit-debit / stale cashout
 ///     / smite.
 ///
+///   The other three: invariant_queueViewsMatchPositionAccounting (the chain-call judges hold and the ticket
+///   queue views agree with the position records), invariant_degenesisVolumeAndBudget (the cohort headers carry
+///   exactly the bought volume and the Vault budget is at most a quarter of the split volume) and
+///   invariant_v61AfkingDepositsGeDraws (afking drawn never exceeds afking deposited).
+///
 ///   The V61AfkingSpendHandler drives the four spend paths (afking-funded buy, packed credit/debit,
 ///   stale cashout, smite) plus decurse + advance under the [invariant] profile (runs=256, depth=128). The
 ///   SolvencyActionHandler is a SECOND target that WIDENS the same identity to the buyer
@@ -45,10 +51,10 @@ import {RunFloors} from "../helpers/RunFloors.sol";
 ///   or prepaid afking), a lootbox-bearing buy, the Vault's Degenesis budget spend, prepaid-afking funding,
 ///   approved stETH subscription inflows, and the claim cashout. The Degenesis-timeline variant
 ///   (V61SolvencyAfpayDegenesis) deploys on day 1 and lets the handler warp days, so cohorts seal and split
-///   at the daily request; the base contract keeps the legacy timeline (sale already over). Both handlers' tracked sets are summed over their UNION (the three protocol
-///   addresses de-duplicated to a single count), so the Σ identity and the backing bound assert across the
-///   afking spends AND the wider buyer set in a single campaign — this is case (b) PROMOTE/EXTEND, not a new
-///   invariant. Focused non-fuzz scenario tests below additionally prove each named path leaves the identity
+///   at the daily request; the base contract keeps the legacy timeline (sale already over). Both handlers' tracked
+///   sets are summed over their UNION (the three protocol addresses de-duplicated to a single count), so the Σ
+///   identity and the backing bound assert across the afking spends AND the wider buyer set in a single
+///   campaign. Focused non-fuzz scenario tests below additionally prove each named path leaves the identity
 ///   intact and that curse/smite are pool-neutral (move claimablePool by exactly zero); a falsifiability test
 ///   (testSolvencyIdentityIsFalsifiable_droppedPairing) and a non-vacuity check (the wider handler's
 ///   pass/box/claim success counters end > 0) prove the widened identity is neither vacuous nor unbreakable.
@@ -199,7 +205,7 @@ contract V61SolvencyAfpay is DeployProtocol {
         // Each leg separately, judged over the campaign (`RunFloors`). Measured over 1,028 default-profile
         // runs: at least 5 pass buys, 4 box buys and a non-zero afking deposit per run; afking draws, smites
         // and foil buys can be absent from one run (334, 49, 31 runs had none); AFKing stETH pulls need a day
-        // change, so only the day-warping variant requires them; a paying claimWinnings is rare (22 runs:
+        // change, so only the day-warping variant requires them; a paying claimClaimable is rare (22 runs:
         // actors almost never hold claimable winnings at level 0), so it is required only once 512 runs have
         // accumulated (unique V61_ prefix).
         RunFloors.check("passBuys", solvencyHandler.ghost_passBuys() >= 2, "NON-VACUITY: pass buys (almost) never succeeded");
@@ -362,10 +368,10 @@ contract V61SolvencyAfpay is DeployProtocol {
     // FOCUSED scenario 3: a stale cashout keeps the identity (claim debit is pool-paired)
     // =========================================================================
 
-    /// @notice A stale cashout via the PUBLIC claimWinnings pays out the actor's claimable and pairs the
+    /// @notice A stale cashout via the PUBLIC claimClaimable pays out the actor's claimable and pairs the
     ///         claimablePool debit; the identity holds across it, and the stale cashout sets the curse without
     ///         perturbing any balance. Claimable is seeded paired (the identity holds going IN), then the
-    ///         contract's claimWinnings debit is verified to keep it paired going OUT — exactly the
+    ///         contract's claimClaimable debit is verified to keep it paired going OUT — exactly the
     ///         "stale cashout" path. (dailyIdx is seeded so the lastEthDay-0 claimant is stale ⇒ the curse SET
     ///         also fires, and we assert it leaves the balance untouched.)
     function testScenarioStaleCashoutKeepsIdentity() public {
@@ -381,7 +387,7 @@ contract V61SolvencyAfpay is DeployProtocol {
         vm.prank(p);
         game.claimClaimable(0); // the real stale-cashout claim path (debit pairs claimablePool -=)
 
-        // claimWinnings drains claimable to the 1-wei sentinel; the payout is claimable - 1.
+        // claimClaimable drains claimable to the 1-wei sentinel; the payout is claimable - 1.
         assertEq(p.balance - balBefore, claimable - 1, "stale cashout paid out claimable to the sentinel");
         assertEq(poolBefore - game.claimablePoolView(), claimable - 1, "claimablePool dropped by exactly the payout (paired claim debit)");
         assertEq(game.curseCountOf(p), 2, "stale cashout set the curse +2 (off the ETH path)");

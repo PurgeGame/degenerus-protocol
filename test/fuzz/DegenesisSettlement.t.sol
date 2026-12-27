@@ -5,7 +5,7 @@ import {Vm} from "forge-std/Vm.sol";
 import {DegenesisHarness} from "./helpers/DegenesisHarness.sol";
 
 /// @title DegenesisSettlement -- per-order resolution against the reference, partition and
-///         reorder invariance (spec §10 checks 1, 4, 7)
+///         reorder invariance
 /// @notice Every DegenesisOrderResolved is compared field for field with `_refOutcome`, computed
 ///         from the stored lanes, the cohort's frozen V and Q and the VRF word that answered the
 ///         bound day's request. Settling the same cohort on different gas budgets, or with other
@@ -44,9 +44,9 @@ contract DegenesisSettlement is DegenesisHarness {
         for (uint256 i; i < x.length; ++i) _assertRes(x[i], y[i], string.concat("partition order ", vm.toString(i)));
     }
 
-    /// @notice Check 1: exclusive categories, independent size rolls, WWXRP consolation; every
-    ///         order resolves exactly as the reference model of spec §3-§5 says, and the sDGNRS
-    ///         paid equals the cohort's paid total.
+    /// @notice Exclusive categories, independent size rolls, WWXRP consolation; every order
+    ///         resolves exactly as the reference model says, and the sDGNRS paid equals the
+    ///         cohort's paid total.
     function test_EveryOrderMatchesReference() public {
         _placeOrders(60, 5 minutes);
         uint256 word = uint256(keccak256("settlement-reference"));
@@ -76,7 +76,7 @@ contract DegenesisSettlement is DegenesisHarness {
         assertEq(_closed(), 1, "cohort closed");
     }
 
-    /// @notice Check 4: settling one cohort on different gas budgets (different chunkings)
+    /// @notice Settling one cohort on different gas budgets (different chunkings)
     ///         gives identical per-order rewards, across the 128-order chunk boundary.
     function test_PartitionInvariance() public {
         _placeOrders(150, 2 minutes);
@@ -109,7 +109,7 @@ contract DegenesisSettlement is DegenesisHarness {
         _assertMatchesReference(full, 1, word, q);
     }
 
-    /// @notice Check 4: other purchases, next-cohort orders and different callers between
+    /// @notice Other purchases, next-cohort orders and different callers between
     ///         settlement chunks do not change any order's reward.
     function test_InterleavedActivityDoesNotChangeRewards() public {
         _placeOrders(40, 7 minutes);
@@ -142,7 +142,7 @@ contract DegenesisSettlement is DegenesisHarness {
         _assertSame(plain, mixed);
     }
 
-    /// @notice Check 7: splitting a buy into several orders does not change FLIP scale per ETH,
+    /// @notice Splitting a buy into several orders does not change FLIP scale per ETH,
     ///         and every order uses the cohort's frozen final V, never the running volume.
     function test_SplitBuyKeepsFlipScalePerEth() public {
         address x = buyers[0];

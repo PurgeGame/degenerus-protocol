@@ -6,7 +6,7 @@ import {GameSlots, GameSlotKeys} from "./GameSlots.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 
 /// @title GameFunding
-/// @notice Seeds backed Game ledger state for tests, replacing the retired payable credit door.
+/// @notice Seeds backed Game ledger state for tests.
 library GameFunding {
     Vm private constant vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
 

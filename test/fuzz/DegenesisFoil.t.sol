@@ -11,9 +11,9 @@ import {FoilClaimBatch} from "../economics/FoilClaimBatch.t.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {GameTimeLib} from "../../contracts/libraries/GameTimeLib.sol";
 
-// Existing foil suites, unchanged, re-run on the Degenesis timeline (deploy on day index 1, so
-// their relative days fall in the Degenesis week). Check 20: foil code is unchanged and packs
-// bought during Degenesis generate and pay their gold as before.
+// The foil suites re-run on the Degenesis timeline (deploy on day index 1, so their relative days
+// fall in the Degenesis week): packs bought during Degenesis generate and pay their gold by
+// the same rules as on the ordinary timeline.
 
 contract DegenesisFoilGenerationFreshRequest is FoilGenerationFreshRequest, DegenesisDeployProtocol {
     function _deployTimestamp() internal pure override(DeployProtocol, DegenesisDeployProtocol) returns (uint256) {
@@ -44,7 +44,7 @@ contract DegenesisFoilClaimBatch is FoilClaimBatch, DegenesisDeployProtocol {
     }
 }
 
-/// @title DegenesisFoilMatch -- no foil match before the first post-Degenesis draw (check 20)
+/// @title DegenesisFoilMatch -- no foil match before the first post-Degenesis draw
 /// @notice Degenesis days skip the daily draw, so they record no winning traits and no match claim
 ///         exists for them; the first draw, and with it the first claimable day, is day 9.
 contract DegenesisFoilMatch is DegenesisFixture {

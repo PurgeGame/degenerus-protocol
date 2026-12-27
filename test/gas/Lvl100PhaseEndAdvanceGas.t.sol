@@ -16,7 +16,7 @@ import {GameSlots} from "../helpers/GameSlots.sol";
 /// @notice A level boundary is a CHAIN of checkpoints. Two of them are exercised here:
 ///
 ///           STAGE_JACKPOT_PHASE_ENDED (9) — the coin+tickets leg + _endPhase, at its ticket-board
-///             winner cap (96 doubled to 192 at 40 ETH of value, 5b25fded0) and no battle work of
+///             winner cap (96 doubled to 192 at 40 ETH of value) and no battle work of
 ///             its own, then
 ///           STAGE_TRANSITION_DONE (3)     — the checkpoint that reopens the purchase phase, a
 ///             separately admitted stage after the phase end.
@@ -57,8 +57,8 @@ contract PhaseEndSeeder is DegenerusGame, BucketSeed {
         vrfRequestId = 1;
         dailyJackpotCoinTicketsPending = true;
         // dailyEntries = 4000 (bits 8..71): 1000 whole tickets, so the ticket leg saturates the
-        // 96-winner cap. The battle-pending bit (72) is clear: the day's battle has completed, so
-        // the coin+tickets stage runs the ticket leg alone.
+        // doubled 192-winner cap. The battle-pending bit (72) is clear: the day's battle has
+        // completed, so the coin+tickets stage runs the ticket leg alone.
         dailyTicketBudgetsPacked = uint256(4000) << 8;
 
         // Ticket-board buckets at lvl.
@@ -131,8 +131,6 @@ contract PhaseEndSeeder is DegenerusGame, BucketSeed {
     }
 }
 
-/// @dev Shared measurement seam: warp to a day whose century-seed lanes are all virgin, etch-seed-
-///      restore, then drive the live mineFlip and classify the winner events it emitted.
 /// @dev The seeded day is the daily phase of a delivered, published request: the engine selects
 ///      DailyPhase only for an active, published, not-yet-complete session.
 contract BoundarySessionSeeder is DegenerusGame {
@@ -144,6 +142,8 @@ contract BoundarySessionSeeder is DegenerusGame {
     }
 }
 
+/// @dev Shared measurement seam: warp to day 400, etch-seed-restore, then drive the live mineFlip
+///      and classify the winner events it emitted.
 abstract contract BoundaryGasFixture is AdvanceStageStream {
     /// @dev EIP-7825 per-transaction gas cap. A single mineFlip tx above this is a permanent DoS.
     uint256 internal constant EIP7825_TX_GAS_CAP = 16_777_216;
@@ -163,7 +163,7 @@ abstract contract BoundaryGasFixture is AdvanceStageStream {
     uint8 internal constant STAGE_JACKPOT_PHASE_ENDED = 9;
     uint8 internal constant STAGE_JACKPOT_COIN_TICKETS = 8;
     uint8 internal constant STAGE_TRANSITION_DONE = 3;
-    // 1000 whole tickets worth 40 ETH at 0.04: the 96-winner cap doubles (5b25fded0).
+    // 1000 whole tickets worth 40 ETH at 0.04: the 96-winner cap doubles.
     uint256 internal constant TICKET_LEG_WINNERS = 192;
     uint8 internal lastStage;
 

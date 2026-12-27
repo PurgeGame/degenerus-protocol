@@ -91,12 +91,8 @@ contract SdgnrsCenturyTransitionTest is BoundaryGasFixture {
         _restore(realCode);
     }
 
-    /// @dev Formerly testFarFutureDrainFinishesBeforeExactlyOneRefill: the transition used to drain
-    ///      the far-future level crossing into the +5 mint window over several chunked advances
-    ///      (STAGE_TRANSITION_WORKING), and the refill had to wait for the last chunk. That stage is
-    ///      retired: nothing crosses a far-future boundary at the transition any more, so it closes
-    ///      in ONE advance. The property kept is the same — the century refills exactly once, at the
-    ///      real close — plus the new one it now rests on: an unminted queue is not drained there.
+    /// @dev The transition closes in one advance and refills the century exactly once, at that
+    ///      close. An unminted far-future queue is not drained there.
     function testTransitionClosesInOneAdvanceWithExactlyOneRefillLeavingFarFutureUnminted() public {
         bytes memory realCode = address(game).code;
         vm.etch(address(game), type(SdgnrsTransitionSeeder).runtimeCode);
@@ -120,7 +116,7 @@ contract SdgnrsCenturyTransitionTest is BoundaryGasFixture {
         }
         // The close cannot re-run: cranking the rest of the same day's work (the day-400 fixture's
         // scheduled Craps maintenance catch-up, one lapsed day per checkpoint) reaches an idle
-        // engine (NoWork; was NotTimeYet) without a second refill.
+        // engine (NoWork) without a second refill.
         bool idle;
         for (uint256 i; i < 1000 && !idle; ++i) {
             try game.mineRun(0) {} catch (bytes memory err) {

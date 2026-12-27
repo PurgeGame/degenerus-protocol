@@ -87,7 +87,7 @@ contract FoilClaimBatch is DeployProtocol {
     }
 
     // ──────────────────────────────────────────────────────────────────────
-    // Cycle driving (mirrors FoilPackEV: a NotTimeYet "nothing to do" tick is benign)
+    // Cycle driving
     // ──────────────────────────────────────────────────────────────────────
 
     function _advance() internal {

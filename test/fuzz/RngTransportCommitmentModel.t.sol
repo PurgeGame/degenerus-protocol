@@ -82,6 +82,7 @@ contract RngTransportCommitmentModelTest is Test {
         game = RngTransportModelHarness(ContractAddresses.GAME);
     }
 
+    /// @dev Runs the Game's own callback over the harness storage, then restores the harness.
     function _deliver(address sender, uint256 id, uint256 raw) private {
         uint256[] memory words = new uint256[](1);
         words[0] = raw;

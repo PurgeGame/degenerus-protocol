@@ -48,8 +48,8 @@ describe("Whole and scaled entry remainder storage", function () {
 
       // The write site MUST pack `rem` from the existing slot, never from a
       // newly-computed fractional value. The pattern is:
-      //   entry-owed codec[wk][buyer] =
-      //       (packed & OWNER_IDX_MASK) | (uint80(owed) << 8) | uint80(rem);
+      //   _setEntryOwed(wk, id,
+      //       (packed & OWNER_IDX_MASK) | (uint80(owed) << 8) | uint80(rem));
       // The wallet-ID bits above bit 48 ride along untouched.
       expect(
         /_setEntryOwed\(wk,\s*id,\s*\(packed\s*&\s*OWNER_IDX_MASK\)\s*\|\s*\(uint80\(owed\)\s*<<\s*8\)\s*\|\s*uint80\(rem\)/.test(body),

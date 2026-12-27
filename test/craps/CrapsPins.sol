@@ -32,6 +32,7 @@ contract MockGame {
     mapping(uint32 => uint256) private accountMintHistory;
     mapping(uint32 => bool) private hasAccountMintHistory;
     function setMintHistoryById(uint32 id, uint256 value) external { accountMintHistory[id] = value; hasAccountMintHistory[id] = true; }
+    // Existing economic fixtures model qualified players; newcomer tests explicitly write zero.
     function mintPackedOfId_g5372(uint32 id) external view returns (uint256) {
         if (hasAccountMintHistory[id]) return accountMintHistory[id];
         address player = ownerOfId[id];
@@ -248,7 +249,7 @@ contract MockFlip {
         lastCrapsId = id;
         mask = nextBoonMask;
         nextBoonMask = 0;
-        // The table no longer writes to the quest ledger itself: the burn lane reports the action,
+        // The table does not write to the quest ledger itself: the burn lane reports the action,
         // so the mock forwards it the same way real FLIP does.
         if (lastCrapsFlags != 0) MockQuests(ContractAddresses.QUESTS).recordCrapsAction_g14623(id, lastCrapsFlags);
     }
@@ -372,7 +373,7 @@ contract MockQuests {
     }
 }
 
-// Coinflip and Quests share the production host after consolidation. Both interfaces
+// Coinflip and Quests share the production host. Both interfaces
 // must be installed together; etching the second mock over the first loses selectors.
 contract MockCoinflipQuests is MockCoinflip, MockQuests {}
 
@@ -706,6 +707,8 @@ abstract contract CrapsPins is Test {
         lane = _lanePaymentsIn(logs, false);
     }
 
+    /// @dev The protocol's DAILY word lane — a different mapping from the per-index lootbox words,
+    ///      and the one the bonus battle paces itself on.
     function _setDailyWord(uint24 day, uint256 word) internal {
         uint256 shift = (day & 1) * 24;
         uint256 tags = uint256(game.slots(bytes32(GameSlots.RNG_DAY_TAGS)));

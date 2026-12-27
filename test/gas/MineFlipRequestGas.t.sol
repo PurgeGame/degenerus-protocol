@@ -322,6 +322,7 @@ contract MineFlipRequestGasTest is DeployProtocol {
             uint256 state = uint256(vm.load(address(coinflip), keccak256(abi.encode(uint32(2), uint256(2)))));
             assertEq(uint24(state >> 128), _daily() ? DAY - 1 : DAY, "backing remains at the completed result");
     }
+
     /// @dev All setup is in the preceding transaction. Use --isolate for committed SSTORE
     /// values and cold accounts/slots. gasTotalUsed is gross execution, before refunds.
     function _measureRequest(Scenario scenario) private {

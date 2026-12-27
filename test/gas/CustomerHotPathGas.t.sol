@@ -44,8 +44,7 @@ contract CustomerHotPathSeeder is DegenerusGameStorage, WalletSeed {
     }
 }
 
-/// @dev Run with FOUNDRY_ISOLATE=true. Gas is the cold external call, including
-///      downstream contracts.
+/// @dev Customer calls against the Coinflip claim cache, future craps days and zero-amount FLIP burns.
 contract CustomerHotPathGasTest is DeployProtocol {
     address private constant PLAYER = address(0xA11CE);
     uint32 private constant BOARD = 3 | (uint32(3) << 9) | (uint32(1) << 12);

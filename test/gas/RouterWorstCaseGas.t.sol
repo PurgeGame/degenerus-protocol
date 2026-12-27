@@ -21,7 +21,7 @@ contract RouterWorstCaseGas is DeployProtocol {
     /// @notice Advance leg: with NO subscribers and NO ready boxes, a real new day's work
     ///         (subscriber preparation, the day's request, then the day's processing with its ticket
     ///         drain) is driven THROUGH `mineFlip()` with a realistic 10M allowance per call.
-    /// @dev    Owner gas rule (2026-10-03): the engine admits checkpoints while the allowance covers the
+    /// @dev    The engine admits checkpoints while the allowance covers the
     ///         next declared bound (MineFlipGasBounds), so a call given unbounded gas composes the whole
     ///         day and a whole-call ceiling would only measure its own allowance. The property kept here
     ///         is that every call at a realistic allowance succeeds (never runs out of gas, never refuses

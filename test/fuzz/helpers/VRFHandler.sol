@@ -37,7 +37,7 @@ contract VRFHandler is Test {
         }
     }
 
-    /// @notice Warp past the VRF retry timeout (18 hours + 1 second)
+    /// @notice Warp past the VRF retry timeout (20 hours + 1 second)
     function warpPastVrfTimeout() external {
         vm.warp(block.timestamp + 18 hours + 1);
     }

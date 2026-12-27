@@ -17,8 +17,6 @@ import {Vm} from "forge-std/Vm.sol";
 ///         Native gas suites separately verify each operation plus its return tail.
 
 /// @dev Seeder overlay: writes a worst-case mineFlip pre-state directly into the live game storage.
-///      Both entrypoints share one body so the named game-over regression keeps the EXACT pre-state
-///      while the fuzz can drive arbitrary reachable geometries through the same writes.
 contract GameSeeder is DegenerusGame, BucketSeed {
     /// @notice Parameterized worst-case mineFlip seeder (the general seam for fuzzing).
     /// @param lvl          current game level (>=10 so the bounded deity-refund loop is skipped; a
@@ -55,7 +53,7 @@ contract GameSeeder is DegenerusGame, BucketSeed {
         uint24 day = dailyIdx + 30;
 
         // Reaching `lvl` means every level through it has materialized its queues. Queue slots recycle
-        // 1..100 under a level tag (c729ecfc9), so an unretired genesis queue would refuse the seeded
+        // 1..100 under a level tag, so an unretired genesis queue would refuse the seeded
         // level-(lvl + 1) binding with E().
         TicketQueueStorage.retireCompleted(address(this), lvl);
 

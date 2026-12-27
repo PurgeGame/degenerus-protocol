@@ -135,7 +135,7 @@ contract SdgnrsLevelHighPasses is DeployProtocol {
     }
 
     // ---------------------------------------------------------------------------------------
-    // Harness (ported from TicketLifecycle; test-only)
+    // Harness
     // ---------------------------------------------------------------------------------------
 
     function _dayOpen(uint24 day) internal view returns (bool) {

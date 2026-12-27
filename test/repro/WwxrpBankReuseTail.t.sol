@@ -5,12 +5,11 @@ import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
 import {WWXRP} from "../../contracts/WWXRP.sol";
 import {RngTags} from "../../contracts/libraries/RngTags.sol";
 
-/// @notice Regression: WWXRP day d and day d+3 share bank d % 3, and day-(d+3) entries open at the
-///         day-(d+3) daily REQUEST (dailyIdx = d+3). claim(d) used to stay open until the day-(d+3)
-///         word was APPLIED, so in that tail a d+3 entry landing in day d's winning bucket replaced
-///         the header and the unclaimed day-d winner got EmptyWinningBucket. The claim window now
-///         closes at the day-(d+3) request, before any day-(d+3) entry can reuse the bank. Full
-///         protocol, real Game day/word plumbing, mock VRF only.
+/// @notice WWXRP day d and day d+3 share bank d % 3, and day-(d+3) entries open at the day-(d+3)
+///         daily REQUEST (dailyIdx = d+3). claim(d) closes at that request, before any day-(d+3)
+///         entry can reuse the bank: an entry landing in day d's winning bucket would replace its
+///         header and leave the unclaimed day-d winner with EmptyWinningBucket. Full protocol,
+///         real Game day/word plumbing, mock VRF only.
 contract WwxrpBankReuseTail is DeployProtocol {
     uint256 private _nonce;
 

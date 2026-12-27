@@ -265,7 +265,7 @@ contract DegenesisLiveness is DegenesisDeployProtocol {
 
     /// @notice Preserved75-action seed0x8ad17020261028 sequence, in ordinary unit-test context.
     ///         Warmth/call boundaries differ from the invariant executor; either complete outcome
-    ///         must satisfy its full oracle. The original per-action failure is retained separately.
+    ///         must satisfy its full oracle.
     ///         Each entry is sender(20 bytes), calldata length(2 bytes), calldata.
     function test_Preserved75ActionSequenceHasValidCompletion() public {
         bytes memory replay =

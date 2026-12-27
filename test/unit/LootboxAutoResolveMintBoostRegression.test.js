@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Structural guards for the current mint-boost queue and remainder paths.
-// Runtime behavior is covered by the mint/lootbox Foundry suites. Comparisons
-// with HEAD are not used: they cannot detect a committed regression.
+// Runtime behavior is covered by the mint/lootbox Foundry suites.
 
 import { expect } from "chai";
 import fs from "node:fs";
@@ -57,8 +56,7 @@ describe("LootboxAutoResolveMintBoostRegression", function () {
     it("[02b] solo and seated ticket drains resolve the same frozen remainder identity", function () {
       const ticket = fs.readFileSync("contracts/modules/DegenerusGameTicketModule.sol", "utf8");
       const entropy = fs.readFileSync("contracts/libraries/TicketEntropy.sol", "utf8");
-      // The checkpoint engine replaced both MintModule drain wrappers. Retain
-      // coverage of final solo tails, zero-owed seats and exhausted seated entries.
+      // Covers final solo tails, zero-owed seats and exhausted seated entries.
       function body(name) {
         const start = ticket.indexOf(`function ${name}(`);
         expect(start, `${name} must exist`).to.be.gte(0);

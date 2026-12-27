@@ -17,7 +17,7 @@ import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {DegenerusVaultShare} from "../../contracts/DegenerusVault.sol";
 import {DegenerusOwnerGovernance} from "../../contracts/DegenerusOwnerGovernance.sol";
 
-/// @title DegenesisVaultSpend -- the Vault's restricted Degenesis budget (check 9)
+/// @title DegenesisVaultSpend -- the Vault's restricted Degenesis budget
 /// @notice The budget is built by real Degenesis volume and its real split. The Vault owner spends
 ///         it through DegenerusVault.spendDegenesis, which reaches the Degenesis module by the
 ///         facade's delegatecall with msg.sender == VAULT; exactly the purchase's cost leaves the

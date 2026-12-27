@@ -143,8 +143,6 @@ contract VaultAccountWrappersTest is SeatFixture {
         )), 0), (bytes));
     }
 
-
-
     /// @notice The vault's own approval lands on wallet ID 1 and emits the ID.
     function test_forwardGameSetOperatorApprovalWritesIdOne() public {
         address op = makeAddr("vault-op");

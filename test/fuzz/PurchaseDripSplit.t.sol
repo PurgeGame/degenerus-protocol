@@ -50,7 +50,6 @@ contract PurchaseDripHarness is DegenerusGameJackpotModule, BucketSeed {
 ///           skim + the claimable ETH credited, and the paid ETH never exceeds the
 ///           23%-plus-remainders leg
 ///         - a fuzz over pool sizes covering the zero-slice and dust boundaries
-///         - source-text pins on the two bps constants and the accumulator credit
 contract PurchaseDripSplitTest is Test {
     /// @dev Mirror of the production constants (DegenerusGameJackpotModule).
     uint16 internal constant PURCHASE_REWARD_JACKPOT_TICKET_BPS = 7500;
@@ -117,7 +116,7 @@ contract PurchaseDripSplitTest is Test {
 
     /// @notice Partition deltas hold exactly for arbitrary pool sizes, including the
     ///         zero-slice (futureBal < 25) and dust (slice too small to floor a leg)
-    ///         boundaries, and the two legs never exceed the slice.
+    ///         boundaries.
     function testFuzz_dripSplit_partition(uint128 future0) public {
         future0 = uint128(bound(future0, 0, 1e30));
         h.exposed_setPrizePools(0, future0);

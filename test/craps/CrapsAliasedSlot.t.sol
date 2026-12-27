@@ -2,7 +2,6 @@
 pragma solidity 0.8.38;
 
 import {CrapsBattleStorage} from "../../contracts/storage/CrapsBattleStorage.sol";
-
 import {Vm} from "forge-std/Vm.sol";
 import {Craps} from "../../contracts/Craps.sol";
 import {CrapsBattle} from "../../contracts/CrapsBattle.sol";
@@ -128,8 +127,8 @@ contract CrapsAliasedSlotTest is CrapsPins {
     /// @dev The same field, settled once and then walked a second time through the real slot. With
     ///      the alias door shut, nothing outside the finalized field's own cursor can ever hand it
     ///      a fresh seat, so a repeat settle finds nothing left owing and pays nobody. The scheduled
-    ///      keeper mineFlip drives, which walks the same slot lane, is unaffected by the fix and
-    ///      still crosses the finalized window.
+    ///      keeper mineFlip drives, which walks the same slot lane, still crosses the finalized
+    ///      window.
     function test_settledWindowPaysOnce() public {
         vm.prank(ContractAddresses.GAME);
         craps.openBonusDay();
@@ -185,8 +184,8 @@ contract CrapsAliasedSlotTest is CrapsPins {
     }
 
     /// @dev A custom battle's slot is its own dictionary key -- `_customTerms` never decodes a
-    ///      slot into a day/period pair, so it has no round-trip to fail. The fix leaves entry on
-    ///      a real custom slot untouched.
+    ///      slot into a day/period pair, so it has no round-trip to fail: a real custom slot takes
+    ///      entries.
     function test_customBattleSlotUnaffected() public {
         uint40 close = uint40(vm.getBlockTimestamp() + 1 hours);
         vm.prank(vaultOwner);

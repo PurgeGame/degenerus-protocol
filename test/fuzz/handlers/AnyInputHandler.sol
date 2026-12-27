@@ -341,8 +341,6 @@ contract AnyInputHandler is Test {
         return n[i];
     }
 
-    /// @dev The one legitimate non-bystander decrease is the post-game-over final sweep, which zeroes
-    ///      every claimable and afking balance by design (claimableWinningsOf reads 0 once swept).
     // ------------------------------------------------------------------ actor ETH ledger (diagnostic)
     // An actor's ETH can only fall by the value its own pranked calls carry in that action.
     mapping(address => uint256) internal _ethSeen;
@@ -421,6 +419,8 @@ contract AnyInputHandler is Test {
         surplusSeen = signedSurplus();
     }
 
+    /// @dev The one legitimate bystander decrease is the post-game-over final sweep, which zeroes
+    ///      every claimable and afking balance by design (claimableWinningsOf reads 0 once swept).
     function _checkBystander(uint256 id) internal virtual {
         _checkLatch(id);
         _checkSurplus(id);

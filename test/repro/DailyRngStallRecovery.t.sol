@@ -10,7 +10,7 @@ import {DegenerusGameRngModule} from "../../contracts/modules/DegenerusGameRngMo
 import {TicketQueueStorage as TQ} from "../fuzz/helpers/TicketQueueStorage.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
 
-/// @title DailyRngStallRecovery — the council-confirmed stall-path repros.
+/// @title DailyRngStallRecovery — stall-path repros.
 ///
 /// @notice (1) ADMIN TRANSPORT RETRY. A stalled daily request holds its committed read
 ///         cohort unchanged. Mining waits for every caller; the vault owner can ask Admin
@@ -18,9 +18,9 @@ import {GameSlots} from "../helpers/GameSlots.sol";
 ///         Delivered entropy and terminal cutover forbid this normal-session retry.
 ///
 ///         (2) THE SEALED DAY'S KEY. Daily processing keys the foil board and the traits
-///         event by the day being SEALED (dailyIdx + 1), never the wall clock. The two
-///         diverge when the word lands a day late: the advance clamps to the logical day,
-///         and a wall-day key would strand that day's foil claims under the wrong entry.
+///         event by the day being SEALED (dailyIdx, set by the request), never the wall clock.
+///         The two diverge when the word lands a day late: the advance clamps to the logical
+///         day, and a wall-day key would strand that day's foil claims under the wrong entry.
 ///
 ///         (3) THE JACKPOT-PHASE RETRY AND THE COMMITTED COHORT. A jackpot retry must
 ///         preserve the already committed ticket parity. Its replacement word must drain
@@ -258,9 +258,9 @@ contract DailyRngStallRecovery is DeployProtocol {
     // (2) The sealed day's key
     // ---------------------------------------------------------------------
 
-    /// A word landing a full day late still processes under the ADVANCE's clamp — logical
-    /// day dailyIdx + 1 — and the traits event (and with it the foil board) must carry
-    /// that sealed day, not the wall day the clock has since reached.
+    /// A word landing a full day late still processes under the logical day the request set
+    /// (dailyIdx), and the traits event (and with it the foil board) must carry that sealed
+    /// day, not the wall day the clock has since reached.
     function testLateWordKeysTraitsToTheSealedDay() public {
         vm.pauseGasMetering();
         _driveDay();
@@ -311,7 +311,7 @@ contract DailyRngStallRecovery is DeployProtocol {
         vm.pauseGasMetering();
         _driveToJackpotPhase();
         _drainUntilUnlocked();
-        // The engine requests mid-day words on its own for closed Craps windows (6d0e64b09), and a
+        // The engine requests mid-day words on its own for closed Craps windows, and a
         // mid-day request commits queued tickets: settle that before the cohort under test is
         // bought, so the day's daily request is the one that commits it.
         _settleMidday();
@@ -470,7 +470,7 @@ contract DailyRngStallRecovery is DeployProtocol {
 
     /// @dev Answer and drain the mid-day work the state engine requests on its own once a day
     ///      is sealed (a closed Craps window rides a mid-day request whenever the subscription
-    ///      covers it, 6d0e64b09), until the engine is idle with nothing in flight.
+    ///      covers it), until the engine is idle with nothing in flight.
     function _settleMidday() internal {
         for (uint256 i; i < 64; i++) {
             if (game.rngLocked()) return;
@@ -564,9 +564,8 @@ contract DailyRngStallRecovery is DeployProtocol {
     // (4) The death clock owns game-over
     // ---------------------------------------------------------------------
 
-    /// A VRF outage is waited out for 14 days from the stalled request's send; outliving that
-    /// window it is a dead VRF, and the game ends deterministically even with its day deadline
-    /// (here the level-0 365-day window) far off.
+    /// An outage is waited out for 14 days from the last completed day; at that point the game
+    /// ends deterministically, even with the 30-day purchase timeout still far off.
     function testVrfOutageEndsOnlyOnceItOutlivesTheDeadWindow() public {
         vm.pauseGasMetering();
         _driveDay();
@@ -589,8 +588,7 @@ contract DailyRngStallRecovery is DeployProtocol {
 
     /// Game-over is permanent in both directions: once the terminal path has run, the trigger
     /// it latched on must keep reading true, or every liveness-gated paid entrypoint reopens
-    /// while the game is dead. The deadman reads currentDay - dailyIdx, so the terminal seal
-    /// must not retire that staleness.
+    /// while the game is dead.
     function testGameOverImpliesLivenessAfterAJackpotPhaseDeadman() public {
         vm.pauseGasMetering();
         _driveToJackpotPhase();

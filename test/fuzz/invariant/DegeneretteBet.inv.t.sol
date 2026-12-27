@@ -47,14 +47,10 @@ contract DegeneretteBetInvariant is DeployProtocol {
         targetContract(address(vrfHandler));
         targetContract(address(degHandler));
 
-        // SEED the fuzzer onto a reachable bet sequence. Without an explicit selector allow-list the
-        // unguided fuzzer hammers mineFlip/warpTime and drives the game to game-over (where
-        // betDegenerette is permanently unreachable) before a single bet is ever placed -- so
-        // invariant_solvencyUnderDegenerette passes VACUOUSLY (measured: betsPlaced == 0, 0 reverts).
-        // The property under test is Degenerette-bet solvency, so the Degenerette handler exposes only
-        // the bet lifecycle (place/resolve/purchase/fulfill) -- NOT mineFlip -- keeping the game live
-        // so bets actually execute. The GameHandler exposes purchase (to grow real ETH pools) and
-        // claimWinnings (the withdrawal leg solvency must survive); mineFlip is excluded from both.
+        // Keep the campaign on reachable bets. The Degenerette handler exposes its bet lifecycle
+        // (place/resolve/purchase/fulfill). The GameHandler exposes purchase (to grow real ETH pools)
+        // and claimWinnings (the withdrawal leg solvency must survive), but not its mineFlip: calling
+        // that freely drives the game to game-over, where betDegenerette is permanently unreachable.
         bytes4[] memory degSelectors = new bytes4[](4);
         degSelectors[0] = DegeneretteHandler.placeEthBet.selector;
         degSelectors[1] = DegeneretteHandler.resolveBets.selector;
@@ -79,7 +75,7 @@ contract DegeneretteBetInvariant is DeployProtocol {
         // excluded (only claimablePool survives game-over). This keeps claimablePool in the
         // post-GO set, so the now-guarded Degenerette resolveBets path is still caught if the
         // contract guard ever regresses (it pushed claimablePool itself above balance). See
-        // SolvencyObligations + 323-SOLVENCY-FINDING.md §1/§3.
+        // SolvencyObligations.
         uint256 obligations = SolvencyObligations.obligations(game);
 
         assertGe(

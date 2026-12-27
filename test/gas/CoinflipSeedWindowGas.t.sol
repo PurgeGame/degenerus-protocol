@@ -18,17 +18,15 @@ contract CoinflipSeedWindowGas is DegenesisDeployProtocol {
 
     uint256 internal constant VAULT_WALK_GAS_CEIL = 180_000;
     // Retained tagged pages add a lookup check even when only the virtual seed pays.
-    // R90 measured 43,671 on this Osaka fixture; native pricing is checked separately.
-    // Day 20 is the final seeded day, which arms sDGNRS's unlimited auto-rebuy: the retained
+    // Day 21 is the final seeded day, which arms sDGNRS's unlimited auto-rebuy: the retained
     // take-profit sentinel (autoRebuyStop = 1) is a one-time zero-to-nonzero write of its second
-    // state word, measured 64,255 after storage reuse phase 2 (ceiling was 44,500). No lane
-    // or stake word is cleared.
+    // state word. No lane or stake word is cleared.
     uint256 internal constant SEEDED_DAY_RESOLVE_GAS_CEIL = 67_000;
 
     function setUp() public {
         _deployProtocol();
-        // Days 1..20 carry the deploy window; resolve 1..19 so day 20 is left to measure and the
-        // vault's cursor still sits at 0.
+        // Days 2..21 carry the seed; resolve 2..20 so day 21 is left to measure and the vault's
+        // cursor still sits at 0.
         for (uint24 d = 2; d < 21; ++d) {
             _resolve(d, d % 3 != 0);
         }

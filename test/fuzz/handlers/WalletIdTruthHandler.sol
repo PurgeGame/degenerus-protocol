@@ -1015,7 +1015,7 @@ contract WalletIdTruthHandler is Test, ChainCallJudge {
     }
 
     // =====================================================================================
-    // Account doors: act for a random account ID with a random caller (plan F1, decision G1)
+    // Account doors: act for a random account ID with a random caller
     // =====================================================================================
 
     function ac_game(uint256 door, uint256 idSel, uint256 cSel, uint256 p1, uint256 p2) external {
@@ -1553,7 +1553,7 @@ contract WalletIdTruthHandler is Test, ChainCallJudge {
         _checkUplines("AFFCODE", ownerId, cache);
     }
 
-    /// @dev Earnings-word upline caches and level leaders, every level the run can have touched.
+    /// @dev Earnings-word upline caches, then the leader of every level the run can have touched.
     function _checkEarnings() internal view {
         uint256 len = _tableLength();
         uint256 maxLvl = uint256(game.currentLvl()) + 2;

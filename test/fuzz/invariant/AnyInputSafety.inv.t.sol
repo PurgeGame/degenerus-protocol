@@ -656,9 +656,8 @@ contract AnyInputSafety is DeployProtocol {
         GameFunding.credit(game.walletIdOf_g3120(address(sdgnrs)), 50 ether);
     }
 
-    /// @dev Seed a backed claim through the authenticated sDGNRS award hook.
+    /// @dev Seed a deterministic backed claim straight into the Game ledger.
     function _bystanderClaimable() internal {
-        // Seed a deterministic backed claim straight into the Game ledger.
         uint32 bystanderId = game.walletIdOf_g3120(BYSTANDER);
         GameFunding.credit(bystanderId, 0.1 ether);
         assertGe(game.claimableWinningsOf(BYSTANDER), 0.1 ether, "fixture: bystander claim missing");
@@ -876,7 +875,7 @@ contract AnyInputSafety is DeployProtocol {
         assertFalse(authorized, "bystander approves nobody");
     }
 
-    /// @notice The conservation check sees a single missing wei.
+    /// @notice A single wei missing from a participant turns the invariant red on conservation.
     function test_conservationDetectsMissingWei() public {
         _checkConservation();
         vm.deal(address(game), address(game).balance - 1);

@@ -36,13 +36,10 @@ contract DeityTransitionQueueSeeder is DegenerusGameStorage, WalletSeed {
     }
 }
 
-/// @dev The transition close used to carry the 32 cold deity perpetual grants AND the first chunk
-///      of the far-future level crossing into the +5 mint window, resuming the drain on later
-///      advances. That drain is gone: the transition closes in one advance and mints nothing; a
-///      level's unminted queue mints once, as the frozen pool, in runTicketWork_g1150's continuation
-///      after the previous level's last purchase day. The two halves of the old worst case are now
-///      separate transactions and are measured separately: the grants here, the drain chunk (same
-///      eight deep survivors) in DeityFrozenPoolDrainGasTest below.
+/// @dev The transition closes in one advance and mints nothing: a level's unminted queue mints once,
+///      as the frozen pool, in runTicketWork_g1150's continuation after the previous level's last
+///      purchase day. The 32 cold deity perpetual grants are measured here; the drain chunk over
+///      eight deep survivors in DeityFrozenPoolDrainGasTest below.
 contract DeityTransitionDrainGasTest is BoundaryGasFixture {
     uint160 private constant SURVIVOR_BASE = 0xF0100000;
 
@@ -69,7 +66,7 @@ contract DeityTransitionDrainGasTest is BoundaryGasFixture {
         // A realistic 10M allowance succeeds and closes the transition. The call is reported, not
         // bounded (the engine admits chunks while the allowance lasts); the close checkpoint itself
         // (same 32 cold grants) is bounded in isolation by SdgnrsCenturyRecycleGas'
-        // testColdCloseChunk* tests.
+        // testColdCloseBranch* tests.
         uint256 beforeGas = gasleft();
         game.mineRun{gas: 10_000_000}(0);
         uint256 used = beforeGas - gasleft() + 21_192;
@@ -82,7 +79,7 @@ contract DeityTransitionDrainGasTest is BoundaryGasFixture {
             assertEq(uint32(TQ.owed(address(game), ffKey, address(SURVIVOR_BASE + i)) >> 8), 1_000_000);
         }
         // The close cannot re-run, so no owner gets a second perpetual ticket: the rest of the same
-        // day (the day-400 fixture's Craps maintenance catch-up) ends idle (NoWork; was NotTimeYet).
+        // day (the day-400 fixture's Craps maintenance catch-up) ends idle (NoWork).
         bool idle;
         for (uint256 i; i < 1000 && !idle; ++i) {
             try game.mineRun{gas: 10_000_000}(0) {} catch (bytes memory err) {
@@ -104,10 +101,9 @@ contract DeityTransitionDrainGasTest is BoundaryGasFixture {
     }
 }
 
-/// @dev The drain half of the old test on the path that now exists: the same eight survivors
-///      owing 1,000,000 entries each, minted as a frozen pool through runTicketWork_g1150's
-///      continuation. setUp is a separate transaction, so the first chunk is cold; the chunk
-///      resumes on the next call without re-minting what the first one consumed.
+/// @dev The drain half: eight survivors owing 1,000,000 entries each, minted as a frozen pool
+///      through runTicketWork_g1150's continuation. setUp is a separate transaction, so the first
+///      chunk is cold; the drain resumes on the next call without re-minting what it consumed.
 contract DeityFrozenPoolDrainGasTest is Test {
     uint24 private constant POOL_LVL = 102;
     uint160 private constant BASE = 0xF0100000;

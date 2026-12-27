@@ -12,7 +12,7 @@ import {RecyclingState} from "../helpers/RecyclingState.sol";
 ///         and accumulates the tickets per level offset; the entry's flush then walks the
 ///         populated offsets with a six-step lowest-set-bit search and queues each level once.
 ///         A broken step of that walk (`scan & 0xF` to `scan * 0xF`) would queue levels other than
-///         the announced ones. Twenty boxes spread
+///         the announced ones. Thirty boxes spread
 ///         over the target band pin the walk lane by lane.
 contract LootboxTicketLanesFlush is DeployProtocol {
     address internal actor;

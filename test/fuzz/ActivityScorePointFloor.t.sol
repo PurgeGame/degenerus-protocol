@@ -58,7 +58,7 @@ contract ActivityScorePointFloorTest is DeployProtocol {
     }
 
     // =========================================================================
-    // The quest-streak floor rule + the bps-equivalence identity
+    // The quest-streak floor rule
     // =========================================================================
 
     /// @notice The point-domain quest-streak leg `floor(questStreak/2)` is the exact integer image of the
@@ -242,7 +242,7 @@ contract ActivityScorePointFloorTest is DeployProtocol {
     }
 
     // =========================================================================
-    // Afking-run drive helpers (ported from V56SecUnmanipulable, re-pointed to the post-PACK Sub offsets)
+    // Afking-run drive helpers
     // =========================================================================
 
     /// @dev The live afking streak the score reads for `player`: the lane's checkpoint streak plus the

@@ -118,7 +118,7 @@ contract CrapsProtocolWiringTest is DeployProtocol {
     ///      the craps suite's mock cannot show this, because the mock IS the assumption.
     function test_crapsReadsTheRealGamesLootboxIndex() public view {
         assertEq(crapsBattle.GAME(), address(game), "craps is not pointed at the deployed game");
-        // Must not revert: a wrong slot or an unpinned GAME fails here, not in production.
+        // Must not revert against the real game, and must follow its write-buffer bit both ways.
         uint48 index = crapsBattle.currentIndex();
         assertEq(uint256(index), uint256(crapsBattle.currentIndex()), "index read is unstable");
     }
@@ -171,9 +171,9 @@ contract CrapsProtocolWiringTest is DeployProtocol {
         assertGt(paid, 0, "failed to find a paying deterministic fixture");
 
         // The Craps read stage takes only the frontier field of a read cohort whose earlier
-        // consumers (tickets, boxes, bets, Decimator) have finished: the read-cohort gate
-        // (6d0e64b09). Small engine calls run those stages and stop before the first whole seat,
-        // leaving the field to the read stage itself.
+        // consumers (tickets, boxes, bets, Decimator) have finished: the read-cohort gate. Small
+        // engine calls run those stages and stop before the first whole seat, leaving the field to
+        // the read stage itself.
         for (uint256 i; i < 32 && game.rngConsumerStage_g379() != 6; ++i) game.mineRun{gas: 800_000}(0);
         assertEq(game.rngConsumerStage_g379(), 6, "the cohort reached its Craps read stage");
         assertEq(crapsBattle.bonusCursorOf(slot), 0, "the field is still unsettled for the read stage");
@@ -314,7 +314,7 @@ contract CrapsProtocolWiringTest is DeployProtocol {
         vm.prank(PLAYER);
         crapsBattle.throwCraps(1, board, 1);
         // More seats, so the walk measures past the miner's unpaid first MIN_REWARDED_GAS and the
-        // measured-gas bounty (72fc06f6c) is observable rather than zero.
+        // measured-gas bounty is observable rather than zero.
         for (uint256 i; i < WALK_FIELD; ++i) {
             address who = address(uint160(uint256(keccak256(abi.encode("walkfield", i)))));
             vm.prank(ContractAddresses.GAME);
@@ -333,7 +333,7 @@ contract CrapsProtocolWiringTest is DeployProtocol {
 
         // ── The ARM. The cursor works OLDEST-FIRST, so period 0's window is shut and settled
         // before this one is touched. A nonzero base fee prices the miner's pay: measured gas above
-        // an unpaid first MIN_REWARDED_GAS at min(basefee, cap) (72fc06f6c; Foundry's basefee is 0).
+        // an unpaid first MIN_REWARDED_GAS at min(basefee, cap) (Foundry's basefee is 0).
         vm.fee(1 gwei);
         uint256 armStake = coinflip.coinflipAmount(KEEPER);
         vm.recordLogs();
@@ -588,7 +588,7 @@ contract CrapsProtocolWiringTest is DeployProtocol {
     }
 
     /// @dev Mirror of the miner pay: (measured - 1M) * min(basefee, 0.5 gwei << steps) * 1000 FLIP
-    ///      * (0.3x + 0.45x per 30 minutes, x2 under the lock) / ticket price (72fc06f6c). KEEPER holds
+    ///      * (0.3x + 0.45x per 30 minutes, x2 under the lock) / ticket price. KEEPER holds
     ///      no pass; the test runs at a 1 gwei base fee.
     function _expectedMinerPay(uint256 measured, bool lockedAtStart, uint256 dueAt) internal view returns (uint256) {
         if (measured <= 1_000_000) return 0;
@@ -634,7 +634,4 @@ contract CrapsProtocolWiringTest is DeployProtocol {
         RecyclingState.seedDailyWord(address(game), uint24(day), word);
         assertEq(crapsBattle.dailyWordAt(day), word, "the day word did not land where the table reads it");
     }
-
-    // The keeper's duplicated window ladder — and the drift gate that held it to the table's —
-    // are gone: the table owns the scheduled cursor now, so there is no second copy to drift.
 }

@@ -151,7 +151,7 @@ contract C1BoxAutoOpen is DeployProtocol {
 
     /// @dev Answer and drain the mid-day work the state engine requests on its own once a day
     ///      is sealed (a closed Craps window rides a mid-day request whenever the subscription
-    ///      covers it, 6d0e64b09), until the engine is idle with nothing in flight.
+    ///      covers it), until the engine is idle with nothing in flight.
     function _settleMidday() internal {
         for (uint256 i; i < 64; i++) {
             if (game.rngLocked()) return;
@@ -214,7 +214,7 @@ contract C1BoxAutoOpen is DeployProtocol {
 
         assertFalse(game.rngLocked(), "post-fulfill: NOT locked (mid-day branch)");
         // Required keeper publication after the minimal callback, then the cohort's tickets:
-        // the consumer order puts human boxes after ticket materialization (60d31f775). A 1.1M
+        // the consumer order puts human boxes after ticket materialization. A 1.1M
         // allowance can never admit a human-box entry (HUMAN_ENTRY_GAS + tail), so these calls
         // stop with the box still closed, leaving its open to the human-box stage below.
         for (uint256 i; i < 20 && game.nextMinerAction() != 9; i++) game.mineRun{gas: 1_100_000}(0);
@@ -234,14 +234,14 @@ contract C1BoxAutoOpen is DeployProtocol {
         emit log_named_uint("N", N);
 
         assertEq(_base(N, pos), 0, "FIX: the human-box stage drained the finalized human box at N");
-        // Consumer order (60d31f775): the cohort's tickets materialized BEFORE its boxes, so after
+        // Consumer order: the cohort's tickets materialized BEFORE its boxes, so after
         // the open the human read of buffer N is complete rather than held open by tickets.
         assertTrue(game.boxIndexComplete(N), "the read cohort's human queue completed with its box open");
     }
 
     // =========================================================================
     // Regression — DAILY-FINALIZE (_finalizeLootboxRng) word-landing path.
-    // Proves the fix covers the general LR_INDEX-cursor read, not only the mid-day branch.
+    // The read-buffer selection holds on this path too, not only on the mid-day branch.
     // =========================================================================
 
     function test_V62_01_autoOpen_opens_finalized_box_dailyFinalize() public {

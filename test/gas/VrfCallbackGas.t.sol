@@ -23,8 +23,7 @@ contract VrfBillingProbe {
 }
 
 /// @dev Run with FOUNDRY_ISOLATE=true: every top-level call is a fresh transaction, so Game's
-///      account and storage are cold. Uses only public reads, so the same file runs unchanged
-///      against any storage layout for paired comparisons.
+///      account and storage are cold.
 contract VrfCallbackGasTest is DeployProtocol {
     function setUp() public { _deployProtocol(); vm.warp(vm.getBlockTimestamp() + 1 days); }
 
@@ -150,7 +149,7 @@ contract VrfCallbackGasTest is DeployProtocol {
         emit log_named_uint("midday retry tx gas", vm.snapshotGasLastCall("vrf-retry"));
     }
 
-    /// @dev The mining transaction that applies the nudged daily word (either event shape).
+    /// @dev The mining transaction that applies the nudged daily word.
     function test_DailyApplyTransaction() public {
         uint256 id = _dailyRequest(7);
         mockVRF.fulfillRandomWords(id, 1_000_000);

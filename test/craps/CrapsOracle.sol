@@ -9,8 +9,8 @@ import {Craps} from "../../contracts/Craps.sol";
 ///         aggregate. It was cut from production because `CrapsBattle` inherited its whole public
 ///         surface and blew EIP-170; nothing on the paying path ever called it.
 ///
-///         It is kept here because it is the SUITE'S ORACLE, and the validation chain only works
-///         with both halves present:
+///         It is the SUITE'S ORACLE, and the validation chain only works with both halves
+///         present:
 ///
 ///           1. `Craps.t.sol` grades THIS contract against hand-written dice scripts, which is the
 ///              only way to assert a rule exactly ("the hard eight pays 9:1", "a come-out craps
@@ -186,10 +186,6 @@ contract CrapsOracle {
     /// @param legStaked    Per-leg stake totals, indexed by LEG_*.
     /// @param legReturned  Per-leg credit totals, indexed by LEG_*.
     /// @param ledger       Hand-by-hand record, in play order.
-    /// @param rollLog      The session's dice, one byte per roll — die one in the high nibble, die
-    ///                     two in the low — with a 0x00 byte closing each hand. Recorded during the
-    ///                     same roll loop that settles, so it can never disagree with the money;
-    ///                     empty unless the caller asked for it.
     struct Session {
         uint256 hands;
         uint256 staked;
@@ -225,7 +221,7 @@ contract CrapsOracle {
     ///                     escalator never doubled.
     /// @param totalRolls   Dice rolls across the run.
     /// @param stop         Why it ended.
-    /// @param ledger       Hand-by-hand record of the BASE board, in play order (when requested).
+    /// @param ledger       Hand-by-hand record of the BASE board, in play order.
     ///                     Round `i`'s money is `q x net` for `q = _escOf(i)`; the whole money path
     ///                     is recomputable from the ledger alone, since q depends only on the hand
     ///                     ordinal.
@@ -392,7 +388,7 @@ contract CrapsOracle {
                 s.rollLog = log;
             }
             // `_run` advances its logical cursor for every roll even when no byte log is being
-            // kept; the outer loop adds one hand terminator. Subtract those terminators here.
+            // kept; the outer loop adds one slot per hand.
             s.totalRolls = (cur >> 16) - hands;
             s.net = int256(s.returned) - int256(s.staked);
         }
@@ -802,7 +798,7 @@ contract CrapsOracle {
         }
 
         // Dice sums, sub-2^146 payouts, sub-512 counters: every figure below is bounded far
-        // inside uint256 (see the overflow note on Outcome), so the resolver runs unchecked —
+        // inside uint256, so the resolver runs unchecked —
         // 0.8's checked arithmetic costs more than the whole point machine at every roll.
         unchecked {
             // The whole machine lives in `st` (layout above). Keeping the loop's persistent state in
@@ -1006,8 +1002,7 @@ contract CrapsOracle {
     }
 
     /// @dev Credit `amount` to the hand's return, and to the per-leg breakdown only when the
-    ///      caller is keeping one. Bounded far below 2^256 (see the overflow note on Outcome), so
-    ///      the scalar add is safe unchecked.
+    ///      caller is keeping one. Bounded far below 2^256, so the scalar add is safe unchecked.
     function _pay(Outcome memory o, bool withLegs, uint256 leg, uint256 amount) private pure {
         unchecked {
             o.returned += amount;
@@ -1043,7 +1038,7 @@ contract CrapsOracle {
     // Tables
     // ---------------------------------------------------------------------------------------
 
-    /// @dev Place index (0..3) -> dice total: 0,1 -> 5,6 and 2,3 -> 8,9.
+    /// @dev Place index (0..5) -> dice total: 4, 5, 6, 8, 9, 10.
     function _placeTotal(uint256 idx) private pure returns (uint256) {
         return idx < 3 ? idx + 4 : idx + 5;
     }

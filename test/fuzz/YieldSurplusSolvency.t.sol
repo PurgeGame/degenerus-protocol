@@ -122,7 +122,6 @@ contract YieldSurplusSolvencyTest is Test {
 
     /// @dev REGRESSION: balance that exists only because of pending-pool deposits
     ///      (true surplus == 0) must NOT be distributed as yield.
-    ///      Pre-fix, obligations omitted pending so yieldPool == P and 92% was skimmed.
     function testPendingBackedBalanceIsNotDistributed() public {
         // totalBal == O + P  =>  true surplus is exactly zero.
         vm.deal(address(harness), O + P);

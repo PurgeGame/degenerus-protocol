@@ -178,7 +178,7 @@ contract CrapsHighWaterTest is CrapsPins {
     /// @dev THE LATCH, against a control the engine itself provides. Capping a run at `n`
     ///      shooters stops it there, and its stop reads Goal exactly when it had already latched
     ///      by shooter `n` — so the smallest such `n` IS the shooter at which the target was
-    ///      first reached. The uncapped run then plays PAST it, which is the whole change.
+    ///      first reached. The uncapped run then plays PAST it.
     function test_theRunPlaysOnPastTheShooterThatWonIt() public view {
         Craps.Bets memory b = _board();
         uint256 bank = craps.stakeFor(b) * 4;
@@ -373,7 +373,7 @@ contract CrapsHighWaterTest is CrapsPins {
         // Deep enough to outlast the escalator all the way to the cap.
         uint256 deep = stake * 1_800_000_000_000;
 
-        // NO GOAL: the cap is a plain bust, exactly as it always was.
+        // NO GOAL: the cap is a plain bust.
         Craps.SlipResult memory bust = craps.slipUnder(b, seed, deep, 0, craps.MAX_SLIP_HANDS(), type(uint256).max, alice, 0);
         assertEq(bust.handsPlayed, craps.MAX_SLIP_HANDS(), "the run did not reach the shooter cap");
         assertEq(uint8(bust.stop), uint8(Craps.SlipStop.Bust), "a capped run with no goal is not a bust");
@@ -395,7 +395,6 @@ contract CrapsHighWaterTest is CrapsPins {
         uint256 stake = craps.stakeFor(b);
         uint256 deep = stake * 1_800_000_000_000;
         bytes32 seed = keccak256("budget");
-
 
         Craps.SlipResult memory bust = craps.slipUnder(b, seed, deep, 0, 512, 40, alice, 0);
         assertLt(bust.handsPlayed, 512, "the shooter cap stopped it first, so the budget is untested");
@@ -464,7 +463,7 @@ contract CrapsHighWaterTest is CrapsPins {
     }
 
     // ════════════════════════════════════════════════════════════════════════
-    // F. THE COMPARATOR — peak, then ending, then standing; busts untouched.
+    // F. THE COMPARATOR — peak, then ending; busts rank on shooters, then remainder.
     // ════════════════════════════════════════════════════════════════════════
 
     function _goal(uint256 peakFlip, uint256 endFlip) internal pure returns (CrapsBattle.Settlement memory s) {
@@ -482,8 +481,7 @@ contract CrapsHighWaterTest is CrapsPins {
     }
 
     /// @dev THE SCHEDULED LADDER, in order: a goal beats every bust; among goals the larger high
-    ///      point wins; level on that the larger ending bankroll; level on that the higher frozen
-    ///      standing. Nothing below that is in the composite — the table's own word breaks an
+    ///      point wins; level on that the larger ending bankroll. Nothing below that is in the composite — the table's own word breaks an
     ///      exact tie, which `CrapsBattle.t.sol` pins separately.
     function test_theScheduledComparatorRanksPeakThenEnding() public view {
         assertGt(
@@ -518,7 +516,6 @@ contract CrapsHighWaterTest is CrapsPins {
         high.peak = 1e30;
         assertEq(craps.compositeAt(low), craps.compositeAt(high), "a bust's peak entered the race");
     }
-
 }
 
 /// @title The hard scheduled/custom boundary, end to end
@@ -559,7 +556,7 @@ contract CrapsCustomBoundaryTest is CrapsPins {
     }
 
     /// @dev A CUSTOM battle on the schedule's own round and the target the caller names. A custom
-    ///      battle takes whole depths, so it can no longer copy the schedule's two and a half; the
+    ///      battle takes whole depths, so it cannot copy the schedule's two and a half; the
     ///      boundary still has to hold the two apart.
     function _copycat(uint16 goalMult, uint48 index, uint256 salt) internal returns (uint64 slot) {
         slot = _openBattle(craps, PLAYED, 5, goalMult, 3);

@@ -46,13 +46,8 @@ export function patchContractAddresses(
   selectProfile();
   const CONTRACT_FILE = contractFilePath || DEFAULT_CONTRACT_FILE;
 
-  // ContractAddresses.sol is regenerated on demand — predicted addresses are
-  // patched in before every build/deploy — so there is no canonical state to
-  // snapshot. We deliberately do NOT back it up: a leftover .bak could only
-  // resurrect a stale/removed constant on restore.
   let src = readFileSync(CONTRACT_FILE, "utf8");
 
-  // Patch address constants from predicted map
   for (const [key, addr] of addressMap) {
     src = replaceAddressConstant(src, key, addr);
   }
@@ -69,7 +64,6 @@ export function patchContractAddresses(
     }
   }
 
-  // Patch DEPLOY_DAY_BOUNDARY
   src = patchScalar(src, "DEPLOY_DAY_BOUNDARY", `${deployDayBoundary}`);
 
   // Patch VRF_KEY_HASH

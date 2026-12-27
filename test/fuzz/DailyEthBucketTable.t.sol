@@ -162,8 +162,8 @@ contract DailyEthBucketTable is Test {
         assertEq(summed, paid, "the events account for every wei the call reports paid");
         assertLe(paid, poolWei, "never more than the pool");
         assertLt(poolWei - paid, winners, "only per-winner flooring dust is left (under a wei per winner)");
-        // Under the old granule floor three shared buckets were whole quarters of the next level's
-        // price; exact shares on this odd pot leave them unaligned.
+        // A per-winner granule floor would make every shared bucket a whole multiple of a quarter
+        // of the next level's price; exact shares on this odd pot leave them unaligned.
         assertLt(wholeBuckets, 3, "the shared buckets are exact shares, not floored to a ticket granule");
     }
 }

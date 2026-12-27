@@ -265,7 +265,7 @@ contract TerminalJackpotCohortIsolation is DeployProtocol {
             ENTRIES
         );
         // Seed deterministic payout sentinels at both candidate levels. Only the current-level
-        // sentinel may receive terminal ETH when jackpotPhaseFlag is true.
+        // sentinel may claim terminal ETH when jackpotPhaseFlag is true.
         seeder.seedEveryTrait(LEVEL, currentLevelWinner);
         seeder.seedEveryTrait(LEVEL + 1, nextLevelWinner);
         _restoreGame();

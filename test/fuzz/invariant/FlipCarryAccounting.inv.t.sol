@@ -147,7 +147,8 @@ contract FlipCarryAccountingInvariant is FlipCarryBase {
     }
 
     /// @dev Paths a default campaign must reach. Decimator windows, FLIP ticket redemption,
-    ///      the applied-but-locked carry burn and the width paths are reported, not required.
+    ///      the applied-but-locked carry burn, the width paths and the Vault's code-less donation are
+    ///      reported, not required.
     function _required(uint256 k) internal pure virtual returns (bool) {
         return k != 14 && k != 15 && k != 28 && k != 29 && k != 30 && k != 31 && k != 32;
     }

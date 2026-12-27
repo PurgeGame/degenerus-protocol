@@ -64,13 +64,13 @@ contract SolvencyActionHandler is Test, ChainCallJudge {
     uint256 public ghost_degenesisVolume; // Σ amount of those buys
     uint256 public ghost_degenesisClaimableFunded; // Degenesis buys that drew claimable or afking
     uint256 public ghost_vaultSpends; // successful spendDegenesis calls
-    uint256 public ghost_claims; // successful claimWinnings cashouts
+    uint256 public ghost_claims; // successful claimClaimable cashouts
     uint256 public ghost_afkingDeposited; // ETH credited via depositAfkingFunding
     uint256 public ghost_foilBuys; // successful foil packs (short fresh leg -> claimable + afking tiers)
     uint256 public ghost_stethBuys; // daily passes in which AFKing deliveries pulled stETH into GAME
     uint256 public ghost_stethFunded; // confirmed stETH receipts from those passes
 
-    // --- Call counters (coverage visibility) ---
+    /// @notice Actions after which the actor's ticket queue views disagreed with the position record.
     uint256 public ghost_ticketViewViolations;
     uint256 public calls_whalePass;
     uint256 public calls_lazyPass;
@@ -348,7 +348,7 @@ contract SolvencyActionHandler is Test, ChainCallJudge {
 
     /// @notice Buy a foil pack whose fresh-ETH leg is deliberately allowed to fall short of the ten-ticket
     ///         premium, so the canonical `_settleShortfall` waterfall carries the remainder out of the actor's
-    ///         claimable and prepaid afking — the surface that used to revert rather than draw afking. Both
+    ///         claimable and prepaid afking. Both
     ///         directions of the split stay paired: a shortfall pairs `claimablePool -=` the combined draw, and
     ///         an overpay is credited back as prepaid afking (`claimablePool +=`), so the Σ identity covers the
     ///         whole leg. The pack is one-per-cycle, so most calls past the first are caught no-ops.
@@ -368,10 +368,10 @@ contract SolvencyActionHandler is Test, ChainCallJudge {
     }
 
     // =========================================================================
-    // Action 7: claim (claimWinnings; the payout debit pairs claimablePool -=)
+    // Action 7: claim (claimClaimable; the payout debit pairs claimablePool -=)
     // =========================================================================
 
-    /// @notice Cash out the actor's claimable via the public claimWinnings. The claim's claimablePool debit is
+    /// @notice Cash out the actor's claimable via the public claimClaimable. The claim's claimablePool debit is
     ///         paired (the actor's claimable half drops in tandem), so the Σ identity is preserved across it.
     ///         An actor with nothing claimable reverts in the contract (caught).
     function claim(uint256 actorSeed) external useActor(actorSeed) {
@@ -383,13 +383,13 @@ contract SolvencyActionHandler is Test, ChainCallJudge {
     }
 
     // =========================================================================
-    // Action 8: advance (drives jackpot claimable credits to actors; sets LR_INDEX; fulfills VRF)
+    // Action 8: advance (drives jackpot claimable credits to actors; seals RNG buffers; fulfills VRF)
     // =========================================================================
 
     /// @notice Satisfy the daily purchase gate with a small actor buy, advance the state machine, and fulfill
     ///         any pending VRF. Settlement credits jackpot claimable to ticket-holding actors and the protocol
     ///         quarter-shares to VAULT/SDGNRS/GNRUS (all tracked, each paired with the claimablePool credit), and
-    ///         the VRF fulfill advances LR_INDEX past 0 so the lootbox leg can later clear.
+    ///         the VRF fulfill delivers the word that a sealed buffer's boxes settle on.
     function advance(uint256 actorSeed, uint256 wordSeed) external useActor(actorSeed) {
         calls_advance++;
         if (game.gameOver()) return;

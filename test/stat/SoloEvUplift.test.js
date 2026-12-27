@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // SoloEvUplift.test.js — per-surface 100K-sample EV-uplift Monte Carlo.
-// Per-surface assertion model (final-day / daily / purchase, three independent sims).
+// Per-surface assertion model (final-day / daily, two independent sims).
 // Base bucket counts [24, 16, 8, 1]; ethPool below JACKPOT_SCALE_MIN_WEI so
 // bucketCountsForPool returns the base counts unchanged. No pool-scaling confound.
 // ±5% relative tolerance (5σ safety at 100K samples).
@@ -42,9 +42,9 @@
 //     daily / purchase → `DegenerusGameJackpotModule.DAILY_JACKPOT_SHARES_PACKED`
 //                 = [2000, 2000, 2000, 2000]
 //
-//   Drift detection: if any literal drifts from the contract source, the
-//   measured uplift moves outside ±5% relative of the analytical target —
-//   loud failure mode.
+//   This file does not read the contract's share constants.
+//   test/fuzz/OrangeKingJackpotShares.t.sol checks production draw payouts
+//   against its own copy of both vectors.
 // ---------------------------------------------------------------------------
 
 import { loadFixture } from "@nomicfoundation/hardhat-toolbox/network-helpers.js";
@@ -91,7 +91,7 @@ const COLOR_PROB = [0.25000, 0.25000, 0.25000, 0.12500, 0.06250, 0.03125, 0.0234
 
 // Surface BPS share vectors at base bucket counts [24, 16, 8, 1].
 // final-day source: FINAL_DAY_SHARES_PACKED (DegenerusGameJackpotModule).
-// daily / purchase source: DAILY_JACKPOT_SHARES_PACKED (DegenerusGameJackpotModule).
+// daily source: DAILY_JACKPOT_SHARES_PACKED (DegenerusGameJackpotModule).
 const SURFACES = {
   finalDay: { name: "final-day", shareBps: [6000, 1333, 1333, 1334], analyticalUplift: 3.78, seed: 0xC010_0061 },
   daily:    { name: "daily",     shareBps: [2000, 2000, 2000, 2000], analyticalUplift: 3.21, seed: 0xC010_0062 },
@@ -117,7 +117,7 @@ function payoutAtQuadrant(shareBps, rot, q) {
 }
 
 describe("per-surface EV uplift over 100K conditioned-on->=1-gold samples", function () {
-  this.timeout(600000); // 10 min budget per surface — three back-to-back 100K MCs
+  this.timeout(600000); // 10 min budget per surface — two back-to-back 100K MCs
 
   for (const [key, surf] of Object.entries(SURFACES)) {
     it(`${surf.name} surface measured uplift within ±5% of analytical ${surf.analyticalUplift}× at base counts [24,16,8,1]`, async function () {

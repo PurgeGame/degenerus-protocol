@@ -109,7 +109,7 @@ export async function wireIcons32(icons32, iconsData, opts = {}) {
       throw new Error(`icons32 dataset ${q} must hold exactly 8 names`);
     }
   }
-  // Ordering guard: catches the file-ordered fixture being wired by mistake.
+  // Ordering guard: catches a file-ordered dataset being wired by mistake.
   if (iconsData.symQ3[0] !== "Club") {
     throw new Error(
       `icons32 dataset looks FILE-ordered, not symbol-ordered: symQ3[0] is ` +

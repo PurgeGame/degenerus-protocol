@@ -10,7 +10,6 @@ import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {DegenerusGameLens} from "../../contracts/DegenerusGameLens.sol";
 
 /// @dev Actual purchases, callbacks and keeper calls; no queue/completion/storage seeding.
-///      Also runs against the baseline with RECYCLED_STORAGE=false for payer comparison.
 ///      Owner gas rule (2026-10-03): the engine admits checkpoints while the supplied allowance
 ///      covers the next declared bound, so a call given unbounded gas measures its own allowance
 ///      (a whole-lifecycle call reached ~140M). Every keeper call here therefore gets a realistic

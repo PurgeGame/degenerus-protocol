@@ -70,11 +70,10 @@ contract TicketQueueInvariant is DeployProtocol {
         );
     }
 
-    /// @dev Non-vacuity. Per run the queue
-    ///      must actually be drained and fed words: measured minima over 771 default-profile runs were 3
-    ///      successful mineFlips and 1 VRF fulfilment. Purchases can legitimately all fail in one run (an early
-    ///      daily-RNG lock; 127 of 771 runs had none), so purchases and queued entries are accumulated over the
-    ///      process (unique TQ_ prefix) and must be non-zero once MIN_RUNS runs have completed.
+    /// @dev Non-vacuity. The campaign itself, past the opening round, must drain the queue and feed it
+    ///      words (RunFloors). Purchases can legitimately all fail in one run (an early daily-RNG lock;
+    ///      127 of 771 default-profile runs had none), so purchases and queued entries are accumulated
+    ///      over the process (unique TQ_ prefix) and must be non-zero once MIN_RUNS runs have completed.
     uint256 private constant MIN_RUNS = 16;
 
     function _acc(string memory k, uint256 v) internal virtual returns (uint256 total) {

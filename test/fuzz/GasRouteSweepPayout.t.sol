@@ -21,7 +21,7 @@ contract GasRoutePayoutSeeder is DegenerusGame {
 ///         are unbounded calls whose failure reverts the claim, so a caller's gas can only make the claim
 ///         revert, never pay the other asset or pay nothing. The sweep checks that over gas.
 ///         bounded:DegenerusGamePayoutUtils._payoutWithStethFallback:69, _transferSteth:37/41,
-///         GameActions._payoutWithEthFallback:77, sDGNRS.depositSteth:845.
+///         GameActions._payoutWithEthFallback:77, sDGNRS.depositSteth:827.
 contract GasRouteSweepPayoutTest is DeployProtocol, GasRouteSweep {
     address internal constant IMPL = address(0xF004);
     address internal constant ALICE = address(0xA11CE);

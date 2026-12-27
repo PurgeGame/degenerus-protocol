@@ -80,8 +80,7 @@ contract DeclaredRepricer is GasDeclarations {
 ///      how many declarations it applied (`pessimal_declarations`). `clear` ends the list.
 library PessimalRaise {
     Vm private constant VM = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
-    /// @dev Declaration kinds: as GasDeclarations (A genesis sticky, B unit precondition, F first
-    ///      write only), and EXISTS for a codeless account that exists whenever the unit runs.
+    /// @dev Declaration kinds, as GasDeclarations: A genesis sticky, B unit precondition.
     uint8 internal constant A = 1;
     uint8 internal constant B = 2;
     uint8 internal constant F = 3;

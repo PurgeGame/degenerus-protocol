@@ -525,7 +525,7 @@ describe("JackpotDuration", function () {
         }
         await heavyPurchases(game, [bob, carol, dan, eve, ...others.slice(0, 15)]);
 
-        // The target-met settlement must select tier 1 even after the old cutoff.
+        // The target-met settlement must select the three-day schedule.
         await driveOneCycle(game, deployer, mockVRF, advanceModule, 41n);
         expect((await game.purchaseInfo_g1027()).lastPurchaseDay_).to.equal(true);
         expect(await game.jackpotDuration()).to.equal(3);

@@ -219,7 +219,7 @@ describe("Paper Parity", function () {
     });
 
     it("lootbox: 90% future, 10% next", async function () {
-      // MintModule constants: LOOTBOX_SPLIT_FUTURE_BPS = 9000, LOOTBOX_SPLIT_NEXT_BPS = 1000.
+      // GamePurchaseBox constants: BOX_SPLIT_FUTURE_BPS = 9000, BOX_SPLIT_NEXT_BPS = 1000.
       // Rake-free: ALL lootbox ETH routes 100% to the pools at 90/10
       // future/next. There is no vault diversion.
       const { game, alice } = await loadFixture(deployWithTester);
@@ -263,19 +263,19 @@ describe("Paper Parity", function () {
       //   mintCountPoints floored to 25 (PASS_MINT_COUNT_FLOOR_POINTS)
       //   questStreak = 0
       //   affiliateBonus = 0 (currLevel == 0)
-      //   whale pass bonus (bundleType == 3, 100-level bundle) -> +40 points
+      //   whale pass bonus (whale pass type 3, 100-level bundle) -> +40 points
       //   Total: 50 + 25 + 0 + 0 + 40 = 115 points
       //
-      // Note: purchaseWhalePass always sets bundleType=3 (100-level bundle type)
-      // because the whale bundle covers 100 levels. The 10-level type (bundleType=1)
-      // is set by lazy pass / activate10LevelPass, not whale bundles.
+      // Note: purchaseWhalePass always sets whale pass type 3 (100-level)
+      // because the whale bundle covers 100 levels. The 10-level type (1) is set
+      // by the lazy pass (_activate10LevelPass), not whale bundles.
       const { game, alice } = await loadFixture(deployWithTester);
 
       // Before purchase: score should be 0
       const [scoreBefore] = await game.playerActivityScore(alice.address);
       expect(scoreBefore).to.equal(0, "No activity before purchase");
 
-      // Purchase whale bundle (100-level, bundleType=3)
+      // Purchase whale bundle (100-level, whale pass type 3)
       await game
         .connect(alice)
         .purchaseWhalePass(0, 1, hre.ethers.ZeroHash, {

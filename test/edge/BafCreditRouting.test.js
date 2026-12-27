@@ -184,7 +184,7 @@ describe("BafCreditRouting", function () {
   }
 
   // =========================================================================
-  // Lock predicate (the security-critical fix)
+  // Claims and deposits inside the x10 RNG window
   // =========================================================================
   describe("lock predicate", function () {
     it("[03a] claim FLOWS between the x10 request and its word, and an older win scores NO bracket", async function () {
@@ -207,14 +207,12 @@ describe("BafCreditRouting", function () {
       await setSlot0Bool(gameAddr, 19, true); // rngLockedFlag
       await setSlot0Bool(gameAddr, 15, false); // jackpotPhaseFlag = false
 
-      // Confirm the external view returns the window state. With the OLD predicate
-      // (purchaseLevel_ % 10 == 0) this would mis-fire: purchaseLevel_ = level + 1 = 11.
-      // With the FIXED predicate (cachedLevel % 10 == 0) the lock fires correctly.
+      // Confirm the external view returns the window state.
       const info = await game.purchaseInfo_g1027();
       expect(info.inJackpotPhase).to.equal(false);
       expect(info.lastPurchaseDay_).to.equal(true);
       expect(info.rngLocked_).to.equal(true);
-      expect(info.lvl).to.equal(10n); // purchaseInfo_g1027.lvl now returns the actual game level (not level+1)
+      expect(info.lvl).to.equal(10n); // the game level itself, not level + 1
       expect(await game.currentLvl()).to.equal(10n);
 
       const balBefore = await coin.balanceOf(alice.address);
@@ -384,7 +382,7 @@ describe("BafCreditRouting", function () {
   });
 
   // =========================================================================
-  // Post-BAF jackpot-phase override (level=10 + jackpotPhase → bracket 20)
+  // Mid-bracket jackpot phase
   // =========================================================================
   describe("post-BAF jackpot-phase override", function () {
     it("[05a] claim at level=10 + jackpotPhase routes credit to bracket 20 (override fires)", async function () {

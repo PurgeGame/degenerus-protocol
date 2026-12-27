@@ -53,8 +53,8 @@ contract EvOpenHost is QueueHost {
 }
 
 /// @dev Preserve the folded production parent while observing the child seam.
-/// The child stops here, just as the original external resolver probe did, so
-/// its own recirculated box cannot consume a second independent EV allowance.
+/// The child stops here, so its own recirculated box cannot consume a second
+/// independent EV allowance.
 contract EvNestedProbe is DegenerusGameLootboxModule, DegenerusGameBoonModule {
     uint256 private immutable EXPECTED;
     event CapSeen(uint256 used);

@@ -13,9 +13,8 @@ import {BoxOrderLib} from "../../helpers/BoxOrderLib.sol";
 ///         The random walk alone never leaves level 0 (measured: the actors' purchases fill a fraction
 ///         of the level-0 target and the walk locks the daily RNG early), so `scriptedOpening` first
 ///         plays a fixed, real-money, day-by-day opening to `OPENING_LEVEL`. The fuzzed walk then
-///         runs from that deep state, with price escalation and pool growth tracking.
+///         runs from that deep state.
 /// @dev Actors are funded with large ETH balances to sustain purchases at escalating prices.
-///      Ghost variables track pool balances at each level transition for solvency verification.
 contract MultiLevelHandler is Test, ChainCallJudge {
     DegenerusGame public game;
     MockVRFCoordinator public vrf;
@@ -38,7 +37,7 @@ contract MultiLevelHandler is Test, ChainCallJudge {
     uint256 public openingPurchases;
     uint256 public openingAdvances;
 
-    // Required activity belongs to each fuzz trace, after the opening snapshots.
+    // Required activity belongs to each fuzz trace, after the scripted opening.
     // A failed prefix remains observable even when fail_on_revert is false.
     bool public walkStarted;
     bool public walkPrefixComplete;

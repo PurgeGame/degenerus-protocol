@@ -57,7 +57,7 @@ contract DailyTicketStageGas is BoundaryGasFixture {
             if (sig == TICKET_WIN_SIG) {
                 tickets = _pushDistinctRecipient(recipients, tickets, address(uint160(uint256(l.topics[1]))));
             } else if (sig == TICKET_BATCH_SIG) {
-                // Direct next-level materialization names registry owner IDs (95d88f68b).
+                // Direct next-level materialization names registry owner IDs.
                 (, uint8 count,, uint256[4] memory owners,) = abi.decode(l.data, (uint16, uint8, uint32, uint256[4], uint256[4]));
                 for (uint256 j; j < count; ++j) {
                     tickets = _pushDistinctRecipient(recipients, tickets, _ownerAt(uint32(owners[j >> 3] >> (32 * (j & 7)))));

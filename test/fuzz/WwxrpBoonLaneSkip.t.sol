@@ -11,8 +11,8 @@ interface IGameBoonView {
 }
 
 /// @title WwxrpBoonLaneSkip -- WWXRP.enterDraw reads the Game's WWXRP boon lane before consuming
-/// @notice enter() dispatches the Game's consumeCoinflipBoon_g2902 only when the player's WWXRP lane
-///         (Game slot 46 mapping, second word, bits 232..255) has a nonzero tier. These tests pin
+/// @notice enterDraw() dispatches the Game's consumeCoinflipBoon_g2902 only when the player's WWXRP lane
+///         (Game slot 36 mapping, second word, bits 232..255) has a nonzero tier. These tests pin
 ///         that slot against the Game's own getter and prove the skipped dispatch is a no-op.
 contract WwxrpBoonLaneSkipTest is DeployProtocol {
     uint256 private constant BOON_PACKED_SLOT = GameSlots.BOON_PACKED;
@@ -121,7 +121,7 @@ contract WwxrpBoonLaneSkipTest is DeployProtocol {
 
     /// @dev Any boon state at all. The dispatch happens iff the WWXRP tier is nonzero; when it
     ///      is skipped, the Game's consume (run on a snapshot as WWXRP) returns 0, writes nothing
-    ///      and logs nothing, and enter() leaves both boon words untouched.
+    ///      and logs nothing, and enterDraw() leaves both boon words untouched.
     function testFuzz_DispatchIffWwxrpTierNonzero(uint256 s0, uint256 s1, uint256 amount) public {
         amount = bound(amount, 25, 10_000);
         _write(aliceId, s0, s1);

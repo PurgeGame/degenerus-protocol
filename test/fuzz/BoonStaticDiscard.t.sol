@@ -11,7 +11,7 @@ import {BitPackingLib} from "../../contracts/libraries/BitPackingLib.sol";
 
 /// @title BoonStaticDiscard -- static boon table, discard-at-delivery, deity exclusions
 /// @notice Boon outcomes are pure functions of (word, player, amount). LOOTBOX draws walk
-///         the full 2,608-weight table with dec + deity tiers always present. Live state
+///         the full 2,856-weight table with dec + deity tiers always present. Live state
 ///         only keep-vs-discards the already-determined type, and ONLY for permanently dead
 ///         outcomes (deity-pass tiers when a pass is held or supply is capped); decimator
 ///         tiers always deliver and bank for a later window (BoonDiscarded, no write).
@@ -97,8 +97,7 @@ contract BoonStaticDiscard is DeployProtocol {
     /// @notice At a level with the decimator window SHUT, dec-tier draws must still be
     ///         DELIVERED (the tier field is written), never discarded: a lootbox-sourced
     ///         decimator boon carries no time expiry, so it banks for the next burn window.
-    ///         Drawing dec tiers here at all is impossible under the old eligibility-gated
-    ///         table, which excluded them from the walk entirely outside a window.
+    ///         The boon table is static, so the walk draws dec tiers outside a window too.
     function test_decDrawOutsideWindowIsDeliveredNotDiscarded() public {
         _completeDay(0xD15C0001);
         vm.warp(block.timestamp + 1 days);
@@ -137,7 +136,7 @@ contract BoonStaticDiscard is DeployProtocol {
         }
         assertEq(decDiscards, 0, "unexpected discard in an all-deliverable fixture");
 
-        // Non-vacuity: over 150 near-certain boon hits the static table must actually have
+        // Non-vacuity: over 400 draws the static table must actually have
         // drawn a decimator tier at some point, and it must be sitting in the tier field.
         // (Zero would mean the walk is still eligibility-gated -- the regression this guards.)
         uint256 s0 = uint256(vm.load(address(game), _boonSlot(player, 0)));
@@ -202,7 +201,7 @@ contract BoonStaticDiscard is DeployProtocol {
     /// @notice The deity three-slot menu excludes the decimator AND deity-pass families
     ///         unconditionally (they are lootbox-only), so every gift slot is always
     ///         issuable: across many candidate deities, no menu slot may ever show either
-    ///         family. Under the full 2,608-weight table ~3.5% of 600 sampled slots would --
+    ///         family. Under the full 2,856-weight table ~3.2% of 600 sampled slots would --
     ///         zero here proves the two-band skip is live in the viewer's mirror.
     function test_deityMenuNeverContainsDecOrDeityTiers() public {
         _completeDay(0xD15C0003);

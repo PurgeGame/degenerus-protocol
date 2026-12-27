@@ -218,6 +218,8 @@ contract GasRouteSweepMiddayTest is DeployProtocol, GasRouteSweep {
     // is dispatched. At every point: a revert, or the earlier pass kept and a failed later pass rolled back,
     // after which one more ample-gas call reaches the end state of a single ample-gas run, or the same
     // end state at once. auxSuccess counts the points where the request was deferred and the follow-up completed it.
+    // A deferral can also be a break before the dispatch: the sweep does not show that a later worker was
+    // dispatched, failed and rolled back.
     function _runDispatch(uint256 needPct, string memory label) internal returns (uint256 failures, uint256 aux) {
         vm.fee(1 gwei);
         finalMode = true;

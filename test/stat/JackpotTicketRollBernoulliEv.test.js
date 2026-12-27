@@ -28,7 +28,7 @@
 // PLACEMENT: stat/ (heavy-MC tier; wired into the `test:stat` npm script alongside
 // test/stat/LootboxAutoResolveBernoulliEv.test.js).
 //
-// Entropy notes: the per-roll entropy word is evolved via EntropyLib.hash2(entropy, entropy)
+// Entropy notes: the per-roll entropy word is evolved via EntropyLib.hash2(RngTags.JACKPOT_TICKET_ROLL, entropy)
 // on _jackpotTicketRoll entry, so it is unknown to the winner at jackpot-resolution
 // VRF-commitment time, and the winner cannot mutate it once _jackpotTicketRoll is entered
 // (bits[96..127] is derived from the already-evolved word).
@@ -94,7 +94,6 @@ describe("JackpotTicketRollBernoulliEv (stat-suite, heavy-MC) — EV-neutrality 
   // passthrough, this fails BEFORE any stat test runs.
   describe("Tester-vs-source drift gate — JackpotBernoulliTester.bernoulliWhole is byte-arithmetically identical to the _jackpotTicketRoll inline Bernoulli (T-276B-01)", function () {
     it("[00a] production `_jackpotTicketRoll` contains the canonical inline Bernoulli predicate `(uint32(entropy >> 96) % uint32(QTY_SCALE)) < frac` verbatim", function () {
-      // Drift gate reads production source: fs.readFileSync DegenerusGameJackpotModule.sol
       const source = fs.readFileSync(MODULE_SOURCE_PATH, "utf8");
       expect(
         /\(uint32\(entropy\s*>>\s*96\)\s*%\s*uint32\(QTY_SCALE\)\)\s*<\s*frac/.test(
@@ -213,6 +212,7 @@ describe("JackpotTicketRollBernoulliEv (stat-suite, heavy-MC) — EV-neutrality 
           const seed = rng();
           const { roundedUp } = jsBernoulliWhole(scaledTickets, seed);
           if (roundedUp) wins++;
+          // Spot-check every 1000th sample against the chain.
           if (i % 1000 === 0) {
             const [, chainRoundedUp] = await tester.bernoulliWhole(
               scaledTickets,

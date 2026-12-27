@@ -56,7 +56,7 @@ describe("CharityGameHooks", function () {
     // So need ~56 ETH prizeContribution total (56 * 0.9 = 50.4 > 50).
     // Per buyer: qty=300,000 => cost = 0.01e18 * 300,000 / 400 = 7.5 ETH
     // 10 buyers => 75 ETH total, 67.5 ETH to next pool >> 50 ETH target.
-    const ticketQty = 300_000n;  // 300,000 ticket units (divide by TICKET_SCALE=100 => 3000 tickets)
+    const ticketQty = 300_000n;  // 3,000 entries (TICKET_SCALE=100) = 750 tickets
     const valuePerBuy = eth("8");  // 7.5 ETH cost + margin (DirectEth allows overpay)
     const buyerCount = Math.min(signers.length, 10);
     for (let i = 0; i < buyerCount; i++) {
@@ -159,12 +159,12 @@ describe("CharityGameHooks", function () {
       const buyers = [alice, bob, carol, dan, eve, ...others.slice(0, 5)];
       await fillPrizePoolForLevelTransition(game, buyers);
 
-      // Day 1: Process first VRF cycle (drains pre-queued tickets, sets lastPurchaseDay)
+      // Day 1: First VRF cycle. The pool is already over the bootstrap target, so the level
+      // transition happens here and calls charityResolve.pickCharity(0)
       await advanceToNextDay();
       await driveVRFCycle(game, deployer, mockVRF);
 
-      // Day 2: Second VRF cycle triggers the level transition via prepareRequestBoundary
-      // with isTicketJackpotDay=true, which calls charityResolve.pickCharity(lvl - 1)
+      // Day 2: A further VRF cycle
       await advanceToNextDay();
       await driveVRFCycle(game, deployer, mockVRF);
 
@@ -361,7 +361,7 @@ describe("CharityGameHooks", function () {
       expect(await charity.finalized()).to.equal(false);
       expect(await game.gameOver()).to.equal(false);
 
-      // Trigger game over via 912-day timeout
+      // Trigger game over by idling past the stall limit
       await triggerGameOver(game, deployer, mockVRF);
 
       // Verify game is over

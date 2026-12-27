@@ -13,9 +13,9 @@ import {GameSlots} from "../helpers/GameSlots.sol";
 ///         skipped entirely). Two otherwise-identical buys — one DirectEth-funded, one
 ///         claimable-funded — must therefore differ in their buyer flip credit by EXACTLY
 ///         recycled × PRICE_COIN_UNIT / (price × 10).
-/// @dev The claimable balance is fixtured directly: balancesPacked[buyer] low-128 (slot 7 map)
-///      plus the matching claimablePool (slot 1, high half) and contract ETH, preserving the
-///      solvency identity the purchase's pool decrement relies on.
+/// @dev The claimable balance is fixtured with GameFunding.credit, which moves the wallet ledger,
+///      claimablePool and contract ETH together, preserving the solvency identity the purchase's
+///      pool decrement relies on.
 contract RecycleBonusClaimablePurchase is DeployProtocol {
     uint256 private constant BALANCES_PACKED_SLOT = GameSlots.BALANCES_PACKED;
     uint256 private constant POOL_SLOT = 1; // claimablePool = bits [128,256)

@@ -76,7 +76,7 @@ contract StreakSnapshotAndPendingFlipClampTest is DeployProtocol {
     }
 
     // =========================================================================
-    // Pre-streak >255 snapshot exactness + the <=255 regression-safety + the saturation
+    // Pre-streak >255 snapshot exactness + the saturation
     // =========================================================================
 
     /// @notice A manual quest streak ABOVE 255 carried into an afking run is snapshotted EXACTLY into the

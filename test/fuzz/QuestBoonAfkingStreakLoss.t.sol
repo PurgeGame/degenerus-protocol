@@ -6,8 +6,7 @@ import {DeployProtocol} from "./helpers/DeployProtocol.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {GameSlots, GameSlotKeys} from "../helpers/GameSlots.sol";
 
-/// @title QuestBoonAfkingStreakLossTest -- reproduces the activity-boon streak-award value-loss + orphaned
-///        century-shield defect when the recipient has a LIVE afking run.
+/// @title QuestBoonAfkingStreakLossTest -- the activity-boon streak award reaches a live AFKing run
 ///
 /// @notice The activity boon (lootbox open path including an afking auto-open, and the deity gift path)
 ///         routes through DegenerusGameBoonModule._creditActivity, which runs in the GAME storage context
@@ -51,7 +50,7 @@ contract QuestBoonAfkingStreakLossTest is DeployProtocol {
     }
 
     // -------------------------------------------------------------------------
-    // questPlayerState (DegenerusQuests slot 1) packed-field byte offsets
+    // questPlayerState packed-field byte offsets
     // -------------------------------------------------------------------------
     /// @dev lastCompletedDay u24 off0, lastActiveDay u24 off3, lastSyncDay u24 off6, streak u16 off9,
     ///      baseStreak u16 off11, shieldCenturyHighWater u8 off13, ..., completionMask u8 off24, streakShield u8 off25,
@@ -76,7 +75,7 @@ contract QuestBoonAfkingStreakLossTest is DeployProtocol {
     }
 
     // =========================================================================
-    // The repro: activity-boon streak award during a live afking run
+    // Activity-boon streak award during a live afking run
     // =========================================================================
 
     /// @notice With a player mid afking-run, the activity-boon streak award (`awardQuestStreakBonus` called as
@@ -118,9 +117,7 @@ contract QuestBoonAfkingStreakLossTest is DeployProtocol {
         quests.awardQuestStreakBonus(pId, amount, currentDay);
 
         // ===================================================================
-        // (a) VALUE LOSS: the afking sub streak base (what actually pays the afker) is UNCHANGED.
-        //     CURRENT (buggy) code: writes the dormant state.streak, never the sub base -> base unchanged (FAIL).
-        //     FIXED code: routes to recordAfkingSecondary_g3316 -> base += amount.
+        // (a) The bonus lands on the afking sub streak base, the value that pays the afker.
         // ===================================================================
         uint256 subBaseAfter = _streakLatch16Of(p);
         assertEq(
@@ -130,9 +127,8 @@ contract QuestBoonAfkingStreakLossTest is DeployProtocol {
         );
 
         // ===================================================================
-        // (b) ORPHANED SHIELD: with the FIX no century shield is granted off the dormant manual streak while
-        //     afking (the shield is earned once off the reconciled value at finalize). CURRENT (buggy) code
-        //     grants one here off the transient 105 -> 1 shield (FAIL).
+        // (b) No century shield is granted off the dormant manual streak while afking: the shield is earned
+        //     once, off the reconciled value at finalize.
         // ===================================================================
         assertEq(
             _streakShieldOf(p),
@@ -141,8 +137,8 @@ contract QuestBoonAfkingStreakLossTest is DeployProtocol {
         );
 
         // ---- Finalize the run (explicit cancel) and confirm the post-finalize state is consistent. ----
-        // The Game-side earned streak finalize will receive = the live afking streak (sub base, now incl. the
-        // bonus under the fix, + funded delivered days). Read it just before cancel.
+        // The Game-side earned streak finalize will receive = the live afking streak (sub base including the
+        // bonus, plus funded delivered days). Read it just before cancel.
         uint256 earnedExpected = _liveAfkingStreakOf(p);
         assertGe(earnedExpected, subBaseAfter, "non-vacuity: the earned streak rides the (bonus-inclusive) sub base");
         vm.prank(p);
@@ -151,9 +147,7 @@ contract QuestBoonAfkingStreakLossTest is DeployProtocol {
         // finalizeAfking writes the earned streak into the manual `state.streak` (slot off9), read here from
         // the slot.
         uint256 finalizedStreak = _manualStreakSlotOf(p);
-        // The bonus survives into the earned streak because it rode the sub streak base; finalize hands it back.
-        // Under the buggy code the bonus was on the dormant manual streak and was OVERWRITTEN here, so finalize
-        // would hand back earned-without-bonus (one century lower) -- this asserts the bonus is reflected ONCE.
+        // The bonus rides the sub streak base into the earned streak, so the handback includes it once.
         assertEq(finalizedStreak, earnedExpected, "finalize hands back the earned streak (which now includes the bonus)");
         // The award above synced this day while the manual streak was dormant at 95; the handback rewrites
         // that day's snapshot, so the streak readers show the earned streak at once.
@@ -205,7 +199,7 @@ contract QuestBoonAfkingStreakLossTest is DeployProtocol {
         return _streakLatch16Of(who) + (endpoint > day ? endpoint - day : 0);
     }
 
-    // ---- questPlayerState (DegenerusQuests slot 1) reads ----
+    // ---- questPlayerState reads ----
 
     function _questField(address who, uint256 off, uint256 widthBits) internal view returns (uint256) {
         uint256 pk = uint256(vm.load(address(quests), keccak256(abi.encode(uint256(game.walletIdOf_g3120(who)), QUESTSTATE_SLOT)))) >> (off * 8);

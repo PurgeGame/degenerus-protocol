@@ -76,7 +76,7 @@ contract LootboxQueueGasHost is DegenerusGame {
 }
 
 /// @dev Run with FOUNDRY_ISOLATE=true: every measured call is its own transaction against committed
-///      prior state. Phase C (one box entry per purchase, C8 counters) measurement suite; the
+///      prior state. Box-queue measurement suite (one box entry per purchase); the
 ///      purchase scenarios mirror WalletIdentityGas / PurchaseHotPathGas so their figures compare.
 contract LootboxQueueGasTest is DeployProtocol {
     address private constant REG = address(0xA11CE);
@@ -237,7 +237,7 @@ contract LootboxQueueGasTest is DeployProtocol {
         _report("box_and_ticket_registered_recycled");
     }
 
-    // ----- Degenerette and foil (C8 counters) -----
+    // ----- Degenerette and foil -----
 
     /// @dev Same scenario as WalletIdentityGas.degenerette_eth_registered.
     function test_Gas_DegeneretteEthRegistered() public {

@@ -12,11 +12,10 @@ import {RecyclingState} from "../helpers/RecyclingState.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 
-// MidDayStallCredit — the deadline credit for a VRF stall on a MID-DAY request (audit A-1),
-// compared against the daily path, the coordinator-swap rescue, unattended gaps, the deadman,
-// the vault owner's retry, the VRF-dead window, a same-day second request and the turbo
-// activation. Written to compile and run unchanged against the frozen tree and both candidate
-// fixes; the report lists which tests each tree fails.
+// MidDayStallCredit — the level's clocks across a VRF stall on a MID-DAY request, compared
+// against the daily path, the coordinator-swap rescue, unattended gaps, the deadman, the vault
+// owner's retry, the VRF-dead window, a same-day second request and the turbo activation. The
+// purchase deadline counts completed days, so a stall or an idle gap adds nothing to it.
 
 /// @dev Level-1 purchase phase seeder plus read-backs (etched over the game, then etched back).
 contract StallCreditSeeder is DegenerusGame {
@@ -140,7 +139,7 @@ abstract contract StallCreditBase is DeployProtocol {
     }
 
     /// @dev The first advance past the trigger latches the ending; the terminal word is always
-    ///      the ending's own request, sent after the freeze (60d31f775), so game over follows
+    ///      the ending's own request, sent after the freeze, so game over follows
     ///      once that request is answered and the payout runs. Asserts both steps.
     function _endsOnTheGameOverPath(string memory label) internal {
         _adv();
@@ -253,7 +252,7 @@ abstract contract StallCreditBase is DeployProtocol {
             (, uint24 idx) = _clock();
             (bool complete,,) = game.dailySessionState();
             if (complete && idx == w && game.rngWordForDay(w) != 0) return;
-            // A read-drain step returns mult 0 too; the level state is the real check.
+            // Not every step seals a day, so each one is checked against the level state.
             _adv();
             assertFalse(game.gameOver() || game.livenessTriggered(), "no advance may take the game-over path");
         }
@@ -287,7 +286,8 @@ contract MidDayStallCreditTest is StallCreditBase {
         assertTrue(game.livenessTriggered(), "thirty completed rounds plus next reset");
     }
 
-    /// @notice The same timing on the daily request: unchanged behaviour.
+    /// @notice The same timing on the daily request: the day waits for its word and no gap day
+    ///         gets a result.
     function test_dailyStallPreservesCommitmentAndCreatesNoGapResults() public {
         _seed(28);
         uint24 x = game.currentDayView_g542950() + 1;
@@ -307,7 +307,7 @@ contract MidDayStallCreditTest is StallCreditBase {
     }
 
     /// @notice The mid-day stall is rescued by a coordinator swap, which re-sends it as a mid-day
-    ///         request; its word lands three days past the deadline.
+    ///         request; its word lands five days after the request.
     function test_rotatedMiddayStallPreservesTheLogicalClock() public {
         _seed(28);
         uint24 x = game.currentDayView_g542950() + 1;
@@ -329,9 +329,8 @@ contract MidDayStallCreditTest is StallCreditBase {
         assertEq(psd1, psd0);
     }
 
-    /// @notice G rule: a gap behind dailyIdx past the deadline is a stall of that length, however it
-    ///         arose (here nobody advanced for two days). It waits, the next advance credits it,
-    ///         and the level ends at the next caught-up day.
+    /// @notice A gap in which nobody advances does not age the purchase level. The level ends at
+    ///         the reset after the next completed day.
     function test_idleGapDoesNotAgeThePurchaseLevel() public {
         _seed(29);
         uint24 x = game.currentDayView_g542950() + 1;
@@ -368,9 +367,8 @@ contract MidDayStallCreditTest is StallCreditBase {
         assertTrue(game.livenessTriggered(), "latched: stays triggered");
     }
 
-    /// @notice G rule, documented: a caught-up day nobody advances reads true, and once it has
-    ///         passed the gap reads as a stall again and is credited (accepted: nobody advancing is
-    ///         not a case the deadline has to handle; the deadman still bounds it).
+    /// @notice Once the deadline has expired the level stays expired across later resets, even if
+    ///         nobody advances.
     function test_skippingTheEndingWindowCannotReopenTheLevel() public {
         _seed(30);
         uint24 day = game.currentDayView_g542950() + 1;
@@ -385,7 +383,8 @@ contract MidDayStallCreditTest is StallCreditBase {
         _endsOnTheGameOverPath("the normal ending stays reachable");
     }
 
-    /// @notice A gap past the deadline that nobody ever closes still ends at the deadman.
+    /// @notice A gap that nobody ever closes ends at the deadman, 14 days after the last
+    ///         completed day.
     function test_idleGapEndsAtTheExactCompletionDeadline() public {
         _seed(5);
         uint24 day = game.currentDayView_g542950() + 1;
@@ -504,7 +503,7 @@ contract MidDayStallCreditTest is StallCreditBase {
             abi.encodeWithSignature("RequestRefused()"));
         for (uint256 i; i < 20; ++i) {
             // Each advance is on the game-over path: the first latches the ending (game over
-            // itself waits for the ending's own terminal word, 60d31f775).
+            // itself waits for the ending's own terminal word).
             _adv();
             (bool goLvl,) = _latches();
             assertTrue(goLvl, "game-over path");

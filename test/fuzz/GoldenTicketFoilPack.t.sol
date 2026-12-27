@@ -118,10 +118,9 @@ contract GoldenTicketFoilHarness is DegenerusGameFoilPackModule, WalletSeed {
         _settleGoldenTicket(_seedWallet(buyer), lvl, golds, allGold);
     }
 
-    /// @dev Drive the grand push directly — the branch the DRAIN takes when a pack's
-    ///      lines come out holding two or more all-gold tickets. A pack reaches that
-    ///      once in 7.1 billion, past any buyer/entropy search, so the push is exposed
-    ///      rather than left unproven.
+    /// @dev Drive the grand push on its own — the branch the DRAIN takes when a pack's
+    ///      lines come out holding two or more all-gold tickets — for the cases that
+    ///      need a pack shape or a claim state chosen by the test.
     function pushFoilGrand(
         address buyer,
         uint24 lvl,
@@ -242,9 +241,10 @@ contract WwxrpRecorder {
 ///         - the claim is permissionless, pays once, and is closed under three golds,
 ///           before the pack's word seals, and from the liveness trigger on
 ///         - the DRAIN pays nothing: the whole route is a pull, off the hot path
-/// @dev The one-ticket case runs the LIVE drain and claim on a searched (buyer, entropy)
-///      pair that really produces an all-gold line at the max boost, so the counting
-///      logic is proven against the production trait producer rather than a mirror.
+/// @dev The one-ticket and two-ticket cases run the LIVE drain on searched (buyer, entropy)
+///      pairs that really produce all-gold lines at the max boost, so the counting logic
+///      and the drain's grand threshold are proven against the production trait producer
+///      rather than a mirror.
 contract GoldenTicketFoilPack is Test {
     GoldenTicketFoilHarness internal h;
     CoinflipRecorder internal flipRec;
@@ -540,8 +540,8 @@ contract GoldenTicketFoilPack is Test {
     //
     // No foil payout scales with the exponent, so on a thanos level the pack is simply
     // bad value: the buy pays 2^s and the ladder pays flat. The record never stores the
-    // exponent, so the only way one could reach a claim is a LIVE read; the two cases
-    // below move the live shift in both directions and must land on the same credit.
+    // exponent, so the only way one could reach a claim is a LIVE read; the case below
+    // moves the live shift after the buy and must land on the same credit.
 
     /// @dev THE LEVER THIS CLOSES: a thanos declaration always targets level + 3 or
     ///      beyond, so once it commits a LIVE _snapShiftFor(pastLvl) returns the NEW

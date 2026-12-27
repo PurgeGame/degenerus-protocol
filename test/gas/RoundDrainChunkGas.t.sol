@@ -19,6 +19,8 @@ import {MineFlipGasBounds as GasBounds} from "../../contracts/libraries/MineFlip
 import {TicketEntropy} from "../../contracts/libraries/TicketEntropy.sol";
 import {DegenerusTraitUtils} from "../../contracts/DegenerusTraitUtils.sol";
 
+/// @dev Each repricing replay gets fresh memory; the large scratch tables must not accumulate
+///      across a many-word sweep inside the test contract's single call frame.
 contract TicketChunkRepricer {
     function quote(uint256 measured, VmSafe.AccountAccess[] calldata accesses, address target)
         external pure returns (GlamsterdamReprice.Result memory)
@@ -27,7 +29,7 @@ contract TicketChunkRepricer {
     }
 }
 
-/// @dev Extends the production mint module so the ticket worker runs in THIS contract's
+/// @dev Extends Game storage so the ticket worker runs in THIS contract's
 ///      storage through the metered `runTicketWork_g1150` entry the miner uses; adds queue seeders
 ///      only.
 contract ChunkHarness is MintBucketSeed {

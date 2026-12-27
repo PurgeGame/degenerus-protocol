@@ -98,14 +98,13 @@ contract GameOverBestEffortDrainTest is DeployProtocol {
     }
 
     // =========================================================================
-    // (a) game-over completes AND best-effort drain fires with
-    //     queued tickets
+    // Game over completes and the best-effort drain fires with queued tickets
     // =========================================================================
 
     /// @notice Queue tickets, trigger liveness timeout, drive game-over.
     ///         The game-over transition MUST (a) set gameOver=true and
-    ///         (b) emit at least one TraitsGenerated event, proving the
-    ///         best-effort drain inside _handleGameOverPath executed.
+    ///         (b) generate the buyer's traits, proving the best-effort drain
+    ///         reached the buyer's queued tickets.
     function testGameOverDrainsQueuedTickets() public {
         // Step 1: purchase tickets on level 0; writes to write slot.
         (, , , , uint256 priceWei) = game.purchaseInfo_g1027();
@@ -120,7 +119,7 @@ contract GameOverBestEffortDrainTest is DeployProtocol {
         );
 
         // Seed the normal thirty-completed-round boundary. Hard expiry deliberately
-        // bypasses the ticket worker and is exercised by the separate empty-user case.
+        // bypasses the ticket worker.
         vm.warp(vm.getBlockTimestamp() + 30 days);
         bytes memory original = address(game).code;
         vm.etch(address(game), type(NormalEndingDrainSeeder).runtimeCode);

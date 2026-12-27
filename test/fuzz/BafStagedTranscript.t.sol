@@ -281,7 +281,7 @@ abstract contract BafTranscriptFixture is DeployProtocol {
     uint256 internal constant CRAPS_DAY_STAKED_SLOT = CrapsSlots.DAY_STAKED; // CrapsBattle `_dayStaked`
     uint24 internal constant DAY = 400;
 
-    // Scatter draw keys of DegenerusJackpots: the winners stream tag and the far-future pair key.
+    // Scatter draw key of DegenerusJackpots: the winners stream tag.
     bytes32 internal constant BAF_WINNERS_TAG = keccak256("degenerus.baf.winners");
     uint256 internal constant BAF_FAR_PAIR_KEY = 1 << 16;
 

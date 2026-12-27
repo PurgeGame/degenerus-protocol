@@ -99,8 +99,7 @@ contract SubscriberAdmissionRecoveryForkTest is ForkDeployProtocol {
         _recover();
     }
 
-    /// @dev Free the state-diff arrays between grid points; retaining them in the outer
-    /// test frame would turn the gas sweep into a quadratic EVM memory-expansion test.
+    /// @dev One grid point: keeper calls at this limit until a refusal or real funding.
     function probePoint(uint32 factor, uint256 callGas) external returns (bool refused, bool bought) {
         require(msg.sender == address(this));
         for (uint256 i; i < 8; ++i) {

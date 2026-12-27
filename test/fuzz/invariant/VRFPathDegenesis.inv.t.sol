@@ -6,8 +6,8 @@ import {DegenesisWeekOpening} from "../helpers/DegenesisWeekOpening.sol";
 import {VRFPathHandler} from "../handlers/VRFPathHandler.sol";
 import {VRFPathInvariants} from "./VRFPathInvariants.inv.t.sol";
 
-/// @title VRFPathDegenesis -- lootbox RNG index lifecycle, stalls and gap backfill after a real
-///        Degenesis week (turbo launch)
+/// @title VRFPathDegenesis -- lootbox RNG index lifecycle, coordinator swaps and logical days
+///        after a real Degenesis week (turbo launch)
 contract VRFPathDegenesis is VRFPathInvariants, DegenesisWeekOpening {
     function _deployTimestamp() internal pure override(DeployProtocol, DegenesisWeekOpening) returns (uint256) {
         return DEPLOY_TS_DEGENESIS;
@@ -30,7 +30,7 @@ contract VRFPathDegenesis is VRFPathInvariants, DegenesisWeekOpening {
 }
 
 /// @title VRFPathDegenesisBacklog -- the same, handed off with the Degenesis settlement backlog open
-/// @notice Stalls, coordinator swaps, gap-day backfills and recoveries hit a game whose active cohort
+/// @notice Stalls, coordinator swaps and recoveries hit a game whose active cohort
 ///         still settles on its bound word and whose seventh cohort still waits for a later request.
 contract VRFPathDegenesisBacklog is VRFPathInvariants, DegenesisWeekOpening {
     function _deployTimestamp() internal pure override(DeployProtocol, DegenesisWeekOpening) returns (uint256) {

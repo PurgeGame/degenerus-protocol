@@ -430,7 +430,7 @@ contract MidDaySwapTest is Test {
         assertEq(harness.getQueueLength(rk), 10, "read queue should have 10 entries");
         assertFalse(harness.getTicketsFullyProcessed(), "ticketsFullyProcessed should be false after swap");
 
-        // Fill new write buffer to threshold
+        // Fill the new write buffer
         _fillWriteQueue(440);
 
         uint24 wk = harness.exposed_tqWriteKey(LEVEL);

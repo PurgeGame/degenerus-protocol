@@ -8,7 +8,7 @@ import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
 
-/// @title RngRetryLootboxStall — a stalled mid-day lootbox request must not skip the level transition.
+/// @title RngRetryLootboxStall — a retried mid-day lootbox request leaves the level transition intact.
 /// @notice A mid-day lootbox VRF request and the daily VRF request share one
 ///         (vrfRequestId, rngRequestTime, rngWordCurrent) slot-set, distinguished only by
 ///         rngLockedFlag. If a mid-day lootbox request is still in flight (stalled ≥12h)
@@ -17,7 +17,7 @@ import {GameSlots} from "../helpers/GameSlots.sol";
 ///         the sole `level = lvl` increment, `_rewardTopAffiliate`, the decimator-window open/close and `pickCharity`.
 ///
 /// @dev Two tests:
-///   - testControl_NormalTransition_LevelIncrements: same drive, NO stalled lootbox →
+///   - testControl_NormalTransition_LevelIncrements: same drive, every request answered →
 ///     the transition increments the level (proves the harness + transition work).
 ///   - testBug_StalledLootbox_SkipsLevelIncrement: inject a stalled mid-day lootbox request
 ///     before the transition → assert the level still increments.
@@ -58,7 +58,7 @@ contract RngRetryLootboxStallTest is DeployProtocol {
         uint24 L = _driveToLastPurchaseDay();
         emit log_named_uint("[bug] level at last-purchase-day window", L);
 
-        // --- Inject a stalled mid-day lootbox VRF request ---
+        // --- Send a mid-day lootbox VRF request and withhold its answer ---
         // 1) create lootbox pending (>= 1 ETH threshold) via a real purchase.
         vm.prank(attacker);
         game.purchaseOrderFor{value: 3 ether}(0, 0, BoxOrderLib.boCustomFloor(3 ether), bytes32(0), MintPaymentKind.DirectEth, false);
@@ -72,12 +72,12 @@ contract RngRetryLootboxStallTest is DeployProtocol {
         assertGt(lootboxReqId, priorReqId, "mineFlip issued the mid-day request");
         assertFalse(game.rngLocked(), "the request is a mid-day one");
 
-        // 3) confirm it is genuinely in flight (we will NEVER fulfill it).
+        // 3) confirm it is genuinely in flight (the drive never fulfills this request ID).
         (, , bool fulfilled) = mockVRF.pendingRequests(lootboxReqId);
         assertTrue(!fulfilled, "lootbox VRF request should be pending (stalled)");
 
-        // Drive the transition, fulfilling every NEW (daily) request but leaving the
-        // lootbox request stalled. Admin retries the original midday session after20h, then a fresh daily request transitions.
+        // Admin retries the midday session after 20h; the drive answers the replacement and every
+        // later request, so a fresh daily request transitions.
         uint24 after_ = _driveThroughTransition(lootboxReqId, L);
         emit log_named_uint("[bug] level after transition (lootbox stalled)", after_);
 
@@ -135,9 +135,9 @@ contract RngRetryLootboxStallTest is DeployProtocol {
 
     /// @notice Advance through the pending transition, fulfilling every VRF request except
     ///         `skipReqId` (use 0 to fulfill all). Returns the level once it changes (or after
-    ///         the loop budget). Warps forward so any stalled request crosses the20h timeout.
+    ///         the loop budget). Warps forward so any stalled request crosses the 20h timeout.
     function _driveThroughTransition(uint256 skipReqId, uint24 L0) internal returns (uint24) {
-        uint256 simTime = block.timestamp + 1 days + 1; // new day; stalled request now past20h
+        uint256 simTime = block.timestamp + 1 days + 1; // new day; the withheld request is now past 20h
         vm.warp(simTime);
         if (skipReqId != 0) {
             OwnerTargetCall.call(address(admin), abi.encodeCall(admin.retryGameRng, ()), 0);

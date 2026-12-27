@@ -18,7 +18,7 @@ import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 ///         revert, and assert the crank still completes and the day still opens.
 ///
 /// @dev Test-only. The revert injection uses `vm.mockCallRevert` on the FLIP burn selectors —
-///      the exact failure the try/catch exists for — and is cleared after each test.
+///      the exact failure the try/catch exists for.
 contract CrapsOpenerFailOpen is DeployProtocol {
     address internal keeper = address(0xBEEF);
     bytes internal constant BURN_SEL = abi.encodeWithSignature("burnCoin_g27673(address,uint256)");

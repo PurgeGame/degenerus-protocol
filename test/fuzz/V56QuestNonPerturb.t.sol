@@ -393,7 +393,7 @@ contract V56QuestNonPerturb is DeployProtocol {
         }
     }
 
-    // ---- PlayerQuestState reads (slot 2 mapping; single packed word) ----
+    // ---- PlayerQuestState reads (single packed word per wallet ID) ----
 
     function _questStateWord(address who) internal view returns (uint256) {
         return uint256(vm.load(ContractAddresses.QUESTS, keccak256(abi.encode(uint256(game.walletIdOf_g3120(who)), QUEST_PLAYER_STATE_SLOT))));

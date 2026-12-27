@@ -138,8 +138,8 @@ contract DegeneretteSingleSymbolTest is DeployProtocol {
         }
     }
 
-    /// @notice Unsupported currencies fail before funding, nonce, pool, or boon changes,
-    ///         for self-funded bets, approved operators, and permissionless gifts alike.
+    /// @notice Unsupported currencies are rejected for self-funded bets, approved operators,
+    ///         and permissionless gifts alike.
     function testUnsupportedCurrenciesRejectAtomicallyForEveryFundingRoute() public {
         address gifter = address(0xC0FFEE);
         vm.deal(gifter, 100 ether);

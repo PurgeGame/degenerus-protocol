@@ -38,8 +38,7 @@ contract BafSingleLevelHarness is DegenerusGame, WalletSeed {
 ///      independent level and a lane pair (a uniform lane a, plus a distinct lane b among the next
 ///      min(8, len) - 1, wrapping). Pack p fills slot p (the even round) and slot p + 4 (the odd
 ///      round). The BAF calls it for band 2 (level+2..level+5) and band 3 (level+6..level+99).
-///      _model is a line-for-line replica; the fuzz pins the contract to it, and the enumeration
-///      proves the replica gives every lane the same odds whatever the queue length.
+///      _model is a line-for-line replica; the fuzz pins the contract to it.
 contract BafSingleLevelSamplingTest is Test {
     BafSingleLevelHarness private h;
 

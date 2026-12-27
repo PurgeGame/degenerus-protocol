@@ -57,7 +57,7 @@ abstract contract VaultBafRig is DeployProtocol {
     }
 
     // ---------------------------------------------------------------------
-    // Driver (shape of BafDrawArming / TurboBafTicketFloor)
+    // Driver (shape of BafDrawArming)
     // ---------------------------------------------------------------------
 
     /// @dev Whole days until the latch whose purchaseInfo_g1027 level is `lvlBefore` fires, then rewinds
@@ -169,7 +169,7 @@ abstract contract VaultBafRig is DeployProtocol {
 
     // ---------------------------------------------------------------------
     // Mirrors and probes (Coinflip: stake lanes slot 0, playerState slot 2;
-    // Jackpots: bafPlayer slot 0, bafLevel slot 2)
+    // Jackpots: bafPlayer slot 0, bafLevel slot 1)
     // ---------------------------------------------------------------------
 
 

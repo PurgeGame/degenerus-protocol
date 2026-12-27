@@ -100,7 +100,7 @@ contract DonateCustomIndexWrap is CrapsPins {
         (uint256 cCredited, uint64 cWinner, uint256 cAlice, uint256 cBob) = _armAndSettle(slot, key);
         assertTrue(vm.revertToState(snap));
 
-        // The wrapping custom index no longer reaches the scheduled slot.
+        // The wrapping custom index does not reach the scheduled slot.
         uint256 index;
         unchecked { index = uint256(slot) - base; }
         vm.prank(carol);

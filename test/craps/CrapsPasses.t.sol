@@ -353,7 +353,7 @@ contract CrapsPassesTest is CrapsPins {
     }
 
     /// @dev A FUTURE reservation's board is its holder's to move until the day's own opener
-    ///      closes: amendable days ahead (standing refreshing with it), still amendable at the
+    ///      closes: amendable days ahead (nothing else in the slip changing), still amendable at the
     ///      boundary — the target day's own period zero — and locked one period later, exactly
     ///      where the live ticket has always locked.
     function test_aFutureReservationsBoardAmendsUntilItsOwnOpenerCloses() public {
@@ -366,7 +366,7 @@ contract CrapsPassesTest is CrapsPins {
         uint256 betId = ((uint256(target) * craps.BONUS_SLOTS_PER_DAY()) << 64)
             | craps.daySeatNumberOf(target, alice);
 
-        // Days ahead of the clock: the board moves and the standing rides with it.
+        // Days ahead of the clock: the board moves and nothing else in the stored word does.
         uint32 respread = 2 | (2 << 9) | (3 << 15);
         game.setScore(alice, craps.SYBIL_SCORE_FLOOR() + 3);
         vm.prank(alice);
@@ -455,7 +455,7 @@ contract CrapsPassesTest is CrapsPins {
         assertEq(craps.dayStateOf(start, alice), 0, "the voided run still wrote its first day");
     }
 
-    /// @dev TODAY IS NOT RESERVABLE, and neither is a day already worded. Both would let the
+    /// @dev A RUN IS REFUSED WHOLE when any day in it is already worded, which would let the
     ///      holder see the terms before committing.
     function test_aRunMustBeStrictlyFutureAndUnwordedOnTheMockedTable() public {
         vm.prank(ContractAddresses.GAME);
@@ -558,9 +558,9 @@ contract CrapsPassesTest is CrapsPins {
         assertEq(craps.dayTicketsOf(start) >> 32, 1, "only bob's seat belongs to the high lane");
     }
 
-    /// @dev A PASS-FUNDED and a PREPAID reservation of the same kind are the SAME BYTE. Nothing
-    ///      downstream may be able to tell which way a day was funded, or the settlement path
-    ///      would have two shapes where it should have one.
+    /// @dev A PASS-FUNDED and a PREPAID reservation of the same kind store the SAME SEAT WORD,
+    ///      owner ID aside. Nothing downstream may be able to tell which way a day was funded, or
+    ///      the settlement path would have two shapes where it should have one.
     function test_fundingLeavesNoMarkOnTheDay() public {
         uint24 start = _today() + 1;
         vm.prank(ContractAddresses.GAME);
@@ -780,7 +780,7 @@ contract CrapsPassesTest is CrapsPins {
         assertEq(h, 1, "the high credit did not arrive");
     }
 
-    /// @dev The handoff's own worked example: 42 normal and 4 high become 0 and 6, atomically.
+    /// @dev 42 normal and 4 high become 0 and 6, atomically.
     function test_fortyTwoNormalsConvertToTwoHighs() public {
         craps.setPassCredits(alice, 42, 4);
         vm.prank(alice);
@@ -1036,7 +1036,7 @@ contract CrapsAwardSplitTest is CrapsPins {
         assertEq(h, wantHigh, "the high pass count is wrong");
         assertEq(banked, wantNormal * N + wantHigh * H, "the banked value is not the credited passes' value");
         // The liquid remainder is `gross - banked` by construction; what the identity adds is
-        // that the banked side never exceeds the half-award target and never mixes denominations.
+        // that the banked side never exceeds the half-award target.
         assertLe(banked, gross / 2, "the pass slice overran the half-award target");
         assertTrue(wantNormal == 0 || wantHigh == 0, "one award mixed denominations");
     }
@@ -1063,8 +1063,8 @@ contract CrapsAwardSplitTest is CrapsPins {
         _grade(44 * N + 2, 0, 1);
     }
 
-    /// @dev The handoff's worked example: a 1,200,000 FLIP award has a 600,000 target, above
-    ///      545,600 — one high pass worth 520,800 and 679,200 liquid.
+    /// @dev A 1,200,000 FLIP award has a 600,000 target, above 545,600 — one high pass worth
+    ///      520,800 and 679,200 liquid.
     function test_theWorkedHighPassExample() public {
         uint256 gross = 1_200_000;
         uint256 banked = craps.splitAward(KEY, alice, 2, gross);

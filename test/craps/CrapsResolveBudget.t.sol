@@ -83,8 +83,6 @@ contract CrapsResolveBudgetTest is CrapsPins {
         assertTrue(craps.battleOf(craps.keyOfSlot(slot)).finalized);
     }
 
-    /// @dev A BIGGER BUDGET IS NEVER FEWER SEATS. Monotone by construction — the stop is a
-    ///      threshold on consumed gas — and this walks a ladder of budgets to say so.
     function test_ExtremeCalibrationSettlesOneSeatAndFlushesItsCredit() public {
         (uint64 slot,) = _field(PLAIN_WORD, uint256(keccak256("calibration")));
         uint256 budget = MineFlipGas.budget(9_000_000, type(uint32).max, true);
@@ -94,6 +92,8 @@ contract CrapsResolveBudgetTest is CrapsPins {
         assertEq(craps.bonusCursorOf(slot), 2);
     }
 
+    /// @dev A BIGGER BUDGET IS NEVER FEWER SEATS. Monotone by construction — the stop is a
+    ///      threshold on consumed gas — and this walks a ladder of budgets to say so.
     function test_moreBudgetIsNeverFewerSeats() public {
         uint64[6] memory budgets = [uint64(0), 1_000_000, 2_000_000, 3_000_000, 5_000_000, 9_000_000];
         uint256 last;
@@ -128,7 +128,7 @@ contract CrapsResolveBudgetTest is CrapsPins {
     // B. Chunking moves the boundary and nothing else
     // ════════════════════════════════════════════════════════════════════════
 
-    /// @dev THE EQUIVALENCE, and it is the whole point of the change. One field and one word,
+    /// @dev THE EQUIVALENCE. One field and one word,
     ///      settled three ways — in repeated maximum-allowance calls, one seat at a time, and in several
     ///      ordinary budgets — must land on the identical winner, roll count, pot, progressive
     ///      balance, action totals and cursor.
@@ -151,7 +151,7 @@ contract CrapsResolveBudgetTest is CrapsPins {
             } else if (mode == 1) {
                 for (uint256 i = 0; i < FIELD + 8; ++i) craps.resolveSeats(slot, 1);
             } else {
-                // Preserve the original 1.35M spending headroom above the seat admission.
+                // 1.35M of spending headroom above the seat admission.
                 for (uint256 i = 0; i < 12; ++i) craps.settleGas(slot, GasBounds.CRAPS_SEAT_GAS_MAX + 1_350_000);
             }
 
@@ -177,7 +177,7 @@ contract CrapsResolveBudgetTest is CrapsPins {
     }
 
     /// @dev THE CURSOR IS THE SEATS ACTUALLY RESOLVED, never the end the batch was offered. That
-    ///      is what the budget makes necessary: the offered end became a ceiling, so booking it
+    ///      is what the budget makes necessary: the offered end is only a ceiling, so booking it
     ///      would strand every seat the meter stopped short of.
     function test_theCursorTracksResolvedSeatsAndNeverOvershootsThem() public {
         (uint64 slot, uint24 day) = _field(PLAIN_WORD, uint256(keccak256("cursor")));
@@ -257,18 +257,16 @@ contract CrapsResolveBudgetTest is CrapsPins {
     // C. Liveness
     // ════════════════════════════════════════════════════════════════════════
 
-    /// @dev AN UNDERFUNDED CALLER REVERTS WHOLE AND STRANDS NOTHING. The budget is deterministic
-    ///      WORK UNITS, not measured gas — so a caller that asks for more work than its gas can
-    ///      execute simply runs out, the whole transaction rolls back, and the cursor never moves.
-    ///      Nothing is half-committed, and the next adequately funded call resumes exactly where
-    ///      the last complete one stopped.
+    /// @dev AN UNDERFUNDED CALLER STRANDS NOTHING. A call with too little gas for a seat either
+    ///      settles nothing or reverts whole, so the cursor never moves, and the next adequately
+    ///      funded call resumes exactly where the last complete one stopped.
     function test_anUnderfundedCallerRevertsWholeAndStrandsNothing() public {
         (uint64 slot,) = _field(PLAIN_WORD, uint256(keccak256("underfunded")));
         craps.resolveSeats(slot, 1);
         uint64 marked = craps.bonusCursorOf(slot);
         assertEq(marked, 1, "the fixture did not settle its first seat");
 
-        // A big work budget behind far too little gas: out of gas, nothing committed.
+        // Far too little gas for a seat: nothing is committed.
         (bool ok,) = address(craps).call{gas: 60_000}(
             abi.encodeWithSignature("settleSlot(uint64,uint64)", slot, uint64(100_000))
         );

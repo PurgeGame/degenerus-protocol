@@ -16,7 +16,7 @@ import {GameSlots} from "../../helpers/GameSlots.sol";
 /// @notice Exercises the spend surfaces in a randomized sequence: (1) an afking-funded buy (the
 ///         msg.value -> claimable -> afking waterfall through the live _processMintPayment / _settleShortfall),
 ///         (2) a packed credit/debit (a real depositAfkingFunding credit + a subsequent draw), (3) a stale
-///         cashout (claimWinnings -> maybeCurse), (4) a deity smite (FLIP-only, off the ETH path), (5) a
+///         cashout (claimClaimable -> _maybeCurse), (4) a deity smite (FLIP-only, off the ETH path), (5) a
 ///         decurse, and (6) an advance (drives jackpot claimable credits + fulfills VRF). Every ETH balance is
 ///         created ONLY through real paired contract entrypoints (depositAfkingFunding pairs claimablePool +=;
 ///         the waterfall debits pair claimablePool -=; jackpot wins pair the claimablePool credit) so the
@@ -37,7 +37,7 @@ contract V61AfkingSpendHandler is Test, ChainCallJudge {
     MockVRFCoordinator public vrf;
 
     // -------------------------------------------------------------------------
-    // Canonical storage layout (BitPackingLib)
+    // FLIP costs
     // -------------------------------------------------------------------------
     uint256 private constant MINTPACKED_SLOT = GameSlots.MINT_PACKED;
     uint256 private constant DEITY_SHIFT = BitPackingLib.HAS_DEITY_PASS_SHIFT; // HAS_DEITY_PASS score bit (subscribe gate)
@@ -180,7 +180,7 @@ contract V61AfkingSpendHandler is Test, ChainCallJudge {
     }
 
     // =========================================================================
-    // Action 3: stale cashout (claimWinnings -> maybeCurse; the claim debit is pool-paired)
+    // Action 3: stale cashout (claimClaimable -> _maybeCurse; the claim debit is pool-paired)
     // =========================================================================
 
     /// @notice Cash out `currentActor`'s claimable via the public claimWinnings. If the actor is stale (>=5d

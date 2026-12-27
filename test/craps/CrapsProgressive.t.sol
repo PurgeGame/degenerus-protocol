@@ -179,16 +179,15 @@ contract ProgHarness is CrapsViews {
 }
 
 /// @title The Craps progressive
-/// @notice One pool, funded by half of every opened day's main allocation and by every wei of the
-///         protocol's own subsidy an activity score would not admit, paid out to the winner a
-///         scheduled field already named when that winner's HIGH POINT clears its format's
-///         cutoff.
+/// @notice One pool, funded by half of every opened day's main allocation and paid out to the
+///         winner a scheduled field already named when that winner's HIGH POINT clears a
+///         published cutoff.
 contract CrapsProgressiveTest is CrapsPins {
     ProgHarness internal craps;
 
     uint256 internal constant PLAIN_WORD = 40 << 8;
 
-    /// @dev The two progressive log signatures, named once. Spelled out at every site they would
+    /// @dev The progressive award's log signature, named once. Spelled out at every site it would
     ///      wrap past the line budget and read as noise rather than as an assertion.
     bytes32 internal constant _PAID_SIG = keccak256(
         "CrapsProgressivePaid(uint256,bytes32,uint32,bool,uint16,uint256,uint256,uint256,uint256,uint256)"
@@ -204,7 +203,7 @@ contract CrapsProgressiveTest is CrapsPins {
     ///      the branch to believe it is looking at a protocol window. Slots run
     ///      `day * 8 + period + 1`, so 9 is day 1 period 0 — a ROUTINE window.
     uint64 internal constant TAP_SLOT = 9;
-    /// @dev The EVENT of TAP_SLOT's own day: day 1, period 6, remainder 7.
+    /// @dev The EVENT of TAP_SLOT's own day: day 1, period 5, remainder 6.
     uint64 internal constant TAP_EVENT_SLOT = 14;
     /// @dev A routine window and an event on a DIFFERENT day (day 2), for the staleness cases.
     uint64 internal constant TAP_SLOT_DAY2 = 17;
@@ -271,8 +270,7 @@ contract CrapsProgressiveTest is CrapsPins {
     }
 
     /// @dev THE RATE IS UNTOUCHED. Twelve percent across both lanes, the high lane's own component
-    ///      split 2:3, and no wei of action reaching both — exactly as before the base moved. Only
-    ///      the base itself changed, and only the MAIN allocation is split.
+    ///      split 2:3, and no wei of action reaching both. Only the MAIN allocation is split.
     function test_theTwelvePercentRateAndTheHighLaneAreUnchanged() public {
         vm.warp(vm.getBlockTimestamp() + 10 days);
         uint24 today = craps.currentDayIndex();
@@ -477,8 +475,9 @@ contract CrapsProgressiveTest is CrapsPins {
         assertEq(craps.progressivePool(), pool, "a bust moved the pool");
     }
 
-    /// @dev A CUSTOM BATTLE IS OUTSIDE THE POOL IN BOTH DIRECTIONS: it never funds it and it never
-    ///      draws on it, whatever its terms and however long its winner ran.
+    /// @dev A CUSTOM BATTLE IS OUTSIDE THE POOL IN BOTH DIRECTIONS: settling one neither funds it
+    ///      nor draws on it, and arms no record, even when its winner's high point is past every
+    ///      cutoff.
     function test_aCustomBattleNeitherFundsNorDrawsOnThePool() public {
         uint256 pool = 500_000;
         craps.seedProgressive(pool);
@@ -490,7 +489,6 @@ contract CrapsProgressiveTest is CrapsPins {
         );
         assertEq(craps.progressivePool(), pool, "a custom battle moved the pool");
 
-        // And a real one, settled end to end, moves nothing either.
         uint64 slot = _openBattle(craps, 600, 2, 5, 3);
         vm.prank(alice);
         craps.enterBattle(slot, 3 | (uint32(3) << 9) | (uint32(1) << 12), 1);
@@ -721,10 +719,10 @@ contract CrapsProgressiveTest is CrapsPins {
     }
 
     // ════════════════════════════════════════════════════════════════════════
-    // D. THE LADDER AND THE LANE — full rewards at every activity score.
+    // D. THE LADDER AND THE LANE — full rewards for every winner.
     // ════════════════════════════════════════════════════════════════════════
 
-    /// @dev Every activity score receives the full main bonus. Check actual liquid and deferred
+    /// @dev The winner receives the full main bonus on each of five days. Check actual liquid and deferred
     ///      awards together so pass conversion cannot hide a withheld reward.
     function test_mainAwardsHaveNoActivityForfeiture() public {
         uint16[5] memory scores = [uint16(0), 1, 6, 11, 12];
@@ -853,7 +851,7 @@ contract CrapsProgressiveTest is CrapsPins {
     }
 
     // ════════════════════════════════════════════════════════════════════════
-    // E. THE ROLL COUNT — how it reaches the scoreboard, and what it does not touch.
+    // E. THE SCOREBOARD — what the composite holds and how seats rank on it.
     // ════════════════════════════════════════════════════════════════════════
 
     /// @dev EVERY SCHEDULED PRESET DIVIDES EXACTLY. The depth and the one target stay fixed at
@@ -885,7 +883,7 @@ contract CrapsProgressiveTest is CrapsPins {
 
     /// @dev THE SCOREBOARD ROUND-TRIPS EVERY HIGH POINT THE COMPOSITE CAN HOLD, up to and past
     ///      anything a scheduled table can produce, and the seat packed above it is never
-    ///      disturbed. This is what the reclaimed roll slice paid for.
+    ///      disturbed.
     function test_everyHighPointRoundTripsBesideItsSeat() public {
         (, uint256 primaryMask) = craps.winnerRegionShift();
         assertGt(primaryMask, 60_000 * 300, "the primary field cannot hold a maximal scheduled run");
@@ -945,7 +943,7 @@ contract CrapsProgressiveTest is CrapsPins {
         assertEq(craps.leaderPeakOf(key), 4321, "the displaced leader's primary was left behind");
     }
 
-    /// @dev THE COMPARATOR IS THE HIGH POINT NOW, and a goal still beats every bust. A goal that
+    /// @dev THE COMPARATOR IS THE HIGH POINT, and a goal still beats every bust. A goal that
     ///      got further wins even though it took longer; a bust with an enormous remainder loses
     ///      to any goal at all.
     function test_theHigherGoalWinsAndEveryBustLosesToIt() public {
@@ -1078,7 +1076,7 @@ contract CrapsProgressiveTest is CrapsPins {
     }
 
     // ════════════════════════════════════════════════════════════════════════
-    // F. SETTLEMENT SAFETY — batching, order, reentry, and the books.
+    // F. SETTLEMENT SAFETY — batching, reentry, and the books.
     // ════════════════════════════════════════════════════════════════════════
 
     /// @dev SPLIT BATCHES AND REPEATED CALLS PAY ONCE. The award lives in the one branch where the
@@ -1095,8 +1093,6 @@ contract CrapsProgressiveTest is CrapsPins {
 
         uint64 slot = _slotAt(PER);
         craps.seedProgressive(1_000_000);
-        // A cutoff of zero: every goal qualifies, so a double payment would be unmissable.
-        // (The table's cutoffs are fixed, so the fixture instead reads what actually happened.)
         vm.recordLogs();
         craps.resolveSeats(slot, 1);
         craps.resolveSeats(slot, 1);
@@ -1171,15 +1167,15 @@ contract CrapsProgressiveTest is CrapsPins {
     }
 
     /// @dev NONE OF THIS TOUCHES THE ACTION BOOKS. `_dayStaked` is bankroll handle and nothing
-    ///      else: the day's contribution, every rollover and every award leave it exactly where a
-    ///      field's bankrolls put it.
+    ///      else: the day's contribution and every award leave it exactly where a field's
+    ///      bankrolls put it.
     function test_noProgressiveMoneyEverFeedsTheActionBooks() public {
         _freshDay();
         uint24 day = craps.currentDayIndex();
         uint256 staked = craps.dayStaked(day);
         uint256 highStaked = craps.highStakedOf(day);
 
-        // Funding, a rollover and an award, all with the books held up against them.
+        // Funding and an award, both with the books held up against them.
         _openDay();
         craps.seedProgressive(1_000_000);
         craps.awardAt(TAP_SLOT, TAP_BANKROLL, true, TAP_BANKROLL * 130, 12, alice);
@@ -1225,7 +1221,7 @@ contract CrapsProgressiveTest is CrapsPins {
 
     /// @dev THE HIGH LANE CANNOT CLAIM IT. The award is keyed to the MAIN scoreboard's winner and
     ///      to nothing else, so a field whose lane goes to a different seat still pays the
-    ///      progressive — if it pays one at all — to the seat the main comparator named.
+    ///      progressive to the seat the main comparator named.
     function test_aHighLaneVictoryAloneCannotClaimTheProgressive() public {
         _freshDayWithHighAction();
         _seatHigh(alice, PER, uint16(craps.SYBIL_SCORE_FLOOR()));
@@ -1295,9 +1291,9 @@ contract CrapsProgressiveTest is CrapsPins {
         assertEq(credited, candidate, "the award is not the full rung share");
     }
 
-    /// @dev THE WHOLE LEDGER CLOSES. Over a scripted run of days, rollovers and awards, funding
-    ///      plus rollovers minus credits is the pool — reconstructed from the logs alone, which is
-    ///      exactly what an indexer has.
+    /// @dev THE WHOLE LEDGER CLOSES. Over a scripted run of days and awards, funding minus
+    ///      awards is the pool — reconstructed from the logs alone, which is exactly what an
+    ///      indexer has.
     function test_theLogsReconstructThePoolFromGenesis() public {
         vm.recordLogs();
         for (uint256 i = 0; i < 4; ++i) {
@@ -1581,7 +1577,7 @@ contract CrapsProgressiveTest is CrapsPins {
     }
 
     /// @dev THE PROGRESSIVE DEBITS GROSS AND PAYS LIQUID PLUS PASSES. The pool falls by the whole
-    ///      standing-admitted award — a pass is that award paying in a different shape — while
+    ///      award — a pass is that award paying in a different shape — while
     ///      the Coinflip credit is only the liquid remainder, and the two conserve the gross.
     function test_aProgressiveAwardDebitsGrossAndPaysLiquidPlusPasses() public {
         uint256 pool = 1_000_000;
@@ -1689,9 +1685,7 @@ contract CrapsProgressiveTest is CrapsPins {
         );
     }
 
-    /// @dev A SCORE-ZERO WINNER CONVERTS NOTHING even on a pumped day: the ration runs first, the
-    ///      denied boost rolls into the progressive as it always did, and no pass rides what the
-    ///      standing refused.
+    /// @dev On a pumped day a winner's boost splits and banks passes.
     function test_scorelessWinnerReceivesPassAwardsOnAPumpedDay() public {
         _freshDayWithMainAction();
         _seat(alice, PER, 0);

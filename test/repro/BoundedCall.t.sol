@@ -197,9 +197,6 @@ contract BoundedCallTest is Test {
         assertEq(output, abi.encodeWithSelector(MineFlipGas.InsufficientExecutionGas.selector));
     }
 
-    /// @dev The mandatory first unit owns all available gas: scaled minima and tail reservations
-    ///      admit optional continuation only, so an underfunded first unit still attempts its call
-    ///      (the same supply refuses an optional call, see testUnderfundedCallRevertsBeforeFailureBranch).
     /// @dev An admitted first unit forwards everything it holds, not only the declared minimum.
     function testFirstUnitOwnsAllAvailableGas() public {
         uint256 supplied = 10 * BUDGET;

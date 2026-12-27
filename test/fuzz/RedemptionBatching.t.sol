@@ -445,7 +445,7 @@ contract RedemptionBatchingTest is AutomaticRedemptionSettlementTest {
         vm.cool(ContractAddresses.GAME_MINT_MODULE); vm.cool(ContractAddresses.GAME_FOILPACK_MODULE);
         vm.cool(ContractAddresses.GAME_BOON_MODULE); vm.cool(ContractAddresses.GAME_DEGENERETTE_MODULE);
         // At the measured boundary (the smallest allowance admitting the maximum claim, declared
-        // 500k plus the bounded human-order cost) the call succeeds and settles the claim, and its remaining allowance
+        // 600k plus the bounded human-order cost) the call succeeds and settles the claim, and its remaining allowance
         // cannot admit the next whole 100-box order. The boundary is a realistic allowance (<= 10M).
         uint256 boundary = _boundaryAllowance(10_000_000);
         emit log_named_uint("maximum_redemption_admission_boundary_allowance", boundary);

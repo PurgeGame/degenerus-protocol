@@ -9,8 +9,7 @@ import {GameSlotKeys} from "../helpers/GameSlots.sol";
 /// @title AfKingSubscription -- the game-resident AFKing subscription acceptance properties: a seat is
 ///        the only credential and a passless holder is processed with no eviction, subscribe
 ///        charges no FLIP and buys nothing, a mineFlip whose advance runs the subscriber pass
-///        emits one creditFlip_g317 bounty, and subscribe authorization follows the account rule
-///        while third parties may only add to a subscriber's own prepaid bucket.
+///        emits one creditFlip_g317 bounty, and subscribe authorization follows the account rule.
 contract AfKingSubscription is DeployProtocol {
 
 
@@ -44,16 +43,13 @@ contract AfKingSubscription is DeployProtocol {
     }
 
     // =========================================================================
-    // Coin credential: no process-pass re-check, no crossing machinery
-    // (the pass horizon + refresh/evict crossing branch does not exist — a seat is the only
-    // credential, burned once when a new run starts)
+    // Seat credential: a seat is the only credential, burned once when a new run starts;
+    // level crossings do not affect membership
     // =========================================================================
 
     /// @notice A coin-holding, PASSLESS subscriber is processed across the STAGE with
     ///         no credential re-check: no eviction event, no FLIP burn, stays in the
-    ///         iterable set with dailyQuantity preserved. This is the successor of the
-    ///         crossing refresh/evict pair — level crossings are now a non-event for
-    ///         subscription membership.
+    ///         iterable set with dailyQuantity preserved.
     function testPasslessCoinHolderProcessedNoEviction() public {
         address seated = makeAddr("seated_no_pass");
         _grantSeat(seated); // the coin IS the credential; no pass anywhere
@@ -149,7 +145,7 @@ contract AfKingSubscription is DeployProtocol {
     }
 
     // =========================================================================
-    // Account-rule subscribe auth and the prepaid bucket
+    // Account-rule subscribe auth
     // =========================================================================
 
     /// @notice A caller that is neither the account's payee nor its approved operator cannot
@@ -196,9 +192,8 @@ contract AfKingSubscription is DeployProtocol {
     // =========================================================================
 
     /// @dev Run the STAGE exactly ONCE on a fresh day via a SINGLE mineFlip() (no full settle) —
-    ///      the STAGE is strictly PRE-RNG so the crossing refresh/evict completes before the daily RNG step and the
-    ///      stage is measured on its own. Subscribers must already be registered (subscribe blocks
-    ///      during rngLock).
+    ///      the STAGE is strictly PRE-RNG, so it completes before the daily RNG step and is measured on
+    ///      its own. Subscribers must already be registered (subscribe blocks during rngLock).
     function _runStageOnce() internal {
         vm.warp(block.timestamp + 1 days);
         game.mineRun(0);

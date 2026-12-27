@@ -349,7 +349,7 @@ contract V56FreezeSolvency is DeployProtocol {
     }
 
     // =========================================================================
-    // Leg 3 open-driving + box-oracle helpers (ported from V55FreezeDeterminism)
+    // Leg 3 open-driving + box-oracle helpers
     // =========================================================================
 
     /// @dev Open `afk`'s stamped afking box at a perturbed block context and return the materialized box
@@ -438,7 +438,7 @@ contract V56FreezeSolvency is DeployProtocol {
     }
 
     // =========================================================================
-    // Protocol-driving helpers (ported from V56SecUnmanipulable / V55FreezeDeterminism)
+    // Protocol-driving helpers
     // =========================================================================
 
     /// @dev Deliver ONE funded day to the in-set subs: a new-day STAGE buy (stamps each pending box +

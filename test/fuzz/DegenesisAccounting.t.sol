@@ -6,7 +6,7 @@ import {IDegenerusGameDegenesisModule} from "../../contracts/interfaces/IDegener
 import {Vm} from "forge-std/Vm.sol";
 import {DegenesisFixture} from "./helpers/DegenesisFixture.sol";
 
-/// @title DegenesisAccounting -- ETH obligations of Degenesis buys and the cohort split (check 8)
+/// @title DegenesisAccounting -- ETH obligations of Degenesis buys and the cohort split
 /// @notice A buy adds its applied price to claimablePool and nothing else; a claimable or prepaid
 ///         buy first debits its source, so claimablePool is unchanged; overpay lands in the
 ///         payer's AFKing; frozen pending pools are untouched. The split, at the first request
@@ -228,9 +228,9 @@ contract DegenesisAccounting is DegenesisFixture {
         }
     }
 
-    /// @notice Odd unit amounts from every funding source split exactly in wei at the first
-    ///         request after the cohort's day, and not before: cohort 1 waits through its own
-    ///         day's processing.
+    /// @notice Odd unit amounts, paid from claimable winnings and fresh ETH, split exactly in wei
+    ///         at the first request after the cohort's day, and not before: cohort 1 waits through
+    ///         its own day's processing.
     function test_Split_ExactInWei_AtFirstRequestAfterItsDay() public {
         _seedClaimable(aliceId, 1 ether);
         _buyDegenesis(alice, 0.0101 ether);

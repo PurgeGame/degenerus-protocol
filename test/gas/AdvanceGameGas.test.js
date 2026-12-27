@@ -233,10 +233,9 @@ describe("AdvanceGame Gas Benchmarks", function () {
   // =========================================================================
 
   describe("3. Ticket Batch Processing (STAGE_TICKETS_WORKING)", function () {
-    // Converted from a composed-transaction ceiling (one unbounded call measured 14.38M against
-    // an 11.5M cap, i.e. against its own gas limit). The ticket drain is now asserted per chunk
-    // and under realistic allowances: one admitted chunk <= 10M, every 10M call succeeds and
-    // progresses until the drain completes, and a 16.7M call from the same state succeeds.
+    // The ticket drain is asserted per chunk and under realistic allowances: one admitted
+    // chunk <= 10M, every 10M call succeeds and progresses until the drain completes, and a
+    // 16.7M call from the same state succeeds.
     it("large ticket cohort progresses and finishes under supplied gas allowances", async function () {
       const { game, deployer, advanceModule, mockVRF, alice, bob, carol, dan, eve, others } =
         await loadFixture(deployFullProtocol);
@@ -355,13 +354,10 @@ describe("AdvanceGame Gas Benchmarks", function () {
     });
   });
 
-  // Sections 6-10 (jackpot daily ETH / ETH resume / coin+tickets / phase end / transition)
-  // were removed: their driver waited for a multi-day jackpot phase that the level-0
-  // fixture never shows (turbo completes the whole phase inside the first daily cycle), so
-  // they only ever reported pending, and their premise was a per-stage transaction cost.
-  // Section 5 now walks that turbo day one checkpoint at a time and requires stages
-  // 10/8/9/3 to run, each as a <=10M chunk; mid-quadrant resume chunking is covered by
-  // test/repro/JackpotCheckpoints.t.sol and test/repro/JackpotTicketAwardChunks.t.sol.
+  // The jackpot daily ETH, coin+tickets, phase end and transition stages (10/8/9/3) run
+  // inside section 5's turbo day, each as a <=10M chunk; mid-quadrant resume chunking is
+  // covered by test/repro/JackpotCheckpoints.t.sol and
+  // test/repro/JackpotTicketAwardChunks.t.sol.
 
   // =========================================================================
   // 11. Game Over Drain (STAGE_GAMEOVER = 0)
@@ -543,8 +539,7 @@ describe("AdvanceGame Gas Benchmarks", function () {
       const { game, deployer, advanceModule, mockVRF, alice, bob, carol, dan, eve, others } =
         await loadFixture(deployFullProtocol);
 
-      // Use ALL available signers as Sybil buyers (deployer, alice, bob, carol, dan, eve + others)
-      // Hardhat default: 20 signers total → others.length = 14
+      // Every signer but the deployer buys one full ticket as a Sybil buyer.
       // At level 0, price = 0.01 ETH. Cost for 1 full ticket (qty 400) = (0.01 ETH * 400) / 400 = 0.01 ETH
       // TICKET_MIN_BUYIN_WEI = 0.0025 ETH is the floor; actual level-0 cost = 0.01 ETH
       const sybilBuyers = [alice, bob, carol, dan, eve, ...others];
@@ -579,9 +574,8 @@ describe("AdvanceGame Gas Benchmarks", function () {
       }
       expect(await game.nextMinerAction(), "the Sybil cohort's ticket drain is next").to.equal(MINER_TICKETS);
 
-      // Converted from a composed-transaction ceiling (the first unbounded call measured
-      // 12.55M against an 11.5M cap). First cold chunk measured on its own, then the drain
-      // must finish under realistic 10M calls; a 16.7M call from the same state succeeds.
+      // First cold chunk measured on its own, then the drain must finish under realistic 10M
+      // calls; a 16.7M call from the same state succeeds.
       const start = await hre.ethers.provider.send("evm_snapshot", []);
       const { receipt: ceiling } = await mine(game, deployer, CEILING_ALLOWANCE);
       console.log(`      16.7M-allowance call: ${ceiling.gasUsed.toLocaleString()} gas`);
@@ -656,25 +650,21 @@ describe("AdvanceGame Gas Benchmarks", function () {
   });
 
   // =========================================================================
-  // 16. Worst-Case Gas Benchmark
+  // 16. Turbo jackpot day with 305 buyers
   //
-  // Theoretical worst case for the daily ETH distribution (_resumeEth in
-  // DegenerusGameJackpotModule, checkpointed in fixed award groups by _payEthQuadrant):
-  //   Pool >= 200 ETH -> max scale 6.36x -> bucket counts 152/104/48/1 = 305
-  //   All 305 winners are unique addresses.
-  //   Each winner: _drawBucketEntry + _creditClaimable + JackpotEthWin event.
-  //   Every checkpoint chunk must stay under 10M gas.
-  //
-  // Purchase phase path: 160 winners (runDailyJackpot).
-  // Terminal path: 305 winners (runTerminalJackpotWork).
+  // 305 players each buy one ticket, five of them fund the pool with whale bundles, and the
+  // level-0 turbo jackpot day is walked one checkpoint at a time. Every chunk must stay under
+  // 10M gas, and the daily ETH distribution (stage 10) and the phase end (stage 9) must run.
+  // Winner count and pool size are not asserted here; the 305-winner ETH distribution is
+  // measured by test/gas/AdvanceStageWorstCaseGas.t.sol.
   //
   // Pool economics at level 0:
-  //   Whale bundles at level 0 cost 2.4 ETH each (WHALE_BUNDLE_EARLY_PRICE).
+  //   Whale bundles at level 0 cost 2.4 ETH each.
   //   Payment split at level 0: 30% -> nextPool, 70% -> futurePool.
   //   At jackpot transition (x00): nextPool merges into currentPool, plus
   //   35-70% of futurePool flows into currentPool via the keep roll.
-  //   Level 0 triggers turbo mode (jackpotFlags=2) on day 1-2 when
-  //   nextPool >= levelPrizePool[0] (= 0), so jackpot phase completes in
+  //   Level 0 triggers turbo mode (JACKPOT_TURBO in jackpotFlags) on day 1-2 when
+  //   nextPool >= levelPrizePool[0] (the 50 ETH bootstrap), so jackpot phase completes in
   //   a single physical day with 100% pool distribution.
   // =========================================================================
 
@@ -788,7 +778,7 @@ describe("AdvanceGame Gas Benchmarks", function () {
       const fixture = await loadFixture(deployFullProtocol);
       const { game, alice, bob, carol, dan, eve, others } = fixture;
 
-      // Step 1: Set up 305 unique players with tickets + autorebuy
+      // Step 1: Set up 305 unique players with tickets
       const players = await setupPlayers(
         game, [alice, bob, carol, dan, eve], others.slice(0, 300), 305, true
       );
@@ -831,5 +821,3 @@ describe("AdvanceGame Gas Benchmarks", function () {
     });
   });
 });
-
-// ===========================================================================

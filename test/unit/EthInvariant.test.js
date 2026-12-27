@@ -41,7 +41,7 @@ import {
 const ZERO_ADDRESS = hre.ethers.ZeroAddress;
 const MintPaymentKind = { DirectEth: 0, Claimable: 1, Combined: 2 };
 
-// 912 days in seconds — pre-game liveness timeout
+// 912 days in seconds: far past the purchase timeout, so it ends a level-0 game
 const SECONDS_912_DAYS = 912 * 86400;
 
 describe("EthInvariant", function () {
@@ -54,7 +54,6 @@ describe("EthInvariant", function () {
   // ===========================================================================
   it("1. Fresh deploy — solvency invariant holds", async function () {
     const { game, mockStETH } = await loadFixture(deployFullProtocol);
-    // No known unpaired credit sites — this should always pass
     await assertSolvencyInvariant(game, mockStETH);
   });
 
@@ -115,12 +114,11 @@ describe("EthInvariant", function () {
       }
     }
 
-    // No known unpaired credit sites — all jackpot distributions correctly paired
     await assertSolvencyInvariant(game, mockStETH);
   });
 
   // ===========================================================================
-  // Checkpoint 5: After claimWinnings
+  // Checkpoint 5: After adminStakeEthForStEth
   // ===========================================================================
   it("5. After claimWinnings — solvency invariant holds (1-wei sentinel preserved)", async function () {
     const { game, mockStETH, alice } = await loadFixture(deployFullProtocol);
@@ -183,7 +181,7 @@ describe("EthInvariant", function () {
   });
 
   // ===========================================================================
-  // Checkpoint 7: Game-over terminal state
+  // Checkpoint 6: Game-over terminal state
   // ===========================================================================
   it("7. Game-over terminal state — solvency invariant holds", async function () {
     const { game, mockStETH, deployer, mockVRF, alice } = await loadFixture(
@@ -201,7 +199,7 @@ describe("EthInvariant", function () {
       { value: priceWei }
     );
 
-    // Trigger game-over via 912-day liveness timeout (level 0).
+    // Trigger game-over by warping far past the purchase timeout (level 0).
     // The terminal drain is multi-tx (entropy round → ticket-drain pass →
     // gameOver drain), so loop mineFlip — fulfilling any VRF request it
     // issues — until gameOver latches (established pattern from GameOver.test.js).

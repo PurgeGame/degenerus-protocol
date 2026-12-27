@@ -1,12 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 
-// The stage-by-stage composed-transaction checks that lived here (word apply / daily stage /
-// ticket stage each held to a whole-transaction limit) were retired with the advanceGame stage
-// table: one admitted chunk between checkpoints is what is bounded now (MineFlipGasBounds), and
-// those chunks are measured by DirectJackpotAdvanceGas, JackpotTicketAwardChunks and the
-// *Checkpoints repro suites. The storage seeders stay: AdvanceCenturyConsolidationGas reuses
-// VaultHistorySeeder.
+// VaultHistorySeeder is the storage seeder AdvanceCenturyConsolidationGas uses.
 
 import {Coinflip} from "../../contracts/Coinflip.sol";
 import {CoinflipStakeSetter} from "../helpers/CoinflipStakeSetter.sol";

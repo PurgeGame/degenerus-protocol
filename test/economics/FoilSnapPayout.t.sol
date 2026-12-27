@@ -29,9 +29,8 @@ contract FoilSnapPayout is DeployProtocol {
     uint256 private constant FOIL_BUYERS = 6;
     uint256 private constant TICKET_BUYERS = 6;
 
-    /// @dev Driving parameters cloned from FoilPackEV's test_foilEV_N30 — same buyer
-    ///      addresses, same cohort sizes and order, same whale cadence, same day count.
-    ///      RNG here is a pure function of that trajectory; the guard below fails the run if the
+    /// @dev Driving parameters. RNG here is a pure function of the buyer addresses, cohort sizes
+    ///      and order, whale cadence and day count; the guard below fails the run if the
     ///      word series surfaces no foil match.
     uint256 private constant PURCHASE_DAYS = 30;
     uint256 private constant RUN_DAYS = PURCHASE_DAYS + 50;
@@ -58,7 +57,7 @@ contract FoilSnapPayout is DeployProtocol {
     }
 
     // ──────────────────────────────────────────────────────────────────────
-    // Cycle driving (mirrors FoilPackEV: a benign "nothing to do" tick is tolerated)
+    // Cycle driving
     // ──────────────────────────────────────────────────────────────────────
 
     function _advance() internal {
@@ -80,9 +79,8 @@ contract FoilSnapPayout is DeployProtocol {
     }
 
     /// @dev Series label of the VRF word sequence. Each foil line's seed is keyed by the buyer's
-    ///      wallet ID, so the draws that produce claimable matches depend on it; this series
-    ///      surfaces a FLIP-lane match (1 claim, 4,800 FLIP). A timeline that moves the
-    ///      trajectory overrides it.
+    ///      wallet ID, so the draws that produce claimable matches depend on it. A timeline that
+    ///      moves the trajectory overrides it.
     function _wordSeries() internal pure virtual returns (uint256) {
         return 3;
     }

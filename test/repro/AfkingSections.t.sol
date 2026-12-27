@@ -105,8 +105,6 @@ contract AfkingSectionsTest is Test {
                 uint256 index = (seed >> 32) % n;
                 uint32 id = ticket ? tickets[index] : boxes[index];
                 bool move = seed & 2 != 0;
-                // WalletSeed registers new owners monotonically; IDs identify the owner
-                // through the harness wallet table, read via walletElement's public test seam.
                 if (move) {
                     // Physical membership move uses exactly the production subscribe path.
                     address owner = h.owner(id);

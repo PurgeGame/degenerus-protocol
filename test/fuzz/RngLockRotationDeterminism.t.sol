@@ -44,8 +44,13 @@ import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
 
 /// @title RngLockRotationDeterminism -- freeze-invariant fuzz under rotation.
-/// @notice Asserts byte-identical VRF-derived outputs between a rotation-perturbed
-///         run and a no-rotation baseline given the SAME delivered VRF word.
+/// @notice An emergency VRF coordinator/subscription rotation injected between a VRF request
+///         and its fulfilment cannot break the rngLock freeze invariant: given the SAME delivered
+///         VRF word, the rotation-perturbed run produces a VRF-derived output byte-identical to
+///         the no-rotation baseline.
+/// @dev Admin rotation is exempt-class vs players: the abandoned old word never enters any digest,
+///      and the re-issued word is the only word consumed that cycle. rotSeed fuzzes the rotation
+///      newKeyHash/newSubId, which the invariant requires NOT to affect the VRF-derived output.
 contract RngLockRotationDeterminism is DeployProtocol {
 
     // ────────────────────────────────────────────────────────────────────
@@ -78,9 +83,7 @@ contract RngLockRotationDeterminism is DeployProtocol {
     }
 
     // ────────────────────────────────────────────────────────────────────
-    // Shared helpers -- ported VERBATIM (semantics) from the harness
-    // RngLockDeterminism.t.sol (they are file-local there, so they cannot be
-    // imported) plus the active-coordinator + NotTimeYet discipline.
+    // Day-driving helpers, fulfilling on the active coordinator.
     // ────────────────────────────────────────────────────────────────────
 
     /// @dev Resolve the active coordinator (deploy-time mockVRF before any rotation).
@@ -111,7 +114,7 @@ contract RngLockRotationDeterminism is DeployProtocol {
 
     /// @dev Complete a full day on the ACTIVE coordinator: mineFlip -> fulfil
     ///      any pending request -> drain until unlocked, fulfilling any request
-    ///      the drain fires. Stops on NotTimeYet().
+    ///      the drain fires. Stops on NoWork().
     function _completeDay(uint256 vrfWord) internal {
         _finishReadConsumers();
         MockVRFCoordinator c = _coord();
@@ -309,7 +312,7 @@ contract RngLockRotationDeterminism is DeployProtocol {
 
     /// @dev Answer and drain the mid-day work the state engine requests on its own once a day
     ///      is sealed (a closed Craps window rides a mid-day request whenever the subscription
-    ///      covers it, 6d0e64b09), until the engine is idle with nothing in flight.
+    ///      covers it), until the engine is idle with nothing in flight.
     function _settleMidday() internal {
         for (uint256 i; i < 64; i++) {
             if (game.rngLocked()) return;

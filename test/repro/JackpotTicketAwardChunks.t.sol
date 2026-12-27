@@ -40,10 +40,10 @@ contract JackpotTicketAwardChunksTest is Test {
     uint256 private constant EXPECTED_GROUP_BOUND = 3_433_600; // 8 * (4,200 + 425,000). Independent assertion of the protocol limit
     uint256 private constant EXPECTED_TAIL = 180_000; // Independent assertion of the protocol limit
     uint256 private constant EXPECTED_GROUP_ADMISSION = 3_615_600; // bound + tail + 2,000 engine margin
-    // Admits the plan (120k + tail) but never a group (2.8336M + tail + 2k).
+    // Admits the plan (120k + tail) but never a group (3.4336M + tail + 2k).
     uint256 private constant BELOW_GROUP = 3_000_000;
     // Admits setup (750k + tail + 2k) with headroom for the call's own entry spend; a group never
-    // follows, it needs 3.0156M.
+    // follows, it needs 3.6156M.
     uint256 private constant SETUP_CALL = 1_032_000;
     bytes32 private constant TICKET_WIN = keccak256("JackpotTicketWin(uint32,uint24,uint16,uint32,uint24,uint256,bool)");
 
@@ -375,8 +375,8 @@ abstract contract ReproGlamsterdam is Test {
 
 /// @dev Cold measurements behind the ticket draw/award bounds. Realistic heavy: every winner's
 ///      pending word at the queue level is fresh (zero to nonzero) and the queue grows by fresh
-///      words. Theoretical: additionally a deep distinct bucket, an unregistered deity winner,
-///      and a padding redraw (one more cold word) for every draw but a group's first.
+///      words. Theoretical: additionally a deep distinct bucket with a deity, and a padding
+///      redraw (one more cold word) for every draw but a group's first.
 contract JackpotTicketChunkGasTest is ReproGlamsterdam {
     TicketGasHarness private h;
     uint24 private constant LVL = 110;
@@ -392,7 +392,7 @@ contract JackpotTicketChunkGasTest is ReproGlamsterdam {
     address private constant DEITY = address(0xDE17);
     // Admits setup (750k + tail + 2k) with headroom for the call's own entry spend.
     uint256 private constant SETUP_CALL = 1_032_000;
-    // Admits the setup, the plan and several eight-winner groups (each needs 3.0156M left), never the leg.
+    // From a set-up leg, admits the plan and one eight-winner group (3.6156M admission), never the leg.
     uint256 private constant MID_LEG_CALL = 4_000_000;
     uint8 private trait;
 
@@ -560,10 +560,8 @@ contract JackpotTicketChunkGasTest is ReproGlamsterdam {
     /// @dev Glamsterdam, no reservoir. On a never-used queue one award writes two new slots: the
     ///      winner's pending word and the queue header, which also holds the first six entries;
     ///      each further winner of a group adds its own new pending word, and the seventh entry
-    ///      moves the queue's first word into its own slot. Production awards wallet IDs and never
-    ///      registers an owner, so the harness's new-owner case is not repriced. Starts on the deep
-    ///      bucket; the cold figures come from the Osaka checks above or are taken here before
-    ///      recording.
+    ///      moves the queue's first word into its own slot. Starts on the deep bucket; the cold
+    ///      figures come from the Osaka checks above or are taken here before recording.
     function _checkGlamsterdamDrawAndAward(uint256 snap, uint256 draw, uint256 deep, uint256 deepGroup,
         uint256 groupAward) private
     {

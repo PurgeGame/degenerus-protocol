@@ -4,8 +4,8 @@ pragma solidity 0.8.38;
 import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 
-/// @notice The eight-reset interruption that formerly made purchaseStartDay outrun
-///         the processed day must preserve one commitment and never compensate the baseline.
+/// @notice An eight-day interruption of a purchase-phase VRF request must preserve one commitment
+///         and never compensate the baseline.
 contract AdvanceGapBackfillBrick is DeployProtocol {
     function setUp() public {
         _deployProtocol();

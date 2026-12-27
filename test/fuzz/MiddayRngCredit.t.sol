@@ -241,6 +241,8 @@ contract MiddayRngCreditTest is DeployProtocol {
         assertEq(RecyclingState.currentWord(address(game)), 0, "old ID cannot fill the new session");
     }
 
+    /// @notice Credit does not waive the subscription NATIVE floor: the floor is checked ahead of the
+    ///         charge, so credit is never spent on a request the subscription cannot pay for.
     function test_IneligibleDonorRequestIsRefusedWithoutChargingCredit() public pricedBlock {
         _idleRequestRouter();
         _purchaseBelowThreshold();
@@ -320,7 +322,6 @@ contract MiddayRngCreditTest is DeployProtocol {
     // Donation hook — credit only ever trails NATIVE the subscription already holds
     // ──────────────────────────────────────────────────────────────────────
 
-    /// @notice A NATIVE donation banks credit equal to the NATIVE donated, with no multiplier.
     function test_FailedCoordinatorRequestRollsBackCallerCredit() public pricedBlock {
         _purchaseBelowThreshold();
         uint256 beforeCredit = _expectedCharge() * 3;
@@ -375,7 +376,7 @@ contract MiddayRngCreditTest is DeployProtocol {
     }
 
     // ──────────────────────────────────────────────────────────────────────
-    // The empty-queue and threshold gates
+    // The threshold gate
     // ──────────────────────────────────────────────────────────────────────
 
     /// @notice Without credit, an empty queue is no work.
@@ -523,7 +524,6 @@ contract MiddayRngCreditTest is DeployProtocol {
         _mineRequest(outsider);
     }
 
-    ///         the never-gated daily word always keeps a reserve.
     function test_pendingCrapsWindowSkipsTheBalanceRead() public pricedBlock {
         _pendCrapsWindow();
         vm.mockCallRevert(address(mockVRF), abi.encodeWithSignature("getSubscription(uint256)", uint256(1)), "unreadable");
@@ -614,7 +614,6 @@ contract MiddayRngCreditTest is DeployProtocol {
         );
     }
 
-    ///         request free, and leaves the balance intact.
     function test_zeroBasefeeChargesTheFloor() public {
         _purchaseBelowThreshold();
         vm.fee(0);
@@ -624,9 +623,8 @@ contract MiddayRngCreditTest is DeployProtocol {
         assertEq(game.middayRngCredits(donor), charge);
     }
 
-    /// @notice A zero balance never qualifies, even where basefee — and so the charge — is
-    ///         zero. Documented behaviour: the balance check, not the charge, is what keeps a
-    ///         non-donor's below-threshold request out on a hypothetical zero-basefee chain.
+    /// @notice A zero balance never qualifies, even at zero basefee: a non-donor's below-threshold
+    ///         request stays out.
     function test_zeroBalanceNeverQualifiesAtZeroBasefee() public pricedBlock {
         _purchaseBelowThreshold();
         vm.fee(0);
@@ -658,7 +656,6 @@ contract MiddayRngCreditTest is DeployProtocol {
     // Economic property — the design target
     // ──────────────────────────────────────────────────────────────────────
 
-    ///         point of pricing at redemption: it must hold at any basefee.
     function testFuzz_chargeMargin(uint256 basefeeGwei) public pricedBlock {
         basefeeGwei = bound(basefeeGwei, 1, 5);
         vm.fee(basefeeGwei * 1 gwei);

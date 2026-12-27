@@ -9,8 +9,8 @@ pragma solidity 0.8.38;
 ///           - STETH: Lido stETH proxy (symbol "stETH", Lido contract version 4 = Lido v3).
 ///           - VRF_COORDINATOR: Chainlink VRF v2.5 coordinator. s_config() = (minConfirmations 3,
 ///             maxGasLimit 2.5M, ...), MAX_NUM_WORDS 500, MAX_REQUEST_CONFIRMATIONS 200.
-///           - VRF_KEY_HASH: the coordinator's registered 500 gwei lane
-///             (s_provingKeys(VRF_KEY_HASH) = (exists true, maxGas 500 gwei)).
+///           - VRF_KEY_HASH: the coordinator's registered 200 gwei lane
+///             (s_provingKeys(VRF_KEY_HASH) = (exists true, maxGas 200 gwei)).
 library ForkPins {
     uint256 internal constant FORK_BLOCK = 26193851;
     uint256 internal constant FORK_TIMESTAMP = 1792018355;

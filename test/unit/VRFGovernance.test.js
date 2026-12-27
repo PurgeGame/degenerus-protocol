@@ -33,20 +33,15 @@ describe("VRF Governance", function () {
   const SEVEN_DAYS = 7 * 86400;
   const ONE_DAY = 86400;
 
-  // =========================================================================
-  // Helper: create VRF stall by advancing time past lastVrfProcessed
-  // =========================================================================
   async function createStall(hours) {
     await hre.ethers.provider.send("evm_increaseTime", [hours * 3600 + 1]);
     await hre.ethers.provider.send("evm_mine");
   }
 
-  // =========================================================================
   // Helper: drive the game through a full VRF day so lastVrfProcessed catches
   // up to ~now (VRF "recovery"), dropping the measured stall below threshold.
   // Mirrors GovernanceGating's advanceGameOneDay; deployer holds DGVE majority
   // so it clears the mint gate.
-  // =========================================================================
   async function recoverVrf(game, caller, mockVRF) {
     const before = await game.lastVrfProcessed();
     const previousRequest = await getLastVRFRequestId(mockVRF);
@@ -206,9 +201,6 @@ describe("VRF Governance", function () {
     });
   });
 
-  // =========================================================================
-  // 2. Vote
-  // =========================================================================
   describe("vote", function () {
     it("kills a recovered proposal instead of reverting (auto-cancellation)", async function () {
       const { admin, mockVRF, game, deployer } = await loadFixture(deployFullProtocol);
@@ -274,16 +266,13 @@ describe("VRF Governance", function () {
     });
   });
 
-  // =========================================================================
-  // 3. Threshold Decay
-  // =========================================================================
   describe("threshold decay", function () {
     it("returns 5000 (50%) at creation", async function () {
       const { admin, game, mockVRF, deployer } = await loadFixture(deployFullProtocol);
       const vrfAddr = await mockVRF.getAddress();
 
-      await createStall(45);
-      await ownerAction(admin.connect(deployer), "propose", [vrfAddr, hre.ethers.id("key"), 300000]);
+        await createStall(45);
+        await ownerAction(admin.connect(deployer), "propose", [vrfAddr, hre.ethers.id("key"), 300000]);
 
       expect(await admin.threshold(1)).to.equal(5000);
     });
@@ -366,9 +355,6 @@ describe("VRF Governance", function () {
     });
   });
 
-  // =========================================================================
-  // 4. Proposal Expiry
-  // =========================================================================
   describe("proposal expiry", function () {
     it("voting on expired proposal marks it Expired and reverts", async function () {
       const { admin, game, mockVRF, deployer, sdgnrs } = await loadFixture(deployFullProtocol);
@@ -380,17 +366,12 @@ describe("VRF Governance", function () {
       // Advance past 168h lifetime
       await advanceTime(7 * ONE_DAY + 1);
 
-      // Deployer may have sDGNRS if pools distributed some
-      // Regardless, the expiry check should fire first
       await expect(
         admin.connect(deployer).vote(1, true)
-      ).to.be.revertedWithCustomError(errorAbi("ProposalExpired()"), "ProposalExpired"); // ProposalExpired or InsufficientStake
+      ).to.be.revertedWithCustomError(errorAbi("ProposalExpired()"), "ProposalExpired");
     });
   });
 
-  // =========================================================================
-  // 5. canExecute view
-  // =========================================================================
   describe("canExecute", function () {
     it("returns false for non-existent proposal", async function () {
       const { admin } = await loadFixture(deployFullProtocol);
@@ -453,9 +434,6 @@ describe("VRF Governance", function () {
     });
   });
 
-  // =========================================================================
-  // 10. lastVrfProcessed view
-  // =========================================================================
   describe("lastVrfProcessed", function () {
     it("returns non-zero after deployment (set in initVrf)", async function () {
       const { game } = await loadFixture(deployFullProtocol);
@@ -472,9 +450,6 @@ describe("VRF Governance", function () {
     });
   });
 
-  // =========================================================================
-  // 11. 1-Per-Address Active Proposal Limit
-  // =========================================================================
   describe("1-per-address active proposal limit", function () {
     it("reverts with AlreadyHasActiveProposal when same address proposes twice", async function () {
       const { admin, game, mockVRF, deployer } = await loadFixture(deployFullProtocol);
@@ -577,9 +552,6 @@ describe("VRF Governance", function () {
     });
   });
 
-  // =========================================================================
-  // 12. Epoch-cutoff invalidation (multi-proposal, O(1), no loop)
-  // =========================================================================
   describe("epoch-cutoff invalidation on execute", function () {
     it("executing one proposal invalidates all others via epoch cutoff (no loop, no kill events)", async function () {
       const { admin, mockVRF, deployer, alice, bob, sdgnrs, game } =
@@ -594,7 +566,6 @@ describe("VRF Governance", function () {
       // 7-day stall for community path
       await createStall(7 * 24);
 
-      // Create 3 proposals from different addresses
       await ownerAction(admin.connect(deployer), "propose", [vrfAddr, hre.ethers.id("key1"), 300000]);
       await admin.connect(alice).propose(vrfAddr, hre.ethers.id("key2"), 300000);
       await admin.connect(bob).propose(vrfAddr, hre.ethers.id("key3"), 300000);
@@ -605,7 +576,6 @@ describe("VRF Governance", function () {
       // The epoch cutoff advances past every existing id in O(1) (no void loop).
       const tx = await admin.connect(deployer).vote(2, true);
 
-      // Proposal 2: Executed
       const [, , , , state2] = await admin.proposals(2);
       expect(state2).to.equal(1, "Proposal 2 should be Executed");
 
@@ -621,7 +591,6 @@ describe("VRF Governance", function () {
       ).to.be.revertedWithCustomError(admin, "ProposalNotActive");
       expect((await getEvents(tx, admin, "ProposalKilled")).length).to.equal(0);
 
-      // Verify ProposalExecuted event for proposal 2
       const execEvent = await getEvent(tx, admin, "ProposalExecuted");
       expect(execEvent.args.proposalId).to.equal(2n);
     });
@@ -636,10 +605,8 @@ describe("VRF Governance", function () {
       await giveSDGNRS(sdgnrs, game, alice.address, hre.ethers.parseUnits("100", 12));
       await giveSDGNRS(sdgnrs, game, bob.address, hre.ethers.parseUnits("100", 12));
 
-      // 7-day stall
       await createStall(7 * 24);
 
-      // Create 3 proposals from different addresses
       await ownerAction(admin.connect(deployer), "propose", [vrfAddr, hre.ethers.id("key1"), 300000]);
       await admin.connect(alice).propose(vrfAddr, hre.ethers.id("key2"), 300000);
       await admin.connect(bob).propose(vrfAddr, hre.ethers.id("key3"), 300000);
@@ -715,9 +682,6 @@ describe("VRF Governance", function () {
     });
   });
 
-  // =========================================================================
-  // 13. Kill condition
-  // =========================================================================
   describe("kill condition", function () {
     it("reject votes exceeding threshold kill the proposal", async function () {
       const { admin, mockVRF, deployer, sdgnrs, game } =
@@ -727,20 +691,15 @@ describe("VRF Governance", function () {
       // Give deployer sDGNRS so they can vote
       await giveSDGNRS(sdgnrs, game, deployer.address, hre.ethers.parseUnits("1000", 12));
 
-      // Create 21h stall
       await createStall(45);
 
-      // Create a proposal
       await ownerAction(admin.connect(deployer), "propose", [vrfAddr, hre.ethers.id("key"), 300000]);
 
-      // Cast reject vote -- deployer has enough weight to exceed threshold
       const tx = await admin.connect(deployer).vote(1, false);
 
-      // Verify proposal state transitions to Killed (enum value 2)
       const [, , , , state] = await admin.proposals(1);
       expect(state).to.equal(2, "Proposal should be Killed");
 
-      // Verify ProposalKilled event is emitted
       const ev = await getEvent(tx, admin, "ProposalKilled");
       expect(ev.args.proposalId).to.equal(1n);
     });
@@ -754,24 +713,19 @@ describe("VRF Governance", function () {
       await giveSDGNRS(sdgnrs, game, deployer.address, hre.ethers.parseUnits("1000", 12));
       await giveSDGNRS(sdgnrs, game, alice.address, hre.ethers.parseUnits("1", 12));
 
-      // Create 21h stall
       await createStall(45);
 
       // Deployer creates proposal (circ includes both deployer + alice amounts)
       await ownerAction(admin.connect(deployer), "propose", [vrfAddr, hre.ethers.id("key"), 300000]);
 
-      // Alice casts a tiny reject vote -- not enough to meet 60% threshold
+      // Alice casts a tiny reject vote -- not enough to meet the 50% threshold
       await admin.connect(alice).vote(1, false);
 
-      // Proposal should still be Active (enum value 0)
       const [, , , , state] = await admin.proposals(1);
       expect(state).to.equal(0, "Proposal should still be Active");
     });
   });
 
-  // =========================================================================
-  // 14. Execute with weight
-  // =========================================================================
   describe("execute with approve weight", function () {
     it("approve votes exceeding threshold execute the proposal", async function () {
       const { admin, mockVRF, deployer, sdgnrs, game } =
@@ -781,32 +735,24 @@ describe("VRF Governance", function () {
       // Give deployer sDGNRS
       await giveSDGNRS(sdgnrs, game, deployer.address, hre.ethers.parseUnits("1000", 12));
 
-      // Create 21h stall
       await createStall(45);
 
-      // Create proposal
       await ownerAction(admin.connect(deployer), "propose", [vrfAddr, hre.ethers.id("key"), 450000]);
 
-      // Cast approve vote -- deployer has enough weight to exceed threshold
       const tx = await admin.connect(deployer).vote(1, true);
       // vrfCoordinator shares Game storage slot 21 with vrfCallbackGasLimit (bits 160..191).
       const vrfWord = BigInt(await hre.ethers.provider.getStorage(await game.getAddress(), 21));
       expect((vrfWord >> 160n) & 0xffffffffn).to.equal(450000n, "Game stores the voted callback gas limit");
 
-      // Verify proposal state transitions to Executed (enum value 1)
       const [, , , , state] = await admin.proposals(1);
       expect(state).to.equal(1, "Proposal should be Executed");
 
-      // Verify ProposalExecuted event emitted
       const ev = await getEvent(tx, admin, "ProposalExecuted");
       expect(ev.args.proposalId).to.equal(1n);
       expect(ev.args.coordinator).to.equal(vrfAddr);
     });
   });
 
-  // =========================================================================
-  // 15. Tie condition (mutual exclusion)
-  // =========================================================================
   describe("tie condition", function () {
     it("equal approve and reject weights leave proposal Active (neither execute nor kill)", async function () {
       const { admin, game, mockVRF, deployer, alice, bob, carol, sdgnrs, vault } =
@@ -861,9 +807,6 @@ describe("VRF Governance", function () {
     });
   });
 
-  // =========================================================================
-  // 16. Proposal struct storage
-  // =========================================================================
   describe("proposal storage", function () {
     it("stores correct proposal data", async function () {
       const { admin, game, mockVRF, deployer, sdgnrs } = await loadFixture(deployFullProtocol);
@@ -893,15 +836,15 @@ describe("VRF Governance", function () {
   });
 
   // =========================================================================
-  // 17. Recovery-spanning kill (475 finding)
+  // Recovery-spanning kill
   //
   // A proposal exists only to swap a DEAD coordinator. If a VRF word is
-  // fulfilled AFTER the proposal was created (lastVrfProcessed > createdAt),
+  // processed at or after the proposal was created (lastVrfProcessed >= createdAt),
   // a recovery occurred — the proposal must die even if the protocol LATER
   // re-stalls past the 44h threshold. Otherwise a stale proposal could resume
   // voting on a re-stall at a further-decayed (age-keyed) threshold and execute
   // a swap of a coordinator that is no longer dead. vote()/poke + canExecute()
-  // both check lastVrfProcessed > createdAt, independent of the live-stall check.
+  // both check lastVrfProcessed >= createdAt, independent of the live-stall check.
   // =========================================================================
   describe("recovery-spanning kill (475 finding)", function () {
     it("a proposal that spans a VRF recovery cannot execute on a later re-stall", async function () {
@@ -935,7 +878,7 @@ describe("VRF Governance", function () {
 
       // 3) Re-stall well past 44h AND past the 72h decay step. The live-stall
       //    kill branch (stall < 44h) therefore does NOT apply — only the
-      //    recovery-spanning branch (lastVrf > createdAt) can kill here.
+      //    recovery-spanning branch (lastVrf >= createdAt) can kill here.
       await createStall(73);
       const blk = await hre.ethers.provider.getBlock("latest");
       expect(Number(blk.timestamp) - Number(lastVrf)).to.be.gte(
@@ -943,9 +886,9 @@ describe("VRF Governance", function () {
         "re-stall must exceed the 44h admin threshold (isolates the recovery branch)"
       );
 
-      // 4) Demonstrate the vector is live: the recorded approval weight WOULD
-      //    clear the now-decayed threshold, so without the fix canExecute would
-      //    be true. (approve*BPS >= threshold*snapshot && approve > reject)
+      // 4) The recorded approval weight clears the now-decayed threshold, so only
+      //    the recovery span keeps the proposal from executing.
+      //    (approve*BPS >= threshold*snapshot && approve > reject)
       p = await admin.proposals(1);
       const snapshot = p[2];
       const approveWeight = p[7];
@@ -958,7 +901,7 @@ describe("VRF Governance", function () {
       );
       expect(approveWeight).to.be.gt(rejectWeight);
 
-      // 5) The fix: canExecute returns false purely due to the recovery span.
+      // 5) canExecute returns false purely due to the recovery span.
       expect(await admin.canExecute(1)).to.equal(false);
 
       // 6) A poke kills the now-invalid proposal (Killed), not executes it.

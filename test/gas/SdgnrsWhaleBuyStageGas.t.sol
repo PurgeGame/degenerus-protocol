@@ -40,7 +40,7 @@ contract SdgnrsWhaleBuyStageGas is DeployProtocol {
     uint256 private _t;
     /// @dev State-inclusive Glamsterdam total of the last measured call.
     uint256 internal _lastRepriced;
-    /// @dev Declared pessimal raise of the last measured call (survey logging only).
+    /// @dev Declared pessimal raise of the last measured call.
     PessimalRaise.Raise internal _lastRaise;
 
     function setUp() public {

@@ -172,7 +172,7 @@ abstract contract ChainCallJudge {
     mapping(uint256 => uint256) public judgeKeyCount;
     uint256[] internal _judgeSeen;
 
-    /// @dev The first unexpected revert: selector, call site, level, gas supplied, state flags, data.
+    /// @dev The first unexpected revert: selector, call site, level, gas supplied, state flags.
     bytes4 public judgeFirstSel;
     uint16 public judgeFirstSite;
     uint24 public judgeFirstLevel;
@@ -183,8 +183,7 @@ abstract contract ChainCallJudge {
     /// @dev The first unexpected call's selected action (ACTION_UNREAD at a capped site).
     uint8 public judgeFirstAction = ACTION_UNREAD;
 
-    /// @dev Admission-judged calls: per action, at exactly the minimum, at the cap because the
-    ///      declared minimum exceeds it, and ample sites whose selection could not be read.
+    /// @dev Admission-judged calls, and ample sites whose selection could not be read.
     uint256 public judgeDrawnCalls;
     /// @dev Judged calls at a drawn non-default calibration, and those below 1x that refused for gas.
     uint256 public judgeCalibratedCalls;
@@ -617,9 +616,10 @@ library ChainCallTally {
 ///         and every successful call must commit work (see ChainProgress). It stops healthy on NoWork
 ///         with `advanceDue()` false, on RngNotReady when the request was already answered (raw 0/1
 ///         leave it pending for the admin retry or the dead-VRF path, by design), or on a refused
-///         request or terminal attempt (the engine waits on its dependency). RngNotReady after the
-///         probe itself delivered a word, NoWork while work is owed, any other revert with a full
-///         transaction's gas, or a success that committed nothing is a stall.
+///         request or terminal attempt (the engine waits on its dependency). A callback revert from
+///         the wired coordinator, RngNotReady after the probe itself delivered a word, NoWork while
+///         work is owed, any other revert with a full transaction's gas, or a success that committed
+///         nothing is a stall.
 ///         Completion is a ranking, not a guess: a Tickets call that strictly lowers the active read
 ///         queue's owed total is ranked (owed is a natural number, so ranked calls cannot go on
 ///         forever), and every other call spends UNRANKED_BUDGET, so work that commits state without

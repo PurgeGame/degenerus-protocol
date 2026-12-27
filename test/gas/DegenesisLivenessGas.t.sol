@@ -597,18 +597,15 @@ contract DegenesisAdmissionCeilings is DegenesisGasBase {
 }
 
 // =========================================================================
-// Error classification below the minimum: the sDGNRS whale stage
+// Gas refusal below the minimum: the sDGNRS whale stage
 // =========================================================================
 
-/// @title SdgnrsWhaleUnderfundedRevert -- an underfunded whale stage reverts E(), not a gas refusal
+/// @title SdgnrsWhaleUnderfundedRevert -- an underfunded whale stage refuses or buys what the minimum buys
 /// @notice Once the preparation day is pinned, the next mineFlip of a new level's day runs the
-///         sDGNRS AFKing top-up and the 1,000-pass whale buy as its first unit. Below that unit's minimum admission, some
-///         cold calls revert E(): the buy's nested recordCoverBox delegatecall runs out of gas
-///         with 1/64 left in the parent, and WhaleModule._recordLootboxEntry turns the empty
-///         revert data into E() (the AFKing module's own delegate helper turns it into
-///         EmptyRevert, which the engine reports as InsufficientExecutionGas). The reverted call
-///         changes nothing, and the minimum admission progresses, so liveness holds; the note is
-///         the misclassified error. Fixture as SdgnrsWhaleBuyStageGas (day-9 deploy): level 4,
+///         sDGNRS AFKing top-up and the 1,000-pass whale buy as its first unit. A cold call below
+///         that unit's minimum admission either reverts with a gas refusal (empty data,
+///         InsufficientExecutionGas or EmptyRevert), changing nothing, or makes the purchase the
+///         minimum makes. Fixture as SdgnrsWhaleBuyStageGas (day-9 deploy): level 4,
 ///         sDGNRS funded for the 1,000-pass cap, AFKing below its target.
 contract SdgnrsWhaleUnderfundedRevert is DeployProtocol {
     address internal constant MINER = address(0xFEED01);

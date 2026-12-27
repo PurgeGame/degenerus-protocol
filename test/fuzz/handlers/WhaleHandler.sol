@@ -52,9 +52,9 @@ contract WhaleHandler is Test {
 
         qty = bound(qty, 1, 5);
 
-        // Whale pass price: 2.4 ETH at levels 0-3, 4 ETH at x49/x99
-        // Use 2.4 ETH as base -- most runs will be at early levels
-        // The contract will revert if the price doesn't match, which is fine
+        // A whale pass is 2.4 ETH at levels 0-3 and 4 ETH after (a boon discounts the first).
+        // Always send 2.4 ETH per pass: a shortfall must come from claimable or AFKing funds,
+        // otherwise the call reverts and is ignored. Overpayment is credited to AFKing.
         uint256 cost = 2.4 ether * qty;
         if (cost > currentActor.balance) return;
 

@@ -12,8 +12,8 @@ import {TerminalLoanBase} from "./TerminalLoanSettlement.t.sol";
 ///         defaulter, a far-due loan). The ending is mined one call at a time. At the call that
 ///         sends the terminal request every loan is already settled and the settlement cursor is
 ///         clear. While the word is out every loan record, borrower balance and account owner
-///         stays byte-identical and the borrow and repay doors stay shut; through the payout the
-///         loan records and owners stay as they were at the request.
+///         stays byte-identical and the borrow door stays shut; through the payout the loan
+///         records and owners stay as they were at the request.
 contract RngVectorTerminalLoans is TerminalLoanBase {
     address private alice = makeAddr("rv-loan-alice");
     address private bob = makeAddr("rv-loan-bob");
@@ -85,7 +85,7 @@ contract RngVectorTerminalLoans is TerminalLoanBase {
         bytes32 digest = _loanDigest(true);
         bytes32 records = _loanDigest(false);
 
-        // Inside the terminal window: the borrow and repay doors are shut and nothing moves.
+        // Inside the terminal window: the borrow door is shut and nothing moves.
         vm.prank(alice);
         vm.expectRevert();
         game.borrow(a, 20, type(uint256).max, 0);

@@ -24,8 +24,8 @@ interface IDegenesisTopUp {
     function topUpSdgnrsAfking_g318() external;
 }
 
-/// @title DegenesisSdgnrsTopUp -- sDGNRS AFKing top-up before the once-per-level whale attempt (check 10)
-/// @notice Spec §8: need = max(10 ETH - afking, 0), topUp = min(need, claimable - 1); the whale
+/// @title DegenesisSdgnrsTopUp -- sDGNRS AFKing top-up before the once-per-level whale attempt
+/// @notice need = max(10 ETH - afking, 0), topUp = min(need, claimable - 1); the whale
 ///         budget is a quarter of the remaining claimable. A reclassification inside claimablePool,
 ///         kept when no group is bought; the whale buy spends claimable and leaves AFKing funding
 ///         as the reserve behind the daily deliveries, which spend claimable first. The unit cases run the module entry
@@ -61,7 +61,7 @@ contract DegenesisSdgnrsTopUp is DegenesisFixture {
 
     // ------------------------------------------------------------------ the module entry
 
-    /// @notice The spec example: 80 ETH claimable and 4 ETH AFKing become 74 and 10; claimablePool
+    /// @notice The worked example: 80 ETH claimable and 4 ETH AFKing become 74 and 10; claimablePool
     ///         is unchanged.
     function test_SpecExample_80_4_Becomes_74_10_PoolUnchanged() public {
         _setSdgnrs(80 ether, 4 ether);
@@ -147,7 +147,7 @@ contract DegenesisSdgnrsTopUp is DegenesisFixture {
         }
     }
 
-    /// @notice The spec example at the real first attempt (level 1, 2.4 ETH passes): the top-up
+    /// @notice The worked example at the real first attempt (level 1, 2.4 ETH passes): the top-up
     ///         moves 6 ETH (80/4 -> 74/10), the whale budget is 74/4 = 18.5 ETH, one group of five
     ///         is bought for 12 ETH out of claimable, AFKing is not drawn by the whale buy, and the
     ///         daily delivery then spends claimable, leaving the 10 ETH reserve whole.

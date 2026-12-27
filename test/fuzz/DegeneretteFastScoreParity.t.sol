@@ -20,7 +20,7 @@ contract DegeneretteFastScoreParityTest is Test {
     }
 
     // ---------------------------------------------------------------------
-    // Scalar references
+    // Board builders
     // ---------------------------------------------------------------------
 
     function _refOrdinary(uint256 rand) private pure returns (uint32 t) {

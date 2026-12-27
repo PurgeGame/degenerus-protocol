@@ -33,8 +33,8 @@ contract CrapsViews is CrapsSeedViews, CrapsBattle, JackpotBattleViews {
     }
 
 
-    /// @dev Legacy score helper for harnesses. Production receives this score from the engine
-    ///      in Settlement.rank and has no reason to compute it again.
+    /// @dev The composite of a settlement, for harnesses. Production receives it from the engine
+    ///      in Settlement.rank.
     function _compositeOf(Settlement memory s) internal pure returns (uint256) {
         SlipResult memory r;
         r.bankrollOut = s.won * FLIP;
@@ -44,7 +44,7 @@ contract CrapsViews is CrapsSeedViews, CrapsBattle, JackpotBattleViews {
         return _rankOf(r);
     }
 
-    // Legacy field positions used only to inject ignored score bits in regression tests.
+    /// @dev A bit position no bet field reads, for tests that inject ignored bits.
     uint256 internal constant _BET_SCORE_SHIFT = 190;
     uint256 internal constant _BET_SCORE_MASK = 0xFFFF;
     uint256 internal constant _AWARD_STANDING = 100;
@@ -186,8 +186,7 @@ contract CrapsViews is CrapsSeedViews, CrapsBattle, JackpotBattleViews {
         amendSlip(0, betId, _pack(chips));
     }
 
-    /// @dev Self-path overloads (account 0 = the caller) with the packed-board arity the suite has
-    ///      always called; the account-taking doors are the production ABI.
+    /// @dev Self-path overloads: account 0 is the caller.
     function enterBattle(uint64 slot, uint32 chips, uint16 multiple) external returns (uint256) {
         return enterBattle(0, slot, chips, multiple);
     }
@@ -212,8 +211,7 @@ contract CrapsViews is CrapsSeedViews, CrapsBattle, JackpotBattleViews {
         buyFutureCrapsDays(0, startDay, count, high, chips);
     }
 
-    /// @dev The three-argument applicators the suite has always called — blank-board overloads of
-    ///      the packed-board doors, the same shape as the entry overloads above.
+    /// @dev Blank-board forms of the pass applicators.
     function applyCrapsPasses(uint24 startDay, uint8 count, bool high) external {
         applyCrapsPasses(0, startDay, count, high, 0);
     }
@@ -420,17 +418,15 @@ contract CrapsViews is CrapsSeedViews, CrapsBattle, JackpotBattleViews {
         return _MAX_HIGH_PASSES_PER_AWARD;
     }
 
-    /// @dev A day's ticket counts in the SHAPE the suite has always read them: the total in the
-    ///      low 32 bits, a high-roller count above. The stored word now carries one high count
-    ///      per period; the shape is reconstructed from period zero's, which equals the old
-    ///      whole-day figure everywhere the old assertions look — a whole-day high ticket bumps
-    ///      all seven counters alike, and only an upgrade can make them differ.
+    /// @dev A day's ticket counts: the total in the low 32 bits, period zero's high count above
+    ///      it. A whole-day high ticket bumps every period's counter alike; only an upgrade makes
+    ///      them differ.
     function dayTicketsOf(uint24 day) external view returns (uint64) {
         uint256 t = _loadDayTickets(uint256(day) * BONUS_SLOTS_PER_DAY);
         return uint64(uint32(t)) | (uint64(uint32(t >> _DT_HIGH_SHIFT)) << 32);
     }
 
-    /// @dev The stored ticket word, raw: total low, seven per-period high counts above.
+    /// @dev The stored ticket word, raw: total low, six per-period high counts above.
     function dayTicketsWordOf(uint24 day) external view returns (uint256) {
         return _loadDayTickets(uint256(day) * BONUS_SLOTS_PER_DAY);
     }
@@ -773,7 +769,7 @@ contract CrapsViews is CrapsSeedViews, CrapsBattle, JackpotBattleViews {
             index = _writeBuffer();
             _setSlotIndex(slot, index + 1);
             // The day field joins the window HERE rather than at the ticket sale, so selling a day
-            // ticket never touches seven scoreboards. Both counts are already frozen — tickets
+            // ticket never touches six scoreboards. Both counts are already frozen — tickets
             // stop when the day's first window stops taking bets, and THIS period's high count
             // stops moving at this window's own entry close, before anything can be shut.
             // One read carries all the counts; the window folds in the total and the high count
@@ -793,7 +789,7 @@ contract CrapsViews is CrapsSeedViews, CrapsBattle, JackpotBattleViews {
         emit CrapsBonusArmed(w.key, uint48(slot), index);
     }
 
-    /// @dev The day's 4:2:1 routine denominator, and one window's slice of a given budget.
+    /// @dev The day's 4:2:1 routine denominator, and a window's tier draw.
     function routineWeightOf(uint256 word) external pure returns (uint256) {
         return _routineWeight(word);
     }
@@ -849,7 +845,7 @@ contract CrapsViews is CrapsSeedViews, CrapsBattle, JackpotBattleViews {
             }
         }
         Settlement memory s = _settlementOf(betId, header, w, word, 0);
-        // A day ticket stores seven high flags and the window's period picks its own.
+        // A day ticket stores six high flags and the window's period picks its own.
         uint256 bit = _BET_HIGH_BIT;
         unchecked {
             if ((betId >> 64) != slot) bit <<= (slot % _BONUS_SLOTS_PER_DAY) - 1;
@@ -1153,9 +1149,9 @@ contract CrapsViews is CrapsSeedViews, CrapsBattle, JackpotBattleViews {
         bet.seat = uint64(betId);
         bet.settled = _settledOf(betId);
         uint256 slot = betId >> 64;
-        // A DAY TICKET holds no battle of its own — it plays all seven of its day's, and the
+        // A DAY TICKET holds no battle of its own — it plays all six of its day's, and the
         // reserved slot it lives at names no window — so there is no single field whose finish
-        // this could report and it stays false. Read those seven through their own slots.
+        // this could report and it stays false. Read those six through their own slots.
         if (slot >= _CUSTOM_SLOT_BASE || slot % _BONUS_SLOTS_PER_DAY != 0) {
             uint256 board = _loadBattle(_slotWindow(slot).key);
             uint256 field = board & _MASK32;

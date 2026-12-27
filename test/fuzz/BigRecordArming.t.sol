@@ -17,10 +17,9 @@ import {GameSlots} from "../helpers/GameSlots.sol";
 ///         BigRecordPool.t.sol). This suite pins what the GAME side feeds it:
 ///         - Degenerette bet: ETH bets only, candidate = the bet's TOTAL ETH (the
 ///           whole transaction's wager, spins included), gated on the 1 ETH floor.
-///         - Lootbox deposit: purchase-path deposits only, candidate = THIS deposit's
-///           raw purchased ETH (no boon boost), never the box total — whale-pass and
-///           afking covers write the same (index, player) box slot and must stay
-///           invisible.
+///         - Lootbox deposit: custom box orders only, candidate = this purchase's
+///           per-box size (no boon boost), never the wallet's queued total. Each
+///           purchase is its own queue entry.
 ///         - Ticket buy: whole tickets counted raw off the pre-boost quantity, gated
 ///           on the 100-ticket floor.
 ///         A claim pays flip credit inside Coinflip; the box itself is never inflated.

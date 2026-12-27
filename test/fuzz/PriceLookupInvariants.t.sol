@@ -5,7 +5,7 @@ import "forge-std/Test.sol";
 import {PriceLookupLib} from "../../contracts/libraries/PriceLookupLib.sol";
 
 /// @title PriceLookup Invariant Fuzz Tests
-/// @notice Verifies price curve properties: bounded, monotonic within tiers, deterministic.
+/// @notice Verifies price curve properties: bounded, monotonic within tiers.
 contract PriceLookupInvariantsTest is Test {
     using PriceLookupLib for uint24;
 
@@ -38,7 +38,7 @@ contract PriceLookupInvariantsTest is Test {
         );
     }
 
-    /// @notice cyclic property: for levels >= 200, level N and level N+100 have same price
+    /// @notice cyclic property: for levels >= 100, level N and level N+100 have same price
     function testFuzz_cyclicAfter100(uint24 level) public pure {
         vm.assume(level >= 100);
         vm.assume(level <= type(uint24).max - 100);

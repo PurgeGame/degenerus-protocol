@@ -84,7 +84,7 @@ contract TLHumanBoxWorker is DegenerusGame {
 ///      - testWriteSlotIsolationDuringRngLocked, testWriteSlotIsolationAcrossBufferStates
 contract TicketLifecycleTest is DeployProtocol {
     // =========================================================================
-    // Storage slots (confirmed via forge inspect)
+    // Storage slots
     // =========================================================================
 
     /// @dev EVM slot 0: packed timing/FSM fields
@@ -156,17 +156,9 @@ contract TicketLifecycleTest is DeployProtocol {
         vm.deal(address(game), 1_000 ether);
     }
 
-    // =========================================================================
-    // Test 1: Constructor-queued FF tickets at levels 6+ drain to
-    //         zero as game advances past those levels. Proves "accumulate and
-    //         drain one-per-transition" behavior.
-    // =========================================================================
-
-    /// @notice Verify constructor-queued sDGNRS/VAULT tickets at FF levels 6-10 are fully
-    ///         drained after game advances past level 5. Levels 6,7,8,9,10 each have 2
-    ///         entries before any transitions; after driving to level 5+ they are drained
-    ///         while higher levels still retain their entries.
-    /// @dev Constructor FF tickets at levels 6+ drain one-per-transition as game advances
+    /// @notice Constructor-queued sDGNRS/VAULT tickets start in the FF key from level 2 up.
+    ///         After driving to level 5 the FF queues of levels the mint ceiling has passed are
+    ///         drained, while levels above it still hold their 2 entries.
     function testConstructorFFTicketsDrain() public {
         // Constructor pre-queues 2 addresses (sDGNRS + VAULT) per level 1-100.
         // At deployment the mint ceiling is level+1 = 1 (level+2 only once a
@@ -202,14 +194,8 @@ contract TicketLifecycleTest is DeployProtocol {
             string.concat("FF at level ", _uint2str(firstUndrained), " should still have 2 entries"));
     }
 
-    // =========================================================================
-    // Test 2: Direct ETH purchases during purchase phase route to
-    //         level+1 and are fully processed
-    // =========================================================================
-
-    /// @notice Buy tickets during purchase phase, verify they route to purchaseLevel (level+1)
-    ///         and are processed to zero after mineFlip cycles.
-    /// @dev Purchase-phase tickets route to level+1 write key and drain to zero after transition
+    /// @notice Purchase-phase buys route to the level-1 write key and drain to zero, and the same
+    ///         players can buy again at the next level.
     function test_MultiwordPurchasesDrainAndSamePlayersBuyAgain() public {
         uint24 key = _writeKeyForLevel(1);
         for (uint160 i; i < 19; ++i) {
@@ -472,8 +458,7 @@ contract TicketLifecycleTest is DeployProtocol {
             ));
         }
 
-        // Buy enough to push tickets into near-future levels via lootbox-like mechanics
-        // The key thing is that the daily advance cycle processes read queues for +1..+4
+        // Populate the near-window queues
         _buyTickets(buyer1, 8000);
         _buyTickets(buyer2, 8000);
 
@@ -481,9 +466,7 @@ contract TicketLifecycleTest is DeployProtocol {
         // Only drive to level 2 (through one transition)
         _driveToLevel(2);
 
-        // After level 1 transition, levels that were in the +1..+4 range should be processed
-        // During purchase phase at level 0, ticket work (purchaseLevel=1) processes
-        // levels 2,3,4,5. During jackpot at level 0, it processes levels 1,2,3,4.
+        // The read queues of levels 1-5 are empty after the transition
         for (uint24 lvl = 1; lvl <= 5; lvl++) {
             uint24 rk = _readKeyForLevel(lvl);
             assertEq(
@@ -492,17 +475,8 @@ contract TicketLifecycleTest is DeployProtocol {
             );
         }
 
-        // The FF queue at level 6 was drained by the phase transition at level 1
-        // (phase transition drains FF at purchaseLevel+4 = level+5 = 1+5 = 6).
-        // But levels 7-10 FF queues should NOT have been touched by ticket work.
-        // They might be drained by phase transitions at higher levels, so check only levels
-        // that are beyond what transitions would have drained.
-        // At level 2: transition would drain FF at 2+5=7. So after reaching level 2:
-        //   level 6 FF: drained by transition at level 1
-        //   level 7 FF: drained by transition at level 2
-        //   level 8+ FF: should still be 2 (untouched by ticket work)
+        // Far-future queues well above the mint ceiling keep their two constructor entries
         uint256 reached = game.currentLvl();
-        // Check FF levels that are beyond the transition drain range
         for (uint24 lvl = uint24(reached) + 6; lvl <= 10; lvl++) {
             assertEq(
                 _ffQueueLength(lvl), 2,
@@ -510,10 +484,6 @@ contract TicketLifecycleTest is DeployProtocol {
             );
         }
     }
-
-    // =========================================================================
-    // Test 10: High-level integration -- 5 levels with ticket accounting
-    // =========================================================================
 
     /// @notice Comprehensive test driving through 5 level transitions. After each transition,
     ///         verify that the previous level's queues are drained. Tracks that the game
@@ -539,8 +509,7 @@ contract TicketLifecycleTest is DeployProtocol {
             );
         }
 
-        // Verify FF queues for levels within drain range are empty
-        // Phase transition at level L drains FF at L+5
+        // Verify FF queues for levels the mint ceiling has passed are empty
         for (uint24 lvl = 6; lvl <= uint24(reached) + 5; lvl++) {
             if (lvl <= uint24(reached) + 1) {
                 assertEq(
@@ -550,11 +519,6 @@ contract TicketLifecycleTest is DeployProtocol {
             }
         }
     }
-
-    // =========================================================================
-    // Test 11: Jackpot-phase tickets route to current level (not
-    //         level+1) and are fully processed after transition
-    // =========================================================================
 
     /// @notice During jackpot phase, tickets route to `level` (the current level),
     ///         not `level+1` as in purchase phase. This test drives the game into
@@ -621,11 +585,6 @@ contract TicketLifecycleTest is DeployProtocol {
         assertTrue(foundJackpot, "Must enter jackpot phase during test");
     }
 
-    // =========================================================================
-    // Test 12: Last-day tickets route to level+1 when rngLocked and
-    //         the next draw is the final jackpot day
-    // =========================================================================
-
     /// @notice When rngLocked is true during the last jackpot day
     ///         (turbo active or two standard draws completed), _activeTicketLevel
     ///         routes tickets to level+1 instead of the normal jackpot-phase level.
@@ -647,12 +606,12 @@ contract TicketLifecycleTest is DeployProtocol {
         // and rngLockedFlag=true
         uint256 slot0 = uint256(vm.load(address(game), bytes32(uint256(SLOT_0))));
 
-        // Set jackpotPhaseFlag = true (bit 136)
+        // Set jackpotPhaseFlag = true (bit 120)
         slot0 = slot0 | (uint256(1) << JACKPOT_PHASE_SHIFT);
-        // Set jackpotCounter = 2 (bits 144-151)
+        // Set jackpotCounter = 2 (bits 128-135)
         slot0 = (slot0 & ~(uint256(0xFF) << JACKPOT_COUNTER_SHIFT))
               | (uint256(2) << JACKPOT_COUNTER_SHIFT);
-        // Set rngLockedFlag = true (bit 168)
+        // Set rngLockedFlag = true (bit 152)
         slot0 = slot0 | (uint256(1) << RNG_LOCKED_SHIFT);
         // Ensure jackpotFlags = 0 (standard three-day mode) (bits 184-191)
         slot0 = slot0 & ~(uint256(0xFF) << JACKPOT_FLAGS_SHIFT);
@@ -713,11 +672,6 @@ contract TicketLifecycleTest is DeployProtocol {
                 "No tickets should route to current level when purchase is blocked");
         }
     }
-
-    // =========================================================================
-    // Test 13: Lootbox near roll (offset 0-4) queues tickets to write
-    //         key for a near-future level. Processed by ticket work.
-    // =========================================================================
 
     /// @notice Purchase multiple lootboxes with buyer3 (not used by _driveToLevel), land the word,
     ///         open all. The word is chosen so buyer3's first box takes the ticket path at offset
@@ -813,19 +767,15 @@ contract TicketLifecycleTest is DeployProtocol {
         }
     }
 
-    // =========================================================================
-    // Test 14: Lootbox far roll (offset 5-50) queues tickets to FF key.
-    //         Drained at phase transition.
-    // =========================================================================
-
     /// @notice Purchase many lootboxes with diverse entropy seeds, open all, and verify that
     ///         at least one far roll (offset 5-50) routes to the FF key. Then drive levels
     ///         forward and verify all FF queues for processed levels are drained.
-    /// @dev Lootbox far roll (offset 5-50) queues to FF key, drained at phase transition.
+    /// @dev Lootbox far roll (offset 5-50) queues to FF key, drained by ticket work once the mint
+    ///      ceiling reaches the level.
     ///
     ///      Each purchase is its own queue entry; the sweep seeds each box off a per-entry root
-    ///      word and the wallet ID, so independent far-roll trials come from distinct entries
-    ///      (one box each).
+    ///      (the word and the queue position), so independent far-roll trials come from distinct
+    ///      entries (one box each).
     ///
     ///      Rebuilt to buy from 20 distinct buyers at one shared size, which is 20 real trials
     ///      under the current model. The word is then CHOSEN so buyer 0's first box takes the
@@ -858,15 +808,14 @@ contract TicketLifecycleTest is DeployProtocol {
             lboxBuyers[k] = makeAddr(string.concat("lbox_buyer_", vm.toString(k)));
             vm.deal(lboxBuyers[k], 50_000 ether);
             (bool landed, uint48 buf) = _buyBox(lboxBuyers[k], 0.1 ether);
-            // Every buy must have landed — a silently-swallowed revert is what hollowed out the
-            // original fixture, so failing loudly here is the point.
+            // Every buy must land: a silently swallowed revert would leave no box to roll.
             assertTrue(landed, "lootbox purchase did not land");
             if (k == 0) buffer = buf;
             assertEq(buf, buffer, "all twenty buys share the write buffer");
         }
 
         // Land a word chosen so buyer 0 rolls far with tickets; the rest ride the same word at
-        // their own player-salted seeds. 20 x 0.1 ETH pending clears the mid-day threshold.
+        // their own per-position seeds. 20 x 0.1 ETH pending clears the mid-day threshold.
         _openWithMiddayWord(lboxBuyers[0], _farRollWord(buffer, lboxBuyers[0]));
         for (uint256 k = 0; k < 20; k++) {
             assertEq(_boxesOwed(buffer, lboxBuyers[k]), 0, "the engine opened every buyer's box");
@@ -904,14 +853,9 @@ contract TicketLifecycleTest is DeployProtocol {
         }
     }
 
-    // =========================================================================
-    // Test 15: Whale pass queues tickets at purchaseLevel through
-    //         purchaseLevel+99. Near levels to write key, far levels to FF.
-    // =========================================================================
-
     /// @notice Buy 1 whale pass at level 0 (passLevel=1, levels 1-100). Verify:
-    ///         - Near-future write keys (levels 1-5) receive entries from whale pass
-    ///         - FF keys (levels 6+) receive entries (whale buyer added to constructor entries)
+    ///         - The near-future write key (level 1) receives entries from whale pass
+    ///         - FF keys (levels 2+) receive entries (whale buyer added to constructor entries)
     ///         - After level transitions, FF queues in the drain range are empty
     /// @dev Whale pass queues tickets at purchaseLevel through purchaseLevel+99
     function testWhalePassTicketsAcrossLevels() public {
@@ -977,12 +921,6 @@ contract TicketLifecycleTest is DeployProtocol {
             "FF queue well beyond drain range should still have entries");
     }
 
-    // =========================================================================
-    // Test 15b: claimWhalePass awards half-passes as whole-ticket
-    //         chunks on strided levels; a materialized chunk spans all four
-    //         trait quadrants.
-    // =========================================================================
-
     /// @notice Credit 2 half-passes (= one whale pass's standard award) and claim at
     ///         level 0. Verify the stride-2 whole-ticket shape across near + FF keys,
     ///         then drive into level 1 and verify the materialized chunk holds exactly
@@ -1033,13 +971,6 @@ contract TicketLifecycleTest is DeployProtocol {
         }
         assertEq(totalEntries, 4, "whole ticket materializes 4 entries");
     }
-
-    // =========================================================================
-    // Test 15c: budget-split materialization keeps the quadrant cycle
-    //         aligned — every budget-limited take is a whole-ticket multiple,
-    //         so a player whose owed spans several batch calls still
-    //         materializes an equal count in all four quadrants.
-    // =========================================================================
 
     /// @notice Credit 400 half-passes and claim at level 0: owed = 400 entries
     ///         (100 whole tickets) at every covered level. One solo chunk takes at
@@ -1128,17 +1059,10 @@ contract TicketLifecycleTest is DeployProtocol {
         assertTrue(paged, "fixture: a level-1 bucket holds at least two entries");
     }
 
-    // =========================================================================
-    // Test 16: At a non-zero game level (3+), verify the
-    //         near/far boundary: level+5 goes to write key, level+6 goes to FF.
-    // =========================================================================
-
     /// @notice Drive to level 3+, then verify boundary routing at the new level.
-    ///         At game level L: L+5 routes to write key (near-future, <= L+5);
-    ///         L+6 routes to FF key (far-future, > L+5). Uses whale pass to
+    ///         At game level L the mint ceiling is L+1 (L+2 while a last-purchase-day latch is
+    ///         open): L+1 routes to the write key and L+3 to the FF key. Uses a whale pass to
     ///         populate both ranges in a single purchase.
-    /// @dev level+5 routes to write key at non-zero level.
-    ///      level+6 routes to FF key at non-zero level.
     function testBoundaryRoutingAtNonZeroLevel() public {
         // Drive to level 4 so the game is at level 3+
         _driveToLevel(4);
@@ -1242,17 +1166,12 @@ contract TicketLifecycleTest is DeployProtocol {
             "FF queue at L+2 must be drained AFTER the latch's sweep");
     }
 
-    // =========================================================================
-    // Test 18: Jackpot-phase tickets are processed through the
-    //         write->swap->read->process pipeline after level transition.
-    // =========================================================================
-
     /// @notice Drive into jackpot phase, buy tickets with buyer3 at level J,
     ///         then drive through the level transition. After transition, verify
     ///         buyer3 has zero ticketsOwed at all key variants for level J,
     ///         proving the write->read->process pipeline worked.
-    /// @dev Jackpot-phase tickets appear in read slot after the daily swap,
-    ///      processed by runTicketWork_g1150.
+    /// @dev Jackpot-phase tickets appear in read slot after the daily swap, processed by
+    ///      runTicketWork_g1150. The buy day's own cycle must write them to level J's trait buckets.
     function testJackpotPhaseTicketsProcessedFromReadSlot() public {
         // Drive to level 2 to get past initial state
         _driveToLevel(2);
@@ -1326,19 +1245,7 @@ contract TicketLifecycleTest is DeployProtocol {
             "FF queue at jackpot level must be empty");
     }
 
-    // Covered by testLastDayTicketsRouteToNextLevel (Test 12).
-    // That test uses vm.store to force rngLocked + jackpotCounter=2 and verifies
-    // tickets route to level+1. The vm.store approach is definitive because the
-    // last-day state (rngLocked with two completed standard draws) is
-    // timing-fragile to trigger organically.
-
-    // =========================================================================
-    // Test 19: Systematic zero-stranding autoBuy after multiple
-    //         level transitions. Read keys and FF keys for all processed levels
-    //         must be empty.
-    // =========================================================================
-
-    /// @notice Drive through 5+ level transitions, then systematically autoBuy all
+    /// @notice Drive through 5+ level transitions, then systematically check all
     ///         processed levels to verify zero stranding across read and FF key spaces.
     /// @dev After transitions, readKey.length == 0 for processed levels.
     ///      ffKey.length == 0 for levels in drain range.
@@ -1349,7 +1256,7 @@ contract TicketLifecycleTest is DeployProtocol {
         uint256 reached = game.currentLvl();
         assertGe(reached, 5, "Must complete at least 5 level transitions");
 
-        // autoBuy: both key spaces should have at most 2 constructor-seeded entries.
+        // Both key spaces should have at most 2 constructor-seeded entries.
         // Constructor pre-queues sDGNRS + VAULT per level. These may remain in the write-key
         // space due to swap timing during phase transitions. This is not stranding.
         for (uint24 lvl = 1; lvl <= uint24(reached) - 1; lvl++) {
@@ -1361,7 +1268,7 @@ contract TicketLifecycleTest is DeployProtocol {
             );
         }
 
-        // autoBuy: FF-key queue must be empty for all levels in drain range.
+        // FF-key queue must be empty for all levels in drain range.
         // The mint ceiling never exceeds level+2, so by the time the game reaches
         // `reached`, every FF pool up to `reached` must be minted and drained.
         for (uint24 lvl = 2; lvl <= uint24(reached); lvl++) {
@@ -1379,12 +1286,6 @@ contract TicketLifecycleTest is DeployProtocol {
                 "FF queue beyond drain range should still have constructor entries");
         }
     }
-
-    // =========================================================================
-    // Test 20: Comprehensive multi-source zero-stranding autoBuy with
-    //         4 consecutive level transitions using direct purchase + whale
-    //         bundle + lootbox ticket sources.
-    // =========================================================================
 
     /// @notice 4 consecutive transitions with continuous multi-source ticket buying
     ///         (direct purchase, whale pass, lootbox). After all transitions, verify
@@ -1416,8 +1317,7 @@ contract TicketLifecycleTest is DeployProtocol {
             totalLanded += landed;
 
             // Seal the buffer and land its word through a real daily cycle: the engine opens the
-            // sealed cohort's orders as a read consumer (the removed per-index word map and the
-            // explicit poke-then-open it fed are gone).
+            // sealed cohort's orders as a read consumer.
             _driveAdvanceCycle();
             if (landed > 0) {
                 assertEq(_boxesOwed(buffer, lboxBuyer), 0, "the daily cycle's read consumers opened the boxes");
@@ -1432,10 +1332,10 @@ contract TicketLifecycleTest is DeployProtocol {
         assertGe(reached, 4, "Must complete at least 4 level transitions");
         assertGt(totalLanded, 0, "the lootbox source was exercised");
 
-        // autoBuy all processed levels using the reusable helper
+        // Check all processed levels using the reusable helper
         _assertZeroStranding(1, uint24(reached) - 1);
 
-        // extended: FF drain range beyond the helper's autoBuy. The mint
+        // extended: FF drain range beyond the helper's range. The mint
         // ceiling never exceeds level+2, so by the time the game reaches `reached`,
         // every FF pool up to `reached` must be minted and drained.
         for (uint24 lvl = 2; lvl <= uint24(reached); lvl++) {
@@ -1453,14 +1353,9 @@ contract TicketLifecycleTest is DeployProtocol {
         }
     }
 
-    // =========================================================================
-    // Test 21: rngLocked blocks FF key writes from whale pass
-    //         purchase (integration-level, full 23-contract deployment).
-    // =========================================================================
-
     /// @notice With rngLockedFlag=true, a normal purchase() targeting near-future
     ///         (level+1) succeeds, but purchaseWhalePass (which spans 100 levels,
-    ///         many > level+5) reverts with RngLocked() on the first FF level.
+    ///         most above the mint ceiling) reverts with RngLocked() on the first FF level.
     /// @dev rngLocked blocks FF key writes from permissionless purchase paths.
     function testRngLockedBlocksFFPurchase() public {
         // Drive to level 2 so purchaseLevel > 0 and game state is established
@@ -1475,7 +1370,7 @@ contract TicketLifecycleTest is DeployProtocol {
         (, , , bool rngLocked_,) = game.purchaseInfo_g1027();
         assertTrue(rngLocked_, "rngLockedFlag should be true after vm.store");
 
-        // Normal purchase targets level+1 (near-future, <= level+5) -- should succeed.
+        // Normal purchase targets level+1 (near-future, within the mint ceiling) -- should succeed.
         // Use buyer3 who has not been used by _driveToLevel.
         // Call purchase directly (bypass _buyTickets helper which skips when rngLocked).
         (, , , , uint256 priceWei) = game.purchaseInfo_g1027();
@@ -1493,7 +1388,7 @@ contract TicketLifecycleTest is DeployProtocol {
         );
 
         // purchaseWhalePass spans levels (level+1) to (level+100).
-        // Levels > level+5 are FF. With rngLocked=true, the _queueEntries loop
+        // Levels above the mint ceiling are FF. With rngLocked=true, the _queueEntries loop
         // will revert RngLocked() when it hits the first FF level.
         uint256 whaleCost = (L + 1) <= 4 ? 2.4 ether : 4 ether;
         vm.deal(buyer3, whaleCost + 50 ether);
@@ -1502,11 +1397,6 @@ contract TicketLifecycleTest is DeployProtocol {
         vm.expectRevert(DegenerusGameStorage.RngLocked.selector);
         game.purchaseWhalePass{value: whaleCost}(0, 1, bytes32(0));
     }
-
-    // =========================================================================
-    // Test 22: rngLocked blocks FF key writes from lootbox open
-    //         when the resolved target level is far-future.
-    // =========================================================================
 
     /// @notice Purchase lootboxes before locking, land their word, then set rngLocked and
     ///         attempt to open. The human-box worker's entry gate must no-op every open while locked.
@@ -1571,11 +1461,6 @@ contract TicketLifecycleTest is DeployProtocol {
         assertEq(_boxesOwed(indices[0], buyer3), validCount, "the locked worker left every box unopened");
     }
 
-    // =========================================================================
-    // Test 23: Purchase routing always writes to write slot, never
-    //         read slot, even when rngLocked is true.
-    // =========================================================================
-
     /// @notice During rngLocked state, near-future purchases still route to the
     ///         write key. Verify buyer3's ticketsOwed appears at write key (not
     ///         read key). This proves the double-buffer structural guarantee: new
@@ -1605,7 +1490,7 @@ contract TicketLifecycleTest is DeployProtocol {
         // - Purchase phase: targetLevel = level + 1
         // - Jackpot phase (non-last-day): targetLevel = level
         // - Jackpot phase (last-day with rngLocked): targetLevel = level + 1
-        // In all cases targetLevel is near-future (<= level + 5).
+        // In all cases targetLevel is within the mint ceiling (near-future).
         // We check BOTH level and level+1 write/read keys for buyer3.
 
         // Snapshot: buyer3 should have zero ticketsOwed at all relevant keys BEFORE purchase
@@ -1654,15 +1539,8 @@ contract TicketLifecycleTest is DeployProtocol {
             "Read queue for level L+1 must not change");
     }
 
-    // =========================================================================
-    // Test 24: Write-slot isolation holds regardless of which
-    //         physical buffer side (plain vs SLOT_BIT) is the write slot.
-    // =========================================================================
-
-    /// @notice Verify write-slot isolation at two different game levels where
-    ///         ticketWriteSlot has been toggled. At each level: set rngLocked,
-    ///         buy tickets, verify write key grew, verify read key unchanged.
-    /// @dev Write-slot isolation across both buffer configurations.
+    /// @notice Verify write-slot isolation at two different game levels. At each level: set
+    ///         rngLocked, buy tickets, verify write key grew, verify read key unchanged.
     function testWriteSlotIsolationAcrossBufferStates() public {
         // === Round 1: Verify at level 2 ===
         _driveToLevel(3);
@@ -1702,12 +1580,10 @@ contract TicketLifecycleTest is DeployProtocol {
         // Clear rngLocked for _driveToLevel to work (it skips buys when locked)
         _setRngLocked(false);
 
-        // === Round 2: Drive to level 4+ (writeSlot toggles with transitions) ===
+        // === Round 2: Drive to level 4+ ===
         _driveToLevel(5);
         uint256 L2 = game.currentLvl();
         assertGe(L2, 4, "Must reach at least level 4");
-        // The writeSlot should have toggled (or been toggled multiple times).
-        // Regardless of the current value, the isolation must hold.
 
         (uint24 lvl2, bool jackpot2, , , ) = game.purchaseInfo_g1027();
         uint24 target2 = jackpot2 ? lvl2 : lvl2 + 1;
@@ -1737,20 +1613,14 @@ contract TicketLifecycleTest is DeployProtocol {
             "R2: Write-key queue must have entries after purchase");
         assertEq(_queueLength(readKey2), readBefore2,
             "R2: Read-key queue must be unchanged");
-
-        // Both rounds demonstrate write-slot isolation. If ws1 != ws2, we have
-        // proven isolation on both physical buffer sides. If ws1 == ws2 (toggled
-        // even number of times), isolation still holds at different game levels.
-        // The key property: purchases ALWAYS go to _tqWriteKey, never _tqReadKey.
     }
 
     // =========================================================================
     // Mid-Day RNG Path Tests
     // =========================================================================
 
-    /// @notice Verify that the mid-day swap is conditional: only happens when
-    ///         _ticketQueueLength(writeKey) > 0 AND ticketsFullyProcessed == true.
-    ///         When conditions aren't met, no swap occurs and tickets wait for daily path.
+    /// @notice A mid-day request with nothing on the write side of the ticket buffer does not
+    ///         swap it. The same request with one ticket order waiting does.
     function testMidDaySwapConditional_NoTickets() public {
         // Drive to a state where daily processing has occurred (ticketsFullyProcessed = true)
         // but no new tickets have been purchased since.
@@ -1767,7 +1637,6 @@ contract TicketLifecycleTest is DeployProtocol {
             if (!ok) break;
         }
 
-        // Record write slot state before mid-day RNG attempt
         uint8 wsBefore = _getWriteSlot();
 
         // Purchase a lootbox to create pending lootbox RNG demand
@@ -2024,9 +1893,9 @@ contract TicketLifecycleTest is DeployProtocol {
         _assertZeroStranding(1, uint24(finalLevel));
     }
 
-    /// @notice Scenario: Read slot NOT fully processed when mid-day RNG fires.
-    ///         The swap should be skipped (ticketsFullyProcessed == false), and
-    ///         the existing read-slot processing should continue via daily path.
+    /// @notice Scenario: a mid-day request is tried after a single mineRun on a large cohort,
+    ///         while the read side may still be pending. The daily path then drains everything
+    ///         with no stranding.
     function testMidDaySwapSkipped_ReadNotDrained() public {
         _driveToLevel(2);
         uint256 reached = game.currentLvl();
@@ -2053,11 +1922,6 @@ contract TicketLifecycleTest is DeployProtocol {
         // Try to trigger mid-day lootbox RNG
         _purchaseWithLootbox(buyer1, 0, 0.5 ether);
         _tryMiddayRequest();
-
-        // If ticketsFullyProcessed is false, the swap condition (AM:735) is not met.
-        // Write slot should NOT have changed from the mid-day path.
-        // (Daily path already swapped once, and mid-day should NOT swap again
-        //  because read isn't drained yet.)
 
         // Drive everything to completion via daily path
         for (uint256 i = 0; i < 100; i++) {
@@ -2153,14 +2017,8 @@ contract TicketLifecycleTest is DeployProtocol {
         _buyTickets(buyer1, 16000);
         _buyTickets(buyer2, 16000);
 
-        // First mineFlip should swap and start processing, NOT request RNG.
-        // We can verify by checking that rngLockedFlag is still false after the call.
-        // If RNG was requested, rngLockedFlag would be set to true.
         _fulfillVrfIfPending();
 
-        // Read rngLockedFlag before mineFlip (slot 0, offset 19 = bit 152)
-        // The daily drain gate (AM:204-219) should process tickets and return
-        // before ever reaching the daily RNG step.
         (bool ok, ) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
         assertTrue(ok, "mineFlip should succeed (STAGE_TICKETS_WORKING)");
 
@@ -2271,7 +2129,7 @@ contract TicketLifecycleTest is DeployProtocol {
     }
 
     /// @notice Run extra mineFlip + VRF cycles on the current day to flush any
-    ///         in-flight phase transition work (FF drain, ticket processing, etc.)
+    ///         in-flight work (FF drain, ticket processing, etc.)
     ///         that the _driveToLevel loop left unfinished.
     function _flushAdvance() internal {
         for (uint256 j = 0; j < 80; j++) {
@@ -2322,7 +2180,7 @@ contract TicketLifecycleTest is DeployProtocol {
     ///      assertion still reads the real FF queue. Mirrors the production roll of the entry
     ///      sweep (`seed = EntropyLib.hash4(rngWord, player, BOX_OPEN_TAG, nonce)`, far iff
     ///      `uint16(seed) % 100 < 20`, tickets iff `uint16(seed >> 40) % 20 < 8`), which is why a
-    ///      drift in that mapping surfaces as a failed FF-growth assertion rather than as a
+    ///      drift in that mapping surfaces as a failed far-future assertion rather than as a
     ///      quietly-vacuous pass.
     function _farRollWord(uint48 buffer, address player) internal view returns (uint256) {
         for (uint256 n = 1; n < 10_000; ++n) {
@@ -2371,7 +2229,7 @@ contract TicketLifecycleTest is DeployProtocol {
     uint256 private constant BOX_OPEN_TAG = 0x426f784f70656e;
     /// @dev vrfSubscriptionId at slot 32 (golden layout).
     uint256 private constant VRF_SUB_ID_SLOT = GameSlots.VRF_SUBSCRIPTION_ID;
-    /// @dev ticketBufferLevels (uint48) at slot 5 byte 10: even-parity level stamp in its low 24
+    /// @dev ticketBufferLevels (uint48) at byte 10 of its slot: even-parity level stamp in its low 24
     ///      bits, odd-parity stamp in its high 24 bits.
     uint256 private constant TICKET_BUFFER_LEVELS_SLOT = GameSlots.TICKET_BUFFER_LEVELS;
     uint256 private constant TICKET_BUFFER_LEVELS_SHIFT = 80;
@@ -2428,7 +2286,6 @@ contract TicketLifecycleTest is DeployProtocol {
     ///      pending value clears the request threshold) requests through mineFlip, the coordinator answers with
     ///      `word` (a mid-day word is stored verbatim: no nudge applies), and the engine publishes
     ///      it and opens the sealed cohort's orders as a read consumer until the session completes.
-    ///      This replaces the removed per-index word map that tests used to poke.
     function _openWithMiddayWord(address requester, uint256 word) internal {
         uint256 subId = uint256(vm.load(address(game), bytes32(VRF_SUB_ID_SLOT)));
         mockVRF.fundSubscription(subId, 100e18); // the mid-day path keeps a native floor
@@ -2468,8 +2325,8 @@ contract TicketLifecycleTest is DeployProtocol {
     uint256 private constant QUEUED_ORDER_DOMAIN = 0x5175657565644f72646572;
 
     /// @dev The entry sweep's per-box seed for the FIRST queued entry of `player` in `buffer`:
-    ///      hash4(hash4(QUEUED_ORDER_DOMAIN, word, buffer, position), walletId, BOX_OPEN_TAG, nonce),
-    ///      where the nonce is the box's 1-based position in the entry (LootboxModule._rollBoxes).
+    ///      hash3(BOX_OPEN = 19, root, nonce), where root = hash3(BOX_ORDER = 20, word, position) and
+    ///      the nonce is the box's 1-based position in the entry (LootboxModule._rollBoxes).
     function _boxSeed(uint256 word, uint48 buffer, address player, uint256 nonce) internal view returns (uint256) {
         uint32 id = game.walletIdOf_g3120(player);
         uint256 n = RecyclingState.boxCount(address(game), buffer);
@@ -2523,8 +2380,8 @@ contract TicketLifecycleTest is DeployProtocol {
     // ==================== RNG State Helpers ====================
 
     /// @notice Set rngLockedFlag in game contract storage via vm.store.
-    /// @dev rngLockedFlag is bool at slot 0, offset 21 bytes (bit 168).
-    ///      Reads slot 0, sets/clears bit 168, writes back.
+    /// @dev rngLockedFlag is bool at slot 0, offset 19 bytes (bit 152).
+    ///      Reads slot 0, sets/clears bit 152, writes back.
     function _setRngLocked(bool locked) internal {
         uint256 slot0 = uint256(vm.load(address(game), bytes32(uint256(SLOT_0))));
         if (locked) {

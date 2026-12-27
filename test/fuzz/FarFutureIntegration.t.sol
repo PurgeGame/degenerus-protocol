@@ -17,8 +17,8 @@ contract FFKeyComputer is DegenerusGameStorage {
 }
 
 /// @title FarFutureIntegrationTest -- Multi-level lifecycle proving zero FF ticket stranding
-/// @notice Deploys the full 23-contract protocol via DeployProtocol, drives the game through
-///         level transitions past level 8 (where constructor-deposited FF entries exist), and
+/// @notice Deploys the full protocol via DeployProtocol, drives the game through
+///         level transitions past level 8 (where genesis FF entries exist), and
 ///         verifies that `runTicketWork_g1150` (`_drainQueue`) drains FF
 ///         queues after the lastPurchaseDay latch.
 ///
@@ -33,9 +33,9 @@ contract FFKeyComputer is DegenerusGameStorage {
 ///         drained only through `runTicketWork_g1150`.
 ///
 ///         Key assertions:
-///         1. Constructor pre-queues 2 unique addresses in FF key at levels 2+ (sDGNRS + VAULT)
-///            (ticketQueue stores unique addresses, not ticket counts; each address gets 16 tickets
-///            tracked separately in entriesOwedPacked); level 1 itself is near, not FF.
+///         1. Genesis queues 2 wallets in the FF key at levels 2+ (sDGNRS + VAULT)
+///            (ticketQueue packs wallet IDs, not ticket counts; each wallet's entries are
+///            tracked separately); level 1 itself is near, not FF.
 ///         2. Game advances past level 7 without reverting (proves FF processing works)
 ///         3. FF queues for processed levels drain to zero (addresses removed after processing)
 ///
@@ -74,10 +74,9 @@ contract FarFutureIntegrationTest is DeployProtocol {
         // --- Phase 1: Verify initial state ---
         assertEq(game.currentLvl(), 0, "Initial level should be 0");
 
-        // Verify constructor pre-queued FF entries at levels 6, 7, 8.
-        // ticketQueue[_ticketQueueStorageKey(key)] is an address[] of unique buyers. The constructor queues tickets
-        // for 2 addresses (sDGNRS and VAULT) at each level, so the array length is 2.
-        // Each address has 16 tickets tracked in entriesOwedPacked (not in the array length).
+        // Verify genesis queued FF entries at levels 6, 7, 8.
+        // The queue packs wallet IDs: 2 wallets (sDGNRS and VAULT) at each level, so its length
+        // is 2. Each wallet's entry count is tracked outside the queue.
         uint256 ffLen6 = _ffQueueLength(6);
         assertEq(ffLen6, 2, "Constructor should pre-queue 2 FF addresses at level 6 (sDGNRS + VAULT)");
 
@@ -96,10 +95,6 @@ contract FarFutureIntegrationTest is DeployProtocol {
         //   1. nextPrizePool > _levelPrizePool(level) (prize pool target met)
         //   2. mineFlip daily cycles: ticket processing -> VRF -> daily jackpot -> if target met,
         //      transition to jackpot phase -> 1 or 3 jackpot days -> phase transition -> level++
-        //
-        // To fast-track: seed nextPrizePool to 49.9 ETH (just below 50 ETH target), buy a small
-        // quantity to push it over, then drive the advance cycle. This avoids burning gas on
-        // hundreds of purchases just to fill the pool.
 
         uint256 simTime = block.timestamp; // start at 86400 (deploy time)
 
@@ -138,10 +133,6 @@ contract FarFutureIntegrationTest is DeployProtocol {
         }
 
         // --- Phase 3: Assert game advanced past FF-containing levels ---
-        // Level L's lastPurchaseDay latch drains the far-future pool for level L+2, one
-        // level at a time, strictly before L's own L->L+1 transition (see the loop comment
-        // above); reaching level 7 already implies levels 6's and 5's own latches (draining
-        // pools 8 and 7) have fired, and the loop runs to level 9 for margin.
         uint256 finalLevel = game.currentLvl();
         emit log_named_uint("Final level reached", finalLevel);
         assertGe(finalLevel, 7, "Game should advance past level 6, whose latch drains the level-8 FF pool");

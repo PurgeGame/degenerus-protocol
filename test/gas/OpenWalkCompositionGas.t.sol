@@ -63,8 +63,7 @@ contract OpenWalkCompositionGas is DeployProtocol {
         emit log_named_uint("intrinsic_tx_gas_context", INTRINSIC_TX_GAS);
 
         // The `_pendingBoxCount` O(1) drained gate: a fully-drained ring's NoWork probe never
-        // walks the ring, so the probe cost is (a) small and (b) INDEPENDENT of ring size —
-        // pre-gate this scaled ~4.7k gas per subscriber (≈4.9M at the 1000 cap, cold).
+        // walks the ring, so the probe cost is (a) small and (b) INDEPENDENT of ring size.
         assertLt(g1000, 200_000, "drained-ring NoWork probe is O(1), not a ring scan");
         uint256 spread = g1000 > g100 ? g1000 - g100 : g100 - g1000;
         assertLt(spread, 25_000, "drained-ring NoWork probe cost is ring-size independent (the counter gate, not a scan)");
@@ -136,7 +135,7 @@ contract OpenWalkCompositionGas is DeployProtocol {
         require(_countPendingAfking() == 0, "fixture: ring fully drained pre-probe");
 
         _coolProtocol();
-        // The crank has a craps arm now, so a drained RING is not a drained CRANK until the table
+        // The crank has a craps arm, so a drained RING is not a drained CRANK until the table
         // is quiet too — otherwise this probe measures the craps leg finding a window to shut.
         // Quieting a scheduled table can itself request another word. Fulfill and
         // publish that request, then finish its consumers before measuring NoWork.
@@ -184,7 +183,7 @@ contract OpenWalkCompositionGas is DeployProtocol {
     }
 
     /// @dev Drive a fresh new-day STAGE then land the day's word (the per-sub stamp becomes a
-    ///      ready box). Ported verbatim from V56AfkingGasMarginal.
+    ///      ready box).
     function _runStageNewDay(uint256 vrfWord) internal {
         _settleGame(vrfWord ^ 0xF00D);
         vm.warp(block.timestamp + 1 days);

@@ -13,8 +13,8 @@ import {CrapsPins} from "./CrapsPins.sol";
 import {CrapsBattle, IFlipCoin, ICoinflipStake, IGameCraps} from "../../contracts/CrapsBattle.sol";
 import {FlipRoundLib} from "../../contracts/libraries/FlipRoundLib.sol";
 
-/// @dev Points the three pins (game slots, FLIP) at doubles. Overrides nothing else, so every rule
-///      under test is the shipped one.
+/// @dev The shipped table with this suite's read taps. It overrides nothing, so every rule under
+///      test is the shipped one.
 contract CrapsSlipHarness is CrapsViews {
     /// @dev The suite's oracle. `resolveSlipAt` / `resolveHandsAt` and the scripted-dice replay
     ///      were cut from production — they cost this contract its EIP-170 headroom and settlement
@@ -627,8 +627,8 @@ contract CrapsSlipTest is CrapsPins {
         assertEq(craps.betOf(betId).slot, slot, "the slip did not seat at the battle");
     }
 
-    /// @dev Sweep tables and hold every run to its arithmetic: the final bankroll is exactly what an
-    ///      independent replay of the base-board ledger — escalator multiple and second-chance coin
+    /// @dev Sweep tables and hold the engine to the reference run and its arithmetic: the final
+    ///      bankroll is exactly what an independent replay of the base-board ledger — escalator multiple and second-chance coin
     ///      included — produces, and each stop reason means what it says.
     function test_slipStopsHonestlyAndConservesTheBankroll() public {
         Craps.Bets memory b;
@@ -736,7 +736,7 @@ contract CrapsSlipTest is CrapsPins {
     }
 
     /// @dev The slip settles through the same lean path, one flip, same rounding — and pays what
-    ///      the preview says, with the run's dice on the receipt.
+    ///      the preview says, with the same two figures on the receipt.
     function test_slipSettlesLikeItPreviews() public {
         Craps.Bets memory b;
         b.passLine = 3;
@@ -772,12 +772,6 @@ contract CrapsSlipTest is CrapsPins {
         }
         revert("no settlement event");
     }
-
-    // ---------------------------------------------------------------------------------------
-    // Rakeback
-    // ---------------------------------------------------------------------------------------
-
-    /// @dev Theo is the closed-form expected loss of the board, and the comp is a fixed slice of
 
     /// @dev The roll budget is what turns the slip's gas bound from a probability into a
     ///      guarantee: judged between shooters, so every hand still settles whole, and exhausting
@@ -950,10 +944,6 @@ contract CrapsSlipTest is CrapsPins {
         }
         assertGt(checked, 0, "no paying tables to check");
     }
-
-    // ---------------------------------------------------------------------------------------
-    // Odds allowance
-    // ---------------------------------------------------------------------------------------
 
     // ---------------------------------------------------------------------------------------
     // Shared table

@@ -64,8 +64,6 @@ contract ExternalDoorAccountsTest is DeployProtocol {
     //                              helpers
     // =====================================================================
 
-
-
     function _today() internal view returns (uint24) {
         return uint24((block.timestamp - 82_620) / 1 days) - uint24(ContractAddresses.DEPLOY_DAY_BOUNDARY) + 1;
     }

@@ -22,7 +22,8 @@ import {BucketSeed} from "../helpers/BucketSeed.sol";
 import {WalletSeed} from "../helpers/WalletSeed.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
 
-// ReviewFixes0924 — regression tests for the 2026-09-24 review fixes.
+// ReviewFixes0924 — regression tests for stall recovery, terminal routing, the vault's stETH
+// fallback and exact terminal shares.
 //
 //   T1  a VRF stall that recovers past the purchase deadline does not fire liveness before the
 //       next accepted logical round, without calendar credit (unit + integration).
@@ -302,9 +303,9 @@ contract DecimatorLegEndingIdleTest is RedemptionCloseTools {
         vm.etch(address(game), realCode);
     }
 
-    /// @dev The knee credit per resolved run is gone (60d31f775 / 72fc06f6c): mineFlip pays FLIP on
-    ///      the gas a call measured above its unpaid first MIN_REWARDED_GAS, whatever the outcome.
-    ///      A zero-quota run is still engine work and uses the same bounty rule as any other.
+    /// @dev mineFlip pays FLIP on the gas a call measured above its unpaid first
+    ///      MIN_REWARDED_GAS, whatever the outcome. A zero-quota run is still engine work under the
+    ///      same rule; it fits inside the unpaid gas, so even a registered keeper earns nothing.
     function test_ZeroQuotaRunUsesNormalKeeperBountyPolicy() public {
         vm.etch(address(game), type(ReviewClaimSeeder).runtimeCode);
         ReviewClaimSeeder(payable(address(game))).seedZeroQuotaRun(DLVL);

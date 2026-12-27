@@ -42,7 +42,7 @@ contract LivenessRequestWorker is DegenerusGame {
 ///           1. With VRF cooperating and WITHOUT moving time, fulfil any pending request and
 ///              crank mineFlip until it reverts (quiescence) or N cranks pass.
 ///           2. At quiescence the game must be sealed and idle: terminal revert is
-///              NotTimeYet, today's word exists, rngLocked is false, LR_MID_DAY == 0,
+///              NoWork, today's word exists, rngLocked is false, LR_MID_DAY == 0,
 ///              ticketsFullyProcessed is true (nothing staged without a worker), and
 ///              advanceDue() agrees (false) with the reverting advance.
 ///           3. The mid-day request worker (RngModule requestMinerRng_g4954, the one mineFlip's
@@ -116,8 +116,7 @@ contract AdvanceLivenessHandler is Test {
     bytes4 private constant E_NO_PENDING = bytes4(keccak256("NoPendingLootbox()"));
     bytes4 private constant E_BELOW_THRESHOLD = bytes4(keccak256("BelowThreshold()"));
     bytes4 private constant E_GAS_TOO_HIGH = bytes4(keccak256("GasTooHigh()"));
-    // The engine's idle signal is NoWork() (MinerModule, 60d31f775); the old advance's
-    // NotTimeYet() no longer exists. The constant keeps its role: the expected quiescence error.
+    // The engine's idle signal (MinerModule): the expected quiescence error.
     bytes4 private constant E_NOT_TIME_YET = bytes4(keccak256("NoWork()"));
     bytes4 private constant E_RNG_NOT_READY = bytes4(keccak256("RngNotReady()"));
     bytes4 private constant E_RNG_LOCKED = bytes4(keccak256("RngLocked()"));
@@ -131,7 +130,7 @@ contract AdvanceLivenessHandler is Test {
     // ---- violation codes ----
     uint8 public constant V_NONE = 0;
     uint8 public constant V_NO_QUIESCENCE = 1; // N cranks all succeeded
-    uint8 public constant V_TERMINAL_REVERT = 2; // quiesced on something other than NotTimeYet
+    uint8 public constant V_TERMINAL_REVERT = 2; // quiesced on something other than NoWork
     uint8 public constant V_LATCH_STUCK = 3; // LR_MID_DAY set at quiescence
     uint8 public constant V_NOT_SEALED = 4; // today's word missing / rng still locked at quiescence
     uint8 public constant V_STAGED_NO_WORKER = 5; // !ticketsFullyProcessed while idle and sealed
@@ -146,7 +145,7 @@ contract AdvanceLivenessHandler is Test {
     struct Violation {
         uint8 code;
         bytes4 selector; // terminal advance revert, or the request revert for V_REQUEST_BLOCKED
-        uint8 phase; // 0 same-day, 1 after CRAPS probe, 2 next-day, 3 next-day after probe
+        uint8 phase; // 0 same-day, 1 after donor probe, 2 next-day, 3 next-day after probe
         uint256 cranks;
         uint24 level;
         uint24 wallDay;
@@ -381,7 +380,7 @@ contract AdvanceLivenessHandler is Test {
 
     /// Biased compound: reach a sealed NORMAL last purchase day with the frozen next-level
     /// pool non-empty and tickets on the write side, then fire a mid-day request, fulfil and
-    /// drain it through mineFlip/mineFlip. The liveness post-condition then judges it.
+    /// drain it through mineFlip. The liveness post-condition then judges it.
     function actLastPurchaseDayMidday(uint256 seed) external action("lastPurchaseDayMidday") {
         ghost_biasedRuns++;
         if (game.gameOver()) return;
@@ -580,7 +579,7 @@ contract AdvanceLivenessHandler is Test {
             }
             if (!ok) {
                 vm.stopRecord();
-                // One engine selects every action (60d31f775): its idle stop is NoWork().
+                // One engine selects every action: its idle stop is NoWork().
                 return (true, _sel(ret), cranks);
             }
             if (!_engineWrote()) return (false, E_NO_PROGRESS_MARK, cranks + 1);
@@ -983,7 +982,7 @@ contract AdvanceLivenessHandler is Test {
         return RecyclingState.dailyWord(address(game), uint24(day));
     }
 
-    /// Queue slots recycle 1..100 under an absolute-level tag (c729ecfc9): read through the
+    /// Queue slots recycle 1..100 under an absolute-level tag: read through the
     /// authenticated physical slot.
     function _queueLen(uint24 key) internal view returns (uint256) {
         return TQ.length(address(game), key);

@@ -7,11 +7,10 @@ import {GameSlots} from "../helpers/GameSlots.sol";
 import {GameTimeLib} from "../../contracts/libraries/GameTimeLib.sol";
 
 /// @title DegenesisDailyEngine -- the daily phase through and just after the Degenesis week
-/// @notice Spec checks 12, 15, 17 and 19 on the Degenesis timeline (deploy on day index 1, sale
+/// @notice Runs on the Degenesis timeline (deploy on day index 1, sale
 ///         on 2..8, main launch on 9), driven by real purchases and the real miner engine with
 ///         mock VRF. The next pool is filled past the 50 ETH level-1 target with real ticket
-///         buys on the deploy day; only the at/below-target boundary cases write the next pool
-///         directly (a real buy cannot land on an exact wei target).
+///         buys on the deploy day.
 contract DegenesisDailyEngine is DegenesisFixture {
     uint8 internal constant STAGE_RNG_REQUESTED = 1;
     uint8 internal constant STAGE_PURCHASE_DAILY = 6;
@@ -173,7 +172,7 @@ contract DegenesisDailyEngine is DegenesisFixture {
         assertEq(_jackpotFlags() & JACKPOT_TURBO, JACKPOT_TURBO, "turbo latched at the day-9 request");
     }
 
-    // ------------------------------------------------------------------ check 19: day-9 request
+    // ------------------------------------------------------------------ day-9 request
 
     /// @notice At the day-9 request the next pool exceeds _levelPrizePool(0) (50 ETH): it latches
     ///         lastPurchaseDay with JACKPOT_TURBO, the level becomes 1 at that request, and level
@@ -302,7 +301,7 @@ contract DegenesisDailyEngine is DegenesisFixture {
         assertEq(_level(), 1, "level 1");
     }
 
-    // ------------------------------------------------------------------ check 15/17: battles
+    // ------------------------------------------------------------------ battles
 
     /// @notice No jackpot battle locks, and no _JACKPOT_BATTLE_PENDING bit is set, for any window
     ///         day before the first window day (index 3): the requests on days 2 and 3 lock

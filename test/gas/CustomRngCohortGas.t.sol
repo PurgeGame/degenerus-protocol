@@ -42,7 +42,7 @@ contract CustomRngCohortGasTest is DeployProtocol {
             crapsBattle.enterBattle(slot, BOARD, 255);
         }
         vm.warp(vm.getBlockTimestamp() + 60);
-        // Craps windows ride the normal RNG round (6d0e64b09): the close binds the field to the
+        // Craps windows ride the normal RNG round: the close binds the field to the
         // write buffer and makes no request of its own; the ordinary mid-day request, for which a
         // closed window on the write buffer is work that waives the pending-value gates, seals it.
         uint256 requestBefore = mockVRF.lastRequestId();

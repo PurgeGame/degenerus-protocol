@@ -6,8 +6,8 @@ import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 
 /// @title QuestShieldCrossDayDoubleConsume
-/// @notice Candidate F3 regression: a partial (non-completing) quest action on a rolled missed
-///         day must leave the player NO WORSE OFF than doing nothing.
+/// @notice A partial (non-completing) quest action on a rolled missed day must leave the player
+///         NO WORSE OFF than doing nothing.
 ///
 ///         `_questSyncState` measures the missed-day gap from `anchorDay`
 ///         (= lastActiveDay, else lastCompletedDay). The anchor only advances on a completion,
@@ -40,7 +40,7 @@ contract QuestShieldCrossDayDoubleConsume is DeployProtocol {
 
     /// @notice Two players, one shared timeline, identical starting state. The ONLY difference is
     ///         whether the player performs an accounting-neutral partial action on rolled day 12.
-    ///         After the fix, both keep the streak: acting is no longer worse than idling.
+    ///         Both keep the streak: acting is no worse than idling.
     function test_PartialActionOnRolledMissDayMatchesIdling() public {
         address actor = makeAddr("partial-actor");
         address control = makeAddr("idle-control");
@@ -77,7 +77,7 @@ contract QuestShieldCrossDayDoubleConsume is DeployProtocol {
         _partialFlip(actor);
         _partialFlip(control);
 
-        // PARTIAL day-13 sync (fixed): the floor advances to lastSyncDay-1 = 11, so gap={12}=1,
+        // PARTIAL day-13 sync: the floor advances to lastSyncDay-1 = 11, so gap={12}=1,
         //   missed=1 <= shield(1) => streak PRESERVED (day 11 was already billed on day 12).
         // IDLE day-13 sync: anchor 10, gap={11,12}=2, shield 2, 2 > 2 is false => PRESERVED.
         uint256 partialStreak = _streak(actor);

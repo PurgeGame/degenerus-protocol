@@ -78,29 +78,21 @@ contract EconHarness is CrapsViews {
 ///         question is not whether a house bankroll survives, it is whether the expected mint
 ///         comes to less than the burn at every round, depth and target a battle may be opened on.
 ///
-/// @dev THE ARGUMENT CHANGED WITH THE PAYOUT TABLE. It used to run:
-///
-///        burn      = bankroll                          (taken at placement, in full)
-///        E[mint]   = bankroll - (the house edge)       every leg carries one, none is zero-edge
-///        =>  E[mint] < burn
-///
-///      The middle line is now FALSE. Place 4/10 pay 2:1 and place 5/9 pay 3:2, which are the
-///      exact true odds of those bets in this ride-to-the-seven-out model, so those four legs
-///      carry NO edge at all. A ticket may name every chip it picks on them, and the dice may
-///      scatter the rest there too — so a legal board can be a fair game end to end, and the
-///      per-leg edge is no longer a floor under anything.
-///
-///      What holds instead, and holds on EVERY board including a fair one:
+/// @dev THE ARGUMENT HOLDS ON EVERY BOARD, a fair one included. Place 4/10 pay 2:1 and place 5/9
+///      pay 3:2, the exact true odds of those bets in this ride-to-the-seven-out model, so those
+///      four legs carry NO edge. A ticket may name every chip it picks on them, and the dice may
+///      scatter the rest there too, so a legal board can be a fair game end to end and the per-leg
+///      edge is no floor under anything.
 ///
 ///        burn        = bankroll                        (taken at placement, in full)
 ///        E[won]      <= bankroll                       fair legs are a martingale; the rest bleed
 ///        E[paid]     = E[won x 1{goal}] < E[won]       A BUST PAYS NOTHING AND IS DELETED
 ///        =>  E[mint] < burn
 ///
-///      The deletion is what does the work now. A run that goes broke chasing its target hands
-///      back nothing — not to the player, not to the winner, not to any pot — so whatever it was
-///      still holding is simply never re-minted. That is a strictly positive take on every board
-///      the table can be dealt, fair legs and all.
+///      The deletion is what does the work. A run that goes broke chasing its target hands back
+///      nothing — not to the player, not to the winner, not to any pot — so whatever it was still
+///      holding is simply never re-minted. That is a strictly positive take on every board the
+///      table can be dealt, fair legs and all.
 ///
 ///      The per-leg edges are pinned by `test_houseEdgeConverges` over 200k hands at 4 sigma in
 ///      `Craps.t.sol`, the four zeroes included. What is checked HERE is the composition — that a
@@ -136,8 +128,7 @@ contract CrapsEconomicsTest is CrapsPins {
     /// @dev The round every fixture here plays, in whole FLIP: ten chips of a hundred.
     uint32 internal constant PLAYED = 1000;
 
-    /// @dev Boards are chip COUNTS now — seven of the round's ten, wherever they go. The shapes
-    ///      keep the leg proportions the theo argument was written against.
+    /// @dev Boards are chip COUNTS: seven of the round's ten, wherever they go.
     function _board(uint256 which) internal pure returns (Craps.Bets memory b) {
         if (which == 0) {
             b.passLine = 3;
@@ -211,7 +202,7 @@ contract CrapsEconomicsTest is CrapsPins {
         emit log_named_uint("expected credit ", expectedCredit);
         emit log_named_uint("realised credit ", coinflip.totalCredited());
 
-        // Centred, not shaded upward: the rounding granule is tiny against 800 runs, so the two
+        // Centred, not shaded upward: the rounding granule is tiny against 400 runs, so the two
         // totals sit almost exactly on each other.
         assertGt(expectedWon, 0, "no goal run came home");
         assertEq(coinflip.totalCredited(), expectedCredit, "previewed credit != realised credit");

@@ -37,9 +37,6 @@ async function main() {
   console.log(`  Network:  ${network}`);
   console.log("");
 
-  // =========================================================================
-  // Phase 1: Deploy mock external contracts
-  // =========================================================================
   console.log("Phase 1: Deploying mock contracts...");
 
   const mockVRF = await deploy("MockVRFCoordinator");
@@ -54,9 +51,6 @@ async function main() {
   console.log(`  MockStETH:          ${mocks.STETH_TOKEN}`);
   console.log("");
 
-  // =========================================================================
-  // Phase 2: Predict protocol addresses
-  // =========================================================================
   console.log("Phase 2: Predicting protocol addresses...");
 
   const startingNonce = await deployer.getNonce();
@@ -76,9 +70,6 @@ async function main() {
   console.log(`  Deploy day boundary: ${deployDayBoundary}`);
   console.log("");
 
-  // =========================================================================
-  // Phase 3: Patch ContractAddresses.sol + recompile
-  // =========================================================================
   console.log("Phase 3: Patching ContractAddresses.sol + recompiling...");
 
   patchContractAddresses(predicted, external, deployDayBoundary, vrfKeyHash);

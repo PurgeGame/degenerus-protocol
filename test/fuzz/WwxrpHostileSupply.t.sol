@@ -26,8 +26,8 @@ contract WwxrpHostileSupply is DeployProtocol {
         if (!done) mockVRF.fulfillRandomWords(id, uint256(keccak256(abi.encode(id, vm.getBlockTimestamp()))));
     }
 
-    /// @dev Crank one wall day to its seal; returns false if any advance reverted for a reason
-    ///      other than "nothing to do".
+    /// @dev Crank one wall day to its seal; returns false if any advance reverted or the day
+    ///      did not seal.
     function _runDay() internal returns (bool clean) {
         vm.warp(vm.getBlockTimestamp() + 1 days);
         for (uint256 i; i < 200; ++i) {

@@ -55,9 +55,7 @@ contract CrapsScheduledCursorTest is CrapsPins {
     // A. The cursor's life
     // ════════════════════════════════════════════════════════════════════════
 
-    /// @dev THE CURSOR IS BORN IN THE CONSTRUCTOR, pointing at genesis + 1: the deployment day is
-    ///      a warm-up day with no windows, marked consumed at birth, so the first owed slot is
-    ///      tomorrow's separator and nothing can fall behind initialization.
+    /// @dev An opened day's window terms are unchanged after later days replace its daily word.
     function testFuzz_OpenedTermsSurviveDailyWordRetirement(uint256 word) public {
         word = bound(word, 2, type(uint256).max);
         vm.warp(vm.getBlockTimestamp() - ((vm.getBlockTimestamp() - 82_620) % 1 days) + 1);
@@ -105,6 +103,9 @@ contract CrapsScheduledCursorTest is CrapsPins {
         assertGt(craps.minerSlot(), head);
     }
 
+    /// @dev THE CURSOR IS BORN IN THE CONSTRUCTOR, pointing at genesis + 1: the deployment day is
+    ///      a warm-up day with no windows, marked consumed at birth, so the first owed slot is
+    ///      tomorrow's separator and nothing can fall behind initialization.
     function test_theCursorIsBornAtGenesisPlusOne() public {
         // CREATE's isolated-test nonce can collide with the etched Game pin. Deploy the
         // actual production constructor at a distinct CREATE2 address, then add readers.

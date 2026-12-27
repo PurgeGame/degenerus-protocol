@@ -58,7 +58,7 @@ contract FlipTombstone is DeployProtocol {
     ///      all minted to CREATOR.
     uint256 internal constant DGVB_INITIAL_SUPPLY = 1_000_000_000_000 * 1e18;
 
-    /// @dev uint128 maximum (the _toUint128 cap boundary).
+    /// @dev uint128 maximum (the allowance width).
     uint256 internal constant U128_MAX = type(uint128).max;
 
     address internal constant GAME = ContractAddresses.GAME;
@@ -135,7 +135,7 @@ contract FlipTombstone is DeployProtocol {
     }
 
     // =====================================================================
-    //         (c) ONE-SHOT — a second flood is a no-op (early-return)
+    //         (b) ONE-SHOT — a second flood is a no-op (early-return)
     // =====================================================================
 
     /// @notice A second tombstoneAtGameOver() is a no-op: allowance += EXACTLY 1e18 total (not 2e18)
@@ -167,7 +167,7 @@ contract FlipTombstone is DeployProtocol {
     }
 
     // =====================================================================
-    //              (d) GAME-GATED — non-GAME caller reverts
+    //              (c) GAME-GATED — non-GAME caller reverts
     // =====================================================================
 
     /// @notice A non-GAME sender cannot flood — reverts OnlyGame.
@@ -191,7 +191,7 @@ contract FlipTombstone is DeployProtocol {
     }
 
     // =====================================================================
-    //   (e) FLOOD ADD — exact below the cap, saturating above it
+    //   (d) FLOOD ADD — exact below the cap, saturating above it
     // =====================================================================
 
     /// @notice The flood add is exact at a realistic high allowance (a large
@@ -262,7 +262,7 @@ contract FlipTombstone is DeployProtocol {
     }
 
     // =====================================================================
-    //  TASK 2 — (f) DGVF claim-safe on a 1e18-inflated allowance share
+    //  (e) DGVF claim-safe on a 1e18-inflated allowance share
     // =====================================================================
 
     /// @notice The DGVF pro-rata FLIP claim (DegenerusVault.burnCoin) does NOT overflow / revert

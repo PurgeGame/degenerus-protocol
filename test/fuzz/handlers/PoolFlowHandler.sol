@@ -11,32 +11,21 @@ import {BoxOrderLib} from "../../helpers/BoxOrderLib.sol";
 /// @title PoolFlowHandler — invariant handler driving the four-pool value flow (pool conservation)
 /// @notice Exercises the operations that MOVE value between the four prize pools so the conservation oracle in
 ///         PoolConservation.inv.t.sol has real transfers to observe (a vacuous green — pools that never move —
-///         would prove nothing). Three actions:
-///           (1) buy      — a real ETH purchase; msg.value enters the campaign and is split toward the
-///                          next/future pools (and partly out to affiliate/jackpot/vault). Tracks the cumulative
-///                          msg.value actually sent as ghost_realInflow.
-///           (2) advance  — satisfies the daily purchase gate then drives mineFlip x3 + fulfills any pending
-///                          VRF. mineFlip is what triggers _consolidatePoolsAndRewardJackpots: the future->next,
-///                          next->current consolidation, the time-based future-take skim, and the jackpot
-///                          settlement that credits claimable. Each successful mineFlip bumps ghost_advances —
-///                          this is the non-vacuity witness that pool-to-pool transfers actually ran.
-///           (3) claim    — claimWinnings, a real ETH OUTFLOW (the claimable pool is debited and ETH leaves the
-///                          game to the actor). Tracks the realized payout delta as ghost_realOutflow.
+///         would prove nothing).
 ///
 /// @dev The conservation property this handler feeds is: the summed four-pool obligation is always backed by
 ///      ETH+stETH and never exceeds the real ETH that actually entered (startingBacking + ghost_realInflow) — an
 ///      internal transfer (future->next->current, skim, jackpot credit) can only RESHAPE the split across pools,
 ///      never inflate the total out of thin air. For that test to be honest the handler must move every wei
 ///      through real contract entrypoints: it NEVER vm.stores a pool value into existence (which would test the
-///      seeder, not the contract). The only vm cheats used are vm.deal (fund the actors' wallets) and vm.prank
-///      (act as an actor) — neither writes a pool. All pool mutation is the contract's own doing.
+///      seeder, not the contract). The only state-changing vm cheats used are vm.deal (fund wallets), vm.prank (act
+///      as an actor) and vm.warp (next day) — none writes a pool. All pool mutation is the contract's own doing.
 contract PoolFlowHandler is Test, ChainCallJudge {
     DegenerusGame public game;
     MockVRFCoordinator public vrf;
 
-    // --- Ghost ledger: the REAL ETH that crossed the contract boundary -------------------------------------
-    // ghost_realInflow  : Σ msg.value across successful buys (the only way fresh ETH enters the pools).
-    // ghost_realOutflow : Σ ETH paid out across successful claims (the only way pool-backing ETH leaves).
+    // --- Ghost ledger: the REAL ETH that entered the contract -----------------------------------------------
+    // ghost_realInflow : Σ msg.value across successful buys (the only way fresh ETH enters the pools).
     // The conservation oracle asserts sum(4 pools) <= startingBacking + ghost_realInflow: the obligation the
     // contract recognizes can never exceed the real ETH that funded it, so an unbacked-credit mint is caught.
     uint256 public ghost_realInflow;
@@ -44,7 +33,7 @@ contract PoolFlowHandler is Test, ChainCallJudge {
 
     // --- Non-vacuity witness: pool-to-pool transfers actually occurred -------------------------------------
     // Each successful mineFlip runs the consolidation/skim/jackpot transfer machinery. If this stays 0 the
-    // conservation property is vacuously true (nothing ever moved) and the plan FAILS acceptance.
+    // conservation property is vacuously true (nothing ever moved).
     uint256 public ghost_advances;
 
     // --- Call counters (coverage visibility) --------------------------------------------------------------

@@ -24,10 +24,9 @@ contract PinHarness is CrapsViews {
 }
 
 /// @title CrapsMutationPins -- relational branch pins, each fixed by the behaviour it changes
-/// @notice Three relational mutants of CrapsBattle outlived the oracle: the gap slot between two
-///         days resolving to a window instead of refusing, and a custom battle whose high lane is
-///         the smallest legal multiple (2) reading it as "below two". Each is a real branch with
-///         no test on it, pinned here.
+/// @notice Boundary branches of CrapsBattle: the gap slot between two days and the custom slot
+///         base are no battle, a custom slot that is a multiple of eight keeps the custom close,
+///         and a custom high lane at the smallest legal multiple (2) is a high seat.
 contract CrapsMutationPins is CrapsPins {
     PinHarness internal craps;
     uint128 internal constant LW = 600;

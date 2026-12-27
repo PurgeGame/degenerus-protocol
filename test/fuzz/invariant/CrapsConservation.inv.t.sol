@@ -200,10 +200,6 @@ contract CrapsConservationInv is CrapsPins {
         assertLe(craps.progressiveOf(), handler.ghost_subsidies(), "restored state must be green");
     }
 
-    /// @dev Drive one full window lifecycle by hand and prove the repeat-settle ledger is live:
-    ///      the field settles, the repeat walk credits zero, and the ghost the invariant reads
-    ///      stays zero — on a campaign that verifiably settled something (non-vacuous by
-    ///      construction, not by trust).
     /// @dev Drive the conversion door by hand and prove its rate ghost is live: a seeded bank
     ///      converts, the counter moves, and the rate check registered a clean pass.
     function test_falsifiable_conversionDoorIsLive() public {
@@ -213,6 +209,10 @@ contract CrapsConservationInv is CrapsPins {
         assertEq(handler.ghost_conversionRateBreaks(), 0, "a clean conversion must not mark the ghost");
     }
 
+    /// @dev Drive one full window lifecycle by hand and prove the repeat-settle ledger is live:
+    ///      the field settles, the repeat walk credits zero, and the ghost the invariant reads
+    ///      stays zero — on a campaign that verifiably settled something (non-vacuous by
+    ///      construction, not by trust).
     function test_falsifiable_repeatSettleLedgerIsLive() public {
         // Both seats take period 0 — the first window closeNextWindow shuts.
         handler.enterWindow(0, 1, 0, false);

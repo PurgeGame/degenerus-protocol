@@ -9,7 +9,7 @@ import {GameSlots} from "../../helpers/GameSlots.sol";
 import {BoxOrderLib} from "../../helpers/BoxOrderLib.sol";
 import {MintPaymentKind} from "../../../contracts/interfaces/IDegenerusGame.sol";
 
-/// @dev Self-check double for the backlog ranking: forwards everything to the production code, but
+/// @dev Self-check double for a stalled drain: forwards everything to the production code, but
 ///      after a mineRun that lowered one watched owed lane (the 32 bits at `shift` in `lane`),
 ///      writes the pre-call word back.
 contract StalledDrainGame {
@@ -107,9 +107,10 @@ contract PrematureLatcher {
 ///         call budget and at most two logical-day moves, must reach a sealed, idle day: terminal revert
 ///         NoWork (the engine idle signal), today's word recorded, rng unlocked, the mid-day latch clear, nothing
 ///         staged without a worker (ticketsFullyProcessed), advanceDue() consistent, and a
-///         mid-day lootbox request not blocked by MidDayActive. A CRAPS-table probe request
-///         (exempt from the pending-value gates) plus fulfil + cranks must return to the same
-///         idle state, and every Kth step the next day must seal. See AdvanceLivenessHandler.
+///         mid-day lootbox request not blocked by MidDayActive. A probe request by a credited VRF
+///         donor (a minimum box, whose missing pending value the donor's credit pays) plus
+///         fulfil + cranks must return to the same idle state, and every Kth step the next day
+///         must seal. See AdvanceLivenessHandler.
 contract AdvanceLiveness is DeployProtocol {
     AdvanceLivenessHandler public handler;
 
@@ -256,15 +257,9 @@ contract AdvanceLiveness is DeployProtocol {
         if (handler.ghost_violations() != 0) _logViolation(handler.firstViolation());
 
         // Non-vacuity. Coverage is accumulated (above) because one run can legitimately miss a shape.
-        // Measured over 65 default-profile runs (accumulated totals, seed 0xdeadbeef): checks 8,125,
-        // next-day checks 1,625, probe requests 7,457, probe on a last purchase day 226, lpd seals 204
-        // (turbo 110, normal 94), level transitions 1,067, x9 levels 78, x0 levels 45, mid-day requests
-        // 322 (latch set 159, on a last purchase day 132), VRF stalls 117 (daily 42, mid-day 75), foil
-        // buys 401 (pending at mid-day 282), biased compound reaching the last purchase day 215, checks
-        // whose cranking drained a frozen pool on a last purchase day 381 (273 under a second seed).
         // A late day arms its elapsed Craps windows, and their mid-day request freezes and drains the
         // next-level pool inside that cranking, before the donor probe or a handler request can: probe
-        // with a frozen pool and middayLatchOnLpdFrozenPool read 0 here and are logged, not required.
+        // with a frozen pool and middayLatchOnLpdFrozenPool are normally 0, so they are logged, not required.
         // Shapes seen at >= 1 per run are required from 16 runs; the rarer ones (x0 levels, a frozen
         // pool drained while cranking, daily stalls) from 48 runs.
         uint256 runs = vm.envOr("LIVE_COV_runs", uint256(0));
@@ -295,10 +290,8 @@ contract AdvanceLiveness is DeployProtocol {
     }
 
     /// @dev The unshrunk 20-action campaign counterexample (the shrinker's one-call version did
-    ///      not reproduce). Its next-day check works through two daily cycles, which the former
-    ///      flat 250-call cutoff (one direct coin-ticket round per call, 280 calls) misread as
-    ///      nontermination. Typed calls make any handler revert fail the replay instead of
-    ///      passing silently.
+    ///      not reproduce). Its next-day check works through two daily cycles. Typed calls make
+    ///      any handler revert fail the replay instead of passing silently.
     function test_BackloggedTicketJackpotStillReachesIdle() public {
         AdvanceLivenessHandler h = handler;
         h.actFulfill();
@@ -483,7 +476,7 @@ contract AdvanceLiveness is DeployProtocol {
         assertEq(handler.firstViolation().cranks, 1);
     }
 
-    /// Deterministic replay of the biased scenario — a quick regression for the seed bug.
+    /// @dev Deterministic replay of the biased last-purchase-day, mid-day scenario.
     function test_lastPurchaseDayMiddayScenario() public {
         for (uint256 s = 0; s < 6 && handler.ghost_violations() == 0; s++) {
             handler.actLastPurchaseDayMidday(uint256(keccak256(abi.encode("lpd-midday", s))) & ~uint256(1));

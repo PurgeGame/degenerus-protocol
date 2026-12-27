@@ -262,8 +262,7 @@ contract LootboxBoonCoexistence is DeployProtocol {
 
     /// @notice Parametric autoBuy: open 100 lootboxes with incrementing seeds while holding
     ///         a coinflip boon. Count how many produce boons in other categories.
-    ///         At least 1 must land in a non-coinflip category to prove the exclusivity
-    ///         gate is actually removed (not just untested).
+    ///         At least one roll must land in a non-coinflip category.
     function test_parametricAutoBuy_crossCategoryBoonFromLootbox() public {
         _completeDay(0xBEEF0001);
         vm.warp(block.timestamp + 1 days);
@@ -307,8 +306,6 @@ contract LootboxBoonCoexistence is DeployProtocol {
         }
 
         // With 100 attempts at max boon budget, we expect multiple cross-category hits.
-        // This is the definitive proof: the old code would produce 0 cross-category hits
-        // because the exclusivity gate returned early for any non-matching category.
         assertTrue(
             crossCategoryHits > 0,
             "Zero cross-category boons in 100 opens -- exclusivity gate may still be active"

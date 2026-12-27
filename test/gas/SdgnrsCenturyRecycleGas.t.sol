@@ -125,7 +125,9 @@ abstract contract SdgnrsRecycleGasFixture is BoundaryGasFixture {
     /// @dev The century-close branch alone: the cold checkpoint admitted to the branch, minus the
     ///      same cold checkpoint declined at the branch's admission check (delegatecall frame,
     ///      entry reads and return). The branch must fit TRANSITION_CLOSE, and the smallest
-    ///      allowance that admits the close must complete it inside its own meter.
+    ///      allowance that admits the close must complete it inside its own meter. The whole
+    ///      checkpoint (transition close + refill + 32 deity grants) stays inside the 10M
+    ///      realistic chunk limit.
     function _checkColdCloseBranch() internal {
         bytes memory realCode = address(game).code;
         vm.etch(address(game), type(RecycleSessionSeeder).runtimeCode);
@@ -173,7 +175,7 @@ abstract contract SdgnrsRecycleGasFixture is BoundaryGasFixture {
         uint256 osaka;
         GlamsterdamReprice.Result r;
         NewSlotCensus.Census census;
-        // Declared pessimal raise of the same records (survey logging only).
+        // Declared pessimal raise of the same records.
         PessimalRaise.Raise w;
     }
 
@@ -272,7 +274,7 @@ abstract contract SdgnrsRecycleGasFixture is BoundaryGasFixture {
         // setUp was a separate transaction. No production storage is read before measurement.
         // A realistic 10M allowance must succeed and complete the close; the engine keeps admitting
         // chunks while the allowance covers the next declared bound, so the call is reported, not
-        // bounded (the per-chunk bound is _checkColdCloseChunk).
+        // bounded (the per-chunk bound is _checkColdCloseBranch).
         vm.recordLogs();
         uint256 beforeGas = gasleft();
         game.mineRun{gas: 10_000_000}(0);

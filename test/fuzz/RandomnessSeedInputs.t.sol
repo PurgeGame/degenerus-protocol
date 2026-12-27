@@ -14,15 +14,15 @@ import {GameFunding} from "../helpers/GameFunding.sol";
 contract SeedInputSeeder is DegenerusGame, WalletSeed {
     function seed(address player, uint256 word, uint256 amount) external {
         // Reaching level 10 means every earlier level's queues materialized. Queue slots recycle
-        // 1..100 under a level tag (c729ecfc9): an unretired genesis queue would refuse the
-        // box's own future-level queue binding.
+        // 1..100 under a level tag: an unretired genesis queue would refuse the box's own
+        // future-level queue binding.
         TQ.retireCompleted(address(this), 10);
         level = 10;
         rngFlagsAndNudges = (rngFlagsAndNudges & ~(uint16(1) << 12)) | (uint16((2) & 1) << 12);
         rngFlagsAndNudges = (rngFlagsAndNudges & ~(uint16(1) << 12)) | (uint16((uint48(1) + 1) & 1) << 12);
         rngWordCurrent = word; _setRngSessionPublished(true); _setRngComplete(false);
         // A delivered read cohort reaches its human boxes only after its tickets materialized
-        // (consumer order: tickets, redemption, AFKing, human boxes; 60d31f775).
+        // (consumer order: tickets, redemption, AFKing, human boxes).
         ticketsFullyProcessed = true;
         humanReadComplete = false;
         // One sealed entry for `player` at read buffer 1, position 0: one box of `amount`.
@@ -96,7 +96,7 @@ contract RandomnessSeedInputsTest is DeployProtocol {
     }
 
     function testFuzz_BoxAmountDoesNotRerollIdentity(uint256 word, uint8 routeSeed) public {
-        // Final words 0 and 1 are never published (they leave a request waiting, 60d31f775):
+        // Final words 0 and 1 are never published (they leave a request waiting):
         // map them into the deliverable domain instead of rejecting runs.
         word = word < 2 ? word + 2 : word;
         uint8 route = routeSeed % 3;
@@ -122,8 +122,8 @@ contract RandomnessSeedInputsTest is DeployProtocol {
     }
 
     /// @dev Pinned queued-entry word (route 0) whose first box draws the ETH spin and recirculates
-    ///      part of its payout into a further box; found from the seed formula for the player's
-    ///      wallet ID at (buffer 1, position 0).
+    ///      part of its payout into a further box; found from the seed formula at (buffer 1,
+    ///      position 0). The spin scores 5, which pays more than three times its stake.
     function test_BoxAmountIdentityWithCappedSpinRecirculation() public {
         testFuzz_BoxAmountDoesNotRerollIdentity(3, 108);
     }

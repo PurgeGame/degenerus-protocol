@@ -238,7 +238,7 @@ library CrapsSlots {
 }
 
 /// @title GameSlotKeys
-/// @notice Derived storage keys for ID-keyed Game state, for tests reading a deployed Game.
+/// @notice Derived storage keys and field access for Game state, for tests on a deployed Game.
 library GameSlotKeys {
     /// @dev Wallet-table element `id` (key 0-159, owner lane 160-191, half passes 192-255).
     function walletElement(uint32 id) internal pure returns (bytes32) {

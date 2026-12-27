@@ -29,8 +29,7 @@ contract WBBKeyComputer is DegenerusGameStorage {
 ///
 ///         Read back through the production path (full deployment, real keys): per-level
 ///         owed entries at every level of the span equal the paid shape for
-///         quantity + floor(quantity / 5), the level past the span stays empty, and the
-///         extra entries equal one paid pass's entries per bonus pass.
+///         quantity + floor(quantity / 5), and the level past the span stays empty.
 contract WhaleBulkBuyBonusTest is DeployProtocol {
     event LootBoxBuy(uint32 indexed buyer, uint48 indexed index, uint32 position, uint256 amount);
 

@@ -6,7 +6,7 @@ import {DegenesisFixture} from "./helpers/DegenesisFixture.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
 import {GameTimeLib} from "../../contracts/libraries/GameTimeLib.sol";
 
-/// @title DegenesisTerminal -- Degenesis money at game over (check 11)
+/// @title DegenesisTerminal -- Degenesis money at game over
 /// @notice Hard endings, driven for real: idle or unfinished settlement reaches the
 ///         completion deadline, and a daily request can also remain unanswered for
 ///         14 days. Terminal setup splits every unsplit cohort, then releases the Vault budget and

@@ -46,27 +46,23 @@ export function patchForFoundry() {
     mockAddrs[mockNames[i]] = addr;
   }
 
-  // Predict protocol addresses starting at PROTOCOL_START_NONCE
   const predicted = predictAddresses(
     FOUNDRY_TEST_CONTRACT,
     PROTOCOL_START_NONCE
   );
 
-  // Build external addresses object
   const external = {
     STETH_TOKEN: mockAddrs.MockStETH,
     VRF_COORDINATOR: mockAddrs.MockVRFCoordinator,
     CREATOR: FOUNDRY_TEST_CONTRACT,
   };
 
-  // Compute day boundary from fixed timestamp
   const dayBoundary = computeDeployDayBoundary(DEPLOY_TIMESTAMP);
 
   // VRF key hash (matches Hardhat test fixture)
   const vrfKeyHash =
     "0xabababababababababababababababababababababababababababababababab";
 
-  // Patch the file
   patchContractAddresses(predicted, external, dayBoundary, vrfKeyHash);
 
   return {

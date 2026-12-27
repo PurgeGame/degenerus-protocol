@@ -4,9 +4,6 @@
 // queue entry (LB_* layout in DegenerusGameStorage), three entries per storage word: logical
 // position p sits in word p / 3 at bit (p % 3) * 85. One box type per purchase; each purchase
 // is its own entry.
-//
-// Migration rule: an old test that passed X wei of lootbox spend buys the SAME wei as ONE
-// custom box of size X — boCustom(X) — when X is a whole number of 0.001 ETH.
 "use strict";
 
 const SCALE = 10n ** 15n; // LB_VALUE_UNIT (0.001 ETH)

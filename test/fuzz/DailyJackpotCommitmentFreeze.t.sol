@@ -180,7 +180,7 @@ contract DailyJackpotCommitmentFreezeTest is DeployProtocol {
 
     /// @dev Tickets an owner holds at level 5: still-queued entries plus entries materialized
     ///      into the level-5 trait buckets (main daily awards materialize directly into the live
-    ///      next-level buffer, 95d88f68b).
+    ///      next-level buffer).
     function _level5Entries(address owner) private view returns (uint256 total) {
         total = game.entriesOwedView(5, owner);
         for (uint16 trait; trait < 256; ++trait) {
@@ -231,11 +231,11 @@ contract DailyJackpotCommitmentFreezeTest is DeployProtocol {
     }
 
     function _assertRecipients(uint8 ethState, uint8 earlyState, uint8 mainState) private view returns (bytes32 digest) {
-        // Whole 0.1 ETH units, at most the [32,16,4] targets (5b25fded0): each 0.96 ETH non-solo
-        // share pays 9 x 0.1 / 9 x 0.1 / 4 x 0.2 to its one owner; the .06+.06+.16 leftovers
-        // move to the solo, which settles last (was the exact [2.016,.96,.96,.96]).
+        // Whole 0.1 ETH units, at most the [32,16,4] targets: each 0.96 ETH non-solo share pays
+        // 9 x 0.1 / 9 x 0.1 / 4 x 0.2 to its one owner; the .06+.06+.16 leftovers move to the
+        // solo, which settles last.
         uint256[4] memory eth = [uint256(2.296 ether), 0.9 ether, 0.9 ether, 0.8 ether];
-        // 96-winner ticket cap (5b25fded0; was 128): 3 non-solo quadrants x 32 winners x 1 ticket.
+        // 96-winner ticket cap: 3 non-solo quadrants x 32 winners x 1 ticket.
         uint256[4] memory earlyEntries = [uint256(0), 128, 128, 128];
         uint256[4] memory mainEntries = [uint256(0), 64, 64, 96];
         for (uint256 q; q < 4; ++q) {
@@ -388,6 +388,7 @@ contract DailyJackpotCommitmentFreezeTest is DeployProtocol {
 
     /// @dev A negative oracle control, separate from the scratch-production mutation campaign.
     /// It cannot pass merely because two copies of the same wrong implementation agree.
+    /// The committed word settles the same way and passes, so only the word can cause the refusal.
     function testIndependentOutcomeOracleRejectsWrongWord() public {
         vm.expectRevert();
         this.runWrongWord();

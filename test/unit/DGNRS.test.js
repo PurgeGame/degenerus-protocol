@@ -30,7 +30,7 @@ const REWARD_POOL_BPS = 1000n;
 const DEGENESIS_POOL_BPS = 1000n;
 const BPS_DENOM = 10_000n;
 
-// Helper: give a player sDGNRS from the Reward pool via game impersonation
+// Helper: give a player sDGNRS from the Reward pool
 async function giveSDGNRS(sdgnrs, game, recipient, amount) {
   // Redemptions are keyed by wallet ID, so a burning holder must be registered.
   await giveWalletId(game, recipient);
@@ -490,7 +490,6 @@ describe("DGNRS", function () {
       const sdgnrsAmount = INITIAL_SUPPLY / 100n;
       await giveSDGNRS(sdgnrs, game, alice.address, sdgnrsAmount);
 
-      // Add ETH to DGNRS contract via game impersonation
       const gameAddr = await game.getAddress();
       const sdgnrsAddr = await sdgnrs.getAddress();
       await hre.network.provider.request({
@@ -677,7 +676,7 @@ describe("DGNRS", function () {
   });
 
   // ---------------------------------------------------------------------------
-  // 11. gameAdvance (holder-only)
+  // 11. gameAdvance (permissionless)
   // ---------------------------------------------------------------------------
   describe("gameAdvance", function () {
     it("anyone can call gameAdvance", async function () {

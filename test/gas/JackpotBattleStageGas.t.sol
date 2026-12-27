@@ -19,7 +19,7 @@ import {GameSlots} from "../helpers/GameSlots.sol";
 ///         then runs alone, from the stage that seals the day:
 ///           - STAGE_JACKPOT_COIN_TICKETS (8) / STAGE_JACKPOT_PHASE_ENDED (9):
 ///             the main-trait ticket leg pays its winner cap (96, doubled to 192 at 40 ETH of
-///             value, 5b25fded0), each winner a fresh wallet, runs no battle work, then on every
+///             value), each winner a fresh wallet, runs no battle work, then on every
 ///             non-final day `_unlockRng` seals the day in this same stage; on the final day
 ///             `_endPhase` runs instead (STAGE_JACKPOT_PHASE_ENDED). No leg of the day is left for
 ///             a later advance.
@@ -120,7 +120,7 @@ abstract contract JackpotBattleStageFixture is AdvanceStageStream {
 
     uint8 internal constant STAGE_JACKPOT_COIN_TICKETS = 8;
     uint8 internal constant STAGE_JACKPOT_PHASE_ENDED = 9;
-    // 1000 whole tickets worth 40 ETH: the 96-winner cap doubles (5b25fded0).
+    // 1000 whole tickets worth 40 ETH: the 96-winner cap doubles.
     uint256 internal constant TICKET_MAX = 192;
 
     struct Tally {
@@ -157,7 +157,7 @@ abstract contract JackpotBattleStageFixture is AdvanceStageStream {
     /// @dev The coin+tickets leg from the stream: its partial calls mark stage 8; a final day's
     ///      completing call marks stage 9, so a run of 8s followed by 9 is one leg. Ticket winners
     ///      are queued (JackpotTicketWin) or, while the next-level buffer is live, materialized
-    ///      directly (JackpotTicketBatchWin with registry owner IDs, 95d88f68b).
+    ///      directly (JackpotTicketBatchWin with registry owner IDs).
     function _measure() internal returns (uint256 used, Tally memory t) {
         (uint8 stage, uint256 from, uint256 to, uint256 maxGas) = _nextStageRun(200);
         if (stage == STAGE_JACKPOT_COIN_TICKETS && game.rngLocked()) {
@@ -288,16 +288,16 @@ contract JackpotTicketOnlyPhaseEndX00 is JackpotBattleStageFixture {
     }
 }
 
-/// @title JackpotPhaseStageSequence — proves the retired stage 13 never runs and that a jackpot
-///        phase's per-day stage sequence is exactly word apply (18), battle (16), ETH (10),
-///        early-bird (14, day 1), then coin+tickets (8, or 9 on the final day).
+/// @title JackpotPhaseStageSequence — proves a jackpot phase's per-day stage sequence is exactly
+///        word apply (18), battle (16), ETH (10), early-bird (14, day 1), then coin+tickets (8, or
+///        9 on the final day).
 /// @notice Drives a REAL protocol (DeployProtocol, real mineFlip, real mock VRF) through a
 ///         whole standard (3-day) jackpot phase and a turbo (1-day) one, recording every
 ///         Advance(uint8,uint24) log. Filtered to {18, 16, 10, 14, 8, 9}, the sequence must be
 ///         exactly: day 1 -> 18, 16, 10, 14, 8 (or 18, 16, 10, 14, 9 on a turbo's one and only,
 ///         final day); a non-final standard day -> 18, 16, 10, 8; the standard final day ->
-///         18, 16, 10, 9. Stage 13 must never appear anywhere in the unfiltered log. No far-future
-///         wallets are seeded, so each day's battle seals its empty field and completes in one step.
+///         18, 16, 10, 9. No far-future wallets are seeded, so each day's battle seals its empty
+///         field and completes in one step.
 contract JackpotPhaseStageSequence is DeployProtocol {
     bytes32 internal constant ADVANCE_SIG = keccak256("Advance(uint8,uint24)");
     uint8 internal constant STAGE_JACKPOT_COIN_TICKETS = 8;
@@ -470,8 +470,7 @@ contract JackpotPhaseSeeder is DegenerusGame {
         // Small pools: each day's own ticket leg then queues only a handful of mint entries
         // at lvl+1, so the write-budgeted STAGE_TICKETS_WORKING drain the next day's request
         // triggers for them finishes in one chunk instead of stretching this sequence check
-        // over dozens of advances. The sequence and stage-13 checks do not depend on winner
-        // counts.
+        // over dozens of advances. The sequence check does not depend on winner counts.
         _setPrizePools(uint128(5 ether), uint128(10 ether));
         currentPrizePool = uint128(15 ether);
     }

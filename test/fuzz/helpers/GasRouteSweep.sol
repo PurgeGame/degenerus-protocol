@@ -37,6 +37,9 @@ contract GasBurnProxy {
 ///         the route once with a chosen gas under a state snapshot and reports whether it reverted and a
 ///         digest of the observable outcome. A probe that returned is SUCCESS when its digest equals the
 ///         ample-gas reference, NOOP when it equals the untouched state, FAILURE otherwise.
+/// @dev Limit: the burning mocks admit an entry with up to 3,000 gas less than their need, and accounts
+///      the test touched before the probe are warm (2,500 gas cheaper to enter than cold). A need set to
+///      a declared minimum therefore tests about that minimum less 5,500 gas.
 abstract contract GasRouteSweep is Test {
     uint256 internal constant GRID_START = 20_000;
     uint256 internal constant GRID_CAP = 6_000_000_000;

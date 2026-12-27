@@ -31,7 +31,7 @@ import {NewSlotCensus} from "../helpers/NewSlotCensus.sol";
 /// @dev All stages use the real protocol. The engine composes every admitted checkpoint into a
 ///      call, so stages are read from the ordered log stream (AdvanceStageStream), each call at the
 ///      smallest admitting rung of a realistic allowance ladder. No whole-call gas ceiling is
-///      asserted (owner rule: one admitted chunk is the unit; jackpot groups are bounded by
+///      asserted (one admitted chunk is the unit; jackpot groups are bounded by
 ///      JackpotTicketAwardChunks / JackpotCheckpoints); the largest call per stage is logged.
 contract PurchaseDailySeeder is DegenerusGame, BucketSeed {
     struct Shape {
@@ -215,8 +215,9 @@ abstract contract FreshWordLeg is AdvanceStageStream {
     uint8 internal constant STAGE_RNG_REQUESTED_ = 1;
     uint8 internal constant STAGE_RNG_APPLIED_ = 18;
     uint256 internal constant CRAPS_DAY_STAKED_SLOT = CrapsSlots.DAY_STAKED; // CrapsBattle `_dayStaked`
-    /// @dev Historical per-transaction battle figure. Not asserted here: one 50-entry field group is
-    ///      bounded per chunk by JackpotMergeAdvance (declared JACKPOT_BATTLE_DRAW envelope).
+    /// @dev The 10M per-transaction battle figure, asserted by PreferredBoardAdvanceStress. One
+    ///      50-entry field group is also bounded per chunk by JackpotMergeAdvance (declared
+    ///      JACKPOT_BATTLE_DRAW envelope).
     uint256 internal constant BATTLE_TX_LIMIT = 10_000_000;
 
     function _armFreshWord(uint256 word, uint24 day) internal {
@@ -363,10 +364,10 @@ abstract contract PurchaseDailyFixture is AdvanceStageStream {
     uint8 internal constant STAGE_PURCHASE_DAILY = 6;
     uint8 internal constant STAGE_PURCHASE_DAILY_TICKETS = 15;
     uint8 internal constant STAGE_PURCHASE_BATTLE = 17;
-    // ETH winner targets [32,16,4] double from 40 ETH (5b25fded0): the ~46 ETH leg pays
+    // ETH winner targets [32,16,4] double from 40 ETH: the ~46 ETH leg pays
     // 64 + 32 + 8 + the solo (each 20% share funds more than its target in 0.1 ETH units).
     uint16 internal constant PURCHASE_ETH_WINNERS = 105;
-    // Ticket winner cap 96, doubled at 40 ETH of value (5b25fded0): the ~75 ETH leg pays 192.
+    // Ticket winner cap 96, doubled at 40 ETH of value: the ~75 ETH leg pays 192.
     uint16 internal constant PURCHASE_PHASE_TICKET_MAX_WINNERS = 192;
     uint256 internal constant COIN_DRAW_SHARES = 50; // level-1 trait draw's FLIP-only share cap
 
@@ -462,8 +463,8 @@ abstract contract PurchaseDailyFixture is AdvanceStageStream {
         returns (PurchaseDailySeeder.Shape memory s)
     {
         s.lvl = LVL;
-        // This word pays 105 distinct ETH and 192 distinct ticket recipients at the full caps
-        // (re-searched for the 5b25fded0 caps; the old tag's word drew 8 repeat ticket winners).
+        // A searched word: at the full caps it pays 105 distinct ETH and 192 distinct ticket
+        // recipients, with no repeat winner.
         s.word = _word(keccak256(abi.encode("purchase-daily-eight-groups", uint256(0))));
         s.base = BASE;
         s.mainHolders = mainHolders;
@@ -611,13 +612,13 @@ abstract contract PurchaseDailyStage is PurchaseDailyFixture {
 }
 
 /// @notice HEADLINE: 105 ETH winners and ticket pricing, then 192 tickets with the target-met latch
-///         and BAF arm, over populated minted-ahead boards and unminted queues.
+///         and BAF arm, over populated unminted queues.
 contract PurchaseDailyWorstCase is PurchaseDailyStage {
     function _prev() internal pure override returns (uint256) { return PREV_POOL_OPEN25; }
     function _label() internal pure override returns (string memory) { return "LATCH_BAF"; }
 }
 
-/// @notice SPLIT (a): ETH + ticket legs only — no minted-ahead decoys, no unminted queues, no latch.
+/// @notice SPLIT (a): ETH + ticket legs only — no unminted queues, no latch.
 contract PurchaseDailyEthTicketsOnly is PurchaseDailyFixture {
     function setUp() public {
         _seed(_shape(MAIN_HOLDERS, 0, 0, NEXT_POOL_QUIET, PREV_POOL_OPEN25));

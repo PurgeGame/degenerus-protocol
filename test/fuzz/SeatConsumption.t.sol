@@ -227,8 +227,7 @@ abstract contract SeatFixture is DeployProtocol {
     }
 }
 
-/// @title SeatConsumption — the one-seat-per-subscription model on a real deploy (plan F,
-///        decisions G6; F-token notes §6 seat bullets 1–6 and O1; F-game test item 9).
+/// @title SeatConsumption — the one-seat-per-subscription model on a real deploy.
 /// @notice A new run burns exactly one seat held by the subscriber's payee; a change, a cancel
 ///         and the exempt VAULT/SDGNRS subscriptions burn nothing; a vault mint is refused while
 ///         the free tranche is open and whenever live seats + set length would pass 10,002; an
@@ -261,7 +260,7 @@ contract SeatConsumptionTest is SeatFixture {
         );
     }
 
-    // ═══════════════ Bullet 1: a new run burns exactly one payee seat ═══════════════
+    // ═══════════════ a new run burns exactly one payee seat ═══════════════
 
     function test_ownerSelfSubscribeBurnsTheNamedSeat() public {
         (address p, uint256 seat) = _passBuyer("self-sub");
@@ -335,7 +334,7 @@ contract SeatConsumptionTest is SeatFixture {
         assertEq(afkingSubToken.ownerOf(otherSeat), other, "other holder untouched");
     }
 
-    // ═══════════════ Bullet 2: changes and cancels burn nothing ═══════════════
+    // ═══════════════ changes and cancels burn nothing ═══════════════
 
     function test_liveRunChangeWithGarbageSeatBurnsNothing() public {
         (address p, uint256 seat) = _passBuyer("changer");
@@ -499,7 +498,7 @@ contract SeatConsumptionTest is SeatFixture {
         assertEq(_L(), 1);
     }
 
-    // ═══════════════ Bullet 4: the vault mint's two gates ═══════════════
+    // ═══════════════ the vault mint's two gates ═══════════════
 
     function test_vaultMintRefusedUntilTheFiveThousandthFreeSeat() public {
         _fillFreeTrancheTo(FREE_TRANCHE - 1);
@@ -557,7 +556,7 @@ contract SeatConsumptionTest is SeatFixture {
         assertEq(afkingSubToken.nextSerial(), 1, "nothing minted");
     }
 
-    // ═══════════════ Bullet 5: a run that leaves the set frees one mint ═══════════════
+    // ═══════════════ a run that leaves the set frees one mint ═══════════════
 
     function test_endedRunFreesExactlyOneVaultMintOnceOutOfTheSet() public {
         (address a, uint256 seatA) = _passBuyer("ender-cancel");
@@ -597,8 +596,9 @@ contract SeatConsumptionTest is SeatFixture {
         assertEq(_L() + _S(), SEAT_CAP, "back at the cap");
     }
 
-    // ═══════════════ Bullet 6: transfers read nothing from the Game ═══════════════
+    // ═══════════════ transfers read nothing from the Game ═══════════════
 
+    /// @notice An active subscriber moves every seat it holds, the last included, with no Game call.
     function test_seatTransfersNeverCallTheGame() public {
         (address p, uint256 s1) = _passBuyer("mover");
         uint256 s2 = _giveSeat(p);
@@ -668,7 +668,7 @@ contract SeatConsumptionTest is SeatFixture {
         assertTrue(_inSet(VAULT_ID) && _activeId(VAULT_ID), "vault run keeps running");
     }
 
-    // ═══════════════ F-game item 9 extras ═══════════════
+    // ═══════════════ pause, resume and the permanent sDGNRS entry ═══════════════
 
     function test_vaultPauseAndResumeKeepCombinedCap() public {
         vm.prank(ContractAddresses.CREATOR);
@@ -715,5 +715,4 @@ contract SeatConsumptionTest is SeatFixture {
         game.subscribe(SDGNRS_ID, false, 0, 0);
         assertTrue(_inSet(SDGNRS_ID));
     }
-
 }

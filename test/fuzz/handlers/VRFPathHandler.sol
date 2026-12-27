@@ -25,7 +25,7 @@ contract VRFPathHandler is Test, ChainCallJudge {
     address internal currentActor;
 
     // --- Ghost variables: lootbox buffer lifecycle ---
-    // Two physical buffers (6d0e64b09): the "index" is the write-buffer selector (0/1). It flips
+    // Two physical buffers: the "index" is the write-buffer selector (0/1). It flips
     // exactly once per committed request and never elsewhere; ghost_expectedIndex mirrors it.
     uint48 public ghost_expectedIndex;
     uint256 public ghost_freshRequests;
@@ -186,7 +186,7 @@ contract VRFPathHandler is Test, ChainCallJudge {
         uint48 indexBefore = _lootboxRngIndex();
         uint256 reqBefore = vrf.lastRequestId();
         bool unansweredBefore = _unansweredRequest();
-        // Capture dailyIdx BEFORE mineFlip updates it — the gap start reference.
+        // Capture dailyIdx before mineFlip updates it, for the one-day step check.
         uint48 dailyIdxBefore = _dailyIdx();
         // Latch liveness at entry: an advance that runs while the trigger holds routes into the
         // terminal flow (gap backfill not owed from then on).
@@ -222,7 +222,6 @@ contract VRFPathHandler is Test, ChainCallJudge {
         }
     }
 
-    /// @notice Fulfill pending VRF request with fuzzed random word
     function fulfillVrf(uint256 randomWord) external {
         calls_fulfillVrf++;
 
@@ -241,9 +240,8 @@ contract VRFPathHandler is Test, ChainCallJudge {
 
         uint48 indexAfter = _lootboxRngIndex();
 
-        // fulfillment words the pending index (daily: staged in rngWordCurrent;
-        // mid-day: written to lootboxRngWordByIndex directly) but never allocates —
-        // only a fresh request advances lootboxRngIndex.
+        // Fulfilment only stages the word in rngWordCurrent; the write buffer flips on a
+        // fresh request alone.
         if (indexAfter != indexBefore) {
             ghost_indexSkipViolations++;
         }
@@ -312,7 +310,6 @@ contract VRFPathHandler is Test, ChainCallJudge {
         }
     }
 
-    /// @notice Warp time by bounded delta
     function warpTime(uint256 delta) external {
         calls_warpTime++;
         delta = bound(delta, 1 minutes, 30 days);

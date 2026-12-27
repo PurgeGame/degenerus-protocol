@@ -17,9 +17,8 @@ import {GameSlots} from "../helpers/GameSlots.sol";
 /// @notice Sweeps random heroes and words through manual FLIP bets and automatic WWXRP spins,
 ///         asserting the protocol-pillar invariants hold for EVERY reachable input — the coverage the
 ///         analytical EV proof and the single-config 3000-spin parity test sampled only narrowly:
-///           SOLVENCY  — score S in {1..9}; the honest base payout never exceeds the shared S=9 payout with four house wilds
-///                       (the table's max entry → no dispatch reads an inflated/OOB value); the pay
-///                       floor holds (S<3 → payout 0).
+///           SOLVENCY  — score S in {1..9} with at most four house wilds; the pay floor holds
+///                       (S<3 → payout 0).
 ///           RNG       — the WWXRP rig only LIFTS (rigged S in [honestS, honestS+1]), never changes the
 ///                       house wild count and can NEVER fabricate the S=9 jackpot.
 ///           LIVENESS  — every resolve succeeds (no revert/brick) for any ticket/hero/seed.

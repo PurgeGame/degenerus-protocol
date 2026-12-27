@@ -12,7 +12,7 @@ import {GoldSixLib} from "../../contracts/libraries/GoldSixLib.sol";
 import {BucketSeed} from "../helpers/BucketSeed.sol";
 
 contract EightWinnerHarness is DegenerusGameJackpotModule, BucketSeed {
-    // kind: 0 early bird, 1 main daily. Both draw off the day's main board now.
+    // kind: 0 early bird, 1 main daily. Both draw off the day's main board.
     function seed(uint256 word, uint256 tickets, uint8 mask, uint8 kind) external {
         level = 41;
         uint24 source = kind == 1 ? 41 : 42;

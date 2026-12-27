@@ -67,7 +67,7 @@ contract TerminalPayoutCheckpointsTest is Test {
         uint24 day = h.seed(110, 0xAC4DE45EDBEEF);
         vm.deal(address(h), 1000 ether);
         vm.cool(address(h));
-        // Keep the original 100k prelude/check headroom above the current setup reservation.
+        // 100k of prelude/check headroom above the setup reservation.
         uint256 setupAllowance = GasBounds.TERMINAL_SETUP + GasBounds.DEGENESIS_TERMINAL_GAS
             + GasBounds.TERMINAL_TAIL + 100_000;
         (,, bool unlocked,) = h.runGameOverAdvance{gas: 10_000_000}(day, 110, setupAllowance);

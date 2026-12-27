@@ -341,7 +341,7 @@ contract LootboxCompactQueueTest is DeployProtocol {
     // =========================================================================
 
     /// @notice Three identical orders from one wallet share one physical word, yet each keeps its
-    ///         logical position: distinct order roots, boon seeds and box seed sequences.
+    ///         logical position: its own box rolls and boon draw.
     function test_Seeds_ThreeIdenticalOrdersOneWord() public {
         uint256 order = BoxOrderLib.boCustoms(10, 1 ether);
         (uint48 b, uint256 p0) = _buy(alice, order);

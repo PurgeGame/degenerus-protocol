@@ -62,7 +62,7 @@ contract VRFLifecycle is DeployProtocol {
         vm.warp(block.timestamp + 1 days);
 
         // Trigger VRF request. The engine runs one action per checkpoint and may first prepare
-        // the day (subscriptions, scheduled Craps maintenance) before the request (60d31f775).
+        // the day (subscriptions, scheduled Craps maintenance) before the request.
         for (uint256 i = 0; i < 16 && !game.rngLocked(); i++) game.mineRun(0);
         assertTrue(game.rngLocked(), "rngLocked after mineFlip");
 
@@ -87,15 +87,9 @@ contract VRFLifecycle is DeployProtocol {
     function test_vrfLifecycle_levelAdvancement() public {
         assertEq(game.currentLvl(), 0, "Game should start at level 0");
 
-        // Fund a buyer with enough ETH to hit the 50 ETH nextPrizePool target.
-        // At c4d48008 each 1.01-ETH lootbox+ticket buy contributes ~0.109 ETH to
-        // nextPrizePool (the forgiving-funding split routes most of the spend to the
-        // claimable/afking/future pools), so ~460 buys are needed to cross the 50-ETH
-        // bootstrap target (prizePoolTargetView). 480 gives a safety margin over the
-        // 50.14-ETH crossing point measured against the frozen subject.
-        // Spread across buyers: every buy appends its own one-box entry. Eight buyers x
-        // 60 buys spends the identical 480 x 1.01 ETH, so
-        // the nextPrizePool arithmetic the comment above describes is untouched.
+        // Fund buyers with enough ETH to hit the 50 ETH nextPrizePool target. Only part of each
+        // 1.01-ETH buy reaches nextPrizePool, so about 460 buys cross it; 480 leaves a margin.
+        // Every buy appends its own one-box entry. The buys are spread over eight buyers.
         uint256 constant_buysPerBuyer = 60;
         for (uint256 b = 0; b < 8; b++) {
             address buyer = makeAddr(string.concat("buyer_", vm.toString(b)));

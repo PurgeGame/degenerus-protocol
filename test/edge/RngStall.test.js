@@ -499,14 +499,7 @@ describe("RngStall", function () {
   });
 
   // =========================================================================
-  // 6. 3-Day Stall Detection
-  // =========================================================================
-
-  // There is no external rngStalledForThreeDays view: stall detection is internal only
-  // (DegenerusAdmin.propose uses it internally).
-
-  // =========================================================================
-  // 7. Normal Fulfillment Within Timeout Window
+  // 6. Normal Fulfillment Within Timeout Window
   // =========================================================================
 
   describe("normal fulfillment within the 20-hour window", function () {
@@ -562,7 +555,7 @@ describe("RngStall", function () {
   });
 
   // =========================================================================
-  // 8. State Consistency After Full Retry Cycle
+  // 7. State Consistency After Full Retry Cycle
   // =========================================================================
 
   describe("RNG state consistency after timeout-retry-fulfill-process cycle", function () {
@@ -641,8 +634,6 @@ describe("RngStall", function () {
       }
       expect(newId).to.be.gt(retryId);
     });
-
-    // There is no rngStalledForThreeDays view; stall detection is internal-only
   });
 
   // =========================================================================

@@ -184,10 +184,8 @@ contract WhaleBoonExpiry is DeployProtocol {
     }
 
     /// @notice Case 3: deity-granted whale boon (deityWhaleDay == whaleDay == currentDay).
-    ///         A same-day sweep must leave it untouched (pre-existing behaviour, unchanged by
-    ///         this fix -- the deity-day-mismatch branch is checked first and short-circuits
-    ///         the new time-window branch). Advancing one day so currentDay != deityWhaleDay
-    ///         must then clear it on the next sweep.
+    ///         A same-day sweep must leave it untouched. Advancing one day so that
+    ///         currentDay != deityWhaleDay must then clear it on the next sweep.
     function test_deityWhaleBoonSurvivesSameDaySweepThenClearsNextDay() public {
         address player = makeAddr("whaleDeity");
         vm.deal(player, 100 ether);

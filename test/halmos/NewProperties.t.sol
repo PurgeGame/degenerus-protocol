@@ -4,11 +4,8 @@ pragma solidity 0.8.38;
 import "forge-std/Test.sol";
 import {PriceLookupLib} from "../../contracts/libraries/PriceLookupLib.sol";
 
-/// @title v5.0 New Symbolic Properties for Halmos
-/// @notice Targeted properties for BPS split conservation, lootbox split exactness,
-///         affiliate reward bounds, and ticket cost non-zero -- all designed to avoid
-///         256-bit division timeout triggers.
-/// @dev Run with: halmos --contract NewPropertiesTest --forge-build-out forge-out --solver-timeout-assertion 60000
+/// @title Lootbox split conservation
+/// @notice Four-way BPS split with a remainder leg, fuzzed on the EVM.
 contract NewPropertiesTest is Test {
     // =========================================================================
     // Property 1: BPS split conservation

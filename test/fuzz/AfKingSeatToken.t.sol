@@ -13,7 +13,7 @@ import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 ///        the pass-purchase seat latch (whale module -> mintPacked_ SEAT_CLAIMED, read back
 ///        through mintPackedFor; per account, the seat minted to the account's payee), immediate
 ///        buyer minting, the subscribe seat burn, the vault mint and restyle surface, the
-///        cancel removal, and the RNG freeze window. The token sits at the
+///        re-subscribe after a cancel, and the RNG freeze window. The token sits at the
 ///        predicted AFKING_SUB_TOKEN address; the protocol subscriptions hold no seat.
 contract AfKingSeatToken is SeatFixture {
     function setUp() public {
@@ -289,7 +289,7 @@ contract AfKingSeatToken is SeatFixture {
     }
 
     // ──────────────────────────────────────────────────────────────────────
-    // Cancel removal; re-subscribe
+    // Re-subscribe after a cancel
     // ──────────────────────────────────────────────────────────────────────
 
     /// @notice A cancel burns nothing and removes the member from the set at once.

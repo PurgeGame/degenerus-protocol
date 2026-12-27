@@ -40,7 +40,7 @@ const BPS_DENOM = 10_000n;
 const PICK_CHARITY_CEILING_GAS = 700_000n;
 
 // =====================================================================
-//  In-file helpers (consumed by ≥2 it-blocks per feedback_no_dead_guards)
+//  In-file helpers
 // =====================================================================
 
 /**
@@ -558,7 +558,7 @@ describe("GNRUS Charity Allowlist", function () {
   });
 
   // -------------------------------------------------------------------
-  //  Section NN: vote(uint8 slot) -- previous-winner block
+  //  vote(uint8 slot) -- previous-winner block
   //  Covers PreviousWinnerNotVotable across three semantic cases:
   //    (a) winner blocked at L+1 via the slot it occupied at L
   //    (b) queue-replace of the winning slot's recipient unblocks at L+1
@@ -641,15 +641,6 @@ describe("GNRUS Charity Allowlist", function () {
 
   // -------------------------------------------------------------------
   //  Section 7: pickCharity(uint24 level)
-  //  Covers the no-op level guard (both the wrong-level call and the duplicate-resolve
-  //  re-call, which the currentLevel monotonicity guard turns into a no-op rather than a
-  //  revert — the sole caller is the daily advance),
-  //  Unauthorized (onlyGame), idempotence ordering (currentLevel advance
-  //  before flush+winner+distribution), single-active winner with distribution
-  //  math (DISTRIBUTION_BPS / BPS_DENOM), multi-vote winner, tie-break
-  //  (cases A and B), and all 3 LevelSkipped paths (A: zero active
-  //  slots after flush; B: zero votes / bestSlot stays at 0xFF; C: 2% rounds
-  //  to zero via deterministic balanceOf storage write).
   // -------------------------------------------------------------------
   describe("pickCharity(uint24 level)", function () {
     it("a wrong-level call resolves nothing and does NOT revert", async function () {
@@ -892,9 +883,6 @@ describe("GNRUS Charity Allowlist", function () {
       // The contract has no `finalized` guard on setCharity / vote / pickCharity. Inertness
       // comes from absence of game-side caller (the DegenerusGameAdvanceModule level-transition hook is the only
       // pickCharity caller, and the game stops at gameover), NOT from contract-level guards.
-      // This positive smoke empirically verifies no revert path was inadvertently introduced
-      // ("subsequent calls to setCharity / vote either revert or are inert"). Drives the chosen
-      // behavior (inert) for the test record.
       const { charity, deployer, recipient1, voter1, gameAddress } =
         await loadFixture(deployGNRUSFixture);
       const gameSigner = await impersonate(gameAddress);
@@ -981,7 +969,7 @@ describe("GNRUS Charity Allowlist", function () {
       const receipt = await tx.wait();
       await stopImpersonating(gameAddress);
 
-      // Visibility log for future tightening — see PLAN.md objective for the derivation.
+      // Visibility log for future tightening.
       console.log(`      [gas] pickCharity worst-case: ${receipt.gasUsed.toString()}`);
 
       expect(receipt.gasUsed).to.be.lt(PICK_CHARITY_CEILING_GAS);

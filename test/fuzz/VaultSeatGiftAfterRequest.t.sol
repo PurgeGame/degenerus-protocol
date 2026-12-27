@@ -215,7 +215,7 @@ contract VaultSeatGiftAfterRequest is LogicalDaysFixture {
             Vm.Log memory l = logs[j];
             Rec memory r = w.recs[w.n++];
             // The one mask: MinerWork's executionGas, the gas the miner's call burned (an amount
-            // the twin-amount ruling names: it moves with the work a call does, never with a word).
+            // that moves with the work a call does, never with a word).
             bytes memory hashed = l.data;
             if (l.topics[0] == MINER_WORK_SIG && l.emitter == address(game)) {
                 (uint8 first,, uint256 reward) = abi.decode(l.data, (uint8, uint256, uint256));
@@ -629,9 +629,8 @@ contract VaultSeatGiftAfterRequest is LogicalDaysFixture {
         emit log_named_uint("    started in call", w.recs[startRec].call);
     }
 
-    /// @dev (2) Every record that differs between A and B is a day-D record (or a Coinflip credit
-    ///      written in the same call as day-D results), emitted by a call that runs on a word
-    ///      whose request was sent after the seat call.
+    /// @dev (2) of the contract header, applied from each side to every record that differs between
+    ///      A and B.
     function _checkDiffering(World memory a, World memory b, uint24 day) internal {
         (bool[] memory da, bool[] memory db, uint256 na, uint256 nb) = _diffMarks(a.recs, 0, a.n, b.recs, 0, b.n);
         emit log_named_uint("(2) records only in A (multiset)", na);
@@ -684,7 +683,7 @@ contract VaultSeatGiftAfterRequest is LogicalDaysFixture {
     ///      terms, whose counterpart in the other world sits in the matching call with the
     ///      same emitter and topics: the same account or pot and event, so only its amounts differ,
     ///      carried from day D's payouts (running totals, claim balances, pot balances). Amount tier
-    ///      only, as the twin-amount ruling names.
+    ///      only.
     function _sameIdentity(Rec memory r, World memory w, World memory other) internal view returns (bool) {
         (bool balanceLog, uint256 balanceAmounts) = _amountOnly(r);
         // The table's pot records: every data word is an amount, the day or slot is the topic.

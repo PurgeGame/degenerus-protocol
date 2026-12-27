@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 
-/// @dev Preserved 121-call Degenesis invariant counterexample from 2026-10-28.
+/// @dev Preserved 121-call Degenesis invariant counterexample.
 ///      Each record is sender (20 bytes), calldata length (2 bytes), then calldata.
-///      The old completion driver warped over ready ticket work after every 300 calls.
-///      Replay uses ordinary unit-test call boundaries, not the invariant executor's
-///      per-transaction warmth; the unit replay independently reproduces that failure.
+///      It leaves more ready ticket work than one completion chunk drains, so completion must
+///      keep draining without advancing the clock. Replay uses ordinary unit-test call
+///      boundaries, not the invariant executor's per-transaction warmth.
 library DegenesisCompletionReplay {
     function calls() internal pure returns (bytes memory) {
         return

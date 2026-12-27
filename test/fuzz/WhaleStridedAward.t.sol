@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 
-// =============================================================================
-// WhaleStridedAward.t.sol
-// -----------------------------------------------------------------------------
 // Unit coverage for `_queueHalfPassAward` (DegenerusGameStorage): half-pass
 // awards decompose into whole-ticket (4-entry) chunks so every chunk spans all
 // four trait quadrants at materialization:
@@ -20,7 +17,6 @@ pragma solidity 0.8.38;
 //
 // The harness IS the storage contract (every module inherits the identical
 // DegenerusGameStorage layout), so owed/queue state is read back directly.
-// =============================================================================
 
 import {Test} from "forge-std/Test.sol";
 import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
@@ -90,8 +86,7 @@ contract WhaleStridedAwardTest is Test {
         assertEq(_sumAndCheckGranularity(SPAN), 200, "h=2 conserves 2 x span");
     }
 
-    /// @notice 2 passes (h=4): dense whole ticket per level — same coverage as the
-    ///         legacy 4-entries-per-level award.
+    /// @notice 2 passes (h=4): dense whole ticket per level.
     function testTwoPassesDense() public {
         h.award(buyer, START, SPAN, 4);
         for (uint24 i = 0; i < SPAN; ++i) {

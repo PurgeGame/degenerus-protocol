@@ -7,11 +7,10 @@ import {DegeneretteQueue as DQ} from "../helpers/DegeneretteQueue.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
 
 /// @title PermissionlessGiftAndApproval
-/// @notice Covers the permissionless-settlement behaviors added in the permissionless work:
-///         caller-funded gift placement (degenerette) and deposit (coinflip), unsupported-currency
-///         rejection, the approved-operator path, claimBingo permissionless settlement, and the
-///         claimAffiliateDgnrs array overload (batch isolation + blank-array-is-self). The
-///         security property under test is NO DRAIN: a gift never debits a non-consenting target.
+/// @notice Covers permissionless actions on another account: the caller-funded coinflip deposit
+///         gift, rejection of an unsupported bet currency on a gift, claimBingo settlement, and the
+///         claimAffiliateDgnrs blank array as a self claim. The security property under test is NO
+///         DRAIN: a gift never debits a non-consenting target.
 contract PermissionlessGiftAndApproval is DeployProtocol {
     // Storage slots (game) — mirror DegeneretteResolveRepeg.t.sol.
     uint256 private constant LOOTBOX_RNG_PACKED_SLOT = GameSlots.LOOTBOX_RNG_PACKED;
@@ -30,7 +29,7 @@ contract PermissionlessGiftAndApproval is DeployProtocol {
 
     address private player; // the bet/stake owner (the target)
     address private gifter; // an unrelated third party that funds gifts
-    uint32 private playerId; // the target's wallet ID (gifts and approvals name accounts by ID)
+    uint32 private playerId; // the target's wallet ID (gifts name accounts by ID)
 
     function setUp() public {
         _deployProtocol();

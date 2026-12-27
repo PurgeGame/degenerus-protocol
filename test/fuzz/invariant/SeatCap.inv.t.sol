@@ -19,7 +19,7 @@ import {SeatCapHandler} from "../handlers/SeatCapHandler.sol";
 ///           precede the first vault mint and create at most 5,000 live seats, a non-exempt
 ///           new run moves one unit from L to S, and reclaims and evictions lower S;
 ///         - L == (nextSerial - 1) - burns, L == the sum of ghost holder balances, every holder's
-///           balance matches the ghost, non-exempt insertions <= burns;
+///           balance matches the ghost;
 ///         - freeClaims <= 5000, no free mint after the first vault mint, nextSerial monotone and
 ///           no burned serial owned again;
 ///         - each action's own expectation (a new run burns exactly the named payee seat, a

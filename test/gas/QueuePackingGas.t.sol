@@ -6,7 +6,7 @@ import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {WalletSeed} from "../helpers/WalletSeed.sol";
 
-/// @dev Overlay seeds the claim and reads the inherited layout; measured calls use live bytecode.
+/// @dev Overlay seeds state and reads the inherited layout; measured calls use live bytecode.
 contract QueuePackingGasSeeder is DegenerusGame, WalletSeed {
     function claimFor(address player) external { _seedHalfPasses(player, 4); }
 

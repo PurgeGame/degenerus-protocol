@@ -156,7 +156,9 @@ contract AnyInputSafetyDegenesis is AnyInputSafety, DegenesisWeekOpening {
         for (uint160 i = 1; i <= 4; ++i) targetSender(address(0xCAFE00 + i));
     }
 
-    /// @dev Inline config is not inherited, so the base suite's deep budget is restated here.
+    /// @dev Inline config is not inherited, so the base suite's budgets are restated here.
+    /// forge-config: default.invariant.runs = 64
+    /// forge-config: default.invariant.depth = 100
     /// forge-config: deep.invariant.runs = 256
     /// forge-config: deep.invariant.depth = 128
     function invariant_anyInputSafety() public virtual override {

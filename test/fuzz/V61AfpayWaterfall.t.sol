@@ -30,8 +30,7 @@ import {GameSlots} from "../helpers/GameSlots.sol";
 ///   claimable → afking). Arm B asserts the draw ORDERING by reading both balances + the `AfkingSpent` emit
 ///   with the exact amount, the prizeContribution composition (proven via the prize-pool delta == the full
 ///   ticket cost, since msg.value + claimableUsed + afkingUsed == cost), the both-short revert, that afking
-///   covers a DirectEth LOOTBOX shortfall that would otherwise revert, the fresh-affiliate /
-///   NO-rebuy-bonus property (the bonus reads claimable deltas → afking is excluded), and the no-double-draw
+///   covers a DirectEth LOOTBOX shortfall that would otherwise revert, and the no-double-draw
 ///   property (the afking auto-buy path debits afking EXACTLY once and never re-enters _processMintPayment).
 ///
 /// @dev Reuses the funded-sub + deity-pass + new-day STAGE harness (the accumulating-`_t` warp + fulfill-
@@ -52,7 +51,7 @@ contract V61AfpayWaterfall is DeployProtocol {
     }
 
     // -------------------------------------------------------------------------
-    // Game-resident storage slots
+    // Prize pool slots and event signatures
     // -------------------------------------------------------------------------
     uint256 private constant BALANCES_PACKED_SLOT = GameSlots.BALANCES_PACKED; // mapping(address=>uint256) [afking:hi128 | claimable:lo128]
     uint256 private constant CLAIMABLE_POOL_SLOT = GameSlots.CLAIMABLE_POOL; // uint128 @ slot 1, byte 16
@@ -148,9 +147,9 @@ contract V61AfpayWaterfall is DeployProtocol {
         assertEq(t.getClaimablePool(), (claimable + afking) - shortfall, "pool -= shortfall (only the afking leg paired)");
     }
 
-    /// @notice Both tiers short ⇒ revert E(). Seeds claimable + afking that together cannot cover the
-    ///         shortfall; the strict sentinel means usable claimable is (claimable - 1). Asserts the exact
-    ///         inherited E() selector (re-exposed by the tester).
+    /// @notice Both tiers short ⇒ revert Insolvent(). Seeds claimable + afking that together cannot cover
+    ///         the shortfall; the strict sentinel means usable claimable is (claimable - 1). Asserts the
+    ///         exact Insolvent() selector.
     function testSettleRevertsWhenBothShort() public {
         SettleClaimableShortfallTester t = new SettleClaimableShortfallTester();
         address buyer = makeAddr("settle_short");
@@ -361,7 +360,7 @@ contract V61AfpayWaterfall is DeployProtocol {
     }
 
     /// @notice Both-short revert through the LIVE _processMintPayment: a Claimable buy with too little
-    ///         claimable AND too little afking reverts E() (msg.value must be 0 for Claimable, so no fresh ETH
+    ///         claimable AND too little afking reverts Insolvent() (msg.value must be 0 for Claimable, so no fresh ETH
     ///         can rescue it).
     function testProcessMintRevertsWhenClaimableAndAfkingShort() public {
         address buyer = makeAddr("pm_short");
@@ -533,7 +532,7 @@ contract V61AfpayWaterfall is DeployProtocol {
         return false;
     }
 
-    // ---- STAGE / sub harness (ported from V56FreezeSolvency) ----
+    // ---- STAGE / sub harness ----
 
     function _deliverDay(uint256 vrfWord) internal {
         uint256 w = uint256(keccak256(abi.encode("dlv", vrfWord, _deliverNonce++))) | 1;

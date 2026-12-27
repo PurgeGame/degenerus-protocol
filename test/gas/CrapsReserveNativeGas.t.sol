@@ -5,8 +5,7 @@ import {CrapsHighReserveTest} from "../craps/CrapsHighReserve.t.sol";
 import {Craps} from "../../contracts/Craps.sol";
 import {CrapsLensReader} from "../../contracts/CrapsLens.sol";
 
-/// @dev The original 96-seat reserve-hook calibration, with native bytecode
-/// replacing its engine mock. All eligibility, draw and once-only assertions stay.
+/// @dev Reserve-hook calibration over 96 seats, with native bytecode standing in for the engine.
 contract CrapsReserveNativeGasTest is CrapsHighReserveTest {
     function _reserveCase(bool daySeats) private {
         vm.clearMockedCalls();
@@ -14,8 +13,8 @@ contract CrapsReserveNativeGasTest is CrapsHighReserveTest {
         for (uint160 i; i < 96; ++i) _enter(address(0x5000 + i), true, daySeats && i % 2 == 0);
         _lock(50_000);
         _start(_word(true), 0);
-        // Settlement is capped at 32 seats per call. Preserve the original
-        // 96-seat population and measure the final batch, including the draw.
+        // Settlement is capped at 32 seats per call: settle the first two batches of the 96 seats,
+        // then measure the final batch, including the draw.
         for (uint256 i; i < 2; ++i) {
             table.settleSlot(slot, WHOLE_FIELD);
             assertEq(CrapsLensReader.highRollerDrawOf(address(cold), slot).eligible, (i + 1) * 32);

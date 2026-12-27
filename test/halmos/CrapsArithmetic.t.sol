@@ -28,7 +28,7 @@ contract CrapsArithmeticSymbolicTest is Test {
     }
 
     // ------------------------------------------------------------------------------------
-    // _poolShare: divide-first is EXACTLY floor(pool * bps / 10_000), and never exceeds the pool.
+    // _jackpotPoolShare: divide-first is EXACTLY floor(pool * bps / 10_000), and never exceeds the pool.
     // ------------------------------------------------------------------------------------
 
     function testFuzz_poolShare_isExactFloor(uint128 pool, uint16 bps) public view {

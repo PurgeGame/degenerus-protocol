@@ -38,8 +38,6 @@ contract SysHarness is CrapsViews {
 contract CrapsSystemEconTest is CrapsPins {
     SysHarness internal craps;
 
-    /// @dev Past any field these scenarios build, so one call settles a whole window.
-
     uint256 internal constant PERIODS = 6;
 
     // ── The board catalogue ─────────────────────────────────────────────────
@@ -432,7 +430,7 @@ contract CrapsSystemEconTest is CrapsPins {
     }
 
     // ════════════════════════════════════════════════════════════════════════
-    // B. THE THIN TABLE — one player against the bodies, and the standing gate.
+    // B. THE THIN TABLE — one player against the bodies.
     // ════════════════════════════════════════════════════════════════════════
 
     function test_B1_oneEstablishedPlayer() public {
@@ -647,8 +645,8 @@ contract CrapsSystemEconTest is CrapsPins {
         assertLt(80 * residualPerTicket, baseFlip, "the eightieth ticket was already in burn");
 
         // AND THE SPLIT CONSERVES IT. Whatever the raw allocation is, the ladder half plus the
-        // progressive contribution is that figure exactly — so nothing above is an accounting of
-        // only half the emission.
+        // progressive contribution is that figure exactly — so the figure above is the whole
+        // emission.
         (uint256 ladder, uint256 contribution) = craps.splitMainBudget(craps.BASE_MAIN_BUDGET());
         assertEq(ladder + contribution, craps.BASE_MAIN_BUDGET(), "the split did not conserve the allocation");
         assertEq(ladder, 25_000, "a cold day's ladder is not 25,000 FLIP");

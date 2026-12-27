@@ -40,7 +40,6 @@ contract DegeneretteBoonStake is DeployProtocol {
     uint256 private constant BP_DEGEN_LANE_DAY_SHIFT = 3;
     uint256 private constant BP_DEGEN_LANE_DEITY_BIT = 0x4;
 
-    // --- Packed bet layout (DegeneretteModule) ---
     // --- Queued bet word: stake units at [60..123] (ETH gwei, FLIP whole), currency at 42.
     uint256 private constant BET_STAKE_SHIFT = 60;
     uint256 private constant BET_CURRENCY_SHIFT = 42;

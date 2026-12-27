@@ -22,7 +22,7 @@ interface ICrapsDoors {
 
 /// @title R2AAfkingPostRequest -- player writes after a request leave the AFKing selections alone.
 /// @notice The Vault owner's direct route cannot pause the Vault's seat while a stamped cohort is
-///         unopened or a daily request is out, and streak writes by members (a claim, a purchase
+///         unopened or a daily request is out. Streak writes by members (a claim, a purchase
 ///         that completes a quest) touch only the checkpoint and streak fields of their lane, so the
 ///         stamped cohort's opening, every day's openings of the watched subscribers and every
 ///         day's subscriber draw match a run without them. A day's openings are the Game's
@@ -65,8 +65,8 @@ contract R2AAfkingPostRequest is AutoOpenCursorRing {
     // ------------------------------------------------------------------------------------------
 
     /// With the Vault's box stamped and unopened, and again after each of the next daily requests
-    /// and their words, the pause is refused; the cohort opens exactly as in a run without the
-    /// attempt and the subscriber draws name the same winners with the same prizes.
+    /// and their words, the pause is refused and its flag stays clear; the cohort opens, the
+    /// subscriber draws are held and every day opens boxes for the watched subscribers.
     function test_VaultPauseIsRefusedWhileACohortIsPendingAndAfterTheRequest() public {
         _fundPool(address(vault), 80 ether);
         address[] memory subs = _stampSealedOpenableSubs(3);

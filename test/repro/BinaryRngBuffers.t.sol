@@ -52,7 +52,7 @@ contract BinaryRngBuffersTest is DeployProtocol {
             if (game.rngLocked() && !game.isRngFulfilled()) mockVRF.fulfillRandomWords(mockVRF.lastRequestId(), 0xB0B5);
         }
         // The state engine requests mid-day words on its own once the day seals (a closed Craps
-        // window rides a mid-day request when the subscription covers it, 6d0e64b09): answer and
+        // window rides a mid-day request when the subscription covers it): answer and
         // drain them so the fixture starts from an idle, completed read session.
         for (uint256 i; i < 64; ++i) {
             uint8 action = game.nextMinerAction();
@@ -115,7 +115,7 @@ contract BinaryRngBuffersTest is DeployProtocol {
         mockVRF.fulfillRandomWords(id, 42);
         _assertNextRequestBlocked(id);
         // Publication leaves the actual box/bet consumers outstanding. The keeper continues into
-        // the consumers within the same call when the allowance covers them (60d31f775), so the
+        // the consumers within the same call when the allowance covers them, so the
         // publication-only step is a 400k call: it can never admit a human-box entry.
         game.mineRun{gas: 400_000}(0);
         assertFalse(game.rngComplete());

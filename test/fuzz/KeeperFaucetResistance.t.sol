@@ -3,9 +3,6 @@ pragma solidity 0.8.38;
 import {BitPackingLib} from "../../contracts/libraries/BitPackingLib.sol";
 import {RecyclingState} from "../helpers/RecyclingState.sol";
 
-// Permanently skipped historical cases were retired in the test review.
-// See docs/TESTING.md for replacement suites and remaining coverage limits.
-
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
 import {DegeneretteQueue as DQ} from "../helpers/DegeneretteQueue.sol";
 import {DegeneretteReference as Ref} from "../helpers/DegeneretteReference.sol";
@@ -86,7 +83,7 @@ contract KeeperFaucetResistance is DeployProtocol {
     /// @dev Lowest gas price the self-keeper round trip is checked at (see the bet-sweep round-trip test).
     uint256 private constant MIN_GAS_PRICE = 0.1 gwei;
 
-    /// @dev A fixed RNG word for deterministic resolution (we craft tickets against its result).
+    /// @dev A fixed RNG word for the deterministic bet-sweep round trip.
     uint256 private constant FIXED_WORD = uint256(keccak256("crank_faucet_fixed_word"));
 
     // -------------------------------------------------------------------------
@@ -142,7 +139,7 @@ contract KeeperFaucetResistance is DeployProtocol {
     }
 
     // =========================================================================
-    // Faucet round-trip <= 0, illiquidity, one-reward-per-item, pre-RNG-word block
+    // One reward per item and the miner reward formula
     // =========================================================================
 
     /// @notice One-reward-per-item: a bet is marked processed in its queue once the engine's
@@ -264,8 +261,8 @@ contract KeeperFaucetResistance is DeployProtocol {
     // =========================================================================
     // Bet-sweep bounty round trip
     //
-    // Queued bets resolve inside mineFlip's human-box sweep and earn its box-open bounty, credited
-    // at the work each bet actually ran (never the worst-case budget price). A self-keeper who
+    // Queued bets resolve as mineFlip's Degenerette read consumer, and the miner reward is priced
+    // on the gas the call measured (never the declared worst-case budget). A self-keeper who
     // places the cheapest bets purely to crank them must pay more gas placing and cranking than
     // the bounty is worth. The house edge is ignored (it only deepens the loss), so this is the
     // high-activity player's best case.
@@ -384,7 +381,7 @@ contract KeeperFaucetResistance is DeployProtocol {
         (, uint256 measured,) = _minerWork(vm.getRecordedLogs());
         for (uint64 id = 1; id <= 8; ++id) assertEq(game.degeneretteBetInfo(INDEX, id), 0, "the crank resolved every bet");
         // Eight ETH 1-spin bets are admitted at their declared worst-case bounds (base + one spin
-        // each), but the bounty is priced on the gas the crank actually measured (72fc06f6c).
+        // each), but the bounty is priced on the gas the crank actually measured.
         uint256 budget = 8 * (MineFlipGasBounds.DEGENERETTE_ETH_BASE_GAS + MineFlipGasBounds.DEGENERETTE_ETH_SPIN_GAS);
         emit log_named_uint("measured crank gas", measured);
         emit log_named_uint("declared admission budget", budget);
@@ -438,7 +435,7 @@ contract KeeperFaucetResistance is DeployProtocol {
         );
     }
 
-    /// @dev Inject a lootbox RNG word for an index (lootboxRngWordByIndex mapping at slot 35).
+    /// @dev Inject a lootbox RNG word for an index.
     function _injectLootboxRngWord(uint48 index, uint256 rngWord) internal {
         bytes32 slot = keccak256(abi.encode(uint256(index), uint256(LOOTBOX_RNG_WORD_SLOT)));
         RecyclingState.seedWord(address(game), uint48(index), bytes32(rngWord));
@@ -469,7 +466,7 @@ contract KeeperFaucetResistance is DeployProtocol {
     }
 
     // -------------------------------------------------------------------------
-    // Router round-trip helpers (the afking open + advance bounty)
+    // Miner reward helpers
     // -------------------------------------------------------------------------
 
     /// @dev The MinerWork(caller, firstAction, executionGas, flipReward) of a single mineFlip.

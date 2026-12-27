@@ -41,7 +41,7 @@ describe("LivenessMidJackpot", function () {
   });
 
   // ---------------------------------------------------------------------
-  // Helpers (mirrors CompressedJackpot.test.js)
+  // Helpers
   // ---------------------------------------------------------------------
 
   // Slot 0 byte offset of dailyIdx (uint24), authoritative from

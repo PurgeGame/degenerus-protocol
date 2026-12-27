@@ -10,17 +10,13 @@ import {MintPaymentKind} from "../../../contracts/interfaces/IDegenerusGame.sol"
 import {BoxOrderLib} from "../../helpers/BoxOrderLib.sol";
 import {GameSlots} from "../../helpers/GameSlots.sol";
 
-/// @dev _currentRngWord() decodes rngWordCurrent in slot3; no extra readiness slot.
 /// @title RngWindowFreezeHandler — the RNG-FREEZE durable-invariant action handler.
 ///
-/// @notice Promotes the scattered scenario freeze proofs (RngFreezeAndRemovalProofs placement/
-///         resolve guards, V56FreezeSolvency stamped-day open, the RngIndexDrainOrdering ghost
-///         binding) into ONE always-on fuzzed property: across any action sequence, no player-
-///         controllable call taken WHILE THE VRF WINDOW IS OPEN mutates a storage slot the pending
-///         consumption reads. Method: trace BACKWARD from the daily/lootbox
-///         consumer, ENUMERATE every in-window SLOAD (not only the VRF-derived seeds; the non-VRF
-///         cursors read alongside the word are a distinct bug class), and assert byte-equality
-///         across an isolated in-window player action.
+/// @notice One always-on fuzzed property: across any action sequence, no player-controllable call
+///         taken WHILE THE VRF WINDOW IS OPEN mutates a storage slot the pending consumption reads.
+///         Method: trace BACKWARD from the daily/lootbox consumer, ENUMERATE every in-window SLOAD
+///         (not only the VRF-derived seeds; the non-VRF cursors read alongside the word are a
+///         distinct bug class), and assert byte-equality across an isolated in-window player action.
 ///
 /// @dev THE FREEZE WINDOW. `mineFlip()` at the day boundary fires the daily VRF request and
 ///      latches `rngLockedFlag = true` / `rngRequestTime = block.timestamp` (AdvanceModule). From
@@ -29,20 +25,10 @@ import {GameSlots} from "../../helpers/GameSlots.sol";
 ///      when the word lands reads the enumerated slot set below; a player must not be able to
 ///      steer any of them while the outcome is still unknown.
 ///
-///      THE ENUMERATED IN-WINDOW SLOAD SET (the backward trace), with AUTHORITATIVE slots taken
-///      from the storage layout (GameSlots pins each slot against the compiled layout):
-///        (1) _recordedDailyWord(currentDay)         — rngWordByDay : the VRF-DERIVED day word the daily
-///                                                          consumption resolves against.
-///        (2) _lootboxWord(index)     — rngWordCurrent : reusable VRF-DERIVED lootbox payload.
-///        (3) lootboxRngPacked                 — the packed lootbox cursor — its low 48
-///                                                          bits (lootboxRngIndex) are the NON-VRF
-///                                                          index the consumption reads ALONGSIDE
-///                                                          the word.
-///        (4) dailyIdx                         — slot 0, byte 3 (uint24) : the NON-VRF day cursor
-///                                                          the consumption keys against. Included
-///                                                          precisely because it is NOT a seed —
-///                                                          a non-VRF in-window read is its own
-///                                                          bug class.
+///      ISOLATION. mineFlip is the exempt mutator that progresses the window, so every in-window
+///      player action snapshots the enumerated set immediately before the call and re-reads it
+///      immediately after, with no advance in between. The invariant requires
+///      ghost_frozenSlotMutations == 0 and floors the window and action counts against vacuity.
 ///
 ///      ISOLATING THE EXEMPT MUTATOR. mineFlip is the heartbeat that LEGITIMATELY progresses the
 ///      window (it is the exempt mutator). To attribute a change to a PLAYER action rather than
@@ -63,8 +49,7 @@ contract RngWindowFreezeHandler is Test, ChainCallJudge {
     MockVRFCoordinator public vrf;
 
     // -------------------------------------------------------------------------
-    // Authoritative storage layout (confirmed against
-    // RngFreezeAndRemovalProofs + V56FreezeSolvency).
+    // Storage layout (GameSlots)
     // -------------------------------------------------------------------------
     uint256 private constant RNG_WORD_BY_DAY_SLOT = GameSlots.RNG_WORD_BY_DAY; // mapping(uint24 => uint256) day word
     uint256 private constant LOOTBOX_RNG_PACKED_SLOT = GameSlots.LOOTBOX_RNG_PACKED; // lootboxRngPacked (post Stage B pack: was 35); low 48 bits = index cursor
@@ -91,8 +76,8 @@ contract RngWindowFreezeHandler is Test, ChainCallJudge {
     // Ghost surface (the invariant reads these)
     // -------------------------------------------------------------------------
 
-    /// @notice Count of distinct VRF windows the handler drove open (rngLocked()==true observed).
-    ///         Must be > 0 for the freeze property to be non-vacuous.
+    /// @notice Count of drive calls that found or made a daily VRF window open (rngLocked() == true);
+    ///         a window already open counts again. Must be > 0 for the property to be non-vacuous.
     uint256 public ghost_windowsOpened;
 
     /// @notice Count of player-controllable actions ATTEMPTED while the window was open. Must be
@@ -105,22 +90,22 @@ contract RngWindowFreezeHandler is Test, ChainCallJudge {
     ///         freeze violation (a player steered an as-yet-unknown random outcome).
     uint256 public ghost_frozenSlotMutations;
 
-    /// @notice Which enumerated slot last flipped (diagnostic): 1=rngWordByDay, 2=lootboxWord,
-    ///         3=lootboxRngPacked(cursor), 4=dailyIdx; mid-day set: 5=lootbox index cursor,
-    ///         6=reserved lootbox leaf, 7=LR_MID_DAY flag, 8=ticketWriteSlot, 9=vrfRequestId,
-    ///         10=rngRequestTime, 11=rngLockedFlag. 0 = none observed.
+    /// @notice Which enumerated slot last flipped (diagnostic): 1=rngWordByDay or rngDayTags,
+    ///         2=rngWordCurrent or readiness bits, 3=write-buffer selector, 4=dailyIdx; mid-day set:
+    ///         5=write-buffer selector, 6=rngWordCurrent or readiness bits, 7=LR_MID_DAY flag,
+    ///         8=ticketWriteSlot, 9=vrfRequestId, 10=rngRequestTime, 11=rngLockedFlag; also
+    ///         12=_nudgeCount, 13=dailyFoilDraw, 14=rngRequestDay. 0 = none observed.
     uint256 public ghost_lastMutatedSlotTag;
 
-    /// @notice Count of distinct MID-DAY lootbox VRF windows the handler drove open
-    ///         (rngRequestTime != 0 with rngLocked() == false observed). Must be > 0 for the
-    ///         mid-day freeze property to be non-vacuous.
+    /// @notice Count of drive calls that found or made a MID-DAY lootbox VRF window open (request
+    ///         pending with rngLocked() == false); a window already open counts again. Must be > 0
+    ///         for the mid-day freeze property to be non-vacuous.
     uint256 public ghost_midDayWindowsOpened;
 
     /// @notice Count of player-controllable actions ATTEMPTED while a MID-DAY window was open.
     ///         Must be > 0 for the mid-day freeze property to be non-vacuous.
     uint256 public ghost_midDayInWindowActions;
 
-    // --- Per-action coverage counters (surveillance) ---
     /// @notice In-window placements / purchases that the contract ACCEPTED (an attempt the window rejects
     ///         holds the freeze trivially; an accepted one is the case the isolation check exists for).
     uint256 public ghost_inWindowSuccesses;
@@ -381,14 +366,13 @@ contract RngWindowFreezeHandler is Test, ChainCallJudge {
     //
     // mineFlip's mid-day request (RngModule `requestMinerRng_g4954`) opens a lootbox-only VRF window that sets NEITHER
     // rngLockedFlag NOR prizePoolFrozen: the in-flight marker is rngRequestTime != 0 with
-    // rngLocked() == false. The pending consumption is the mid-day rawFulfillRandomWords branch —
-    // it reads the LR_INDEX cursor (landing index = LR_INDEX - 1), writes the reserved
-    // reusable lootboxRngWord payload, and the NEXT advance processes the ticket batch frozen (buffer
-    // swap + LR_MID_DAY=1) at request time. The backward trace of that consumption gives the
-    // enumerated mid-day SLOAD set:
-    //   (5)  LR_INDEX cursor            — lootboxRngPacked low 48 : where the pending word will land (-1).
-    //   (6)  _lootboxWord(N-1) — rngWordCurrent payload   : the reserved landing leaf (0 until the
-    //                                                      exempt fulfillment writes it).
+    // rngLocked() == false. The pending consumption is the mid-day rawFulfillRandomWords branch, which
+    // writes the reusable rngWordCurrent payload, and the NEXT advance, which processes the ticket batch
+    // frozen (buffer swap + LR_MID_DAY=1) at request time. The backward trace of that consumption gives
+    // the enumerated mid-day SLOAD set:
+    //   (5)  write-buffer selector      — slot 0 bit 252 : which box buffer the request left open.
+    //   (6)  rngWordCurrent + readiness — the landing payload (unchanged until the exempt
+    //                                                      fulfillment writes it).
     //   (7)  LR_MID_DAY flag            — lootboxRngPacked bits 224.. : routes the frozen ticket batch.
     //   (8)  ticketWriteSlot            — slot 0 byte 25 : the read/write buffer selector frozen
     //                                                      by the request-time swap.
@@ -402,13 +386,13 @@ contract RngWindowFreezeHandler is Test, ChainCallJudge {
     // callback are the exempt machinery and are never measured.
     // =========================================================================
 
-    /// @dev The mid-day window predicate: a VRF request is in flight (rngRequestTime stamped) but
-    ///      the daily lock is NOT held — exactly the mid-day request's in-flight state.
+    /// @dev A VRF request is in flight, daily or mid-day.
     function _requestActive() private view returns (bool) {
         return uint256(vm.load(address(game), bytes32(0))) & (uint256(1) << 254) != 0;
     }
-    /// @dev Open means still pending: a delivered word waiting for mineFlip to publish it is the
-    ///      exempt heartbeat's to consume, not a window a player action can be measured in.
+    /// @dev The mid-day window predicate: a request is in flight, the daily lock is NOT held, and the word
+    ///      is still pending. A delivered word waiting for mineFlip to publish it is the exempt
+    ///      heartbeat's to consume, not a window a player action can be measured in.
     function _midDayWindowOpen() internal view returns (bool) {
         return _requestActive() && !game.rngLocked() && !game.isRngFulfilled();
     }
@@ -556,7 +540,7 @@ contract RngWindowFreezeHandler is Test, ChainCallJudge {
 
     // Snapshot storage of the enumerated consumed set, captured at request time / before each
     // isolated in-window action.
-    // dailyFoilDraw (slot 60): both reusable physical slots, including their day tags.
+    // dailyFoilDraw: both reusable physical slots, including their day tags.
     uint256[2] private _snapFoilDraws;
 
     function _snapshotFoilDraws() private {
@@ -577,19 +561,17 @@ contract RngWindowFreezeHandler is Test, ChainCallJudge {
     uint256 private _snapDayWord;
     uint256 private _snapDayPayload0;
     uint256 private _snapDayPayload1;
-    uint256 private _snapDayTags; // _recordedDailyWord(currentDay)
+    uint256 private _snapDayTags; // rngDayTags
     uint256 private _snapLootboxReadiness;
-    uint24 private _snapRequestDay; // rngRequestDay: slot5 low24, immutable within the committed session.
+    uint24 private _snapRequestDay; // rngRequestDay, immutable within the committed session.
     uint256 private _snapNudges; // _nudgeCount frozen by the daily lock; midday nudges remain writable.
-    uint256 private _snapLootboxWord; // _lootboxWord(activeIndex)
-    uint256 private _snapLootboxCursor; // lootboxRngPacked low 48 bits (the index cursor)
+    uint256 private _snapLootboxWord; // rngWordCurrent
+    uint256 private _snapLootboxCursor; // write-buffer selector
     uint256 private _snapDailyIdx; // dailyIdx (the non-VRF day cursor)
     uint24 private _snapDay; // the day key the word snapshot was taken at
     uint48 private _snapIndex; // the lootbox index the word snapshot was taken at
 
-    /// @dev Snapshot every enumerated in-window SLOAD. Keyed at the CURRENT day / active index so
-    ///      the post-action re-read compares the SAME mapping leaf (a fresh leaf would be a false
-    ///      positive — the consumption reads the leaf live at request time).
+    /// @dev Snapshot every enumerated in-window SLOAD.
     function _snapshotEnumeratedSet() internal {
         _snapshotFoilDraws();
         _snapDay = game.currentDayView_g542950();
@@ -609,7 +591,7 @@ contract RngWindowFreezeHandler is Test, ChainCallJudge {
     /// @dev Re-read the enumerated set after an ISOLATED in-window player action (no advance ran in
     ///      between) and flag any change. Because mineFlip — the only legitimate mutator of this
     ///      set — was NOT called between the snapshot and here, any delta is attributable to the
-    ///      player action alone. Compares the SAME day/index leaf the snapshot used.
+    ///      player action alone.
     function _checkFrozenAfterIsolatedAction() internal {
         _checkFoilDraws();
         _checkRequestDay(_snapRequestDay);
@@ -638,9 +620,9 @@ contract RngWindowFreezeHandler is Test, ChainCallJudge {
     // =========================================================================
 
     uint24 private _snapMidRequestDay; // A midday request retains logical day zero across player actions.
-    uint256 private _snapMidCursor; // LR_INDEX (slot 33 low 48)
+    uint256 private _snapMidCursor; // write-buffer selector
     uint256 private _snapMidReadiness;
-    uint256 private _snapMidLeafWord; // _lootboxWord(LR_INDEX - 1)
+    uint256 private _snapMidLeafWord; // rngWordCurrent
     uint256 private _snapMidMidDayFlag; // LR_MID_DAY bits
     uint256 private _snapMidTicketWriteSlot; // ticketWriteSlot byte
     uint256 private _snapMidVrfRequestId; // vrfRequestId
@@ -648,9 +630,7 @@ contract RngWindowFreezeHandler is Test, ChainCallJudge {
     uint256 private _snapMidRngLockedFlag; // rngLockedFlag byte
     uint48 private _snapMidLeafIndex; // the reserved landing index the leaf snapshot keyed
 
-    /// @dev Snapshot every enumerated mid-day SLOAD. The leaf is keyed at the CURRENT reserved
-    ///      landing index (LR_INDEX - 1) so the post-action re-read compares the SAME mapping leaf
-    ///      the pending fulfillment will write.
+    /// @dev Snapshot every enumerated mid-day SLOAD.
     function _snapshotMidDaySet() internal {
         _snapshotFoilDraws();
         _snapMidRequestDay = _rngRequestDay();
@@ -807,13 +787,9 @@ contract RngWindowFreezeHandler is Test, ChainCallJudge {
         vm.store(address(game), dayWordSlot, bytes32(original));
     }
 
-    /// @notice FALSIFIABILITY HOOK (mid-day counterpart of debugSeedInWindowMutationAndCheck).
-    ///         Seeds a mutation of the RESERVED lootbox landing leaf against the last mid-day
-    ///         snapshot — exactly the pre-fulfillment word-steering the mid-day freeze property
-    ///         forbids — runs the same isolation comparison the live tryMidDay* actions use, then
-    ///         RESTORES the slot. Counter-neutral for the same defence-in-depth reason: the
-    ///         campaign's live property counter is never moved by a deliberately-seeded break, and
-    ///         the selector is excluded from the fuzz campaign in the invariant setUp.
+    /// @notice FALSIFIABILITY HOOK (mid-day counterpart). Flips the rngWordCurrent payload, runs
+    ///         _checkMidDayFrozenAfterIsolatedAction against the last mid-day snapshot, and returns true
+    ///         only if it counted exactly that one change under tag 6. State is restored likewise.
     function debugSeedMidDayMutationAndCheck() external returns (bool detected) {
         bytes32 payloadSlot = bytes32(LOOTBOX_RNG_WORD_SLOT);
         bytes32 original = vm.load(address(game), payloadSlot);

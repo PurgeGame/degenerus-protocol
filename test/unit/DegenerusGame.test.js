@@ -45,9 +45,6 @@ async function rollQuestAsGame(quests, game, day, entropy) {
 describe("DegenerusGame", function () {
   after(() => restoreAddresses());
 
-  // ---------------------------------------------------------------------------
-  // 1. Constructor / Initial State
-  // ---------------------------------------------------------------------------
   describe("Initial state", function () {
     it("starts at level 0", async function () {
       const { game } = await loadFixture(deployFullProtocol);
@@ -118,9 +115,6 @@ describe("DegenerusGame", function () {
     });
   });
 
-  // ---------------------------------------------------------------------------
-  // 2. Operator Approvals
-  // ---------------------------------------------------------------------------
   describe("setOperatorApproval", function () {
     it("approves an operator and emits OperatorApproval event", async function () {
       const { game, alice, bob } = await loadFixture(deployFullProtocol);
@@ -183,9 +177,6 @@ describe("DegenerusGame", function () {
     });
   });
 
-  // ---------------------------------------------------------------------------
-  // 3. Purchase flow (ETH)
-  // ---------------------------------------------------------------------------
   describe("purchase (ETH)", function () {
     it("allows purchasing tickets with DirectEth", async function () {
       const { game, alice } = await loadFixture(deployFullProtocol);
@@ -334,9 +325,6 @@ describe("DegenerusGame", function () {
     });
   });
 
-  // ---------------------------------------------------------------------------
-  // 5. setLootboxRngThreshold
-  // ---------------------------------------------------------------------------
   describe("setLootboxRngThreshold", function () {
     it("vault owner can update threshold and emits LootboxRngThresholdUpdated", async function () {
       const { game, deployer } = await loadFixture(deployFullProtocol);
@@ -362,15 +350,6 @@ describe("DegenerusGame", function () {
     });
   });
 
-  // ---------------------------------------------------------------------------
-  // 6/7. Auto-rebuy toggle + take-profit — not part of the game ABI:
-  // setAutoRebuy / setAutoRebuyTakeProfit do not exist; the afking subscription
-  // system (subscribe / beginAfking) covers auto-rebuy.
-  // ---------------------------------------------------------------------------
-
-  // ---------------------------------------------------------------------------
-  // 9. claimWinnings
-  // ---------------------------------------------------------------------------
   describe("claimWinnings", function () {
     it("reverts when player has no winnings", async function () {
       const { game, alice } = await loadFixture(deployFullProtocol);
@@ -387,9 +366,6 @@ describe("DegenerusGame", function () {
     });
   });
 
-  // ---------------------------------------------------------------------------
-  // 10. claimWinningsStethFirst access control
-  // ---------------------------------------------------------------------------
   describe("claimWinningsStethFirst", function () {
     it("reverts when called by a non-vault/non-dgnrs address", async function () {
       const { game, alice } = await loadFixture(deployFullProtocol);
@@ -397,9 +373,6 @@ describe("DegenerusGame", function () {
     });
   });
 
-  // ---------------------------------------------------------------------------
-  // 13. payRecordSdgnrs access control
-  // ---------------------------------------------------------------------------
   describe("payRecordSdgnrs", function () {
     it("reverts when called by unauthorized address", async function () {
       const { game, alice } = await loadFixture(deployFullProtocol);
@@ -409,9 +382,6 @@ describe("DegenerusGame", function () {
     });
   });
 
-  // ---------------------------------------------------------------------------
-  // 14. mineFlip
-  // ---------------------------------------------------------------------------
   describe("mineFlip", function () {
     it("can be called by anyone", async function () {
       const { game, alice } = await loadFixture(deployFullProtocol);
@@ -431,9 +401,6 @@ describe("DegenerusGame", function () {
     });
   });
 
-  // ---------------------------------------------------------------------------
-  // 15. adminSwapEthForStEth access control
-  // ---------------------------------------------------------------------------
   describe("adminSwapEthForStEth", function () {
     it("reverts when called by non-admin", async function () {
       const { game, alice } = await loadFixture(deployFullProtocol);
@@ -445,9 +412,6 @@ describe("DegenerusGame", function () {
     });
   });
 
-  // ---------------------------------------------------------------------------
-  // 16. adminStakeEthForStEth access control
-  // ---------------------------------------------------------------------------
   describe("adminStakeEthForStEth", function () {
     it("reverts when called by non-admin", async function () {
       const { game, alice } = await loadFixture(deployFullProtocol);
@@ -457,9 +421,6 @@ describe("DegenerusGame", function () {
     });
   });
 
-  // ---------------------------------------------------------------------------
-  // 17. initVrf access control
-  // ---------------------------------------------------------------------------
   describe("initVrf", function () {
     it("reverts when called by non-admin", async function () {
       const { game, alice, mockVRF } = await loadFixture(deployFullProtocol);
@@ -470,9 +431,6 @@ describe("DegenerusGame", function () {
     });
   });
 
-  // ---------------------------------------------------------------------------
-  // 18. VRF callback (rawFulfillRandomWords)
-  // ---------------------------------------------------------------------------
   describe("VRF callback", function () {
     it("rawFulfillRandomWords reverts when called by non-VRF coordinator", async function () {
       const { game, alice } = await loadFixture(deployFullProtocol);
@@ -482,14 +440,7 @@ describe("DegenerusGame", function () {
     });
   });
 
-  // ---------------------------------------------------------------------------
-  // 20. View functions
-  // ---------------------------------------------------------------------------
   describe("view functions", function () {
-    // rngStalledForThreeDays, lootboxRngIndexView, lootboxRngThresholdView,
-    // ethMintLevelCount, ethMintStreakCount, hasActiveLazyPass, autoRebuyEnabledFor,
-    // decimatorAutoRebuyEnabledFor, lootboxRngWord are not part of the game ABI
-
     it("currentDayView_g542950 returns a non-zero day", async function () {
       const { game } = await loadFixture(deployFullProtocol);
       const day = await game.currentDayView_g542950();
@@ -500,8 +451,6 @@ describe("DegenerusGame", function () {
       const { game } = await loadFixture(deployFullProtocol);
       expect(await game.futurePrizePoolView()).to.equal(0n);
     });
-
-    // There is no afKingModeFor view.
 
     it("playerActivityScore returns 0 for new player", async function () {
       const { game, alice } = await loadFixture(deployFullProtocol);
@@ -520,9 +469,6 @@ describe("DegenerusGame", function () {
     });
   });
 
-  // ---------------------------------------------------------------------------
-  // 21. claimAffiliateDgnrs
-  // ---------------------------------------------------------------------------
   describe("claimAffiliateDgnrs", function () {
     it("reverts at level 0 (needs level > 1)", async function () {
       const { game, alice } = await loadFixture(deployFullProtocol);
@@ -532,13 +478,6 @@ describe("DegenerusGame", function () {
     });
   });
 
-  // ---------------------------------------------------------------------------
-  // 22. onDeityPassTransfer — removed (deity passes are now soulbound)
-  // ---------------------------------------------------------------------------
-
-  // ---------------------------------------------------------------------------
-  // 23. consumeCoinflipBoon_g2902 / consumeDecimatorBoon access control
-  // ---------------------------------------------------------------------------
   describe("consumeCoinflipBoon_g2902 access control", function () {
     it("reverts when called by non-coin/non-coinflip address", async function () {
       const { game, alice } = await loadFixture(deployFullProtocol);
@@ -556,9 +495,4 @@ describe("DegenerusGame", function () {
       ).to.be.revertedWithCustomError(errorAbi("Unauthorized()"), "Unauthorized");
     });
   });
-
-  // ---------------------------------------------------------------------------
-  // 24/25. deactivateAfKingFromCoin / syncAfKingLazyPassFromCoin — not part of
-  // the game contract: there are no coin-driven afking sync entry points.
-  // ---------------------------------------------------------------------------
 });

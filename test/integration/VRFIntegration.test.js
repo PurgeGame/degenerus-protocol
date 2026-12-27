@@ -128,10 +128,8 @@ describe("VRFIntegration", function () {
       await advanceToNextDay();
       await game.connect(deployer).mineRun(0, { gasLimit: 16_777_216 }); // issues VRF request
 
-      // Before fulfillment, within 18-hour window, a second call should revert
-      // with RngNotReady (from the advance module, propagated through delegatecall).
-      // The error is defined in the module, so we check against advanceModule.
-      // Alternatively, we just verify it reverts without checking the error name.
+      // Before fulfillment and inside the 20h retry window, a second call reverts
+      // with RngNotReady.
       await expect(
         game.connect(deployer).mineRun(0, { gasLimit: 16_777_216 })
       ).to.be.revertedWithCustomError(errorAbi("RngNotReady()"), "RngNotReady");
@@ -253,7 +251,7 @@ describe("VRFIntegration", function () {
   });
 
   // ---------------------------------------------------------------------------
-  // rawFulfillRandomWords access control
+  // Nudge payment
   // ---------------------------------------------------------------------------
 
   describe("rawFulfillRandomWords access control", function () {
@@ -308,6 +306,7 @@ describe("VRFIntegration", function () {
       // RNG not locked — deployer has no FLIP, so burnCoin fails, not RngLocked.
       expect(await game.rngLocked()).to.equal(false);
 
+      // 100 FLIP is the live price of the first nudge, so the call reaches the burn.
       await expect(
         game.connect(deployer).reverseFlip(eth("100"))
       ).to.not.be.revertedWithCustomError(advanceModule, "RngLocked");

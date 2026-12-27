@@ -134,8 +134,8 @@ contract DegeneretteFlipRoundAntiGrind is DeployProtocol {
         uint256 nonZeroMints;
         uint256 calls;
         while (!game.boxIndexComplete(index)) {
-            // Each call gets the smallest gas allowance that resolves any bet (the walk-unit
-            // budget became a gas allowance in 60d31f775), so each flush groups exactly one bet.
+            // Each call gets the smallest gas allowance that resolves any bet, so each flush
+            // groups exactly one bet.
             uint256 minted = _sweepAndMeasure(0);
             if (minted != 0) {
                 ++nonZeroMints;

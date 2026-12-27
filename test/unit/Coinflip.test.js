@@ -212,7 +212,7 @@ describe("Coinflip", function () {
   });
 
   // =========================================================================
-  // 3. processCoinflipPayouts (onlyGame)
+  // 3. processCoinflipPayouts
   // =========================================================================
   describe("processCoinflipPayouts", function () {
     it("reverts when caller is not the game contract", async function () {
@@ -840,7 +840,7 @@ describe("Coinflip", function () {
       ]);
       const gameSigner = await hre.ethers.getSigner(gameAddr);
 
-      // Zero-address second leg: only the first credits.
+      // Zero-ID second leg: only the first credits.
       const tx1 = await coinflip
         .connect(gameSigner)
         .creditFlipPair_g578(aliceId, flip(100), 0, flip(200));
@@ -994,11 +994,6 @@ describe("Coinflip", function () {
       expect(info.stop).to.equal(flip(3000));
     });
   });
-
-  // =========================================================================
-  // 9. settleFlipModeChange — absent: Coinflip has no flip-mode settlement
-  // entry point.
-  // =========================================================================
 
   // =========================================================================
   // 10. View Functions

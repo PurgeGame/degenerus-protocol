@@ -10,7 +10,8 @@ import {GameSlots} from "../helpers/GameSlots.sol";
 
 /// @title LootboxOpenGoldens -- one fixed word, every reward figure a box open reports
 /// @notice The box rewards are pure functions of the committed word: target level, ticket
-///         variance tier, large-box FLIP variance, DGNRS pool tier, and craps-pass rounding. Their formulas live in private functions no harness can call.
+///         variance tier, large-box FLIP variance and DGNRS pool tier. Their formulas live in
+///         private functions no harness can call.
 ///         Under a fixed word every figure is fixed, so this opens one order on one word
 ///         and pins the exact figures it reports.
 contract LootboxOpenGoldens is DeployProtocol {
@@ -140,9 +141,8 @@ contract LootboxOpenGoldens is DeployProtocol {
         assertEq(BoxOrderLib.boScore(RecyclingState.boxEntry(address(game), gi, 0)), 2, "golden fixture: whale's frozen score");
     }
 
-    /// @dev Fixed word ("golden_word", 28): nine plain boxes of twelve (the same target levels the
-    ///      first nine nonces always rolled), five queued levels, one DGNRS batch.
-    ///      Values are pinned below.
+    /// @dev Fixed word ("golden_word", 28): nine plain boxes of twelve, five
+    ///      queued levels, one DGNRS batch. Values are pinned below.
     function test_goldensUnderOneWord() public {
         address whale = _goldenFixture();
         _mineMiddayRequest(actor);

@@ -28,10 +28,6 @@ describe("DegenerusDeityPass", function () {
     restoreAddresses();
   });
 
-  // ---------------------------------------------------------------------------
-  // Helpers
-  // ---------------------------------------------------------------------------
-
   async function getFixture() {
     return loadFixture(deployFullProtocol);
   }
@@ -62,10 +58,6 @@ describe("DegenerusDeityPass", function () {
     await deityPass.connect(gameSigner).mint(to, tokenId);
     await stopImpersonate(gameAddr);
   }
-
-  // ---------------------------------------------------------------------------
-  // Initial state / constructor
-  // ---------------------------------------------------------------------------
 
   describe("initial state", function () {
     it("name() returns 'Degenerus Deity Pass'", async function () {
@@ -100,10 +92,6 @@ describe("DegenerusDeityPass", function () {
     });
   });
 
-  // ---------------------------------------------------------------------------
-  // ERC165 supportsInterface
-  // ---------------------------------------------------------------------------
-
   describe("supportsInterface()", function () {
     it("supports IERC721 interface (0x80ac58cd)", async function () {
       const { deityPass } = await getFixture();
@@ -125,10 +113,6 @@ describe("DegenerusDeityPass", function () {
       expect(await deityPass.supportsInterface("0xdeadbeef")).to.be.false;
     });
   });
-
-  // ---------------------------------------------------------------------------
-  // setRenderer()
-  // ---------------------------------------------------------------------------
 
   describe("setRenderer()", function () {
     it("owner can set the renderer address", async function () {
@@ -168,10 +152,6 @@ describe("DegenerusDeityPass", function () {
         .withArgs(alice.address, bob.address);
     });
   });
-
-  // ---------------------------------------------------------------------------
-  // setRenderColors()
-  // ---------------------------------------------------------------------------
 
   describe("setRenderColors()", function () {
     it("owner can update render colors", async function () {
@@ -260,10 +240,6 @@ describe("DegenerusDeityPass", function () {
       ).to.be.revertedWithCustomError(deityPass, "InvalidColor");
     });
   });
-
-  // ---------------------------------------------------------------------------
-  // mint() — game-only
-  // ---------------------------------------------------------------------------
 
   describe("mint()", function () {
     it("game contract can mint a token and emits Transfer from zero address", async function () {
@@ -420,10 +396,6 @@ describe("DegenerusDeityPass", function () {
     });
   });
 
-  // ---------------------------------------------------------------------------
-  // approve() — soulbound
-  // ---------------------------------------------------------------------------
-
   describe("approve()", function () {
     it("reverts with Soulbound when token owner tries to approve", async function () {
       const { deityPass, game, alice, bob } = await getFixture();
@@ -433,10 +405,6 @@ describe("DegenerusDeityPass", function () {
       ).to.be.revertedWithCustomError(deityPass, "Soulbound");
     });
   });
-
-  // ---------------------------------------------------------------------------
-  // setApprovalForAll() — soulbound
-  // ---------------------------------------------------------------------------
 
   describe("setApprovalForAll()", function () {
     it("reverts with Soulbound", async function () {
@@ -453,10 +421,6 @@ describe("DegenerusDeityPass", function () {
       ).to.be.false;
     });
   });
-
-  // ---------------------------------------------------------------------------
-  // tokenURI()
-  // ---------------------------------------------------------------------------
 
   describe("tokenURI()", function () {
     it("reverts with InvalidToken for unminted token", async function () {
@@ -520,10 +484,6 @@ describe("DegenerusDeityPass", function () {
     });
   });
 
-  // ---------------------------------------------------------------------------
-  // transferFrom() — soulbound
-  // ---------------------------------------------------------------------------
-
   describe("transferFrom()", function () {
     it("reverts with Soulbound", async function () {
       const { deityPass, game, alice, bob } = await getFixture();
@@ -541,10 +501,6 @@ describe("DegenerusDeityPass", function () {
       ).to.be.revertedWithCustomError(deityPass, "Soulbound");
     });
   });
-
-  // ---------------------------------------------------------------------------
-  // safeTransferFrom() — soulbound
-  // ---------------------------------------------------------------------------
 
   describe("safeTransferFrom()", function () {
     it("reverts with Soulbound (no-data overload)", async function () {

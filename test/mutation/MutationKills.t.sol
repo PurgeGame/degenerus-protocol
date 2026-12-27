@@ -11,13 +11,7 @@ import {BitPackingLib} from "../../contracts/libraries/BitPackingLib.sol";
 ///        round-trip. Each test PASSES on the subject and
 ///        FAILS when the mutation named in its notice is applied in place.
 ///
-/// @dev The broader suites drive the LIVE-game redemption path exhaustively but never drive the
-///      POST-gameOver deterministic / pool-drain / settle paths, the BitPackingLib.setPacked
-///      round-trip. Each subject line is correct; these
-///      tests supply the missing assertions. The distress-mode level != 0 branch is left to the JS
-///      suites (see the NOTE at the end).
-///
-///      These tests are TEST-ONLY (no contract source is edited).
+/// @dev These tests are TEST-ONLY (no contract source is edited).
 ///
 /// @dev Run: forge test --match-path test/mutation/MutationKills.t.sol
 contract MutationKills is DeployProtocol {
@@ -50,7 +44,7 @@ contract MutationKills is DeployProtocol {
             word, BitPackingLib.LEVEL_UNITS_SHIFT, BitPackingLib.MASK_16, overWide
         );
 
-        // (a) the field reads back, (b) bounded to 16 bits (not the over-wide 0x3FFFF).
+        // (a) the field reads back, (b) nothing spills above its top bit (223).
         uint256 unitsField = (word >> BitPackingLib.LEVEL_UNITS_SHIFT) & BitPackingLib.MASK_16;
         assertEq(unitsField, 0xFFFF, "LEVEL_UNITS not round-tripped / mask not enforced");
         assertTrue(unitsField != overWide, "over-wide value leaked past the mask (C1 mask mutant)");
@@ -111,7 +105,7 @@ contract MutationKills is DeployProtocol {
     ///         burn leg (burn() → _deterministicBurn → _deterministicBurnFrom). The comprehensive
     ///         oracle only drives the LIVE gambling-burn path, so the whole post-gameOver payout
     ///         (supply burn, balance debit, ETH payout, Burn event) survived.
-    /// @dev Branch-proof: assert gameOver IS active (the targeted branch was taken), then burn and
+    /// @dev With gameOver mocked true, burn and
     ///      assert (a) supply decreased by exactly the burned amount, (b) the burner's sDGNRS balance
     ///      decreased by exactly the burned amount, (c) a positive proportional ETH payout landed.
     ///      An RR mutant on any payout line reverts the burn; a return-mutant zeroes ethOut.

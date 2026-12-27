@@ -1,16 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 
-// External-function coverage-gap closure tests.
-//
-// Each test in this file covers one or more external functions that no other
-// test reaches, using a natural caller chain, hitting conditional-entry
-// branches, and reusing the shared deploy infrastructure.
-//
-// Tests are grouped by target contract for readability; every test
-// reaches its target function via the production entry point (not a
-// direct handler-test call), and asserts on the observable effect —
-// not just "did not revert".
+// External entry points exercised on the full deployment: caller guards, rejected calls
+// and a few successful paths, grouped by target contract.
 
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
@@ -37,16 +29,11 @@ contract CoverageGap222 is DeployProtocol {
     }
 
     // ====================================================================
-    //  SECTION A: DegenerusGame.sol — purchase* / claim* / mineFlip
-    //             lifecycle tests. One lifecycle test exercises many
-    //             external functions in a single natural caller chain.
+    //  SECTION A: DegenerusGame.sol — purchase lifecycle and caller guards.
     // ====================================================================
 
     /// @notice Drive a full purchase -> mineFlip() cycle.
-    /// @dev Closes gaps: game.purchaseOrderFor, game.mineRun, game.currentDayView_g542950
-    ///      (EXEMPT), game.purchaseInfo_g1027 (EXEMPT), initVrf (admin-path).
-    ///      Conditional-branch target: the purchase flow takes the DirectEth branch
-    ///      of MintPaymentKind dispatch inside _processMintPayment.
+    /// @dev The purchase pays by MintPaymentKind.DirectEth.
     function test_gap_lifecycle_purchase_then_advanceGame() public {
         // Record initial level.
         (uint24 lvl0, bool inJackpot, , , uint256 price0) = game.purchaseInfo_g1027();
@@ -385,7 +372,7 @@ contract CoverageGap222 is DeployProtocol {
     //  SECTION C: Coinflip.sol — coinflip-path tests.
     // ====================================================================
 
-    /// @notice Exercise the coinflip credit / deposit / claim guarded paths.
+    /// @notice Coinflip deposit and claim entries called by an ordinary wallet.
     function test_gap_coinflip_guarded_mutators() public {
         vm.prank(buyer);
         (bool o1, ) = address(coinflip).call(
@@ -439,8 +426,7 @@ contract CoverageGap222 is DeployProtocol {
         // claimCoinflips(buyer, 1) from EOA is self-service; no coinflip
         // balance → the call succeeds as a no-op for zero-balance caller.
         assertTrue(o2, "coinflip.claimCoinflips completed for zero-balance self-service caller");
-        // claimCoinflipsFromFlip / ForRedemption / consumeCoinflipsForBurn /
-        // settleFlipModeChange are all gated to a specific caller contract.
+        // claimCoinflipsFromFlip and consumeCoinflipsForBurn accept only FLIP.
         assertFalse(o3, "coinflip.claimCoinflipsFromFlip rejected non-authorized caller");
         assertFalse(o4, "coinflip.claimCoinflipsForRedemption rejected non-authorized caller");
         assertFalse(o5, "coinflip.consumeCoinflipsForBurn rejected non-authorized caller");
@@ -522,10 +508,7 @@ contract CoverageGap222 is DeployProtocol {
     }
 
     // ====================================================================
-    //  SECTION D: Icons32Data.sol — setup-phase functions.
-    //             Note: DeployProtocol's icons32 is freshly deployed; calling
-    //             setPaths / setSymbols / finalize from the test contract
-    //             (not the vault owner) exercises the NotVaultOwner revert branch.
+    //  SECTION D: DegenerusAdmin.sol — rejected governance calls.
     // ====================================================================
 
     function test_gap_icons32_setPaths_nonOwner_reverts() public {
@@ -656,7 +639,7 @@ contract CoverageGap222 is DeployProtocol {
     }
 
     // ====================================================================
-    //  SECTION F: DegenerusAffiliate.sol — affiliate code paths.
+    //  SECTION E: DGNRS.sol — burn and vesting paths.
     // ====================================================================
 
     function test_gap_affiliate_createAffiliateCode_path() public {
@@ -816,7 +799,7 @@ contract CoverageGap222 is DeployProtocol {
     }
 
     // ====================================================================
-    //  SECTION I: sDGNRS.sol — sDGNRS paths.
+    //  SECTION F: sDGNRS.sol — sDGNRS paths.
     // ====================================================================
 
     function test_gap_sdgnrs_burn_zero_reverts() public {
@@ -885,10 +868,7 @@ contract CoverageGap222 is DeployProtocol {
     }
 
     // ====================================================================
-    //  SECTION J: DegenerusVault.sol — vault-owner path guards.
-    //             Every vault.gameXxx function is onlyVaultOwner-gated;
-    //             calling from an ordinary EOA exercises the guard-revert
-    //             branch.
+    //  SECTION G: DegenerusVault.sol — share-token guard.
     // ====================================================================
 
     function test_gap_vault_erc20_guards() public {
@@ -1090,10 +1070,7 @@ contract CoverageGap222 is DeployProtocol {
     }
 
     // ====================================================================
-    //  SECTION M: DegenerusQuests.sol — quest handlers via game.purchaseOrderFor.
-    //             The quest handleXxx functions are onlyCoin-gated; the
-    //             natural caller chain is game.purchaseOrderFor -> coin -> quests.
-    //             Tests exercise the guard-revert branch from EOA.
+    //  SECTION I: DegenerusQuests.sol — the level quest roll's guard.
     // ====================================================================
 
     function test_gap_quests_handler_guards() public {
@@ -1205,7 +1182,7 @@ contract CoverageGap222 is DeployProtocol {
     }
 
     // ====================================================================
-    //  SECTION N: Jackpot-module delegation paths.
+    //  SECTION J: Jackpot-module delegation paths.
     //             game.runTerminalJackpotWork / runDecimatorJackpot /
     //             runBafJackpot are self-call-guarded (msg.sender must be
     //             address(this) in delegatecall frame). An EOA call must

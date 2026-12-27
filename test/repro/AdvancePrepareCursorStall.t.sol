@@ -103,9 +103,9 @@ contract AdvancePrepareCursorStall is DeployProtocol {
         // Fulfill the daily word so the next advance begins draining the read cohort.
         _fulfillVrf();
 
-        // 4) Drive mineFlip with NO further time warp (the 120-day liveness game-over can never
-        //    fire, so completion must come from real drain progress). A correct resume drains the
-        //    whole cohort in a bounded number of calls; the pre-fix clobber wedges it forever.
+        // 4) Drive mineFlip with NO further time warp (the liveness game-over cannot fire, so
+        //    completion must come from real drain progress). A correct resume drains the whole
+        //    cohort in a bounded number of calls; a lost cursor would wedge it below N.
         bool drained = false;
         uint32 maxCursor = 0;
         uint256 iters = 0;
@@ -167,7 +167,7 @@ contract AdvancePrepareCursorStall is DeployProtocol {
 
     /// @dev Answer and drain the mid-day work the state engine requests on its own once a day
     ///      is sealed (a closed Craps window rides a mid-day request whenever the subscription
-    ///      covers it, 6d0e64b09), until the engine is idle with nothing in flight.
+    ///      covers it), until the engine is idle with nothing in flight.
     function _settleMidday() internal {
         for (uint256 i; i < 64; i++) {
             if (game.rngLocked()) return;
@@ -250,7 +250,7 @@ contract AdvancePrepareCursorStall is DeployProtocol {
         return _ticketWriteSlot() ? (lvl | TICKET_SLOT_BIT) : lvl;
     }
 
-    /// @dev Queue slots recycle 1..100 under an absolute-level tag (c729ecfc9); read the length
+    /// @dev Queue slots recycle 1..100 under an absolute-level tag; read the length
     ///      through the authenticated physical slot.
     function _queueLen(uint24 key) internal view returns (uint256) {
         return TQ.length(address(game), key);

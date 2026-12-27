@@ -4,9 +4,8 @@ pragma solidity 0.8.38;
 import {AdvanceGasCeilingBase} from "./AdvanceGasCeiling.sol";
 
 /// @notice Fuzz terminal bucket geometry, level and queued work while requiring
-///         completion at 10M execution gas per mineFlip call. Keep the historical
-///         queued-state regression seeds; live native workers now checkpoint the
-///         work. Run with FOUNDRY_ISOLATE=true for fresh transaction state.
+///         completion at 10M execution gas per mineFlip call. Run with
+///         FOUNDRY_ISOLATE=true for fresh transaction state.
 contract AdvanceGasCeilingFuzz is AdvanceGasCeilingBase {
     // Historical regression cohort sizes; no production write-budget constant is
     // implied. Live worker admission decides how much each call can complete.
@@ -74,12 +73,10 @@ contract AdvanceGasCeilingFuzz is AdvanceGasCeilingBase {
         );
     }
 
-    /// @notice The named game-over composition regression (the gasceil shape),
-    ///         driven through the SAME reusable component. Pre-fix the first mineFlip ran
-    ///         round1 + round2 + terminal-jackpot in ONE ~20M tx; the engine now splits the drain into
-    ///         checkpoints, so every call at a realistic 10M allowance succeeds and game-over completes.
+    /// @notice Fixed heavy game-over composition through the same seeder and driver: the queued
+    ///         tickets and terminal jackpot are split into checkpoints, so every call at a
+    ///         10M allowance succeeds and game-over completes.
     function test_gameOverComposition_regression_underCap() public {
-        // The EXACT historical worst case from GameOverCompositionAdvanceGas.t.sol.
         uint24 lvl = 110; // >= 10 (no deity-refund loop) + a deep-bucket level
         uint256 rngWord = uint256(keccak256("gasceil_gameover_word")) | 1;
         uint256 readOwed = 170; // heavy yet finishing in one cold batch

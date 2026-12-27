@@ -156,7 +156,8 @@ contract ChainPinConsumerStage is DeployProtocol {
         vm.mockCall(address(sdgnrs), abi.encodeWithSignature("redemptionSettlementPending_g153837()"), abi.encode(pending));
         uint8 action = game.nextMinerAction();
         uint8 stage = game.rngConsumerStage_g379();
-        // Redemption = 7 ... CertifyRead = 13: the consumer branch maps stage n to action n + 6.
+        // Redemption = 7 ... CertifyRead = 13: the consumer branch maps stage n to action n + 6, so a
+        // selected Redemption is at stage 1 and cannot hit RedemptionStageBlocked.
         if (action >= 7 && action <= 13) assertEq(stage, action - 6, "selected consumer action != Game stage");
         // A Game stage 1 must have been selected as Redemption (no loan seizure is pending in these states).
         if (stage == 1) assertEq(action, 7, "Game stage 1 not selected as Redemption");
@@ -231,7 +232,7 @@ contract ChainPinConsumerStage is DeployProtocol {
 }
 
 /// @notice Redemption funding, escrow and century identities, checked at every step of a multi-call
-///         live settlement (A-F3, A-F4, F-B8, S1 F9, A-F7). A-F5 and A-F6 are pinned by
+///         live settlement. Token conservation is pinned by
 ///         test/invariant/RedemptionAccounting.t.sol (invariant_INV_04_TokenConservation).
 contract ChainPinRedemptionLedger is RedemptionFixture {
     address[] internal holders;
@@ -339,7 +340,7 @@ contract ChainPinRedemptionLedger is RedemptionFixture {
         }
     }
 
-    /// @dev A-F3 / A-F4 / F-B8 after any step: the reserve sits inside claimablePool and covers every
+    /// @dev After any step: the reserve sits inside claimablePool and covers every
     ///      unpaid rolled share and the pending redemption value.
     function _assertLedger(uint32 id) private {
         uint256 reserve = game.redemptionReserve();
@@ -380,7 +381,7 @@ contract ChainPinRedemptionLedger is RedemptionFixture {
     }
 
     // ---------------------------------------------------------------------
-    // A-F3 / A-F4 / F-B8 / F9
+    // Funding identities
     // ---------------------------------------------------------------------
 
     /// @notice Fuzz: funding size, holder shares, rolls and call sizes over up to three consecutive batches,
@@ -429,7 +430,8 @@ contract ChainPinRedemptionLedger is RedemptionFixture {
         assertGt(steps, 2, "several asserted steps");
     }
 
-    /// @notice F9 across the full range of batch sizes against a claimable-only backing.
+    /// @notice The pull stays below claimable across the full range of batch sizes against a
+    ///         claimable-only backing.
     /// forge-config: default.fuzz.runs = 200
     function testFuzz_pullStaysBelowClaimable(uint256 shareBps, uint256 ordinary) public {
         ordinary = bound(ordinary, 1 ether, 1_000 ether);
@@ -447,7 +449,7 @@ contract ChainPinRedemptionLedger is RedemptionFixture {
     }
 
     // ---------------------------------------------------------------------
-    // A-F7: holder base <= centurySupplyCheckpoint at every x00 recycle
+    // Holder base <= centurySupplyCheckpoint at every x00 recycle
     // ---------------------------------------------------------------------
 
     function _holderBase() private view returns (uint256) {

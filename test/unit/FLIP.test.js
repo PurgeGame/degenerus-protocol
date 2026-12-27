@@ -156,8 +156,7 @@ describe("FLIP", function () {
     it("does NOT emit Approval when the new amount equals the current allowance", async function () {
       const { coin, alice, bob } = await getFixture();
       await coin.connect(alice).approve(bob.address, flip(100));
-      // Setting the same value — contract skips the assignment but still emits
-      // (the contract always emits even if value unchanged — let's verify)
+      // Setting the same value skips the storage write but still emits.
       const tx = await coin.connect(alice).approve(bob.address, flip(100));
       await expect(tx)
         .to.emit(coin, "Approval")
@@ -377,7 +376,7 @@ describe("FLIP", function () {
   });
 
   // ---------------------------------------------------------------------------
-  // burnForCoinflip() and mintForCoinflip()
+  // burnForCoinflip()
   // ---------------------------------------------------------------------------
 
   describe("burnForCoinflip()", function () {
@@ -405,8 +404,6 @@ describe("FLIP", function () {
 
       expect(await coin.balanceOf(alice.address)).to.equal(flip(4000));
     });
-
-    // Coinflip mints go through mintForGame_g152734, which accepts COINFLIP + GAME callers.
   });
 
   // ---------------------------------------------------------------------------
@@ -604,11 +601,8 @@ describe("FLIP", function () {
     });
   });
 
-  // creditFlip_g317() and creditFlipBatch() are not on FLIP; callers call
-  // coinflip.creditFlip_g317 / coinflip.creditFlipBatch directly.
-
   // ---------------------------------------------------------------------------
-  // View helpers — claimableCoin, balanceOfWithClaimable, etc.
+  // View helpers — balanceOfWithClaimable
   // ---------------------------------------------------------------------------
 
   describe("view helpers", function () {
@@ -635,9 +629,6 @@ describe("FLIP", function () {
       expect(spendable).to.be.gte(allow);
     });
   });
-
-  // Quest handling (affiliateQuestReward, rollDailyQuest, notifyQuestMint, notifyQuestLootBox,
-  // notifyQuestDegenerette) lives in DegenerusQuests.sol, not FLIP.
 
   // ---------------------------------------------------------------------------
   // Supply invariants

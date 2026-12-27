@@ -4,7 +4,7 @@ pragma solidity 0.8.38;
 import {Vm} from "forge-std/Vm.sol";
 import {DegenesisHarness} from "./helpers/DegenesisHarness.sol";
 
-/// @title DegenesisSettlementInventory -- zero inventory and dust (spec §4, check 6)
+/// @title DegenesisSettlementInventory -- zero inventory and dust
 /// @notice An sDGNRS result pays the WWXRP consolation when the cohort has no inventory to pay
 ///         from (Q = 0, or the pool empty at payment), and when the raw-unit award rounds to
 ///         zero. A short pool clamps the payment to what is left. Real play cannot empty the

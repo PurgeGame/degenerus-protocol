@@ -519,7 +519,7 @@ contract V56SecUnmanipulable is DeployProtocol {
     }
 
     // =========================================================================
-    // Protocol-driving helpers (ported from V55SetMutationOpenE / V56AfkingGasMarginal)
+    // Protocol-driving helpers
     // =========================================================================
 
     uint256 private _deliverNonce;
@@ -657,7 +657,7 @@ contract V56SecUnmanipulable is DeployProtocol {
     ///      sub-ending finalize, read from the QuestStreakBonusAwarded event
     ///      (player ID indexed, uint16 amount, uint24 newStreak, uint24 currentDay). The finalize emits with
     ///      amount == 0 and newStreak == the decay-applied final streak. Requires vm.recordLogs() first.
-    ///      currentDay is uint24 at c4d48008 (DegenerusQuests), not uint32 — the topic-0 hash
+    ///      currentDay is uint24 in DegenerusQuests, not uint32 — the topic-0 hash
     ///      diverges if the signature string mis-widths it.
     function _lastFinalizeStreakFor(address who) internal returns (uint24) {
         bytes32 sig = keccak256("QuestStreakBonusAwarded(uint32,uint16,uint24,uint24)");

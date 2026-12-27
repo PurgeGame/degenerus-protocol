@@ -61,7 +61,7 @@ contract V61RngFreezeIntact is DeployProtocol {
     }
 
     // -------------------------------------------------------------------------
-    // Game-resident storage slots + mintPacked_ field shifts (BitPackingLib)
+    // Prize pool slots and the smite burn
     // -------------------------------------------------------------------------
     uint256 private constant BALANCES_PACKED_SLOT = GameSlots.BALANCES_PACKED; // [afking:hi128 | claimable:lo128]
     uint256 private constant CLAIMABLE_POOL_SLOT = GameSlots.CLAIMABLE_POOL; // uint128 @ byte 16
@@ -472,7 +472,7 @@ contract V61RngFreezeIntact is DeployProtocol {
     }
 
     // =========================================================================
-    // Seeders (vm.store on the canonical layout; ported from V61CurseSet / V61AfpayWaterfall)
+    // Afking balance seeder
     // =========================================================================
 
     function _seedClaimable(address who, uint256 amount) internal {

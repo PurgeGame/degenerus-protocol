@@ -159,7 +159,7 @@ describe("WhaleBoonDeityLapse", function () {
     expect(before.whaleDay).to.equal(currentDay - 6n, "seeded whaleDay must be 6 days stale");
     expect(before.deityWhaleDay).to.equal(0n, "seeded lane must be lootbox-rolled (deityWhaleDay 0)");
 
-    // Before the fix this would be a silent no-op: newTier(1) <= existingTier(3).
+    // Compared against the stored tier, this gift would be a no-op: newTier(1) <= existingTier(3).
     await game.connect(alice).giveBoon(await game.walletIdOf_g3120(alice.address), await giveWalletId(game, bob.address), slot);
 
     const after_ = await readWhaleLane(game, bob.address);

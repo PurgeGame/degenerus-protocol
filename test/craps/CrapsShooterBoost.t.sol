@@ -796,8 +796,6 @@ contract CrapsShooterBoostTest is CrapsPins {
         b.hard8 = 2;
     }
 
-    /// @dev Any accepted placed-chip count, spread under the three-per-leg ceiling.
-
     // ════════════════════════════════════════════════════════════════════════
     // The rotating shooter
     // ════════════════════════════════════════════════════════════════════════
@@ -837,7 +835,7 @@ contract CrapsShooterBoostTest is CrapsPins {
         uint64 slot = uint64(uint256(day) * craps.BONUS_SLOTS_PER_DAY() + PER + 1);
         vm.warp(vm.getBlockTimestamp() + 7 hours);
         uint48 index = craps.armWindow(slot);
-        // The personal bonus now requires a hot hand. Choose a shared first hand
+        // The personal bonus requires a hot hand. Choose a shared first hand
         // with late place profit so its named shooter's extra is observable.
         for (uint256 k; k < 100; ++k) {
             _setWord(index, uint256(keccak256(abi.encode("rotation-field", k))));
@@ -1007,6 +1005,7 @@ contract CrapsShooterBoostTest is CrapsPins {
         assertGt(differentFloors, 0, "fixture must distinguish separate floors");
     }
 
+    /// @dev Any accepted placed-chip count, spread under the three-per-leg ceiling.
     function _placed(uint256 placed) internal pure returns (Craps.Bets memory b) {
         b.passLine = uint24(placed > 3 ? 3 : placed);
         if (placed > 3) b.place6 = uint24(placed - 3 > 3 ? 3 : placed - 3);

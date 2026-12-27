@@ -76,7 +76,7 @@ contract BucketLaneHarness is DegenerusGameTicketModule, WalletSeed {
 
 /// @title BucketLanePacking — the packed trait buckets decode to the addresses that were appended
 contract BucketLanePacking is Test {
-    // Independent assertions of the protocol limits (MineFlipGasBounds).
+    // Copies of the protocol limits (MineFlipGasBounds).
     uint256 private constant EXPECTED_SOLO_BASE = 250_000;
     uint256 private constant EXPECTED_ENTRY_MAX = 150_000;
     uint256 private constant EXPECTED_SOLO_MAX_ENTRIES = 32;
@@ -166,7 +166,7 @@ contract BucketLanePacking is Test {
     function test_LiveDrain_SplitResume_OneRegistryEntry() public {
         uint24 lvl = 5;
         address p = address(0xD00D);
-        uint32 owed = 1200; // 38 full 32-entry solo runs, several per physically gas-limited call
+        uint32 owed = 1200; // 38 solo runs of up to 32 entries, several per physically gas-limited call
         h.seedQueue(lvl, p, owed);
         uint256 calls;
         bool finished;

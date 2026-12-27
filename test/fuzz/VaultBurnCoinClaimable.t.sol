@@ -69,7 +69,6 @@ contract VaultBurnCoinClaimableTest is DeployProtocol {
 
         uint256 creatorBefore = coin.balanceOf(ContractAddresses.CREATOR);
 
-        // Before the fix this reverted with an arithmetic panic (0x11) inside FLIP._transfer.
         vm.prank(ContractAddresses.CREATOR);
         uint256 flipOut = vault.burnCoin(burnShares);
 

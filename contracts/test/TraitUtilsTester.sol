@@ -6,8 +6,8 @@ import {DegenerusTraitUtils} from "../DegenerusTraitUtils.sol";
 /// @title TraitUtilsTester
 /// @notice Test helper that exposes DegenerusTraitUtils internal-pure functions as
 ///         external-pure passthroughs so Hardhat JS tests can invoke them directly.
-/// @dev Deploy in tests to verify color tier boundaries, bit-slice composition, and
-///      packed-trait byte layout without round-tripping through any consumer module.
+/// @dev Deploy in tests to verify color tier boundaries and bit-slice composition without
+///      round-tripping through any consumer module.
 contract TraitUtilsTester {
     function weightedColorBucket(uint32 rnd) external pure returns (uint8) {
         return DegenerusTraitUtils.weightedColorBucket(rnd);

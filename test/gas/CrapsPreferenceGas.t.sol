@@ -20,7 +20,6 @@ contract CrapsValidatorGasProbe is CrapsBattle {
     }
 }
 
-/// @dev Identical measurement source and legal boards run on the base and candidate.
 contract CrapsPreferenceGasTest is CrapsPins {
     CrapsBattle private table;
     CrapsLens private lens;

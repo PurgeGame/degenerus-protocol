@@ -528,8 +528,6 @@ contract PurchaseSealTailGasTest is DeployProtocol {
         PessimalRaise.check(label, boundName, bound, s.osaka, s.exec + s.state, s.w);
     }
 
-    /// @dev S2's caller side after the gas reading (the call, its cold account, the decode) and S2
-    ///      with the near-cap stETH, from the answering run's S2 segment.
     /// @dev The read's return handling: the answering S2 less its encoding and the answer's execution.
     function _returning(Segment memory s2, Read memory r) private pure returns (Segment memory) {
         uint256 front = r.encode + ANSWER_EXECUTION;
@@ -740,8 +738,8 @@ contract PurchaseSealTailGasTest is DeployProtocol {
     }
 
     /// @dev The Degenesis day close inside its admission, DEGENESIS_DAY_CLOSE + DAILY_PHASE_TAIL:
-    ///      (a) after the read, (b) the admission form at the unit's start (head, encoding, the
-    ///      read's admitted minimum and its reserve) and (c) the spend.
+    ///      (a) after the read and (b) the admission form at the unit's start (head, encoding, the
+    ///      read's admitted minimum and its reserve). test_DegenesisDayCloseUnit bounds the spend.
     function test_DegenesisDayCloseInsideItsAdmission() public {
         Segment[4] memory g = _degenesisUnit();
         uint256 admitted = Bounds.DEGENESIS_DAY_CLOSE + Bounds.DAILY_PHASE_TAIL;

@@ -227,7 +227,7 @@ contract GameWalletIdViews is DeployProtocol {
     }
 
     // =====================================================================
-    // 7. Samplers return lane IDs
+    // Samplers return lane IDs
     // =====================================================================
 
     function _expectedTraitSample(uint24 lvl, uint8 trait, uint256 len, uint256 entropy)
@@ -346,7 +346,7 @@ contract GameWalletIdViews is DeployProtocol {
     }
 
     // =====================================================================
-    // 8. Jackpot battle field carries IDs; the Game decodes nothing
+    // Jackpot battle field carries IDs; the Game decodes nothing
     // =====================================================================
 
     function test_JackpotBattleFieldCarriesQueueIds() public {
@@ -400,7 +400,7 @@ contract GameWalletIdViews is DeployProtocol {
     }
 
     // =====================================================================
-    // 9. payRecordSdgnrs
+    // payRecordSdgnrs
     // =====================================================================
 
     function test_PayRecordSdgnrsCoinflipOnly() public {
@@ -464,7 +464,7 @@ contract GameWalletIdViews is DeployProtocol {
     }
 
     // =====================================================================
-    // 10. creditMiddayRng
+    // creditMiddayRng
     // =====================================================================
 
     function test_CreditMiddayRngReturnsDonorId() public {
@@ -502,7 +502,7 @@ contract GameWalletIdViews is DeployProtocol {
     }
 
     // =====================================================================
-    // 11. playerActivityScoreCached
+    // playerActivityScoreCached
     // =====================================================================
 
     function test_ActivityScoreCachedReturnsIdOnBothPaths() public {
@@ -560,7 +560,7 @@ contract GameWalletIdViews is DeployProtocol {
     }
 
     // =====================================================================
-    // 12. Afking callbacks by ID
+    // Afking callbacks by ID
     // =====================================================================
 
     function test_AfkingCallbacksKeyById() public {
@@ -602,7 +602,7 @@ contract GameWalletIdViews is DeployProtocol {
     }
 
     // =====================================================================
-    // 13. Degenerette: referrer leg, gift funder registration, self bet
+    // Degenerette: referrer leg, gift funder registration, self bet
     // =====================================================================
 
     function _place(address caller, address player, uint8 currency, uint128 perSpin, uint8 spins, uint256 value) private {
@@ -766,7 +766,7 @@ contract GameWalletIdViews is DeployProtocol {
     }
 
     // =====================================================================
-    // 14. Deity chain by referrer IDs
+    // Deity chain by referrer IDs
     // =====================================================================
 
     function _deityBuy(address buyer, uint8 symbol) private returns (Vm.Log[] memory logs) {
@@ -847,7 +847,7 @@ contract GameWalletIdViews is DeployProtocol {
     }
 
     // =====================================================================
-    // O8/H6. A code owner registered inside a purchase keeps ID truth
+    // A code owner registered inside a purchase keeps ID truth
     // =====================================================================
 
     /// @dev A default (address) code whose owner has no ID registers that owner inside the
@@ -891,7 +891,7 @@ contract GameWalletIdViews is DeployProtocol {
     function test_H6_DeityPassOwnerKeepsIdTruth() public { _assertOwnerRegisteredMidPurchase(4); }
 
     // =====================================================================
-    // 15. Mint: creditFlipPair_g578 by IDs; redeemFlip quest and queue by the new ID
+    // Mint: redeemFlip quest and queue by the new ID
     // =====================================================================
 
     function test_PurchaseCreditsPairByIds() public {
@@ -942,7 +942,7 @@ contract GameWalletIdViews is DeployProtocol {
     }
 
     // =====================================================================
-    // 16. registerWallet rejects outsiders and accepts the consolidated Craps host
+    // registerWallet rejects outsiders and accepts the consolidated Craps host
     // =====================================================================
 
     function test_RegisterWalletRejectsOutsidersAndAcceptsCrapsHost() public {
@@ -961,7 +961,7 @@ contract GameWalletIdViews is DeployProtocol {
     }
 
     // =====================================================================
-    // 17. Lens parity by ID
+    // Lens parity by ID
     // =====================================================================
 
     function test_LensMirrorsGameActivityScoreById() public {

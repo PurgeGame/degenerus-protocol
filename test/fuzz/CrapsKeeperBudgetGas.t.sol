@@ -15,14 +15,12 @@ import {RecyclingState} from "../helpers/RecyclingState.sol";
 import {Vm} from "forge-std/Vm.sol";
 
 /// @notice Native measured-gas admission against real protocol payouts and the real router.
-/// @dev The legacy filename is retained for existing gas-suite selection. No walk-unit conversion,
-/// post-seat overshoot, or caller-provided legacy budget remains part of the metering contract.
 contract CrapsKeeperBudgetGasTest is DeployProtocol {
     address private constant MINER = address(0xC0FFEE);
     uint64 private slot;
     uint48 private index;
     uint256 private constant FIELD = 160;
-    // Preserve the original funded remainder above one whole-seat admission.
+    // One whole-seat admission plus a funded remainder.
     uint256 private constant SMALL_ALLOWANCE = GasBounds.CRAPS_SEAT_GAS_MAX + 1_350_000;
     bytes32 private constant MINER_WORK = keccak256("MinerWork(address,uint8,uint256,uint256)");
 
@@ -236,7 +234,7 @@ contract CrapsKeeperBudgetGasTest is DeployProtocol {
     }
 
     /// @dev Coinflip stakes are whole FLIP: a positive priced reward pays at least 1 FLIP and
-    ///      larger rewards floor to whole FLIP (DegenerusGameMinerModule.mineRun).
+    ///      larger rewards floor to whole FLIP (GameMiner._mineFlip).
     function _wholeFlip(uint256 priced) private pure returns (uint256) {
         if (priced == 0) return 0;
         return priced < 1 ether ? 1 : priced / 1 ether;
@@ -277,7 +275,7 @@ contract CrapsKeeperBudgetGasTest is DeployProtocol {
         vm.warp(vm.getBlockTimestamp() + 31 minutes);
         mockVRF.fulfillRandomWordsRaw(request, address(game), 0xAABBCC);
         assertEq(_requestedAt(), requested, "duplicate callback cannot reset age");
-        // Starve actual execution, rather than relying on an obsolete soft estimate.
+        // Starve actual execution.
         _underfundedMine();
         assertEq(crapsBattle.bonusCursorOf(slot), 0);
         assertEq(_requestedAt(), requested, "no-op checkpoint cannot reset age");
@@ -364,8 +362,8 @@ contract CrapsKeeperBudgetGasTest is DeployProtocol {
         assertEq(crapsBattle.bonusCursorOf(slot), 0);
         assertEq(coinflip.coinflipAmount(MINER), prior);
 
-        // The old 800k refusal was estimate-only. The actual first seat fits, even
-        // at maximum calibration; its successor waits for the next call.
+        // The actual first seat fits, even at maximum calibration; its successor
+        // waits for the next call.
         vm.prank(MINER);
         game.mineRun{gas: 800_000}(type(uint32).max);
         assertEq(crapsBattle.bonusCursorOf(slot), 1);

@@ -795,7 +795,7 @@ contract LootboxPurchaseQueueTest is DeployProtocol {
         assertTrue(complete);
     }
 
-    /// @notice The terminal bit stops unfinished box consumers, as before.
+    /// @notice The terminal bit stops unfinished box consumers.
     function test_Lifecycle_TerminalStopsBoxWork() public {
         _buy(alice, BoxOrderLib.boSmalls(2));
         host.sealAndPublish(WORD);
@@ -808,7 +808,7 @@ contract LootboxPurchaseQueueTest is DeployProtocol {
     }
 
     // =========================================================================
-    // C8 counters
+    // Counters
     // =========================================================================
 
     /// @notice Box and bet write counts ride lootboxRngPacked; the seal latches both into the read

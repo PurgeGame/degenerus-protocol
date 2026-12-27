@@ -59,7 +59,7 @@ contract JackpotSingleCallHarness is DegenerusGameJackpotModule, BucketSeed {
 ///         - every bucket paid, exact per-winner amounts, none missed, none double-paid
 ///         - conservation: total ETH credited (claimable + whale-pass) == the distributed pool
 ///         - the single call fits under the mainnet block gas limit (worst-case-FIRST)
-///         - the split path is behaviorally gone (no resume stage entered) + grep-clean
+///         - the whole distribution resolves in that one call
 ///
 /// @dev Drives the live `runTerminalJackpotWork` entry (msg.sender==GAME guard satisfied via prank)
 ///      which runs `_resumeEth` at the 305 ceiling.
@@ -217,7 +217,7 @@ contract JackpotSingleCallCorrectness is Test {
     }
 
     // =========================================================================
-    // Single call fits the block gas limit (worst-case-first) + split gone
+    // Single call fits the block gas limit (worst-case-first)
     // =========================================================================
 
     /// @notice Worst-case-FIRST gas fit: the theoretical worst case for the daily-ETH
@@ -247,7 +247,7 @@ contract JackpotSingleCallCorrectness is Test {
             MAINNET_BLOCK_GAS_LIMIT,
             "worst-case 305-winner single call fits under the 30M mainnet block gas limit"
         );
-        // Record the measured number for the SUMMARY narration.
+        // Log the measured number.
         emit log_named_uint("worst_case_305_winner_single_call_gas", gasUsed);
         emit log_named_uint("mainnet_block_gas_limit", MAINNET_BLOCK_GAS_LIMIT);
     }
@@ -305,9 +305,7 @@ contract JackpotSingleCallCorrectness is Test {
     /// @notice Single-call behavior: the daily-ETH jackpot at the 305 ceiling completes
     ///         in ONE call -- the full pool resolves with no second-call carry. We re-run the same
     ///         max-scale call and assert it fully resolves (paidWei + the unit-rounding dust ==
-    ///         POOL_WEI) with no pending remainder that a resume stage would have to drain. There
-    ///         is no STAGE_JACKPOT_ETH_RESUME to enter and no resumeEthPool to read/write -- the
-    ///         single return value IS the whole distribution.
+    ///         POOL_WEI). The single return value is the whole distribution.
     function testNoResumeStageSingleCallFullyResolves() public {
         (uint8[4] memory traitIds, uint256 effEntropy) = _deriveTraits(_word());
         uint8 soloIdx = JackpotBucketLib.soloBucketIndex(effEntropy);
@@ -426,11 +424,11 @@ contract JackpotSingleCallCorrectness is Test {
         }
     }
 
-    /// @dev Assert the bucket-count array is a permutation of the expected multiset.
     function _total(uint16[4] memory counts) internal pure returns (uint256) {
         return uint256(counts[0]) + counts[1] + counts[2] + counts[3];
     }
 
+    /// @dev Assert the bucket-count array is a permutation of the expected multiset.
     function _assertCountMultiset(uint16[4] memory got, uint16[4] memory expected) internal pure {
         bool[4] memory used;
         for (uint8 i; i < 4; ++i) {

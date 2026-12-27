@@ -62,10 +62,6 @@ contract RedemptionAccountsTest is RedemptionFixture {
         }
     }
 
-    // =====================================================================
-    //                    13. claimRedemption after game over
-    // =====================================================================
-
     /// @notice P's terminal claim for A deletes A's claim and pushes the rolled ETH to A; P gets
     ///         nothing; the event names A; the claim cannot pay twice.
     function test_TerminalClaim_ByOperator_PaysAccountPayee() public {
@@ -207,10 +203,6 @@ contract RedemptionAccountsTest is RedemptionFixture {
         vm.prank(operator);
         sdgnrs.claimRedemption(aliceId, batchId);
     }
-
-    // =====================================================================
-    //                    15. protocol self pulls by claimWinnings(0)
-    // =====================================================================
 
     /// @notice At game over, an unwind that sDGNRS's custody cannot cover pulls sDGNRS's own Game
     ///         claimable with `claimWinnings(0)`, then pays the account's payee.

@@ -77,13 +77,6 @@ describe("SecurityEconHardening", function () {
   after(() => restoreAddresses());
 
   // =========================================================================
-  // FIXTURE: Fresh protocol deploy
-  // =========================================================================
-
-  // Use loadFixture for test isolation. Each describe block that needs
-  // gameOver state will advance time internally to avoid cross-test leakage.
-
-  // =========================================================================
   // Whale bundle purchase reverts after gameOver
   // =========================================================================
   describe("Whale bundle blocked after gameOver", function () {
@@ -265,7 +258,7 @@ describe("SecurityEconHardening", function () {
   });
 
   // =========================================================================
-  // Terminal deity refunds
+  // The game-over drain pays once
   // =========================================================================
   describe("Terminal deity refunds", function () {
 

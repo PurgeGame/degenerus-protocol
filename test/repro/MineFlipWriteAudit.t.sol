@@ -37,7 +37,6 @@ contract MineFlipWriteAuditTest is Test {
     function setUp() public {
         cleared = new BafRetainedPayloadAudit();
         retained = new BafRetainedPayloadAudit();
-        // Seed in setUp so the measured calls see original nonzero storage, not dirty slots.
         for (uint32 i = 2; i < 6; ++i) _creditBoth(i, 10, i * 100);
     }
 

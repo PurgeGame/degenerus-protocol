@@ -49,7 +49,7 @@ contract CoinflipRngSpineBehavioral is DeployProtocol {
     }
 
     // =====================================================================
-    // In-test mirror of the day-result as a PURE FUNCTION of (bonus, rngWord, epoch).
+    // In-test mirror of the day-result as a PURE FUNCTION of (bonus, rngWord).
     // This is the oracle the live contract is asserted against. It threads the SAME
     // inputs through the SAME arithmetic, so a divergence between mirror and live can
     // only come from the live code having been mutated off the spine.
@@ -108,7 +108,7 @@ contract CoinflipRngSpineBehavioral is DeployProtocol {
     ///         module emits ({0, 2, 6}), the live stored/reconstructed result equals the
     ///         pure-function mirror EXACTLY — both the win bit (= rngWord & 1) and the
     ///         reward byte (= keccak(FLIP_REWARD, rngWord)-derived). A callsite arg swap, a
-    ///         seedWord/epoch mix change, or a roll-threshold shift diverges from the
+    ///         seedWord mix change, or a roll-threshold shift diverges from the
     ///         mirror and fails here.
     function testDayResultIsPureFunctionOfWord() public {
         uint8[3] memory bonuses = [0, 2, 6];

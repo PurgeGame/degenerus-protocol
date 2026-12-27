@@ -46,7 +46,6 @@ contract RedemptionBatchGasTest is AutomaticRedemptionSettlementTest, ColdFirstR
     }
 
     function testFuzz_ColdWholeClaimFitsItsReservation(uint256 word, uint16 rollSeed, uint128 backingSeed) public {
-        // The retired 160 ETH cap no longer limits a beneficiary.
         GameFunding.credit(2, bound(backingSeed, 10_000 ether, 120_000_000 ether));
         uint32 day = _openBatchId();
         _burnAtMaximumActivity(sdgnrs.totalSupply() * 16 / 1000);

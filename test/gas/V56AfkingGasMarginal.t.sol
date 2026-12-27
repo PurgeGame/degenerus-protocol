@@ -15,10 +15,9 @@ import {GameSlots, GameSlotKeys} from "../helpers/GameSlots.sol";
 
 /// @title AFKing marginal measurements and resumable lifecycle witnesses.
 /// @notice N versus N-1 measurements are comparative diagnostics, not standalone cold
-///         operation proofs. Live admission uses MineFlipGasBounds and caller gas;
-///         fixed subscriber weights and fixed open batch sizes no longer exist.
+///         operation proofs. Live admission uses MineFlipGasBounds and caller gas.
 ///         SubscriberAfkingNativeGas measures complete cold operations and their tails.
-///         This suite retains funding/stamp non-vacuity, forced ETH spins, cursor
+///         This suite retains funding/stamp non-vacuity, forced ETH spins, AFKing-first
 ///         ordering, bounded eviction/resume and gap recovery through the live engine.
 contract V56AfkingGasMarginal is DeployProtocol {
 
@@ -116,7 +115,7 @@ contract V56AfkingGasMarginal is DeployProtocol {
 
 
     // =========================================================================
-    // (a) per-buy LOOTBOX marginal — a NON-settle-day STAGE
+    // (a) per-buy LOOTBOX marginal
     // =========================================================================
 
     /// @notice Measure the extra funded lootbox subscription against the current item reservation.
@@ -290,12 +289,11 @@ contract V56AfkingGasMarginal is DeployProtocol {
     }
 
     // =========================================================================
-    // (g) residual R1 — STAGE weight-model fidelity (level-cross / gap-resume per-iter <= weight)
+    // (g) residual R1 — cold eviction against the native subscriber item reservation
     // =========================================================================
 
-    /// @notice Retained test name; the production worker now admits complete items from
-    ///         caller-supplied gas, rather than a fixed weight count. Calibrate actual
-    ///         cold eviction/buy work against its named item reservation. An unfunded
+    /// @notice The production worker admits complete items from caller-supplied gas.
+    ///         Calibrate actual cold eviction work against its named item reservation. An unfunded
     ///         self-sub may attempt stETH and fail before the ordinary eviction.
     function testResidualR1StageWeightModelFidelity() public {
         uint256 snap = vm.snapshotState();
@@ -330,8 +328,7 @@ contract V56AfkingGasMarginal is DeployProtocol {
         assertLe(GasBounds.SUBSCRIBER_ITEM_GAS + GasBounds.SUBSCRIBER_TAIL_GAS + MineFlipGas.CHECK_RESERVE,
             10_000_000, "R1: item and checkpoint meet the chunk sizing guideline");
 
-        // Derive conservative throughput from reservations, not the retired
-        // 2500/8 weight quotient. Actual cheap expirations can admit more items;
+        // Derive conservative throughput from reservations. Actual cheap expirations can admit more items;
         // the LIVE test independently checks progress and correct resumption.
         uint256 fixedEvictOverhead = coldEvN > coldPerEvict * N_HI ? coldEvN - coldPerEvict * N_HI : 0;
         uint256 fixedReservation = fixedEvictOverhead + GasBounds.SUBSCRIBER_TAIL_GAS + MineFlipGas.CHECK_RESERVE;
@@ -372,7 +369,7 @@ contract V56AfkingGasMarginal is DeployProtocol {
 
         // Non-vacuity: every box actually took the ETH-spin path (proves the worst-case forcing worked).
         assertEq(ethSpins, N_HI, "R3: every forced box rolled the ETH-spin (the heaviest outcome)");
-        // Per-chunk: the heaviest single box fits its declared checkpoint bound, inside the 10M limit.
+        // Per-chunk: the heaviest single box fits its declared checkpoint bound.
         assertLe(perBox, GasBounds.AFKING_OPEN_GAS, "R3: a forced ETH-spin box fits the declared AFKING checkpoint bound");
         assertLe(GasBounds.AFKING_OPEN_GAS + GasBounds.AFKING_TAIL_GAS, GAS_TARGET, "R3: AFKING checkpoint inside the 10M chunk limit");
     }
@@ -494,7 +491,8 @@ contract V56AfkingGasMarginal is DeployProtocol {
         _finishIndexedReadConsumers();
 
         // HUMAN backlog: a real lootbox buyer queues a box entry on the human path (boxQueue), committed by
-        // the same daily request as the afking stamp.
+        // the same daily request as the afking stamp. Bought after the reset, while that request is due,
+        // so no mid-day request can take it first.
         address human = makeAddr("v_human");
         vm.deal(human, 5 ether);
         vm.prank(human);
@@ -543,8 +541,7 @@ contract V56AfkingGasMarginal is DeployProtocol {
         // Drain in tiny bounded engine chunks. The AFKing stage drains the afking backlog first, then the
         // human-box stage the sealed cohort's human orders — a 1.5M allowance admits AFKing opens but can
         // never admit a human entry, so the bounded phase ends after a few consecutive chunks open none of
-        // the subjects' boxes (a refused chunk opens nothing). Each chunk must stay under the per-tx
-        // ceiling.
+        // the subjects' boxes (a refused chunk opens nothing).
         uint256 totalOpened;
         uint256 zeroStreak;
         for (uint256 c; c < 80; ++c) {
@@ -588,11 +585,8 @@ contract V56AfkingGasMarginal is DeployProtocol {
         emit log_named_uint("live01_total_opened", totalOpened);
     }
 
-    /// @notice (e) selector isolation: the AFKing stage worker (runAfkingWork_g8553) runs on the Game's
-    ///         storage ONLY through mineFlip's delegatecall. Calling it DIRECTLY on the GameAfkingModule
-    ///         contract address operates on the MODULE's OWN storage — an empty _subscribers set — so it
-    ///         cannot touch the Game's subscribers. The afking open is never a re-exposed standalone selector
-    ///         on a live subscriber set.
+    /// @notice (e) selector isolation: the Game exposes no standalone selector for the AFKing stage
+    ///         worker (runAfkingWork_g8553); it reaches Game storage only through mineFlip's delegatecall.
     function testLive01AfkingWorkerSelectorIsolation() public {
         // Populate a real afking backlog in the GAME's storage.
         // Stop at the session's AFKing stage with the subject pending (padding subs ahead in the ring).
@@ -1049,7 +1043,7 @@ contract V56AfkingGasMarginal is DeployProtocol {
 
     /// @dev The simulated day index the next advance stamps with — read in-context via the game's view
     ///      (`currentDayView_g542950()` == `_wallDayAt(block.timestamp)`, the exact `processDay` the STAGE
-    ///      stamps with). Used to align the warp onto a settle boundary.
+    ///      stamps with).
     function _logicalDay() internal view returns (uint32) {
         return game.currentDayView_g542950();
     }
@@ -1066,10 +1060,10 @@ contract V56AfkingGasMarginal is DeployProtocol {
     }
 
     // =========================================================================
-    // (m) Q2 INVESTIGATION — warm-vs-cold weight calibration (vm.cool cold marginals)
+    // (m) cold marginal ceilings (vm.cool first-touch)
     // =========================================================================
 
-    /// @notice Compare warm and cooled state for funded buys and expiries. These are relative cost diagnostics.
+    /// @notice Funded buys with cooled game storage (the realistic daily advance) stay bounded per subscriber.
     function testColdMarginalCalibration() public {
         uint256 snap = vm.snapshotState();
 

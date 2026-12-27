@@ -127,8 +127,8 @@ contract LootboxCrapsPasses is DeployProtocol {
         );
     }
 
-    /// @dev ONE DENOMINATION PER BOX, never a mixture. A box that would pay past twenty normal
-    ///      passes pays high-roller ones INSTEAD — it does not pay twenty normal and then top up.
+    /// @dev ONE DENOMINATION PER BOX, never a mixture. A box whose budget is past twenty-two normal
+    ///      passes' worth pays high-roller ones INSTEAD — it does not pay normal ones and then top up.
     function test_aBoxPaysOneDenominationNotAMixture() public {
         address player = _ready();
         uint256 seen;
@@ -174,11 +174,11 @@ contract LootboxCrapsPasses is DeployProtocol {
     /// @dev TWO BUCKETS OF TWENTY, and the zero-pass fallback is real.
     ///
     ///      A box big enough that its budget clears a whole pass announces one whenever it reaches
-    ///      the lane, so its announce rate IS the lane's share of the table: ten percent, not the
-    ///      fifteen the three flat-FLIP buckets used to carry and not the five that was left
-    ///      behind. A SMALL box reaches the lane just as often but frequently rounds to zero and
-    ///      takes the WWXRP consolation instead, so it announces strictly less — which is the
-    ///      fallback showing up in the only place it is observable from outside.
+    ///      the lane, so its announce rate IS the lane's share of the table: ten percent. A SMALL box
+    ///      opened on the same word reaches the lane exactly when the large one does, but its budget
+    ///      can round to zero passes, and then it takes the WWXRP consolation spin instead of
+    ///      announcing. Words that draw an ETH spin are left out of that pairing:
+    ///      the spin can recirculate into a child box whose size depends on the parent's.
     function test_thePassLaneIsTwoBucketsAndSmallBoxesFallBack() public {
         address player = _ready();
         uint256 n = 200;
@@ -202,12 +202,10 @@ contract LootboxCrapsPasses is DeployProtocol {
         assertLt(small, big, "small boxes announced as often as large ones: the zero-pass fallback is not firing");
     }
 
-    /// @dev A PASS IS NEVER LOST — which changed what an unreachable table means. The old rule
-    ///      swallowed the award to keep the sweep alive; the award was announced and owed by
-    ///      nobody. Now the delivery falls back to the table's credit-only door, and when even
-    ///      THAT is unreachable the box entry REVERTS and stays retryable: a box that cannot
-    ///      record its award is not consumed while the logs claim it paid. The sweep resumes the
-    ///      moment the table answers again.
+    /// @dev A PASS IS NEVER LOST. When the table is unreachable the delivery falls back to its
+    ///      credit-only door, and when even THAT is unreachable the box entry REVERTS and stays
+    ///      retryable: a box that cannot record its award is not consumed while the logs claim it
+    ///      paid. The sweep resumes the moment the table answers again.
     function test_anUnreachableTableRevertsTheBoxRetryably() public {
         address player = _ready();
         uint256 snap = vm.snapshotState();

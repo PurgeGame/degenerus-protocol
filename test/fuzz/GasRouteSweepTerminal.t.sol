@@ -277,7 +277,8 @@ contract GasRouteSweepTerminalTest is DeployProtocol, GasRouteSweep {
         assertEq(stages, last > from ? last - from : 0, "every stage with work in the range was swept");
     }
 
-    // Stages 0-2, 3-5 and 6-9 of the ending, for each cost model.
+    // Stages 0-2 and 3-5 of the ending, for each cost model. The second range runs past the last stage, so a
+    // seventh stage with work would be swept and fail the stage count.
     function test_Sweep_terminal_stages_free_a() public { _cleanTerminal(0, "terminal free", 0, 3); }
     function test_Sweep_terminal_stages_free_b() public { _cleanTerminal(0, "terminal free", 3, 6); }
     function test_Sweep_terminal_stages_free_c() public { _cleanTerminal(0, "terminal free", 6, 10); }

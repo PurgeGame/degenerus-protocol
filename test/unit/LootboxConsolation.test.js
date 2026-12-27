@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Consolation arithmetic and source gate checks; tester methods are mathematical mirrors.
+// Source checks on the cold-bust consolation gate and WWXRP stake.
 // Protocol settlement/ID credit execution is covered by LootboxOpenGoldens and BoxResolutionIds.
 
 import { expect } from "chai";

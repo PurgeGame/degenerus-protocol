@@ -58,8 +58,7 @@ contract MultiLevelInvariant is DeployProtocol {
     }
 
     function test_levelOracleRejectsARewind() public {
-        // Inject an observed high-water mark above the current level. The old
-        // uint >= 0 assertions passed this state; the history comparison must fail.
+        // Inject an observed high-water mark above the current level; the history comparison must fail.
         vm.mockCall(address(mlHandler), abi.encodeWithSelector(mlHandler.ghost_maxLevel.selector),
             abi.encode(uint256(game.currentLvl()) + 1));
         vm.expectRevert();
@@ -67,7 +66,7 @@ contract MultiLevelInvariant is DeployProtocol {
     }
 
     /// @notice Non-vacuity of every trace, independent of the random action ordering.
-    /// @dev The first walk supplies required activity after the opening snapshots. A trace may
+    /// @dev The first walk supplies required activity after the scripted opening. A trace may
     ///      then legitimately stop buying, time out, and end the game. Required-prefix failures
     ///      are persistent, so fail_on_revert=false cannot turn them into discarded calls.
     function afterInvariant() public {

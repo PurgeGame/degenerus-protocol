@@ -106,7 +106,6 @@ contract CrapsGasTest is CrapsPins {
         b.hard8 = U;
     }
 
-    /// @dev The heaviest board an ENTRY can post: seven chips over seven legs, one each.
     /// @dev Chip COUNTS: seven of the round's ten, spread over as many legs as they can light —
     ///      the heaviest branch load an entry can post.
     function _placedBoard() internal pure returns (Craps.Bets memory b) {
@@ -359,7 +358,7 @@ contract CrapsGasTest is CrapsPins {
         emit log_named_uint("settle, field of 2        ", settle); // pays, too
     }
 
-    /// @dev The measured 280k warm ceiling remains a separate regression. This
+    /// @dev The warm ceiling remains a separate regression. This
     /// conservative allowance uses the bounded storage footprint and EVM cold-read
     /// / fresh-rewrite costs, not the observed cold gas number.
     function _fieldColdAllowance() private returns (uint256 allowance) {
@@ -373,8 +372,7 @@ contract CrapsGasTest is CrapsPins {
             writes += w.length;
         }
         // Explicit read/FIFO authentication and the cold payout module add fixed
-        // lifecycle reads. The warm 395k rail covers the final 357,921-gas two-seat path;
-        // the complete transaction remains below the current 10M ceiling.
+        // lifecycle reads; the complete transaction remains below the current 10M ceiling.
         assertLe(reads, 64, "two-seat field read footprint expanded");
         assertLe(writes, 20, "two-seat field write footprint expanded");
         allowance = reads * 2000 + writes * 2800 + accounts.length * 2600;

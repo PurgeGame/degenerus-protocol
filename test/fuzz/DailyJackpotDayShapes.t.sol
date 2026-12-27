@@ -66,7 +66,7 @@ contract DailyJackpotDayShapes is Test {
     uint128 internal constant FUT_POOL = 4000 ether;
 
     // Mirrors the jackpot module's private `_dailyCurrentPoolBps` + the fixed 1/5 ticket carve
-    // (DAILY_CURRENT_BPS_MIN/MAX and the "daily-current-bps" tag), so the day's ticket budget can
+    // (DAILY_CURRENT_BPS_MIN/MAX and RngTags.JACKPOT_DAILY_BPS), so the day's ticket budget can
     // be reconstructed exactly from the same inputs the ETH phase sees.
     uint16 private constant _BPS_MIN = 600;
     uint16 private constant _BPS_MAX = 1400;

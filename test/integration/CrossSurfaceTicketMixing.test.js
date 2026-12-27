@@ -310,7 +310,7 @@ describe("Cross-surface ticket events and remainder preservation", function () {
       const gameAddress = await game.getAddress();
       const index = await reachOpenableLootbox(fixture);
 
-      // Snapshot the shared slot BEFORE the open across the plausible target
+      // Snapshot the owed record BEFORE the open across the plausible target
       // levels (the lootbox roll picks a target level >= currentLevel).
       const baseLevel = BigInt(await game.currentLvl()) + 1n;
       const levelsToWatch = [];
@@ -368,7 +368,7 @@ describe("Cross-surface ticket events and remainder preservation", function () {
       const gameAddress = await game.getAddress();
       const index = await reachOpenableLootbox(fixture);
 
-      // Fresh fixture: alice has 0 owed-entries everywhere (proven by the baseline live-state test above).
+      // Fresh fixture: alice has 0 owed-entries everywhere.
       // Pin before == 0 across the plausible target-level band so the post-open owed
       // at whichever level the roll lands on IS the full delta.
       const baseLevel = BigInt(await game.currentLvl()) + 1n;

@@ -5,8 +5,7 @@ import {DeployProtocol} from "./helpers/DeployProtocol.sol";
 import {FLIP} from "../../contracts/FLIP.sol";
 
 /// @notice Exact supply deltas against deployed FLIP, including the vault intercept.
-/// @dev The former MockFlipSupply copy could pass independently of production and
-///      still assumed a 2M initial allowance. Fund reserves through the real API.
+/// @dev Fund reserves through the real API.
 contract FlipCoinInvariantsTest is DeployProtocol {
     address private constant ALICE = address(0xA11CE);
     address private constant BOB = address(0xB0B);

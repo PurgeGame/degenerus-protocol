@@ -104,7 +104,7 @@ contract FreezeLifecycleTest is Test {
     }
 
     // =====================================================================
-    // _freezePool sets the flag and touches nothing else
+    // _freezePool touches neither the live pools nor the buffer
     // =====================================================================
 
     function testSwapAndFreezeSetsFrozenFlag() public {

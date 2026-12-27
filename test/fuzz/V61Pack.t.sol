@@ -103,9 +103,8 @@ contract V61Pack is Test {
         assertEq(t.getAfking(p), afking - aUsed, "afking accessor reads the residual high half");
     }
 
-    /// @notice _debitClaimable reverts E() (the inherited sentinel error) when the LOW half is short — proving
-    ///         the low-half guard never borrows from the afking high half. Driven via a Claimable-only settle
-    ///         with the afking half empty so the claimable tier alone must cover (and fails the guard).
+    /// @notice _debitClaimable reverts Insolvent() when the LOW half is short, although the word as a whole
+    ///         could cover the amount: a claimable debit never borrows from the afking high half.
     function testDebitClaimableRevertsWhenLowHalfShort() public {
         address p = makeAddr("debit_short");
         uint256 claimable = 3 ether;

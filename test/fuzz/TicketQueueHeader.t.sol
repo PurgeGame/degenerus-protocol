@@ -37,7 +37,7 @@ contract TicketQueueHeaderHarness is DegenerusGameStorage, WalletSeed {
     function farLane(uint24 lvl, uint32 id) external view returns (uint256) { return _farFutureLane(lvl, id); }
 }
 
-/// @notice Phase B: the queue length word carries the occupying level tag.
+/// @notice The queue length word carries the occupying level tag.
 contract TicketQueueHeaderTest is Test {
     TicketQueueHeaderHarness h;
     uint24 constant FF = uint24(1) << 22;

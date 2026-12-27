@@ -140,7 +140,7 @@ describe("FlipHundredsInvariant (stat-suite) — seven-site 100-FLIP granule gat
         creditIdx,
         "the credit must precede the emit, so `GoldenTicketWin` reports what was credited"
       ).to.be.lessThan(emitIdx);
-      // No seed is threaded into this path — that was the whole point of D5.
+      // Truncation needs no randomness, so no seed is threaded into this path.
       expect(
         /roundFlipToHundreds/.test(body),
         "site 3 must NOT call the Bernoulli primitive — it truncates, so no seed has to be threaded through `payGoldenTicketGrand`"

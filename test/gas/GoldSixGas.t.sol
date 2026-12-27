@@ -39,7 +39,7 @@ contract GoldSixFoilGasHarness is DegenerusGameFoilPackModule, WalletSeed {
             assembly ("memory-safe") { sstore(slot, pack) }
         }
         foilWriteCount = 8;
-        // The daily request swaps both cohorts; foil keys follow foilWriteSlot (017ac4cdf).
+        // The daily request swaps both cohorts; foil keys follow foilWriteSlot.
         ticketWriteSlot = !ticketWriteSlot;
         foilWriteSlot = !foilWriteSlot;
         (foilWriteCount, foilReadCount) = (foilReadCount, foilWriteCount);

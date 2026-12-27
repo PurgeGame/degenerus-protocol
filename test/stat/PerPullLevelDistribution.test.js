@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// PerPullLevelDistribution.test.js -- per-pull level distribution, trait rotation, and on-chain boundary cross-validation.
+// PerPullLevelDistribution.test.js -- level-1 trait-matched FLIP draw, cross-checked on chain.
 //
-// Level distribution: per-pull level distribution chi² uniformity over [minLevel, maxLevel].
-//          lvlPrime = minLevel + (uint256(keccak256(abi.encode(randomWord, FLIP_LEVEL_TAG, i))) % range)
-//          N = 200 calls × 50 pulls/call = 10_000 aggregated samples.
-//          Asserts chi² < CHI2_CRIT_05[range - 1] at α=0.05.
+// At fixed seeds, drive a real level-1 daily VRF cycle. Level 1's trait-matched
+// FLIP draw pays COIN_DRAW_SHARES=50 equal shares from pull indexes 0..49, all
+// at minted level 1. Assert their exact trait rotation and target level, and
+// confirm the jackpot battle over the unminted future queues logs
+// JackpotBattleEntry.
 //
 // Trait rotation: per-trait share under deterministic `i % 4` rotation.
 //          The JS replica is degenerate (chi² ≈ 0 — exact 13/13/12/12 hits per
@@ -321,9 +322,8 @@ async function harvestJackpotFlipWinByCall(receipts, jackpotInterface) {
   return callGroups;
 }
 
-
 // ---------------------------------------------------------------------------
-// (4) Boundary harness -- current level-1 trait draw matches the JS trait rotation.
+// Boundary harness -- current level-1 trait draw matches the JS trait rotation.
 // ---------------------------------------------------------------------------
 
 describe("current trait draw routes level 1 and rotates coin traits at fixed seeds", function () {
@@ -343,8 +343,8 @@ describe("current trait draw routes level 1 and rotates coin traits at fixed see
       const { game, deployer, mockVRF, advanceModule, jackpotDrawModule, others } =
         fixture;
 
-      // Level 1's trait-matched FLIP draw rolls the day's main board directly
-      // off the daily word (no salt). The other purchase-day draw walks
+      // Level 1's trait-matched FLIP draw uses the day's main board, rolled
+      // from the daily word. The other purchase-day draw walks
       // unminted future queues from a separately-salted word.
       const traitIds = jsGetRandomTraits(seed);
       const fullSymIds = traitIds.map((t) => (t >> 6) * 8 + (t & 0x07));

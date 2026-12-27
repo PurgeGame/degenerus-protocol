@@ -150,7 +150,7 @@ contract GlamsterdamRepriceModelTest is Test {
         vm.stopMappingRecording();
         GlamsterdamReprice.Result memory r = GlamsterdamReprice.reprice(1_000_000, acc, address(caller));
 
-        // Four checked calls without return data (poke, setT twice, setR); the caller's own
+        // Four checked calls without return data (poke, setT twice, setRTo); the caller's own
         // check before `run` sits at the measured frame's depth and is outside the call.
         assertEq(census, 4, "opcode census");
         assertEq(r.codeReads, census, "code reads inside the call");
@@ -409,9 +409,6 @@ contract GlamsterdamRepriceModelTest is Test {
         return vm.lastCallGas().gasTotalUsed;
     }
 
-    /// @dev A never-empty slot is not priced from empty, so a nonzero start decides: three
-    ///      different values written in a row cost 2,900 + 100 + 100 from an unrelated start and
-    ///      2,900 + 100 + 2,900 from a start equal to the second value.
     function _recordedToggleKnown(RepriceModelSink sink, bool t1NeverEmpty)
         private
         returns (GlamsterdamReprice.Result memory r)
@@ -593,6 +590,9 @@ contract GlamsterdamRepriceModelTest is Test {
         r = GlamsterdamReprice.repriceFull(gas, acc, address(caller), new address[](0), new bytes32[](0), exists);
     }
 
+    /// @dev A never-empty slot is not priced from empty, so a nonzero start decides: three
+    ///      different values written in a row cost 2,900 + 100 + 100 from an unrelated start and
+    ///      2,900 + 100 + 2,900 from a start equal to the second value.
     function test_NeverEmptySlotPaysItsCostliestNonzeroStart() external {
         RepriceModelSink sink = new RepriceModelSink();
         address[] memory a = new address[](1);

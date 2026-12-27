@@ -55,8 +55,7 @@ contract ReferenceModelDiffTest is Test {
     // Reference 2 — terminal winner counts (from JackpotBucketLib NatSpec)
     // =====================================================================
     // "[152, 104, 48, 1] rotated" — rotation offset is the bottom 2 bits of entropy, and the solo
-    // lands on soloBucketIndex. The reference re-derives the rotation independently and also asserts
-    // the multiset invariant (output is always a permutation of the base set).
+    // lands on soloBucketIndex. The reference re-derives the rotation independently.
     function _refRotate(uint16[4] memory base, uint256 entropy) internal pure returns (uint16[4] memory out) {
         uint256 offset = entropy & 3;
         for (uint256 i = 0; i < 4; i++) {

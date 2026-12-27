@@ -117,7 +117,7 @@ describe("Governance & Gating", function () {
   after(() => restoreAddresses());
 
   // ===========================================================================
-  // onlyOwner in DegenerusAdmin requires >50.1% DGVE
+  // A DGVE majority runs owner-gated calls through governance
   // ===========================================================================
   describe("Admin onlyOwner requires >50.1% DGVE", function () {
     // setLootboxRngThreshold lives on Game, not Admin.
@@ -295,10 +295,6 @@ describe("Governance & Gating", function () {
       await stopImpersonating(gameAddr);
     });
   });
-
-  // ===========================================================================
-  // ===========================================================================
-
 
   // ===========================================================================
   // shutdownVrf() silently succeeds when subscriptionId is already 0

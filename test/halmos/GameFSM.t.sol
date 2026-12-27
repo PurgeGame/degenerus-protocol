@@ -48,7 +48,7 @@ contract FSMEmptyDependencies {
     function redemptionSettlementPending_g153837() external pure returns (bool) { return false; }
 
     // Checkpoint witnesses written by the empty jackpot legs at the moment each runs, so a single
-    // composed mineFlip (60d31f775) still proves what the day looked like at each checkpoint.
+    // composed mineFlip still proves what the day looked like at each checkpoint.
     uint256 public battles;
     uint24 public battleSealedDay;
     uint256 public battleDayWord;
@@ -203,7 +203,7 @@ contract FSMAdvanceHarness is MinerHarness {
 /// @dev Halmos 0.3.3 models each GAS opcode as an unconstrained f_gas read: it can increase
 ///      within a frame or exceed the transaction limit. These metered production paths therefore
 ///      remain real-EVM fuzz tests, plus all 16 explicit day/gap boundaries. No symbolic gas or
-///      universal liveness proof is claimed. Arithmetic-only checks live in the next contract.
+///      universal liveness proof is claimed.
 contract GameFSMProductionTransitionTest is Test {
     FSMAdvanceHarness private machine;
 
@@ -219,7 +219,7 @@ contract GameFSMProductionTransitionTest is Test {
         // The daily request and the delivered-word apply live in the RNG module.
         vm.etch(ContractAddresses.GAME_RNG_MODULE, vm.getDeployedCode("Eip170MinerRng.sol:Eip170MinerRng"));
         // The engine drains the (empty) ticket queues and the delivered cohort's (empty) human
-        // boxes on its own path (60d31f775); both run production bytecode.
+        // boxes on its own path; both run production bytecode.
         vm.etch(ContractAddresses.GAME_TICKET_MODULE, type(DegenerusGameTicketModule).runtimeCode);
         vm.etch(ContractAddresses.GAME_AFKING_MODULE, type(DegenerusGameBoxModule).runtimeCode);
         // On glamsterdam these modules share addresses, so the writes above replace each other there.
@@ -264,7 +264,7 @@ contract GameFSMProductionTransitionTest is Test {
         assert(FSMEmptyDependencies(ContractAddresses.COIN).burns() == 1);
         vm.warp(block.timestamp + uint256(elapsedDays) * 1 days);
         // Before the 30-day sweep a finished ending has no engine work: mineFlip reverts NoWork and
-        // changes nothing (an idle engine refuses the call instead of returning, be793ed7c).
+        // changes nothing (an idle engine refuses the call instead of returning).
         (bool ok, bytes memory result) = address(machine).call(abi.encodeCall(MinerHarness.mineRun, (uint32(0))));
         assert(!ok);
         assert(result.length == 4 && bytes4(result) == GameMiner.NoWork.selector);
@@ -377,6 +377,8 @@ contract GameFSMProductionTransitionTest is Test {
         _dailyIdx_gapThenSeal(day == 0 ? 1 : day, gap % 8);
     }
 
+    /// @notice Every reset delay 0..7 at logical day 1 and 65535, each with exactly one logical request.
+    /// @dev The uint16 domain is covered by the fuzz carrier; its wider symbolic attempt is unproved.
     function test_dailyIdx_AllBoundaryScenarios() public {
         uint256 initialState = vm.snapshotState();
         for (uint8 scenario; scenario < 16; ++scenario) {

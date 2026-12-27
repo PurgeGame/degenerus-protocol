@@ -226,7 +226,7 @@ contract HumanOrderNativeGasTest is DeployProtocol {
         assertTrue(vm.revertToState(snapshot));
         _cool();
         // An allowance below the indivisible order's own cost cannot admit it: it makes no progress,
-        // and the engine rejects a zero-progress call outright (be793ed7c) instead of returning without work.
+        // and the engine rejects a zero-progress call outright instead of returning without work.
         vm.prank(MINER);
         vm.expectRevert(MineFlipGas.InsufficientExecutionGas.selector);
         game.mineRun{gas: atomicGas * 9 / 10}(0);

@@ -10,43 +10,40 @@ import {RunFloors} from "../helpers/RunFloors.sol";
 
 /// @title RngWindowFreeze — canonical RNG-FREEZE durable invariant.
 ///
-/// @notice Promotes the scattered freeze SCENARIO proofs (RngFreezeAndRemovalProofs placement/resolve
-///         guards, V56FreezeSolvency stamped-day open, the RngIndexDrainOrdering ghost binding) into ONE
-///         always-on fuzzed property: across any fuzzed action sequence, no player-controllable action
+/// @notice One always-on fuzzed property: across any fuzzed action sequence, no player-controllable action
 ///         taken WHILE THE VRF WINDOW IS OPEN (rngLocked() == true) mutates a storage slot the pending
 ///         consumption reads. This is the RNG-freeze property as a continuous net — trace BACKWARD from each
 ///         consumer, ENUMERATE every in-window SLOAD (not only the VRF-derived seeds; the non-VRF cursors
 ///         read alongside the word are a distinct bug class), and assert byte-equality across an isolated
-///         in-window player action. Case (b) PROMOTE/EXTEND — it does NOT re-prove the scenario guards; it
-///         asserts the GENERAL property over the player-controllable in-window action space.
+///         in-window player action.
 ///
 ///         THE ENUMERATED IN-WINDOW SLOAD SET (the RngWindowFreezeHandler backward trace):
-///           (1) _recordedDailyWord(currentDay)     — slot 10 : the VRF-DERIVED day word.
-///           (2) _lootboxWord(index) — slot 34 : reusable VRF-DERIVED lootbox payload.
-///           (3) lootboxRngPacked cursor      — slot 33 low 48 bits : the NON-VRF index read alongside
-///                                                       the word.
-///           (4) dailyIdx                     — slot 0, byte 3 : the NON-VRF day cursor the consumption
-///                                                       keys against (included precisely because it is
-///                                                       not a seed — a non-VRF in-window read is its own
-///                                                       bug class).
+///           (1) rngWordByDay ring + rngDayTags : the VRF-DERIVED day word and the day it belongs to.
+///           (2) rngWordCurrent + readiness bits (slot 0 bits 253..255) : the reusable VRF payload.
+///           (3) write-buffer selector (slot 0 bit 252) : the NON-VRF selector of the buffer read
+///                                                       alongside the word.
+///           (4) dailyIdx (slot 0 byte 3)     : the NON-VRF day cursor the consumption keys against
+///                                              (included precisely because it is not a seed — a non-VRF
+///                                              in-window read is its own bug class).
+///         _nudgeCount, dailyFoilDraw and rngRequestDay are compared as well. Slots come from GameSlots.
 ///
 ///         THE MID-DAY LOOTBOX WINDOW (second window shape). mineFlip's mid-day request opens a lootbox-only
 ///         VRF window that sets NEITHER rngLockedFlag NOR prizePoolFrozen — the in-flight marker is
 ///         rngRequestTime != 0 with rngLocked() == false. Its pending consumption (the mid-day
 ///         rawFulfillRandomWords branch + the next advance's frozen ticket batch) reads its own
 ///         enumerated set, checked by the tryMidDay* actions under the same isolation discipline:
-///           (5)  LR_INDEX cursor            — slot 33 low 48   : the landing index (-1) of the pending word.
-///           (6)  _lootboxWord(N-1) — slot 34 payload     : the reserved landing leaf.
-///           (7)  LR_MID_DAY flag            — slot 33 bits 224 : routes the frozen ticket batch.
+///           (5)  write-buffer selector      — slot 0 bit 252   : the box buffer the request left open.
+///           (6)  rngWordCurrent + readiness — the pending word's payload and its slot 0 bits 253..255.
+///           (7)  LR_MID_DAY flag            — lootboxRngPacked bits 224.. : routes the frozen ticket batch.
 ///           (8)  ticketWriteSlot            — slot 0 byte 25   : the buffer selector frozen at request.
-///           (9)  vrfRequestId               — coordinator slot : the fulfillment request-match gate.
+///           (9)  vrfRequestId               — the fulfillment request-match gate.
 ///           (10) rngRequestTime             — slot 0 bytes 6-11: the in-flight marker (reroll guard).
 ///           (11) rngLockedFlag              — slot 0 byte 19   : the fulfillment branch selector.
 ///
 ///         NON-VACUITY. The freeze assertion is meaningful only if the campaign actually opens the window
 ///         and fires in-window actions. afterInvariant + focused non-vacuity tests gate acceptance on
-///         ghost_windowsOpened / ghost_inWindowActions AND their mid-day counterparts all > 0 (a "passes
-///         because nothing happened" green is impossible for either window shape).
+///         ghost_windowsOpened / ghost_inWindowActions AND their mid-day counterparts moving beyond the
+///         setUp priming (a "passes because nothing happened" green is impossible for either window shape).
 ///
 /// @dev Test-only: ZERO contracts/*.sol mutation. The only vm.store is the standard slot-33 lootbox-index
 ///      seed inside the handler (mirroring RngFreezeAndRemovalProofs.setUp) so an active index exists to
@@ -54,7 +51,7 @@ import {RunFloors} from "../helpers/RunFloors.sol";
 contract RngWindowFreeze is DeployProtocol {
     RngWindowFreezeHandler public handler;
 
-    // Counters after the setUp priming cycles: afterInvariant measures the campaign beyond them.
+    // Counters after the setUp priming cycles: the non-vacuity checks measure beyond them.
     uint256 internal primedWindows;
     uint256 internal primedInWindowActions;
     uint256 internal primedMidDayWindows;
@@ -88,8 +85,8 @@ contract RngWindowFreeze is DeployProtocol {
         excluded[1] = RngWindowFreezeHandler.debugSeedMidDayMutationAndCheck.selector;
         excludeSelector(StdInvariant.FuzzSelector({addr: address(handler), selectors: excluded}));
 
-        // afterInvariant runs for each sequence. Random actions can legitimately end the
-        // game before opening both window types, so prime real, isolated cycles first.
+        // Random actions can legitimately end the game before opening both window types,
+        // so prime real, isolated cycles first.
         // Counters come from actual production calls; no completion or coverage state is seeded.
         handler.openWindow(0);
         assertTrue(game.rngLocked());
@@ -132,11 +129,9 @@ contract RngWindowFreeze is DeployProtocol {
     // =========================================================================
 
     /// @notice afterInvariant runs at the END of each fuzzed sequence. The freeze property is only meaningful
-    ///         if the fuzzer actually drove the window open AND attempted in-window player actions across
-    ///         the 256/128 run — otherwise invariant_inWindowSloadsFrozen would hold vacuously (no window,
-    ///         no action). Asserting both counters > 0 here makes a "passes because nothing happened" green
-    ///         impossible: if the campaign never opened the window or never fired an in-window action, it
-    ///         FAILS.
+    ///         if the fuzzer actually drove both window shapes open AND attempted in-window player actions;
+    ///         otherwise invariant_inWindowSloadsFrozen would hold vacuously (no window, no action). Each
+    ///         floor is measured beyond the counters the setUp priming cycles left behind.
     function afterInvariant() public {
         ChainCallTally.tally("RngWindowFreeze", handler);
         ChainStallProbe.check("RngWindowFreeze", address(game), mockVRF);
@@ -211,18 +206,14 @@ contract RngWindowFreeze is DeployProtocol {
     }
 
     // =========================================================================
-    // RED (falsifiability): the invariant's detector MUST catch a seeded in-window mutation
+    // FALSIFIABILITY: the invariant's detector MUST catch a seeded in-window mutation
     // =========================================================================
 
     /// @notice FALSIFIABILITY. Drives the handler open → seeds an in-window mutation of an enumerated
-    ///         consumed slot (_recordedDailyWord(currentDay)) between the handler's snapshot and its isolation
-    ///         re-check, and asserts the detector FIRES (ghost_frozenSlotMutations increments). If the
-    ///         detector did not register the seeded break, the freeze invariant would be unfalsifiable —
-    ///         vacuously green. A passing assertion here proves the wired property genuinely catches a
-    ///         freeze violation.
-    /// @dev RED→GREEN: this is authored RED (asserting a detection the handler does not yet expose a hook
-    ///      for), then made GREEN by the handler exposing a seam to inject + re-check a violation in
-    ///      isolation.
+    ///         consumed slot (the snapshotted day's rngWordByDay word) and runs the real isolation check.
+    ///         The hook returns true only if that check counted exactly one change under the expected tag;
+    ///         it then restores the slot and the counter. If the detector missed the seeded break, the
+    ///         freeze invariant would be unfalsifiable — vacuously green.
     function test_invariantCatchesSeededInWindowMutation() public {
         handler.openWindow(0);
         require(game.rngLocked(), "precondition: window opened");
@@ -284,8 +275,8 @@ contract RngWindowFreeze is DeployProtocol {
         handler.closeMidDayWindow(7);
     }
 
-    /// @notice FALSIFIABILITY (mid-day). Opens the mid-day window, seeds a mutation of the RESERVED
-    ///         lootbox landing leaf — the pre-fulfillment word-steering the property forbids — and
+    /// @notice FALSIFIABILITY (mid-day). Opens the mid-day window, seeds a mutation of the
+    ///         rngWordCurrent payload — the pre-fulfillment word-steering the property forbids — and
     ///         asserts the detector observes it, counter-neutrally.
     function test_invariantCatchesSeededMidDayMutation() public {
         handler.openMidDayWindow(0);

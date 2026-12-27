@@ -41,7 +41,7 @@ contract DegenesisSolvencyInvariant is DegenesisDeployProtocol {
     uint256 internal startingCustody;
     uint256 internal initialDegPool;
 
-    /// @dev Spec §5 bound in FLIP: 46 ETH x Σ base(day) (14.875) x 1.05 at 100,000 FLIP per ETH.
+    /// @dev Sale bound in FLIP: 46 ETH x Σ base(day) (14.875) x 1.05 at 100,000 FLIP per ETH.
     uint256 internal constant SALE_EXPECTED_FLIP_BOUND = 71_843_750;
     uint256 internal constant MIN_RUNS = 16;
 

@@ -51,7 +51,7 @@ contract ArithmeticSymbolicTest is Test {
     }
 
     // =========================================================================
-    // Property 2: BPS arithmetic -- splits never exceed 10000
+    // Property 2: Cost calculation conservation
     // =========================================================================
 
     /// @notice BPS split of any amount sums correctly (no rounding amplification)

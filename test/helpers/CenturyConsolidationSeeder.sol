@@ -84,12 +84,10 @@ contract CenturyConsolidationSeeder is BucketSeed {
             }
         }
 
-        // The minted-level scatter rounds (rounds / 4 at level 100, then rounds / 4 at level 101;
-        // 12 and 12 for 48 rounds) each read four
-        // entries of one packed word of the (level, trait) bucket that hash2(base, round) selects,
-        // base = hash2(word, BAF tag). Each selected bucket holds 2048 distinct wallets; a bucket
-        // selected by two rounds keeps the first round's wallets (for the fixture's words such
-        // rounds read different packed words, so no wallet is a candidate twice).
+        // The minted-level scatter rounds (rounds / 4 at level 100, then rounds / 4 at level 101)
+        // sample trait buckets of the main board's three non-solo quadrants. All four of the
+        // board's buckets get 2048 distinct wallets at both levels; the first round to reach a
+        // bucket fixes its wallet addresses.
         uint256 board = BafBoardSeed.context(100, word, rounds);
         for (uint256 round; round < rounds / 2; ++round) {
             uint24 target = round < rounds / 4 ? 100 : 101;

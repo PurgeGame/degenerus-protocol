@@ -29,10 +29,9 @@ contract CoinflipCodecHarness is CoinflipStakeSetter {
 
 /// @title CoinflipPackedStake — seven whole-FLIP uint32 lanes per tagged stake word
 /// @notice Pins the stake codec (page = day / 7, lane = (day % 7) * 32, whole FLIP) and the
-///         accounting rules every stake-writing route follows: whole-FLIP flooring once per
-///         addition, saturation at the per-player-day cap for automatic credits, a dedicated
-///         revert for manual deposits over the cap, and CoinflipStakeUpdated reporting the
-///         stake actually accepted.
+///         accounting rules every stake-writing route follows: saturation at the
+///         per-player-day cap for automatic credits, a dedicated revert for manual deposits
+///         over the cap, and CoinflipStakeUpdated reporting the stake actually accepted.
 contract CoinflipPackedStake is DeployProtocol {
     address internal constant GAME = ContractAddresses.GAME;
     address internal constant COIN = ContractAddresses.COIN;
@@ -177,7 +176,7 @@ contract CoinflipPackedStake is DeployProtocol {
     }
 
     // =====================================================================
-    //                 2. AUTOMATIC CREDITS: floor + saturate
+    //                 2. AUTOMATIC CREDITS: saturate
     // =====================================================================
 
     function test_IntegerCreditsPreserveUnitsWithExactEvents() public {

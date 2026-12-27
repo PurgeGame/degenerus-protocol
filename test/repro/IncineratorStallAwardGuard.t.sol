@@ -9,17 +9,14 @@ import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
 
-/// @title IncineratorStallAwardGuard -- does the incinerator pay against a WINNING armed day?
+/// @title IncineratorStallAwardGuard -- the incinerator pays only against a losing armed day.
 ///
 /// @notice The x00 incinerator pays 10% of the FLIP that the armed BAF day's direct depositors
-///         burned and LOST. The armed day and the BAF skip decision are only coupled when the
-///         same word resolves both. A VRF stall used to split them: a retry that re-stamped the
-///         request onto the wall day let the daily RNG step backfill the armed day with a DERIVED word while
-///         the transition kept the fresh one. A request now keeps the day it was first sent for
-///         (the retry and a coordinator swap re-send it without re-stamping), so the stalled
-///         request's word resolves the armed day itself. Pinned with the word that used to split
-///         them (its derived gap word would win, the word itself loses): the armed day now loses
-///         together with the transition, and the incinerator pays against that losing book.
+///         burned and lost. A request keeps the day it was first sent for (a retry or a
+///         coordinator swap re-sends it without re-stamping), so a stalled request's word
+///         resolves the armed day itself: an even word loses that day's flip and skips the BAF
+///         together, and the incinerator pays against that losing book. The control drives the
+///         same fixture with no stall.
 ///
 /// @dev Original title retained below for the lifted helpers.
 /// @title WwxrpIncineratorTest -- Century BAF-incinerator draw.
@@ -96,8 +93,8 @@ contract IncineratorStallAwardGuard is DeployProtocol {
         uint256 kept101 = TicketQueueStorage.length(address(game), (lvl + 3) | ff);
         // Retire every skipped level's queues — the two-slot near queues and the owners' pending
         // lanes as well as the far-future roots (queue slots and pending lanes recycle under a
-        // level tag, c729ecfc9 / 1a7074212): an unretired level-2/3 cohort would refuse level
-        // 99's binding with E(), freezing every purchase and keeper call after the jump.
+        // level tag): an unretired level-2/3 cohort would refuse level 99's binding with E(),
+        // freezing every purchase and keeper call after the jump.
         TicketQueueStorage.retireCompleted(address(game), lvl + 1);
         assertEq(TicketQueueStorage.length(address(game), (lvl + 2) | ff), kept100, "preserve century cohort");
         assertEq(TicketQueueStorage.length(address(game), (lvl + 3) | ff), kept101, "preserve next-century cohort");
@@ -187,9 +184,9 @@ contract IncineratorStallAwardGuard is DeployProtocol {
             for (uint256 j = 0; j < 80; j++) { _fulfillVrf(false); if (!_advance()) break; }
 
             // The x00 last-purchase seal arms TOMORROW's flip day: take it only on the
-            // advance that changes it, at level 100, and only while it is still unresolved.
+            // advance that changes it, with entries made, and only while it is still unresolved.
             // `level` storage sits one below the purchase level, so the x00 seal happens
-            // while it reads 99. Take the arm on the advance that changes it, entries made.
+            // while it reads 99.
             {
                 (uint24 nowArmed, , ) = coinflip.bafDrawInfo();
                 if (entered && nowArmed != prevArmed) {
@@ -235,7 +232,6 @@ contract IncineratorStallAwardGuard is DeployProtocol {
 
         emit log_named_uint("level at fulfilment", game.currentLvl());
         vm.recordLogs();
-        // One advance backfills the gap (and defers the transition), the next transitions.
         // Keep the level fed so the transition can complete rather than stalling on a target.
         for (uint256 k = 0; k < 6; k++) {
             _seedNextPrizePool(400 ether);
@@ -270,10 +266,9 @@ contract IncineratorStallAwardGuard is DeployProtocol {
         emit log_named_uint("flip award", flipAward);
         emit log_named_uint("armed book total (whole FLIP)", bookTotal);
 
-        // The invariant the award claims: it is 10% of what the armed day's direct depositors
-        // LOST. The stalled request's own word resolved the armed day (never a derived gap
-        // word), the same word that made the skip decision, so the armed day lost with it.
-        // resolveIncinerator's zero-award guard for a winning book stays as a backstop.
+        // The award is 10% of what the armed day's direct depositors LOST. The stalled request's
+        // own word resolves the armed day and makes the skip decision, so the armed day lost
+        // with it. resolveIncinerator's zero-award guard for a winning book is a backstop.
         assertEq(found, 1, "the incinerator resolved");
         assertTrue(
             game.rngWordForDay(armedDay) != uint256(keccak256(abi.encode(uint256(68), word, uint256(armedDay)))),

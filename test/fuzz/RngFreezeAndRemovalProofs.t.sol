@@ -14,9 +14,8 @@ import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
 import {GameSlots, GameSlotKeys} from "../helpers/GameSlots.sol";
 
-/// @notice Real-contract RNG-window checks: resolution waits for its word, placement rejects
-///         committed buffers, winnings credit claimable, and deferred whale passes preserve
-///         claim-time ticket grants and mint history.
+/// @notice Real-contract RNG-window checks: a box opens only once its word lands, degenerette
+///         winnings credit claimable, and a deferred whale pass applies its statistics at claim time.
 contract RngFreezeAndRemovalProofs is DeployProtocol {
     // -------------------------------------------------------------------------
     // Storage slot constants come from GameSlots (pinned against the compiled layout by
@@ -137,7 +136,7 @@ contract RngFreezeAndRemovalProofs is DeployProtocol {
 
 
     // =========================================================================
-    // ETH always to claimable + flat 75bps recycle
+    // ETH always to claimable
     // =========================================================================
 
     /// @notice Behavioral: a winning degenerette ETH bet (resolved via the crank) credits
@@ -149,7 +148,6 @@ contract RngFreezeAndRemovalProofs is DeployProtocol {
     function testEthWinningsAlwaysLandInClaimable() public {
         // Engineer a WINNING bet (score 3) so _distributePayout credits claimable.
         (uint32 winTicket, uint256 word) = _findWinningCombo(INDEX);
-        // Re-seed FIXED behavior: use the engineered winning word at INDEX.
         uint128 betAmount = 0.01 ether;
         vm.prank(player);
         game.betDegenerette{value: betAmount}(0, 0, betAmount, 1, uint8(winTicket & 7));
@@ -183,10 +181,8 @@ contract RngFreezeAndRemovalProofs is DeployProtocol {
     ///         The credit path consumes no entropy (`_addClaimableEth` is the 2-arg deterministic form).
     ///         Determinism given the resolved outcome proves no entropy is mixed into the credit.
     function testEthCreditPathIsDeterministicNoVrfWord() public {
-        // Two independent winners on two FRESH indexes (a placement binds to the unworded write
-        // buffer, never to an index that already has a word, so each winner needs its own index).
-        // Both use the identical winning word/ticket/amount, so
-        // identical credit proves the credit step is deterministic (no VRF word threaded in).
+        // Two winners, one per physical buffer: a placement binds to the unworded write buffer, so
+        // each needs its own. Both use the same winning word, ticket and amount.
         uint256 creditA = _resolveWinningBetForPlayerAtIndex(
             player,
             INDEX
@@ -289,22 +285,12 @@ contract RngFreezeAndRemovalProofs is DeployProtocol {
         whalePassType = uint8((packed >> WHALE_PASS_TYPE_SHIFT) & MASK_PASS_TYPE);
     }
 
-    /// @notice The deferred-claim roundtrip equivalence oracle.
-    ///
-    /// (1) box-open pre-claim writes ONLY the O(1) whalePassClaims[player] += accumulator;
-    /// (2) post-claim, the future-window level grants land at exactly [currentLevel+1 .. currentLevel+100];
-    /// (3) _applyWhalePassStats is applied at the claim-time anchor, NOT at box-open.
-    ///
-    /// Equivalence is byte-correct relative to the claim-time semantics.
+    /// @notice Claiming a queued half pass consumes it and applies the whale-pass statistics at the
+    ///         claim-time level: the window is [currentLevel+1 .. currentLevel+100].
     function testClaimWhalePassMaterializesFutureWindowAndAppliesStats() public {
         address claimant = makeAddr("tst01-d03-claim-equiv");
 
-        // -------------------------------------------------------------------
-        // Stage: capture the TRULY-pre-box-open snapshot (mintPacked_ unmodified).
-        // The claimant has not been touched yet — the slot is zero. We snapshot
-        // here so the "box-open writes ONLY the accumulator" assertion is anchored
-        // at a strict pre-mutation baseline.
-        // -------------------------------------------------------------------
+        // A registered claimant has no mint statistics and no half passes yet.
         uint32 claimantId = _giveWalletId(claimant); // the wallet ID is the only prior state
         bytes32 mintPackedSlot = _mintPackedSlot(claimant);
         bytes32 mintPackedPreBoxOpen = vm.load(address(game), mintPackedSlot);
@@ -478,7 +464,7 @@ contract RngFreezeAndRemovalProofs is DeployProtocol {
 
     /// @dev Land `rngWord` as the published session word on `index` (index becomes the read
     ///      buffer). The delivered read cohort's tickets count as materialized: in the shared
-    ///      consumer order tickets precede boxes and bets (60d31f775), so a forged cohort must
+    ///      consumer order tickets precede boxes and bets, so a forged cohort must
     ///      carry the ticket certificate (slot 0, ticketsFullyProcessed bit 192) to reach them.
     function _injectLootboxRngWord(uint48 index, uint256 rngWord) internal {
         RecyclingState.seedWord(address(game), index, bytes32(rngWord));
@@ -503,7 +489,7 @@ contract RngFreezeAndRemovalProofs is DeployProtocol {
     }
 
     /// @dev Resolve queued bets through the permissionless crank. Degenerette resolution is the
-    ///      engine's Degenerette stage (mineFlip), not the box helper (60d31f775). Doubled
+    ///      engine's Degenerette stage (mineFlip), not the box helper. Doubled
     ///      continuation bounds keep the next daily request beyond the 2M allowance, so the
     ///      crank stops at the read cohort instead of committing a new day.
     function _crankBets(uint48 index, uint64 betId) internal {

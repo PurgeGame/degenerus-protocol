@@ -7,10 +7,9 @@ import {DegenerusTraitUtils} from "../../contracts/DegenerusTraitUtils.sol";
 /// @title FoilLadderParityTest
 /// @notice Pins the live foil producer — `foilCuts(multBps)` (the cumulative
 ///         cutoff ladder) + `foilTrait(s, cut)` (the walk + symbol) — against a
-///         frozen reference copy of the prior inline producer. The ladder depends
-///         only on multBps, so it is hoisted once; these fuzz proofs assert the
-///         hoist is byte-identical and the ladder stays well-formed (monotone,
-///         sums to exactly 15360) across the full multBps range [20000, 60000].
+///         reference copy that computes both in one pass, and checks the ladder
+///         is well-formed (monotone, sums to exactly 15360) across the full
+///         multBps range [20000, 60000].
 contract FoilLadderParityTest is Test {
     /// @dev Frozen reference: the pre-refactor inline `traitFromWordFoil` body.
     function _oldTraitFromWordFoil(uint64 s, uint16 multBps) internal pure returns (uint8) {
@@ -47,9 +46,8 @@ contract FoilLadderParityTest is Test {
         return uint16(20000 + (uint256(raw) % 40001)); // [20000, 60000]
     }
 
-    /// @notice The hoist path foilTrait(s, foilCuts(m)) — the live foil producer
-    ///         used by the queue drain and the foil claim — equals the old inline
-    ///         producer.
+    /// @notice foilTrait(s, foilCuts(m)) — the live foil producer used by the
+    ///         queue drain and the foil claim — equals the reference.
     function testFuzz_foilTraitHoistParity(uint64 s, uint16 raw) public {
         uint16 m = _mult(raw);
         uint256[7] memory cut = DegenerusTraitUtils.foilCuts(m);

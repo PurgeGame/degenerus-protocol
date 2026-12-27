@@ -93,11 +93,10 @@ contract GameFSMInvariant is DeployProtocol {
     ///      decrease). The FSMHandler's recoverAndDrain crank drives the game through many
     ///      request/fulfill/unlock cycles so this stamp actually advances (non-vacuous).
     ///
-    ///      A stronger "mineFlip never hard-stalls" ghost was implemented and empirically found
-    ///      FLAKY: within-day / backlog drain makes real progress that is invisible through the
-    ///      exposed views, so a bounded crank false-positives on a large legitimate backlog and no
-    ///      sound threshold-free version is wireable without a contract-exposed progress counter. It
-    ///      was therefore removed; recoverAndDrain remains as a coverage driver only.
+    ///      No invariant detects a stall by cranking a bounded number of times: within-day / backlog drain
+    ///      makes real progress that the exposed views do not show, so a bounded crank false-positives on
+    ///      a large legitimate backlog. recoverAndDrain is a coverage driver; the stall check is
+    ///      ChainStallProbe in afterInvariant.
     function invariant_vrfClockMonotone() public view {
         assertEq(
             fsmHandler.ghost_vrfClockRegressions(),

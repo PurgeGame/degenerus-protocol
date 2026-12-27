@@ -47,7 +47,8 @@ contract DegeneretteCallbackMint {
 ///            it across many small-budget calls pays exactly what one full-budget call pays.
 ///         3. EVENT: DegeneretteResolved carries every spin as five packed bytes.
 ///         4. FROZEN POOL: the sweep holds the queue while the prize pool is frozen.
-///         5. KEEPER: a plain mineFlip() resolves the queue and pays the box-open bounty.
+///         5. KEEPER: a plain mineFlip() resolves the queue; only measured gas past the unpaid first
+///            MIN_REWARDED_GAS of a call earns a bounty.
 ///
 ///         Callees the sweep reaches, driven here: IDegenerusCoin.mintForGame_g152734 (the owner FLIP
 ///         flush), ICoinflip.creditFlip_g317 + IDegenerusAffiliate.getReferrerId (the affiliate leg of
@@ -283,9 +284,7 @@ contract DegeneretteSweep is DeployProtocol {
 
     /// @notice The sweep resolves every bet in a fuzzed-word mixed queue in one unbounded mineFlip
     ///         call, strictly in queue order, retiring each bet and completing the index's
-    ///         frontier. (Sweep resolution is now the only entry point, so there is no second
-    ///         independent path left to cross-check payouts against; this asserts the sweep's
-    ///         own resolution shape directly instead.)
+    ///         frontier.
     function testFuzz_SweepResolvesFullMixedQueueInOrder(uint256 word) public {
         vm.assume(word > 1);
         _placeMixedQueue();
@@ -369,11 +368,10 @@ contract DegeneretteSweep is DeployProtocol {
     // 4. Frozen pool holds the queue
     // =========================================================================
 
-    /// @dev Only the reachable freeze is seeded (387dd5d96 dropped the frozen-pool refusal as
-    ///      unreachable): the daily request sets the freeze together with the daily lock, the
-    ///      unlock clears both, and the Degenerette stage needs the lock released. So while the
-    ///      pool is frozen the consumer stage is closed and nothing resolves; the queue resolves
-    ///      only after the real unlock lifts the freeze.
+    /// @dev Only the reachable freeze is seeded: the daily request sets the freeze together with
+    ///      the daily lock, the unlock clears both, and the Degenerette stage needs the lock
+    ///      released. So while the pool is frozen the consumer stage is closed and nothing
+    ///      resolves; the queue resolves only after the real unlock lifts the freeze.
     function testSweepHoldsQueueWhilePoolFrozen() public {
         _placeMixedQueue();
         uint256 before = mockVRF.lastRequestId();
@@ -470,7 +468,7 @@ contract DegeneretteSweep is DeployProtocol {
 
     /// @dev 30+ minutes into the sealed day, with the delivered cohort's read consumers as the only
     ///      engine work. A nonzero base fee prices the bounty, which mineFlip pays in FLIP on the
-    ///      gas a call measured above its unpaid first MIN_REWARDED_GAS (72fc06f6c).
+    ///      gas a call measured above its unpaid first MIN_REWARDED_GAS.
     function _readyKeeperLeg() private {
         uint256 elapsed = (vm.getBlockTimestamp() - 82620) % 1 days;
         if (elapsed < 30 minutes) vm.warp(vm.getBlockTimestamp() + 30 minutes - elapsed);
@@ -492,8 +490,7 @@ contract DegeneretteSweep is DeployProtocol {
             if (logs[i].topics[0] == RESOLVED_SIG) ++resolved;
             if (logs[i].topics[0] == MINER_BOUNTY_SIG) {
                 (uint8 kind, uint256 amount) = abi.decode(logs[i].data, (uint8, uint256));
-                // One miner bounty kind for every paid mineFlip (60d31f775 retired the per-category
-                // box-open kind 2 with its flat per-bet credit).
+                // One miner bounty kind for every paid mineFlip.
                 assertEq(kind, 1, "miner bounty kind");
                 assertEq(address(uint160(uint256(logs[i].topics[1]))), keeper, "paid to the keeper");
                 bounty += amount;
@@ -514,8 +511,7 @@ contract DegeneretteSweep is DeployProtocol {
     }
 
     /// @notice A plain mineFlip resolves the whole queue. Pay is priced on measured gas, and the
-    ///         first MIN_REWARDED_GAS of every call is unpaid (72fc06f6c, replacing the flat
-    ///         1,500-gas per-bet credit and its knee steps), so a short queue alone earns none.
+    ///         first MIN_REWARDED_GAS of every call is unpaid, so a short queue alone earns none.
     function testMineFlipResolvesShortQueueInsideTheUnpaidFirstMillion() public {
         _placeMixedQueue();
         _landWord(IDX, uint256(keccak256("keeper_word")));

@@ -50,7 +50,7 @@ contract StaleBufferedDailyWordClamp is DeployProtocol {
     }
 
     function test_bufferedDailyWord_resolvesRequestDayOnly() public {
-        // Anchor the purchase phase with a small ticket buy (mirrors the gap-backfill fixture).
+        // Anchor the purchase phase with a small ticket buy.
         address buyer = makeAddr("buyer");
         vm.deal(buyer, 100 ether);
         vm.prank(buyer);
@@ -76,12 +76,11 @@ contract StaleBufferedDailyWordClamp is DeployProtocol {
         mockVRF.fulfillRandomWords(staleReqId, WORD_D);
         assertTrue(game.isRngFulfilled(), "word buffered (public) before the boundary");
 
-        // Day D+1: the clamp must route the buffered word to day D and stop there. The composed
-        // call that seals D may go straight on to D+1's fresh request (the engine selects the
-        // next action in the same flow, 60d31f775), so the drive stops on D's seal.
+        // Day D+1: the buffered word must resolve day D only. The daily index already reads D (it
+        // advances at the request), so it cannot be the stop condition. The call that seals D may
+        // go straight on to D+1's request, so the drive stops once D is unlocked or that request
+        // is out.
         vm.warp(vm.getBlockTimestamp() + 1 days);
-        // The daily index already reads D (it advances at the request), so the drive stops once D
-        // is unlocked or its successor's request is out.
         for (uint256 i = 0; i < 20; i++) {
             game.mineRun(0);
             if (!game.rngLocked() || mockVRF.lastRequestId() != staleReqId) break;

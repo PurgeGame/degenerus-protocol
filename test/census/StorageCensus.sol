@@ -12,7 +12,7 @@ import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
 /// @notice Runs one top-level call ("transaction") under state-diff and mapping recording and logs
 ///         every slot it CREATES (zero -> nonzero) or CLEARS (nonzero -> zero), attributed to the
 ///         storage root that owns it. scripts/audit/storage-census/aggregate.py parses the logs.
-/// @dev Counting rules (STORAGE-REUSE-PHASE2 §1): a slot is judged by its value at the start and at
+/// @dev Counting rules: a slot is judged by its value at the start and at
 ///      the end of the transaction, so a clear and rewrite inside one transaction is never a
 ///      creation. Writes from reverted frames are ignored. Every Foundry test is one EVM
 ///      transaction, so "transaction" here means one top-level call made through `_ctx`.

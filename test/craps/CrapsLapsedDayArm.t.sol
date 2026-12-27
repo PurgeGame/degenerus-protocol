@@ -207,7 +207,7 @@ contract CrapsLapsedDayArmTest is CrapsPins {
     /// @dev THE CONTROL: the guard must not stop an ordinary day. G here is opened normally, on
     ///      its own wall-day crank with its own word, no stall in between — the same day-lane
     ///      reservation and window-ahead comp still fold in, the window still arms, and it still
-    ///      settles and pays out, exactly as before the fix.
+    ///      settles and pays out.
     function test_openedDayWindowStillArms() public {
         uint24 today = craps.currentDayIndex();
         uint24 dayG = today + 1;

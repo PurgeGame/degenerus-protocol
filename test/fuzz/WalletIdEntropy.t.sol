@@ -126,12 +126,13 @@ contract DeityMenuSource {
     }
 }
 
-/// @title WalletIdEntropy — exact seed preimages after the wallet-ID swap
-/// @notice Every converted randomness input is the committed owner's wallet ID, never the address:
-///         the ticket stream identity (solo runs, seats, fractional and far-future remainders),
-///         the reveal events, foil lines, the deity menu and the dice survival salt. Each test
-///         recomputes the exact preimage and, where an outcome is observable, picks a fixture in
-///         which the address-keyed preimage would have produced a different result.
+/// @title WalletIdEntropy — exact seed preimages keyed by wallet ID
+/// @notice The ticket stream identity (solo runs, seats, fractional and far-future remainders) and
+///         the reveal events name the owner by wallet ID, never by address. The ID is masked out of
+///         the generation and fractional-draw hashes, so it selects the credited wallet without
+///         steering the outcome. Foil lines and the deity menu hash the wallet ID, and the dice
+///         survival salt is an exact integer word. Each test recomputes the exact preimage; the
+///         foil test also checks that an address-keyed seed would have drawn other lines.
 contract WalletIdEntropyTest is Test {
     bytes32 private constant TRAITS_GENERATED = keccak256("TraitsGenerated(uint32,uint256,uint32)");
     uint64 private constant LCG = 6364136223846793005;
@@ -619,8 +620,7 @@ contract WalletIdEntropyTest is Test {
         }
     }
 
-    /// @dev The engine entry the Decimator calls forwards the salt word unchanged: a wallet-ID salt
-    ///      and the same value as a synthetic salt run identically, and distinct IDs run apart.
+    /// @dev The engine entry the Decimator calls takes the salt word: distinct wallet IDs run apart.
     function test_EngineBoundedRunTakesTheSaltWord() public {
         CrapsEngine engine = new CrapsEngine();
         bytes32 seed = keccak256("engine-salt");

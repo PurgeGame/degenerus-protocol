@@ -1,4 +1,5 @@
-// Test-side seeding and decoding of the packed trait buckets via hardhat_setStorageAt.
+// Test-side seeding of the packed trait buckets and ticket queues via hardhat_setStorageAt, and
+// decoding of owed records.
 //
 // Trait headers hold a uint32 count and seven uint32 tail lanes. Full data words have eight lanes.
 // The full buffer level, stale flag and per-parity bitmap gate validity; lanes hold wallet IDs, the position in the `wallets` table (id 0 is the dummy; elements carry the address in bits 0..159).

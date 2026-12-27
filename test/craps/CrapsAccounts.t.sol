@@ -13,10 +13,8 @@ import {CrapsPreferenceLib} from "../../contracts/libraries/CrapsPreferenceLib.s
 import {BitPackingLib} from "../../contracts/libraries/BitPackingLib.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 
-/// @dev The table plus raw readers of the two pass words and one fixture writer.
+/// @dev The table plus a raw reader of an account's ID word.
 contract AccountsTable is CrapsViews {
-
-
     function idWord(uint32 id) external view returns (uint256) {
         return _passCreditsById[id];
     }
@@ -340,10 +338,6 @@ contract CrapsAccountsTest is CrapsPins {
         }
     }
 
-    /// @dev ID truth: every nonzero ID cached in an address word is the Game's ID of that key,
-    ///      operator-written keys included.
-
-
     // ── 1–3. The ten doors ───────────────────────────────────────────────────
 
     /// @dev Every row of the account rule for one door.
@@ -639,14 +633,6 @@ contract CrapsAccountsTest is CrapsPins {
         }
     }
 
-    // ── 7. The fast path on the account path ─────────────────────────────────
-
-
-
-
-
-
-
     // ── 8. Stub/body alignment ───────────────────────────────────────────────
 
     function test_stubSelectorsMatchTheJackpotBattleBodies() public pure {
@@ -714,7 +700,7 @@ contract CrapsAccountsTest is CrapsPins {
         c.createBattle(600, 10, goal, 0, closeAt, false, 0);
     }
 
-    // ── 9–10. F6 and ID truth over account doors and comps ───────────────────
+    // ── 9–10. No zero owner over account doors and comps ─────────────────────
 
     function _fuzzComp(uint256 kind, uint32 id) internal view returns (uint256) {
         if (kind == 0) return _comp(0, id, false, 1, 0);

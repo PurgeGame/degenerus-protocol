@@ -56,8 +56,7 @@ contract RecyclingSymbolicHarness is DegenerusGameStorage {
     function live(uint48 index) external view returns (bool) { return _lootboxBufferValid(index); }
 }
 
-/// @dev Header proofs replace the old per-trait stamp/partial-data-word proofs.
-///      Supported additions are explicitly assumed below 2^32; production adds no overflow revert.
+/// @dev Supported additions are explicitly assumed below 2^32; production adds no overflow revert.
 /// @custom:halmos --storage-layout generic
 contract StorageRecyclingSymbolicTest is Test {
     RecyclingSymbolicHarness h;

@@ -274,7 +274,7 @@ contract CrapsRngSeal is DeployProtocol {
         handler.fulfil(11);
         assertGt(crapsBattle.wordAt(i0), 0, "the sealing request must land on the window's leaf");
         // The engine's Craps read stage settles the sealed field in the publishing crank itself
-        // (read consumers run in the keeper's order, 6d0e64b09/60d31f775); the handler counts it.
+        // (read consumers run in the keeper's order); the handler counts it.
         assertEq(handler.ghost_settlesWithWord(), 1, "the first field settled on its word");
         assertEq(handler.ghost_settlesWithoutWord(), 0);
         for (uint256 i; i < 64 && !game.boxIndexComplete(i0); ++i) game.mineRun(0);

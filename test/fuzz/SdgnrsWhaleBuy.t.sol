@@ -54,7 +54,7 @@ contract WhaleModuleForwarder is DegenerusGameStorage {
 contract SdgnrsWhaleBuy is DeployProtocol {
     uint256 private constant GAME_CLAIMABLE_SLOT = GameSlots.BALANCES_PACKED; // balancesPacked root (low-128 = claimable)
     uint256 private constant CLAIMABLE_POOL_SLOT = GameSlots.CLAIMABLE_POOL; // claimablePool uint128 @ slot 1, high-128
-    uint256 private constant CURSOR_SLOT = GameSlots.SUB_CURSOR; // cursor slot; _sdgnrsBonusLevel uint24 @ byte 20
+    uint256 private constant CURSOR_SLOT = GameSlots.SUB_CURSOR; // cursor slot; _sdgnrsBonusLevel uint24 @ byte 17
     uint256 private constant SDGNRS_BONUS_OFFBYTES = GameSlots.SDGNRS_BONUS_LEVEL_OFFSET;
     uint256 private constant LEVEL_OFFBYTES = 12; // `level` uint24 @ slot 0, byte 12
     uint256 private constant RNG_WORD_BY_DAY_SLOT = GameSlots.RNG_WORD_BY_DAY; // mapping(uint32 => uint256)
@@ -151,9 +151,9 @@ contract SdgnrsWhaleBuy is DeployProtocol {
         }
     }
 
-    /// @notice The spec §8 example at the standard price: 80 ETH claimable and 4 ETH AFKing become
-    ///         74 and 10, the whale budget is 18.5 ETH, and the 20 ETH minimum group is skipped;
-    ///         the top-up stays and the attempt latches the level.
+    /// @notice At the standard price, 80 ETH claimable and 4 ETH AFKing become 74 and 10, the whale
+    ///         budget is 18.5 ETH, and the 20 ETH minimum group is skipped; the top-up stays and
+    ///         the attempt latches the level.
     function test_TopUp_SpecExample_80_4_SkipsTwentyEthGroup() public {
         _setLevel(4);
         _setAfking(ContractAddresses.SDGNRS, 4 ether);
@@ -348,8 +348,7 @@ contract SdgnrsWhaleBuy is DeployProtocol {
 
     // The module does not re-check the lock or the process day's word: its only caller, the afking
     // STAGE, returns before it while the lock is up or a request is out, and the process day
-    // (dailyIdx + 1) has no word before its own request. The direct-entry tests of those removed
-    // re-checks are deleted; the STAGE gate is covered by the level-stage tests above.
+    // (dailyIdx + 1) has no word before its own request.
 
     function test_DirectEntry_Unlocked_Buys() public {
         uint24 day = game.currentDayView_g542950();
@@ -390,7 +389,7 @@ contract SdgnrsWhaleBuy is DeployProtocol {
     }
 
     // =====================================================================================
-    // Player route: unchanged semantics after the refactor (balances), batched reward
+    // Player route: balances, batched reward
     // =====================================================================================
 
     function test_PlayerRoute_BulkBuy_RewardBatchedExactly() public {

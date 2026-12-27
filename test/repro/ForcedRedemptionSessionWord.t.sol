@@ -56,11 +56,6 @@ contract ForcedRedemptionSessionWordTest is RedemptionCloseTools {
         return address(uint160(0xF0B000 + i));
     }
 
-    /// @dev Advance with bounded allowances until the redemption consumer stage opens with part of
-    ///      at least two claims still unsettled. The engine admits chunks while the allowance covers the next
-    ///      declared bound, so a step that crosses into stage 1 with gas to spare settles heads in
-    ///      the same call; such a step is replayed with a smaller allowance (the largest that
-    ///      leaves two claims pending).
     function _unsettled(uint32 day) private view returns (uint256 n) {
         for (uint256 i; i < OWNERS; ++i) {
             (uint128 base,) = sdgnrs.pendingRedemptions(game.walletIdOf_g3120(_owner(i)), day);
@@ -68,6 +63,11 @@ contract ForcedRedemptionSessionWordTest is RedemptionCloseTools {
         }
     }
 
+    /// @dev Advance with bounded allowances until the redemption consumer stage opens with part of
+    ///      at least two claims still unsettled. The engine admits chunks while the allowance covers the next
+    ///      declared bound, so a step that crosses into stage 1 with gas to spare settles heads in
+    ///      the same call; such a step is replayed with a smaller allowance (the largest that
+    ///      leaves two claims pending).
     function _toRedemptionStage(uint32 day) private {
         for (uint256 i; i < 200 && game.rngConsumerStage_g379() != 1; ++i) {
             uint256 snap = vm.snapshotState();

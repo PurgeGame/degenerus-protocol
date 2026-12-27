@@ -57,8 +57,8 @@ contract BafRebuyHost is DegenerusGame {
 ///         an injected top BAF bettor, runs the consolidation and the award stage as separate
 ///         `runDailyPhase_g2582` calls, and checks: the reservation equals the schedule term; the
 ///         stage moves no pool but the residue; credits plus residue equal the reservation; the
-///         top bettor takes head slot 0 (half its 10% as claimable ETH); the game then completes
-///         the level and the future pool keeps its value.
+///         top bettor takes head slot 0 (half its 10% as claimable ETH); the consolidation debits
+///         futurePool by the reservation and its drawdown; the game then completes the level.
 ///
 /// @dev Deploys the full protocol via DeployProtocol. The level-10 transition word is forced odd
 ///      (winning flip), so the BAF fires rather than skips.

@@ -562,7 +562,7 @@ contract DeadVrfEndingTest is DeployProtocol {
         assertFalse(game.livenessTriggered(), "deadline day remains open");
 
         // The engine requests a mid-day word on its own for closed Craps windows once the day
-        // seals (6d0e64b09); settle that so the buyer's request below is the one left unanswered.
+        // seals; settle that so the buyer's request below is the one left unanswered.
         _runDay(mockVRF);
         uint24 requestDay = game.currentDayView_g542950();
         assertTrue(game.rngWordForDay(requestDay) != 0, "mid-day request's day has its daily word");
@@ -709,9 +709,9 @@ contract DeadVrfEndingTest is DeployProtocol {
         assertFalse(_sawPayoutFixed(vm.getRecordedLogs()), "on the normal VRF payout");
     }
 
-    /// @dev The deadline day seals and nobody advances the next day. The skipped day is a gap: it
-    ///      is credited and the day after seals normally; the following caught-up day starts the
-    ///      ending on a terminal word requested after the freeze.
+    /// @dev The deadline day seals and nobody advances for two days. The skipped time gets no
+    ///      calendar credit: the logical day stays on the sealed one, and the ending draws on one
+    ///      word requested after the freeze, recorded for the following day.
     function test_UnattendedPurchaseDeadlineEndsWithoutCalendarCredit() public {
         vm.etch(address(game), type(DeadlineSeeder).runtimeCode);
         DeadlineSeeder(payable(address(game))).seed(30);
@@ -792,7 +792,7 @@ contract DeadVrfEndingTest is DeployProtocol {
         uint256 req0 = mockVRF.lastRequestId();
         uint256 snap = vm.snapshotState();
 
-        // Realistic-allowance reference (owner rule: the engine spends whatever it is given, so
+        // Realistic-allowance reference (the engine spends whatever it is given, so
         // the reference batch is a 10M call, not an unbounded one): one call's cost, then the
         // cost of the call that swaps and sends the terminal request.
         uint256 g0 = gasleft();

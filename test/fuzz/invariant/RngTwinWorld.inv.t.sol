@@ -166,7 +166,7 @@ contract RngTwinWorld is AnyInputSafety {
     ///         pinned to take effect (its record) in its own phase. The window is twinned and the
     ///         identity tier holds: winners, ids, entries, BAF board keys and stake keys match the
     ///         door-free world, pool and supply amounts aside.
-    /// @dev The two scripted-window self-tests below start from the genesis fixture (level 0). The other
+    /// @dev The scripted-window self-tests below start from the genesis fixture (level 0). The other
     ///      suites that inherit this contract start from other states, so they skip these.
     function _genesisFixture() internal view returns (bool) {
         return game.currentLvl() == 0 && !game.livenessTriggered() && !game.gameOver();

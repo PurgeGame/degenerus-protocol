@@ -6,7 +6,7 @@ import {Vm} from "forge-std/Vm.sol";
 import {DegenerusGameGameOverModule} from "../../contracts/modules/DegenerusGameGameOverModule.sol";
 import {WalletSeed} from "../helpers/WalletSeed.sol";
 
-/// @dev The independent reference below is a fixed-unit-budget tally over the terminal read queue.
+/// @dev The independent reference below tallies the terminal read queue in one unmetered pass.
 ///      Compare the production terminal worker against it from the same seeded storage snapshot.
 contract DeadVrfTallyParityHarness is DegenerusGameGameOverModule, WalletSeed {
     /// @dev The deterministic ending is latched on the passed terminal level and its payout is
@@ -232,8 +232,8 @@ contract DeadVrfTallyParityTest is Test {
         assertEq(writes, oldWrites, "identical ordered storage writes and values");
     }
 
-    /// @dev The reference's 2,800-unit pauses are historical. Compare completed
-    ///      accounting while the production implementation stops on actual gas.
+    /// @dev The reference finishes in one call while the production implementation
+    ///      stops on actual gas, so only the completed accounting is compared.
     function _compareCompleted(uint256 callGas) private {
         uint256 snapshot = vm.snapshotState();
         bool done;

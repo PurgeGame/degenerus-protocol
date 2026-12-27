@@ -1,6 +1,5 @@
-// Current source-structure guards. Historical git-diff gates were permanently
-// skipped and depended on obsolete line numbers and unavailable commit history.
-// Runtime RNG properties live in Ent05KeccakRefactorInvariant and the Foundry suites.
+// Current source-structure guards.
+// Runtime RNG properties live in the Foundry suites.
 import { expect } from "chai";
 import fs from "node:fs";
 
@@ -86,6 +85,4 @@ describe("Current shared RNG structure", function () {
     }
     expect(source.slice(mainStart, mend)).to.include("_rollBoard(");
   });
-
-
 });

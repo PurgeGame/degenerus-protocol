@@ -96,7 +96,7 @@ contract SdgnrsReserveUnderpullDoS is RedemptionCloseTools {
         // over). Mock it to match.
         vm.mockCall(address(game), abi.encodeWithSelector(game.livenessTriggered.selector), abi.encode(true));
 
-        // 4. Shape Case-B: in-contract ETH = P, stETH = S (~0), game-side claimable C with S + C <= P.
+        // 4. Shape the backing: in-contract ETH = P, stETH = S (~0), game-side claimable C with S + C <= P.
         uint256 S = mockStETH.balanceOf(address(sdgnrs));
         vm.deal(address(sdgnrs), P); // E = P
         assertLt(S, P, "precondition: stETH below reserve");
@@ -104,11 +104,11 @@ contract SdgnrsReserveUnderpullDoS is RedemptionCloseTools {
         assertGt(C, 0, "precondition: claimable C > 0");
         _setGameClaimableSdgnrs(C);
         _setGameClaimablePool(uint128(C + 1 ether));
-        vm.deal(address(game), C + 1 ether); // game can fund a claimWinnings pull (post-fix path)
+        vm.deal(address(game), C + 1 ether); // the Game can fund the claimable pull
         assertTrue(_reserveIdentityHolds(), "precondition: reserve identity holds before the drain burn");
 
-        // 5. Y's post-gameOver deterministic burn — the drain. totalValueOwed <= E, so pre-fix the
-        //    ETH-leg-short pull does NOT fire and the payout is taken from the reserved ETH.
+        // 5. Y's post-gameOver deterministic burn — the drain. Its value fits the ETH balance, so
+        //    only the reserve-cover condition makes the payout pull the Game claimable.
         _giveWalletId(playerY);
         vm.prank(playerY);
         sdgnrs.burn(BURN);
@@ -116,7 +116,7 @@ contract SdgnrsReserveUnderpullDoS is RedemptionCloseTools {
         // 6a. The reserve must still be covered by in-contract ETH+stETH (pre-fix: violated).
         assertTrue(_reserveIdentityHolds(), "FIX B: in-contract ETH+stETH must still cover the reserve after the drain burn");
 
-        // 6b. X's resolved claim must be payable (pre-fix: reverts TransferFailed inside _payEth).
+        // 6b. X's resolved claim must be payable.
         uint256 xBefore = playerX.balance;
         vm.prank(playerX);
         sdgnrs.claimRedemption(0, dayD);

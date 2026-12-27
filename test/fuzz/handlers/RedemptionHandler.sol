@@ -50,8 +50,7 @@ contract RedemptionHandler is Test, ChainCallJudge {
             vm.deal(actor, 10 ether);
             vm.prank(address(g));
             // At 10,000 ETH backing, this supports real burns above the 0.01 ETH
-            // admission floor. The old 1e18 allocation left bounded seeds at or
-            // below admission instead of giving the campaign a useful range.
+            // admission floor.
             uint256 funded = s.transferFromPool_g106128(sDGNRS.Pool.Reward, actor, 1_000 ether);
             assertEq(funded, 1_000 ether, "handler actors receive usable redemption balances");
         }

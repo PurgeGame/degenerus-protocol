@@ -273,15 +273,15 @@ contract QuadrantWhalePassTest is Test {
         }
     }
 
-    /// @dev A normal jackpot day at about 42 ETH (no quarter reaches 18 ETH) and at three times
-    ///      that (every quarter converts) share the 40 ETH winner targets, so conversion must
-    ///      leave the ETH draw unchanged.
     /// @dev Backed winnings: excludes the 1-wei registration sentinel every wallet carries.
     function _backed(address who) internal view returns (uint256 b) {
         b = h.claimableOf(who);
         if (b != 0) --b;
     }
 
+    /// @dev A normal jackpot day at about 42 ETH (no quarter reaches 18 ETH) and at three times
+    ///      that (every quarter converts) share the 40 ETH winner targets, so conversion must
+    ///      leave the ETH draw unchanged.
     function test_originalEthDrawMatchesUnconvertedDraw() public {
         uint256 word = 1337;
         _seed(word, 15, 512);

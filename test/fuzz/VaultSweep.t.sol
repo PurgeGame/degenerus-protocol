@@ -126,8 +126,7 @@ contract VaultSweepTest is DeployProtocol {
 
     /// @notice FLIP is deliberately NOT protected: FLIP redirects VAULT-destined transfers and
     ///         mints into vaultMintAllowance, so the vault never holds a FLIP balance. It fails
-    ///         on having nothing to send, not on being excluded — pinning why the guard was
-    ///         dropped rather than kept as dead code.
+    ///         on having nothing to send, not on being excluded.
     function test_sweepToken_flipIsUnprotectedButUnholdable() public {
         assertEq(coin.balanceOf(address(vault)), 0, "vault holds a FLIP balance");
 

@@ -302,7 +302,7 @@ contract CrapsCompBudgetTest is CrapsPins {
         uint256 before = flip.compLane();
         uint64 slot = _arm(dayA, 1, 0xBEEF);
         uint256 want = _expected(bank, _entrantsIn(slot), 1, 10);
-        // One seat at a time: a budget of one unit walks exactly one seat per call.
+        // One seat at a time: each call settles exactly one.
         bytes32 key = craps.battleKeyOf((uint256(slot) << 64) | 1);
         for (uint256 guard = 0; guard < 32; ++guard) {
             (uint256 entrants, uint256 resolved) = craps.fieldOf(key);

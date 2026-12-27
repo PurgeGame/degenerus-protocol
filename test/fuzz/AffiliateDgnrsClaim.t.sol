@@ -11,7 +11,7 @@ import {GameSlots} from "../helpers/GameSlots.sol";
 /// @title AffiliateDgnrsClaim -- Tests for segregated affiliate DGNRS claim system
 /// @notice Validates proportional distribution, claim window, and edge cases.
 ///
-/// Strategy: tests that need claims use vm.store to set levelDgnrsAllocation
+/// Strategy: tests that need claims use vm.store to set the level's allocation
 /// directly (compiler-pinned GameSlots), bypassing the complex game state machine for the
 /// jackpot/transition flow. Score routing and totalAffiliateScore accumulation
 /// are tested via actual purchases (no vm.store needed).
@@ -95,7 +95,7 @@ contract AffiliateDgnrsClaim is DeployProtocol {
         vm.store(address(game), slot, bytes32(packed));
     }
 
-    /// @dev Read levelDgnrsClaimed[lvl] = high 128 bits of the packed slot.
+    /// @dev Read the claimed total, bits [128:255) of levelDgnrsPacked. lvl is not used.
     function _getClaimed(uint24 lvl) internal view returns (uint256) {
         return (uint256(vm.load(address(game), bytes32(SLOT_LEVEL_DGNRS_PACKED))) >> 128) & ((uint256(1) << 127) - 1);
     }

@@ -34,10 +34,9 @@ import {GameSlots} from "../helpers/GameSlots.sol";
 ///         - lootbox-share summed PER betId (one box per bet).
 ///         - DGNRS award stays PER SPIN (reads poolBalance fresh).
 ///
-/// @dev Deploys full 23-contract protocol via DeployProtocol. Uses vm.store to
-///      inject freeze state and seed pending pools to a known value, then places
-///      a real degenerette bet via the public API, injects a lootbox RNG word
-///      pre-computed to produce a winning result, and resolves the bet.
+/// @dev Deploys the full protocol via DeployProtocol, seeds the future prize pool with vm.store,
+///      places real Degenerette bets via the public API, injects an RNG word chosen to produce a
+///      winning result, and resolves.
 /// @dev Bets are one word in `degeneretteQueue[index & 1]` (id = queue position + 1), resolved
 ///      only by mineFlip's in-order Degenerette read-consumer stage, which walks the queue in
 ///      ascending position. A bet resolves once every box AND bet at every index <= its own is
@@ -458,8 +457,8 @@ contract DegeneretteFreezeResolutionTest is DeployProtocol {
     ///         batching moved into a memory local) and asserts:
     ///           (a) the ETH credited == Σ per-spin capped shares against the
     ///               shrinking running pool (byte-identical), and
-    ///           (b) PayoutCapped fired on EXACTLY the spin indices the off-chain
-    ///               replay predicts (same count, same set).
+    ///           (b) PayoutCapped fired with EXACTLY the capped amounts the off-chain
+    ///               replay predicts (same count, same order).
     ///         Unfrozen variant.
     function testEthCapBindsOnIdenticalSpin_Tier2() public {
         // Small unfrozen pool: the 10% cap (ETH_WIN_CAP_BPS) binds quickly.
@@ -709,17 +708,17 @@ contract DegeneretteFreezeResolutionTest is DeployProtocol {
     }
 
     // =========================================================================
-    // Post-game-over resolveBets liveness guard (insolvency repro closed)
+    // Post-game-over liveness guard (insolvency repro closed)
     // =========================================================================
 
     /// @notice Prove the liveness guard (the read-consumer stage selector returns 0 once
     ///         `_livenessTriggered()`, so mineFlip selects only the terminal path) CLOSES the §1
     ///         post-game-over unbacked-credit path documented in 323-SOLVENCY-FINDING.md.
     ///
-    ///         The §1 insolvency: a Degenerette ETH bet placed (and RNG-committed)
-    ///         BEFORE game-over could be resolved AFTER the game-over drain, crediting
+    ///         That path: a Degenerette ETH bet placed (and RNG-committed)
+    ///         BEFORE game-over, resolved AFTER the game-over drain, would credit
     ///         claimableWinnings out of the already-distributed futurePrizePool residual
-    ///         and pushing claimablePool strictly above the ETH balance — an unbacked
+    ///         and push claimablePool strictly above the ETH balance — an unbacked
     ///         obligation that the last claimant(s) cannot all withdraw.
     ///
     ///         This test reproduces the EXACT sequence:
@@ -728,7 +727,7 @@ contract DegeneretteFreezeResolutionTest is DeployProtocol {
     ///              (it credits claimable) — so the ONLY post-GO blocker is the guard,
     ///              not RNG-readiness;
     ///           3. revert to the snapshot, drive the game into the terminal liveness
-    ///              state (level-0 deploy-idle timeout > 365 days) so gameOver() == true;
+    ///              state (level-0 deploy-idle timeout > 365 days) so livenessTriggered() == true;
     ///           4. assert no read stage is eligible and the engine's terminal step resolves
     ///              nothing — the bet stays queued and credits nothing, so the unbacked
     ///              post-drain credit cannot happen.
@@ -748,11 +747,10 @@ contract DegeneretteFreezeResolutionTest is DeployProtocol {
         uint128 perTicket = 0.05 ether; // >= MIN_BET_ETH
         uint64 betId = _placeBet(CURRENCY_ETH, perTicket, 1, ticket);
         _injectLootboxRngWord(index, word); // RNG committed -> bet is resolvable
- // finalize the index so the sweep can reach it
 
         // --- Phase 2: prove the bet IS otherwise resolvable pre-game-over ---
-        // (the §1 path: pre-fix, this same call after game-over would have credited
-        // claimable out of the drained residual). The snapshot lets the SAME placed,
+        // (without the guard, this same call after game-over would credit claimable out
+        // of the drained residual). The snapshot lets the SAME placed,
         // RNG-committed bet be re-used for the post-game-over no-op assertion, so the
         // only difference between the two runs is the game-over state the guard checks.
         uint256 snap = vm.snapshotState();
@@ -775,7 +773,7 @@ contract DegeneretteFreezeResolutionTest is DeployProtocol {
         // currentDay - purchaseStartDay > _DEPLOY_IDLE_TIMEOUT_DAYS (365), with
         // lastPurchaseDay/jackpotPhaseFlag false (fresh-deploy default). Warp well past it.
         // This is the exact predicate the guard gates on, so the warp reproduces the
-        // post-game-over state for the §1 path without needing to drive the VRF-entropy
+        // post-game-over state without needing to drive the VRF-entropy
         // mineFlip drain that flips the stored flag.
         vm.warp(block.timestamp + 366 days);
         assertEq(game.currentLvl(), 0, "repro precondition: still at level 0 (deploy-idle path)");
@@ -807,7 +805,7 @@ contract DegeneretteFreezeResolutionTest is DeployProtocol {
     // Internal Helpers
     // =========================================================================
 
-    /// @dev Reward-pool percentages for the current composite score tiers S7/S8/S9.
+    /// @dev Reward-pool share of the S7 composite score tier.
     uint256 private constant DEGEN_DGNRS_7_BPS = 204;
     uint256 private constant DEGEN_DGNRS_8_BPS = 466;
     uint256 private constant DEGEN_DGNRS_9_BPS = 1010;
@@ -831,7 +829,7 @@ contract DegeneretteFreezeResolutionTest is DeployProtocol {
         betId = DQ.lastBetId(vm, address(game), _activeIndex());
     }
 
-    /// @dev The active lootbox RNG index (low 48 bits of lootboxRngPacked, slot 33).
+    /// @dev The physical RNG write buffer (0 or 1) that new bets queue into.
     function _activeIndex() internal view returns (uint48) {
         return RecyclingState.writeBuffer(address(game));
     }
@@ -870,8 +868,6 @@ contract DegeneretteFreezeResolutionTest is DeployProtocol {
         return stdEth > minEth ? stdEth : minEth;
     }
 
-    /// @dev ETH and FLIP manual events define the two bet phases. Automatic WWXRP
-    ///      awards emitted by nested boxes contribute their own BoxSpin payouts.
     /// @dev Find the single DegeneretteResolved log for (index, betId) among `logs` and decode
     ///      its (totalPayout, resultTraits, spins). Reverts if not found.
     function _decodeResolved(Vm.Log[] memory logs, uint48 index, uint64 betId)
@@ -944,7 +940,7 @@ contract DegeneretteFreezeResolutionTest is DeployProtocol {
     /// @dev Replay the unfrozen running-pool-local ETH cap exactly as _distributePayout:
     ///      maxEth = pool * ETH_WIN_CAP_BPS / 10_000; if ethShare > maxEth, credit maxEth
     ///      and the excess flips to lootbox (PayoutCapped); pool -= credited ethShare.
-    ///      Returns the total ETH credited + a per-spin capped[] vector.
+    ///      Returns the total ETH credited + the credited amount of each capped spin, in order.
     function _replayRunningPoolCap(uint256[] memory rawPayouts, uint128 betAmount, uint256 pool)
         internal
         pure

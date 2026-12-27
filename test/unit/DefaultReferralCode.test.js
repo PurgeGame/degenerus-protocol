@@ -30,10 +30,6 @@ import {
  *  - getReferrer resolves default codes
  */
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
 /** Compute the default affiliate code for an address (mirrors contract logic). */
 function defaultCodeFor(address) {
   return hre.ethers.zeroPadValue(address, 32);
@@ -109,9 +105,6 @@ async function payAffiliateAsGameStatic(
 describe("Default Referral Codes", function () {
   after(() => restoreAddresses());
 
-  // =========================================================================
-  // 1. defaultCode() view
-  // =========================================================================
   describe("defaultCode view", function () {
     it("returns bytes32(uint256(uint160(addr))) for any address", async function () {
       const { affiliate, alice } = await loadFixture(deployFullProtocol);
@@ -132,9 +125,6 @@ describe("Default Referral Codes", function () {
     });
   });
 
-  // =========================================================================
-  // 2. createAffiliateCode collision guard
-  // =========================================================================
   describe("createAffiliateCode collision guard", function () {
     it("rejects a code in the address-derived range", async function () {
       const { affiliate, alice } = await loadFixture(deployFullProtocol);
@@ -162,9 +152,6 @@ describe("Default Referral Codes", function () {
     });
   });
 
-  // =========================================================================
-  // 3. referPlayer with default codes
-  // =========================================================================
   describe("referPlayer with default codes", function () {
     it("registers under a default code (no createAffiliateCode needed)", async function () {
       const { affiliate, alice, bob } = await loadFixture(deployFullProtocol);
@@ -211,9 +198,6 @@ describe("Default Referral Codes", function () {
     });
   });
 
-  // =========================================================================
-  // 4. payAffiliate with default codes
-  // =========================================================================
   describe("payAffiliate with default codes", function () {
     it("resolves default code on first purchase and stores it", async function () {
       const { affiliate, game, coin, alice, bob } = await loadFixture(deployFullProtocol);
@@ -242,7 +226,7 @@ describe("Default Referral Codes", function () {
         hre.ethers, game, affiliate, flip(1000), ZERO_BYTES32, bob.address, 1, true
       );
 
-      // Alice should have affiliate score from both purchases
+      // Both purchases book to alice: 25% of 1000 each
       const score = await affiliate.affiliateScore(1, await game.walletIdOf_g3120(alice.address));
       expect(score).to.be.gt(0n);
     });
@@ -285,9 +269,6 @@ describe("Default Referral Codes", function () {
     });
   });
 
-  // =========================================================================
-  // 5. Upline chains through default codes
-  // =========================================================================
   describe("Upline chains with default codes", function () {
     it("default code affiliate has upline from their own referral", async function () {
       const { affiliate, game, coin, alice, bob, carol } = await loadFixture(deployFullProtocol);
@@ -328,9 +309,6 @@ describe("Default Referral Codes", function () {
     });
   });
 
-  // =========================================================================
-  // 6. Custom codes still work alongside default codes
-  // =========================================================================
   describe("Custom and default code coexistence", function () {
     it("custom code takes priority when registered", async function () {
       const { affiliate, game, coin, alice, bob } = await loadFixture(deployFullProtocol);
@@ -376,12 +354,9 @@ describe("Default Referral Codes", function () {
     });
   });
 
-  // =========================================================================
-  // 7. Edge cases
-  // =========================================================================
   describe("Edge cases", function () {
     it("bytes32(1) is rejected by referPlayer and locks the buyer to the vault on the purchase path", async function () {
-      // PHASE-E-NOTES-aff decision 6: the supplied code 1 is invalid, address(1) is never registered.
+      // The supplied code 1 is invalid and address(1) is never registered.
       const { affiliate, game, alice, bob, vault } = await loadFixture(deployFullProtocol);
       const code = "0x0000000000000000000000000000000000000000000000000000000000000001";
       await expect(affiliate.connect(alice).referPlayer(code))

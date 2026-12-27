@@ -223,7 +223,7 @@ contract LootboxRngLifecycle is DeployProtocol {
     // Index Mutation Correctness
     // ──────────────────────────────────────────────────────────────────────
 
-    /// @notice Fresh daily request increments lootboxRngIndex by exactly 1.
+    /// @notice A fresh daily request toggles the physical write tag.
     function test_indexIncrementsOnFreshDaily() public {
         uint48 indexBefore = _readLootboxRngIndex();
 
@@ -295,7 +295,7 @@ contract LootboxRngLifecycle is DeployProtocol {
         assertEq(indexAfter, indexBefore, "Coordinator swap should NOT change lootboxRngIndex");
     }
 
-    /// @notice Over N days (2-10), lootboxRngIndex increments exactly N times.
+    /// @notice Over N days (2-10), the write tag toggles once per day.
     function test_indexSequentialAcrossMultipleDays(uint8 numDays) public {
         numDays = uint8(bound(numDays, 2, 10));
         _holdMiddayRequests();
@@ -320,13 +320,13 @@ contract LootboxRngLifecycle is DeployProtocol {
     // Word-to-Index Correctness
     // ──────────────────────────────────────────────────────────────────────
 
-    /// @notice Daily VRF fulfillment writes fuzzed word to _lootboxWord(index-1).
+    /// @notice The published daily word lands in the buffer the request sealed.
     function test_wordWriteDaily(uint256 vrfWord) public {
         vm.assume(vrfWord > 1);
 
         uint48 indexBefore = _readLootboxRngIndex();
 
-        // mineFlip triggers VRF request -> index increments
+        // mineFlip triggers VRF request -> write tag toggles
         game.mineRun(0);
 
         // Fulfill VRF
@@ -345,7 +345,7 @@ contract LootboxRngLifecycle is DeployProtocol {
         assertEq(storedWord, vrfWord, "daily and ticket words use the same normalized entropy");
     }
 
-    /// @notice Mid-day VRF fulfillment writes fuzzed word to _lootboxWord(index-1).
+    /// @notice The published mid-day word lands in the buffer the request sealed.
     function test_wordWriteMidDay(uint256 vrfWord) public {
         vm.assume(vrfWord > 1);
 
@@ -369,9 +369,8 @@ contract LootboxRngLifecycle is DeployProtocol {
         assertEq(storedWord, vrfWord, "Mid-day word should be stored at correct index");
     }
 
-    /// @notice Stale daily word (requestDay < current day) redirected to lootbox index.
-    ///         The stale word is stored at the reserved index. The stored value may be the
-    ///         raw VRF word or a keccak256-derived word depending on the backfill path.
+    /// @notice A daily word delivered on its request day but published after the next boundary
+    ///         lands unchanged in the reserved index and completes its own day.
     function test_wordWriteStaleRedirect(uint256 vrfWord) public {
         vm.assume(vrfWord > 1);
 
@@ -385,11 +384,10 @@ contract LootboxRngLifecycle is DeployProtocol {
         assertTrue(game.rngLocked(), "Day 3 VRF pending");
         uint256 reqId = mockVRF.lastRequestId();
 
-        // Record the index that the day 3 request reserved
-        // Index was incremented by mineFlip, so the reserved slot is (currentIndex - 1)
+        // The request toggled the write tag, so the reserved buffer is the other one.
         uint48 reservedIndex = (_readLootboxRngIndex() ^ 1);
 
-        // Fulfill the VRF (word stored in rngWordCurrent, NOT yet in lootboxRngWordByIndex)
+        // Deliver on day 3 and leave the word unpublished.
         mockVRF.fulfillRandomWords(reqId, vrfWord);
         vm.recordLogs();
         game.mineRun(0); // required publication; the callback stores only the final word
@@ -407,14 +405,12 @@ contract LootboxRngLifecycle is DeployProtocol {
         uint256 storedWord = _publishedAt(vm.getRecordedLogs(), reservedIndex, reqId);
         assertTrue(storedWord != 0, "Stale redirect should store nonzero word at correct index");
 
-        // mineFlip on day 4: the daily RNG step sees requestDay < day, redirects stale word
-        // to lootbox via _finalizeLootboxRng. The game processes both days inline. When the
-        // publishing call already completed the stale day (and may have opened a mid-day
-        // request this harness never answers), there is nothing left for the stale request.
+        // When the publishing call already completed day 3 (and may have opened a mid-day
+        // request this harness never answers), there is nothing left for this request.
         if (_readVrfRequestId() == reqId) game.mineRun(0);
 
-        // Process the stale day until its request is retired (the completing call may issue
-        // day 4's request); the stale word is still the published word until then.
+        // Process day 3 until its request is retired (the completing call may issue
+        // day 4's request); its word is still the published word until then.
         for (uint256 i = 0; i < 50; i++) {
             if (!game.rngLocked() || _readVrfRequestId() != reqId) break;
             assertEq(_readLootboxWord(reservedIndex), storedWord, "stale word stays at the reserved index");
@@ -568,7 +564,7 @@ contract LootboxRngLifecycle is DeployProtocol {
         assertLe(count, 1, "an index is published once per request");
     }
 
-    /// @notice Mid-day rawFulfillRandomWords with word=0 stores 1 at the lootbox index.
+    /// @notice A mid-day word of 0 is refused: nothing is published and the reservation waits.
     function test_zeroGuardMidDay() public {
         _setupForMidDayRng();
         uint48 buffer = _readLootboxRngIndex();
@@ -768,7 +764,7 @@ contract LootboxRngLifecycle is DeployProtocol {
         assertEq(game.nextMinerAction(), uint8(DegenerusGameStorage.MinerAction.RequestMidday), "mid-day request is due");
         game.mineRun(0);
 
-        // VRF fulfills mid-day (writes directly to lootboxRngWordByIndex)
+        // VRF fulfills mid-day; the callback stores the word and the next miner call publishes it.
         uint256 reqId = mockVRF.lastRequestId();
         mockVRF.fulfillRandomWords(reqId, 0xCAFE);
         game.mineRun(0); // mandatory midday publication
@@ -796,7 +792,7 @@ contract LootboxRngLifecycle is DeployProtocol {
         uint256 pos = _makePurchase(buyer, 1 ether);
         uint256 entry = _entry(purchaseIndex, pos);
 
-        // mineFlip triggers VRF request (index increments)
+        // mineFlip triggers VRF request (write tag toggles)
         game.mineRun(0);
         assertTrue(game.rngLocked(), "Should be locked after VRF request");
 
@@ -829,7 +825,7 @@ contract LootboxRngLifecycle is DeployProtocol {
         assertTrue(game.boxIndexComplete(indexN), "first read settled before next request");
         assertTrue(_settled(indexN, posN), "the first day's box opened on its word");
 
-        // Next day (day 3 absolute): purchase at index N+1
+        // Next day (day 3 absolute): purchase in the other buffer
         vm.warp(_relTs(3 * 86400));
         uint48 indexN1 = _readLootboxRngIndex();
         assertEq(indexN1, indexN ^ 1, "Index should have incremented after first day");

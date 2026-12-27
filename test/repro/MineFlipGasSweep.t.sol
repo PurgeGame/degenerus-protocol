@@ -59,7 +59,7 @@ contract SweepHost is DegenerusGame {
 }
 
 /// @title MineFlipGasSweep — mineFlip never reverts once its first action fits.
-/// @notice USER requirement: with enough gas for the first action, mineFlip never reverts on
+/// @notice With enough gas for the first action, mineFlip never reverts on
 ///         gas. The state is the x0 latch day of a real game (purchase level 10, or 20 in the
 ///         slow game: the seal arms the BAF draw and settles the vault's coinflips, a
 ///         BAF_VAULT_SETTLE tail):

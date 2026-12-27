@@ -48,9 +48,10 @@ contract JackpotCommitmentSeeder is DegenerusGame, WalletSeed {
                 _queueEntries(_seedWallet(address(uint160(0x100000 + i))), target, 4, false);
             }
         }
-        // Real outstanding awards: either would add wallets to the drawn population if
-        // its ordinary queue sink stopped enforcing the request lock.
+        // A real outstanding half-pass claim: it would add wallets to the drawn population if
+        // its queue sink stopped enforcing the request lock.
         _seedHalfPasses(attacker, 4);
+        // A queued Decimator round is outstanding too; no probe claims it.
         claimablePool = 12 ether;
         decEntriesLevel = 5;
         decBattleRounds[5].poolWei = 12 ether;
@@ -64,7 +65,6 @@ contract JackpotCommitmentSeeder is DegenerusGame, WalletSeed {
             (uint256(1) << 62) | uint256(_seedWallet(attacker)));
         decBattleHeap[0] = 1;
         decBattleQueue = 5 | (uint256(5) << 24);
-
     }
 }
 
@@ -85,9 +85,8 @@ contract JackpotCommitmentFreezeTest is DeployProtocol {
     uint256 private paidBet;
     uint256 private salvagePosition;
     uint24 private paidDay;
-    /// @dev Admits one 50-entry field group (JACKPOT_BATTLE_DRAW 3.3M + tails) but not a second, and one
-    ///      atomic seat after the keeper prelude (seat admission bound CRAPS_SEAT_GAS_MAX; the former 4.6M
-    ///      allowance was sized for a 1.65M bound and no longer admits settlement).
+    /// @dev Admits one 50-entry field group (JACKPOT_BATTLE_DRAW + tails) but not a second, and one
+    ///      atomic seat after the keeper prelude (seat admission bound CRAPS_SEAT_GAS_MAX).
     uint256 private constant ONE_GROUP_GAS = GasBounds.CRAPS_SEAT_GAS_MAX + 2_950_000;
 
     struct Result {
@@ -240,7 +239,7 @@ contract JackpotCommitmentFreezeTest is DeployProtocol {
             (CrapsBattleStorage.JackpotRound memory afterRound,,) = CrapsLensReader.jackpotBattleOf(address(reader), slot);
             if (afterRound.drawnCount > beforeRound.drawnCount) ++result.draws;
             if (afterRound.drawnCount != 0 && !afterRound.started) {
-                // Field groups are 50 entries (984b8e7d8; was 150).
+                // Field groups are 50 entries.
                 assertEq(afterRound.drawnCount % 50, 0, "partial draw must retain its cursor");
                 (,, uint64 settledCursor) = CrapsLensReader.jackpotBattleOf(address(reader), slot);
                 assertEq(settledCursor, 0, "paid seats settled before the field froze");
@@ -251,7 +250,7 @@ contract JackpotCommitmentFreezeTest is DeployProtocol {
         (CrapsBattleStorage.JackpotRound memory round, uint256 board, uint64 cursor) = CrapsLensReader.jackpotBattleOf(address(reader), slot);
         CrapsBattleStorage.HighRollerDraw memory reserve = CrapsLensReader.highRollerDrawOf(address(reader), slot);
         assertEq(result.entries, 500, "empty/short draws cannot prove the freeze");
-        // 500 entries in 50-entry groups (984b8e7d8; was four 150-entry chunks): nine probed gaps.
+        // 500 entries in 50-entry groups: nine probed gaps.
         assertEq(result.draws, 10, "must probe nine gaps between actual field chunks");
         assertGt(result.attackerAwards, 0, "preferred-board probe must affect a selected wallet");
         assertEq(result.settlements, uint256(round.paidCount) + 500);

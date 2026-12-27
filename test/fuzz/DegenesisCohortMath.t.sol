@@ -4,7 +4,7 @@ pragma solidity 0.8.38;
 import {Vm} from "forge-std/Vm.sol";
 import {DegenesisHarness} from "./helpers/DegenesisHarness.sol";
 
-/// @title DegenesisCohortMath -- Q, L and the sDGNRS formula (spec §4; §10 checks 3, 5)
+/// @title DegenesisCohortMath -- Q, L and the sDGNRS formula
 /// @notice Q = min(floor(2.5T), floor(R * 2 / 3)) with T = 20B tokens (raw 1e12 per token in the
 ///         module's units) on days 1-3 and 10B on days 4-7; L = floor(1.5Q) bounds every cohort's
 ///         payout; an sDGNRS award is floor(x * Q * m / (V * 10_000)), m uniform on [5000, 15000],
@@ -115,7 +115,7 @@ contract DegenesisCohortMath is DegenesisHarness {
         if (c < 7) assertEq(r - _degPool(), paid, "inventory fell by paid");
     }
 
-    /// @notice Check 3: a single order holding the whole volume and rolling the maximum
+    /// @notice A single order holding the whole volume and rolling the maximum
     ///         multiplier pays exactly L = 1.5Q, never more; the next cohort is then priced on
     ///         the 2/3 R inventory cap.
     function test_MaxWinPaysExactlyLAndCapBindsNext() public {

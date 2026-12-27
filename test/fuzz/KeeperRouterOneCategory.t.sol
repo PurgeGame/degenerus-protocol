@@ -344,7 +344,7 @@ contract KeeperRouterOneCategory is DeployProtocol {
         this.paidMine();
         Vm.Log[] memory logs = vm.getRecordedLogs();
 
-        // Every human box opened via mineFlip (first-deposit signal zeroed).
+        // Every human box opened via mineFlip (no unsettled entry left).
         for (uint256 i; i < PAID_BOX_OWNERS; ++i) {
             assertEq(_lootboxEthBase(index, owners[i]), 0, "non-vacuity: mineFlip's open leg opened the human box");
         }

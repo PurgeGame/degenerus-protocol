@@ -322,9 +322,6 @@ contract CoinflipWalletIdsTest is DeployProtocol {
     //                        credits, claims, ID-less
     // =====================================================================
 
-    /// @notice A credit by ID to a wallet that never touched Coinflip shows in the views through
-    ///         walletIdOf; claims resolve that canonical ID without allocation, record BAF by ID
-    ///         and mint to the caller.
     function test_TerminalSettledClaimPaysOwnerExactlyOnce() public {
         address p = makeAddr("terminal_claim");
         uint32 id = _giveWalletId(p);
@@ -346,6 +343,9 @@ contract CoinflipWalletIdsTest is DeployProtocol {
         assertEq(coinflip.claimCoinflips(0, type(uint256).max), 0);
     }
 
+    /// @notice A credit by ID to a wallet that never touched Coinflip shows in the views through
+    ///         walletIdOf; claims resolve that canonical ID without allocation, record BAF by ID
+    ///         and mint to the caller.
     function test_CreditById_VisibleBeforeFirstClaim_MintsToCaller() public {
         address p = makeAddr("credited_player");
         uint32 id = _giveWalletId(p);

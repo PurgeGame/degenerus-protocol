@@ -74,7 +74,7 @@ contract AcquiredAccountPayoutsTest is AccountFixture {
     }
 
     /// @dev The sDGNRS that `logs` route to `payee`; for a non-sDGNRS payee its balance grew by
-    ///      exactly that. An award to sDGNRS itself burns.
+    ///      exactly that. An award to sDGNRS itself burns exactly that.
     function _dgnrsLanded(Vm.Log[] memory logs, address payee, uint256 before) private view returns (uint256 toPayee) {
         toPayee = _poolTransfers(logs, payee);
         if (payee != address(sdgnrs)) {

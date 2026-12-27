@@ -12,7 +12,7 @@ import {DeployProtocol} from "./helpers/DeployProtocol.sol";
 ///         leader fields untouched.
 contract AffiliateLeaderPacking is DeployProtocol {
     // forge inspect DegenerusAffiliate storage-layout
-    uint256 constant SLOT_TOTAL = PeripheralSlots.AFF_LEVEL_SCORE; // _levelScore: total [0:128) | leader score [128:224) | leader ID [224:256)
+    uint256 constant SLOT_TOTAL = PeripheralSlots.AFF_LEVEL_SCORE; // _levelScore: total [0:128) | leader score [128:163) | leader ID [163:195) | level [232:256)
     uint24 constant LVL = 5;
 
     address[4] affs;

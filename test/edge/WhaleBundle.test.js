@@ -200,7 +200,7 @@ describe("WhaleBundle", function () {
   });
 
   // =========================================================================
-  // 2. Whale bundle level restrictions (without boon)
+  // 2. Whale boon expiry
   // =========================================================================
 
   describe("whale bundle level restrictions", function () {
@@ -403,7 +403,7 @@ describe("WhaleBundle", function () {
         .connect(alice)
         .purchaseDeityPass(0, 4, hre.ethers.ZeroHash, { value: eth(24) });
 
-      // Same symbol (0) should revert
+      // Same symbol (4) should revert
       await expect(
         game.connect(bob).purchaseDeityPass(0, 4, hre.ethers.ZeroHash, { value: eth(25) })
       ).to.be.revertedWithCustomError(errorAbi("SymbolTaken()"), "SymbolTaken");
@@ -446,7 +446,6 @@ describe("WhaleBundle", function () {
     it("symbols 0-23 are valid range", async function () {
       const { game, deployer, alice } = await loadFixture(deployFullProtocol);
 
-      // Just verify symbol 23 works (last valid)
       // Price for first pass = 24 ETH
       const tx = await game
         .connect(alice)
@@ -563,7 +562,7 @@ describe("WhaleBundle", function () {
   });
 
   // =========================================================================
-  // 5. Freeze mechanics
+  // 5. Independent buyers
   // =========================================================================
 
   describe("freeze mechanics", function () {
@@ -750,8 +749,6 @@ describe("WhaleBundle", function () {
         .connect(bob)
         .purchaseLazyPass(0, hre.ethers.ZeroHash, { value: discountedPrice });
       expect((await tx.wait()).status).to.equal(1);
-      // Overpayment is accepted and credited to the payer's afking: no spill proves the
-      // purchase charged exactly the value sent, not merely at most that.
       expect(await game.afkingFundingOf(bob.address)).to.equal(0n, "charged exactly the quoted price");
     });
 
@@ -801,7 +798,7 @@ describe("WhaleBundle", function () {
         mockVRF
       );
 
-      // Advance past 4-day boon window
+      // Advance past the boon's day
       await advanceTime(5 * 86400);
       await seedLogicalDay(game, (await game.currentDayView_g542950()) + 5n, coinflip);
 

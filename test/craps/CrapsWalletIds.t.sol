@@ -311,16 +311,6 @@ contract CrapsWalletIdsTest is CrapsPins {
         assertEq(c.betWordOf(_dayBet(reserved, c.daySeatOfId(reserved, id))) & DAY_HIGH_MASK, DAY_HIGH_MASK);
     }
 
-    // ── 3. Fast path ─────────────────────────────────────────────────────────
-
-
-
-
-    // ── 4. Locked save ───────────────────────────────────────────────────────
-
-
-
-
     // ── 5. vaultComp ─────────────────────────────────────────────────────────
 
     function test_vaultCompRefusesAnUnallocatedRecipientId() public {
@@ -846,7 +836,7 @@ contract CrapsWalletIdsTest is CrapsPins {
         assertTrue(sawWin && sawMiss, "both outcomes graded");
     }
 
-    // ── 13. F6: no bet owner is zero ─────────────────────────────────────────
+    // ── 13. No bet owner is zero ─────────────────────────────────────────────
 
     function _actor(uint256 r) internal view returns (address) {
         uint256 k = r % 6;

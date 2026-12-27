@@ -11,7 +11,7 @@ import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {PlayerQuestView} from "../../contracts/interfaces/IDegenerusQuests.sol";
 
 /// @title DegenesisCredit -- where Degenesis credit is earned, and where it is not
-/// @notice Spec checks 2, 14 and 18 on the Degenesis timeline, every purchase through the real
+/// @notice Runs on the Degenesis timeline, every purchase through the real
 ///         facade. Credit is 25% of the actual charged price of a qualifying ETH, claimable or
 ///         prepaid purchase while block.timestamp < DEGENESIS_END_TS; FLIP-paid tickets, AFKing
 ///         signup and daily deliveries, the Vault and sDGNRS earn none. A Degenesis buy pays no affiliate

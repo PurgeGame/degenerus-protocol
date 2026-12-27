@@ -18,7 +18,7 @@ contract RedemptionBackingCapTest is RedemptionFixture {
         assertEq(id, 1);
         _burn(alice, 1e18 + 1);
         _burn(bob, 2e18 + 3);
-        // Compiler layout: packed-word mappings at roots 9/10; logical counts are in slot 7.
+        // Compiler layout: packed-word mappings at roots 8/9; logical counts are in slot 6.
         bytes32 data = keccak256(abi.encode(uint256(0), PeripheralSlots.SD_BATCH_PLAYERS + 1));
         uint256 packed = uint256(vm.load(address(sdgnrs), data));
         uint128 first = uint128(packed);

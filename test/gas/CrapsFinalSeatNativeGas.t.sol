@@ -45,7 +45,7 @@ contract G7ProgHarness is ProgHarness {
 ///         Forced inputs: the scoreboard's best composite (a goal with a high point far past the
 ///         rare progressive cutoff and the record floor) and the progressive pool balance.
 ///         Callees COIN/COINFLIP/GAME are the suite's mocks; their real cold costs are measured
-///         separately (G7CrapsCalleeGas) and added in the report.
+///         separately (CrapsCalleeNativeGasTest).
 contract CrapsFinalSeatNativeGasTest is CrapsProgressiveTest {
     bytes32 private constant HOT_SIG = keccak256("CrapsHottestShooterPaid(uint256,bytes32,uint32,uint16,uint256)");
     bytes32 private constant POT_SIG = keccak256("CrapsBattlePaid(uint256,bytes32,uint32,uint256)");
@@ -136,7 +136,7 @@ contract CrapsFinalSeatNativeGasTest is CrapsProgressiveTest {
         assertTrue(vm.revertToState(snap));
 
         // The same final seat with every external callee stubbed (near-zero cost), so the real
-        // cold callee costs measured in G7CrapsCalleeGas can be added without double counting.
+        // cold callee costs measured in CrapsCalleeNativeGasTest can be added without double counting.
         _stubCallees();
         (ok,) = address(craps).call{gas: 40_000_000}(data);
         assertTrue(ok, "stubbed final seat settles");
@@ -155,7 +155,7 @@ contract CrapsFinalSeatNativeGasTest is CrapsProgressiveTest {
 }
 
 
-/// @dev Native equivalents of the original calibration's external no-op mocks.
+/// @dev Native no-op stand-ins for the external callees.
 contract CrapsNativeCreditStub {
     function creditFlip_g317(uint32, uint256) external pure {}
     function creditFlipBatch(uint32[] calldata, uint256[] calldata) external pure {}

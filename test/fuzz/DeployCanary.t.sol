@@ -7,11 +7,6 @@ import {GameTimeLib} from "../../contracts/libraries/GameTimeLib.sol";
 
 /// @title DeployCanary -- Validates every protocol and mock address against the patched constants
 /// @notice If any assertion fails, the nonce prediction or deploy order is wrong.
-/// @dev AfKing lives inside DegenerusGame (GameAfkingModule); this canary guards that the
-///      two game-resident bingo/afking delegatecall modules land at
-///      their ContractAddresses constants. A deploy-order drift surfaces here as a LOUD
-///      assertEq failure, not a silent delegatecall mis-dispatch (the GAME_AFKING_MODULE /
-///      GAME_BINGO_MODULE compile-time constants the DegenerusGame stubs delegatecall into).
 contract DeployCanary is DeployProtocol {
     function setUp() public {
         _deployProtocol();
@@ -30,7 +25,6 @@ contract DeployCanary is DeployProtocol {
         assertEq(address(lootboxModule), ContractAddresses.GAME_LOOTBOX_MODULE, "GAME_LOOTBOX_MODULE mismatch");
         assertEq(address(boonModule), ContractAddresses.GAME_BOON_MODULE, "GAME_BOON_MODULE mismatch");
         assertEq(address(degeneretteModule), ContractAddresses.GAME_DEGENERETTE_MODULE, "GAME_DEGENERETTE_MODULE mismatch");
-        // Game-resident modules (deploy nonce N+10 / N+11, right after degenerette):
         assertEq(address(bingoModule), ContractAddresses.GAME_BINGO_MODULE, "GAME_BINGO_MODULE mismatch");
         assertEq(address(afkingModule), ContractAddresses.GAME_AFKING_MODULE, "GAME_AFKING_MODULE mismatch");
         assertEq(address(coin), ContractAddresses.COIN, "COIN mismatch");
@@ -60,7 +54,7 @@ contract DeployCanary is DeployProtocol {
         assertEq(address(degenesisModule), ContractAddresses.GAME_DEGENESIS_MODULE, "GAME_DEGENESIS_MODULE mismatch");
         assertGt(address(degenesisModule).code.length, 0, "DegenesisModule not deployed");
 
-        // External/mock contracts (4)
+        // External/mock contracts
         assertEq(address(mockVRF), ContractAddresses.VRF_COORDINATOR, "VRF_COORDINATOR mismatch");
         assertEq(address(mockStETH), ContractAddresses.STETH_TOKEN, "STETH_TOKEN mismatch");
         // Creator is the test contract itself

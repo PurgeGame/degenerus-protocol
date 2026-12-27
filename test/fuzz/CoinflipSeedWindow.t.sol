@@ -10,12 +10,12 @@ import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 
 /// @title CoinflipSeedWindow — the VAULT / sDGNRS deploy seed as a fixed day window
 /// @notice The seed is never written to a stake lane: the walks add SEED_FLIP_DAILY to a
-///         recipient's stake on each of days 1..20 and on no other day.
+///         recipient's stake on each of days 2..21 and on no other day.
 ///         - arithmetic: a vault claim and sDGNRS's settled backing equal the payout sum
 ///           computed by hand from stake = lane + seed.
 ///         - coinflipAmount and the preview walk carry the seed for the recipients on
 ///           window days only; no later day, including past x00 levels, is seeded.
-///         - the deploy window covers days 1..20 with no lane written and is announced once.
+///         - the deploy window covers days 2..21 with no lane written and is announced once.
 contract CoinflipSeedWindowTest is DegenesisDeployProtocol {
     address internal constant GAME = ContractAddresses.GAME;
     address internal constant COIN = ContractAddresses.COIN;
@@ -109,7 +109,7 @@ contract CoinflipSeedWindowTest is DegenesisDeployProtocol {
 
     /// @dev Credits land on days 3, 10 (seeded) and 22 (not); every resolved day pays
     ///      stake = lane + seed. The vault walks all 22 days in one claim; sDGNRS settles daily,
-    ///      folding wins into claimable through day 20 and rolling its carry from day 21.
+    ///      folding wins into claimable through day 21 and rolling its carry from day 22.
     function test_SettlementsEqualTheStoredSeedPayoutSum() public {
         uint256[24] memory lane;
         uint256 vaultExpected;
@@ -167,7 +167,7 @@ contract CoinflipSeedWindowTest is DegenesisDeployProtocol {
 
     function test_CoinflipAmountCarriesTheSeedForRecipientsOnWindowDaysOnly() public {
         address alice = makeAddr("seed_window_alice");
-        // Wall day w targets day w + 1: the deploy window is days 1..20.
+        // Wall day w targets day w + 1: wall days 1..20 carry the seed.
         for (uint24 w = 1; w <= 21; ++w) {
             _warpToDay(w);
             uint256 expected = w + 1 <= SEED_DAYS ? SEED : 0;
@@ -213,7 +213,7 @@ contract CoinflipSeedWindowTest is DegenesisDeployProtocol {
         assertEq(coinflip.redeemableFlipBacking(), expected, "settlement equals the preview");
         assertEq(_vaultClaim(type(uint256).max), expected, "claim equals the preview");
 
-        // Days 21..55 all win at 100% and carry no seed.
+        // Days 22..55 all win at 100% and carry no seed.
         _warpToDay(30);
         for (uint24 d = 22; d <= 55; ++d) {
             _setResult(d, 100);
@@ -254,7 +254,7 @@ contract CoinflipSeedWindowTest is DegenesisDeployProtocol {
         }
         assertEq(armed, 1, "the deploy window is announced once");
 
-        // Day 1 and day 20 pay the seed; day 21 does not.
+        // Days 2..21 carry the seed; day 22 does not.
         uint256 wwxrp0 = wwxrp.claimable(game.walletIdOf_g3120(VAULT));
         _warpToDay(2);
         _resolve(2, true);

@@ -205,7 +205,7 @@ describe("AffiliateHardening", function () {
   after(() => restoreAddresses());
 
   // =========================================================================
-  // Per-Referrer Commission Cap
+  // Score accrual
   // =========================================================================
   describe("Per-Referrer Commission Cap", function () {
 
@@ -458,7 +458,7 @@ describe("AffiliateHardening", function () {
         const { affiliate, game, coin, alice, bob, aliceCode } =
           await loadFixture(deployWithAffiliateSetup);
 
-        // Earn at levels 1, 2, and 5 (uncapped; rate is 25% at lvl<=3, 20% at lvl>3)
+        // Earn at levels 1, 2, and 5 (rate is 25% at lvl<=3, 20% at lvl>3)
         for (const lvl of [1, 2, 5]) {
           await payAffiliateAsGame(
             hre.ethers, game, affiliate,
@@ -759,7 +759,6 @@ describe("AffiliateHardening", function () {
       });
     });
 
-    // Leaderboard tracking uses post-taper amount
     describe("Leaderboard uses post-taper amount", function () {
 
       it("leaderboard score matches post-taper scaled amount when heavily tapered", async function () {
@@ -830,7 +829,6 @@ describe("AffiliateHardening", function () {
       });
     });
 
-    // lootboxActivityScore parameter flows correctly through payAffiliate
     describe("lootboxActivityScore parameter flow", function () {
 
       it("score=0 produces same result as no-taper baseline", async function () {
@@ -915,14 +913,14 @@ describe("AffiliateHardening", function () {
           flip(800000), aliceCode, bob.address, 1, true, 0
         );
 
-        // Second: 4 ETH at 25% = 1.0 scaled (no cap); taper floor 25% -> 0.25 ETH
+        // Second: 4,000,000 at 25% = 1,000,000 scaled; taper floor 25% -> 250,000
         await payAffiliateAsGame(
           hre.ethers, game, affiliate,
           flip(4000000), aliceCode, bob.address, 1, true, LOOTBOX_TAPER_END_SCORE
         );
 
         const score = await affiliate.affiliateScore(1, await game.walletIdOf_g3120(alice.address));
-        // 0.2 (untapered from call 1) + 0.25 (floored from call 2) = 0.45 ETH
+        // 200,000 (untapered) + 250,000 (floored) = 450,000
         expect(score).to.equal(flip(450000));
       });
     });
@@ -1002,14 +1000,13 @@ describe("AffiliateHardening", function () {
       await affiliate.connect(alice).createAffiliateCode(code, 10);
       await affiliate.connect(bob).referPlayer(code);
 
-      // 4 ETH at 25% = 1 ETH scaled (no cap)
-      // With taper floor 25%: scaled -> 0.25 ETH, then 10% kickback = 0.025 ETH
+      // 4,000,000 FLIP at 25% = 1,000,000 scaled
+      // Taper floor 25% -> 250,000, then 10% kickback = 25,000
       const kickback = await payAffiliateAsGameStatic(
         hre.ethers, game, affiliate,
         flip(4000000), code, bob.address, 1, true, LOOTBOX_TAPER_END_SCORE
       );
 
-      // Expected: 1 ETH scaled, tapered to 0.25, then 10% kickback = 0.025
       const expectedKickback = flip(25000);
       expect(kickback).to.equal(expectedKickback);
     });

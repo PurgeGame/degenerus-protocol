@@ -273,7 +273,7 @@ describe("DegenerusQuests", function () {
       await rollQuestAsGame(hre.ethers, game, quests, 200n, 12345n, true);
       let active = await quests.getActiveQuests();
       expect(Number(active[1].questType)).to.equal(QUEST_TYPE_MINT_FLIP);
-      // forceMintFlip = false: MINT_FLIP is excluded from the random pool entirely.
+      // forceMintFlip = false: the random pool excludes MINT_FLIP and the slot-0 type.
       for (let i = 1n; i <= 64n; i++) {
         await rollQuestAsGame(hre.ethers, game, quests, 200n + i, i * 7919n, false);
         active = await quests.getActiveQuests();
@@ -283,11 +283,7 @@ describe("DegenerusQuests", function () {
   });
 
   // =========================================================================
-  // 3. resetQuestStreak — removed (was only used for deity pass transfer penalties)
-  // =========================================================================
-
-  // =========================================================================
-  // 4. awardQuestStreakBonus (onlyGame)
+  // 4. awardQuestStreakBonus
   // =========================================================================
   describe("awardQuestStreakBonus", function () {
     it("reverts OnlyGame when called by EOA", async function () {
@@ -505,7 +501,7 @@ describe("DegenerusQuests", function () {
   });
 
   // =========================================================================
-  // 7. handleFlip_g217 - Access Control and Progress
+  // 7. handleFlip_g217 - Progress
   // =========================================================================
   describe("handleFlip_g217 - access control and progress", function () {
     it("reverts OnlyCoin when called by EOA", async function () {
@@ -614,7 +610,7 @@ describe("DegenerusQuests", function () {
   });
 
   // =========================================================================
-  // 8. handleDecimator - Access Control
+  // 8. handleDecimator
   // =========================================================================
   describe("handleDecimator - access control", function () {
     it("reverts OnlyCoin when called by EOA", async function () {
@@ -651,7 +647,7 @@ describe("DegenerusQuests", function () {
   });
 
   // =========================================================================
-  // 9. handleAffiliate_g2566281 - Access Control
+  // 9. handleAffiliate_g2566281
   // =========================================================================
   describe("handleAffiliate_g2566281 - access control", function () {
     it("reverts OnlyCoin when called by EOA", async function () {
@@ -674,7 +670,7 @@ describe("DegenerusQuests", function () {
   });
 
   // =========================================================================
-  // 10. handleDegenerette_g3 - Access Control
+  // 10. handleDegenerette_g3
   // =========================================================================
   describe("handleDegenerette_g3 - access control", function () {
     it("reverts OnlyCoin when called by EOA", async function () {

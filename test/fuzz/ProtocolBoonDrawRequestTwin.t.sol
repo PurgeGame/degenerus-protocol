@@ -816,8 +816,6 @@ contract ProtocolBoonDrawRequestTwin is DeployProtocol {
         return _try(owner, address(ownerGovernance), 0, abi.encodeCall(ownerGovernance.directAction, (action, owners)));
     }
 
-    /// @dev Every bettor meets the same outcome for a door in a window; the outcome is the door's
-    ///      landed call or its refusal selector, pinned below.
     /// @dev Logs the outcome of the door for every bettor and window, and reports whether each met its
     ///      pinned outcome (a landed call, or the selector it was refused with).
     function _doorOutcomesAsPinned(uint8 door) private returns (bool pinned) {

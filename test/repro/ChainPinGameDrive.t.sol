@@ -132,7 +132,7 @@ contract ChainPinProbe is DegenerusGameStorage {
 ///         Decimator burns, and a buyer poking the write side during every ticket window. Every engine
 ///         step is judged: the pins below are checked on the state before and after it. Violations are
 ///         counted per pin and reported together.
-/// @dev Pins (audit couplings, S2 section 6):
+/// @dev Pins:
 ///      F-T1/F-A1 an action selected as Tickets (and every other selected action) never reverts at 16M gas;
 ///      F-T2 no unminted-key queue at a level <= level + 1 outside a due frozen pool;
 ///      F-T3 read keys and the drained far-future keys never grow while the ticket window is open;

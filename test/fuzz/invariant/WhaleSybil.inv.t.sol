@@ -7,8 +7,7 @@ import {WhaleSybilHandler} from "../handlers/WhaleSybilHandler.sol";
 import {SolvencyObligations} from "../helpers/SolvencyObligations.sol";
 
 /// @title WhaleSybilInvariant -- Proves solvency under concurrent whale + Sybil pressure
-/// @notice NEVER PREVIOUSLY FUZZED in combination. Previous tests exercised whale operations
-///         and standard purchases independently. This harness interleaves whale pass purchases
+/// @notice This harness interleaves whale pass purchases
 ///         (2.4-4 ETH each, qty 1-5) with Sybil minimum-cost purchases (1/4 ticket each)
 ///         from a large actor pool.
 ///
@@ -102,8 +101,8 @@ contract WhaleSybilInvariant is DeployProtocol {
     /// @dev The first walk guarantees real mixed pressure after setup, with failures retained.
     ///      Per-trace minima remain four sybil purchases, one mineFlip and an observed obligation
     ///      ratio; the required prefix also buys a whale pass. Later random actions are unrestricted.
-    ///      Accumulated over fuzz traces (unique WS_ prefix): whale passes and VRF words from
-    ///      16 runs, paying claims from 32, a game over from 512. Ordinary regression tests do
+    ///      Accumulated over fuzz traces (unique WS_ prefix): VRF words from 16 runs, paying
+    ///      claims from 32, a game over from 512. Ordinary regression tests do
     ///      not contribute to these process-global aggregates.
     function _acc(string memory k, uint256 v) internal virtual returns (uint256 total) {
         total = vm.envOr(k, uint256(0)) + v;

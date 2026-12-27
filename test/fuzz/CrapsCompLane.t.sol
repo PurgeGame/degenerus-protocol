@@ -9,6 +9,7 @@ import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 ///      comp burn spends, that is never a balance, never supply and never the vault's mint
 ///      allowance.
 contract CrapsCompLane is DeployProtocol {
+    /// @dev 200 passes x 24,800.
     uint256 internal constant INITIAL = 4_960_000;
     uint256 internal constant COMP = 0x10;
 

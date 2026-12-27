@@ -107,7 +107,6 @@ contract KeeperNonBrick is DeployProtocol {
         _finishSubscriptionWindow();
     }
 
-
     // =========================================================================
     // reentrancy rollback (no double-withdraw) — game-resident withdrawAfkingFunding CEI
     // =========================================================================
@@ -348,7 +347,7 @@ contract ReentrantAfkingWithdrawer {
         if (!reentered) {
             reentered = true;
             // Re-enter before the outer frame finishes. Under CEI the funding is already zeroed, so this
-            // reverts E().
+            // reverts Insolvent().
             if (bubble) {
                 g.withdrawAfkingFunding(0, reentryAmount); // bubble the revert -> outer .call fails
             } else {

@@ -230,8 +230,7 @@ contract V56SubHardening is DeployProtocol {
 
     /// @notice A seated (coin-holding) sub is carried through an arbitrary level change across the STAGE
     ///         with NO eviction: still in the set, dailyQuantity intact, no SubscriptionExpired of any
-    ///         reason. Successor of the old outgrown-pass eviction proof — a level crossing is now a
-    ///         non-event for subscription membership.
+    ///         reason.
     function testSeatedSubSurvivesLevelCrossingNoEviction() public {
         address p = makeAddr("crossing_survives");
         _grantSeat(p);                 // the coin is the sole credential; no pass anywhere
@@ -297,14 +296,7 @@ contract V56SubHardening is DeployProtocol {
     }
 
     // =========================================================================
-    // No level-0 pass gate: the AFKing Subscription Token credential has no level dependence
-    // whatsoever, so there is no level-0 boundary to exercise. The seat-required and
-    // bootstrap-exemption sections above already cover coinless/seated/deity-without-coin/
-    // VAULT-SDGNRS-exempt subscribe, and none of those outcomes vary with level.
-    // =========================================================================
-
-    // =========================================================================
-    // The drainAffiliateBases Game dispatch stub is reachable + AFFILIATE-only
+    // The drainAffiliateBases Game dispatch stub is reachable from the affiliate path
     // =========================================================================
 
     /// @notice Reachability: the GameFacade.drainAffiliateBases dispatch stub is reachable
@@ -434,10 +426,8 @@ contract V56SubHardening is DeployProtocol {
         _assertMinerProgress(miner);
     }
 
-    /// @notice Vault keeper routing: Vault.playerAction routes mineFlip with its gas multiplier unchanged
-    ///         (subject to the successful-work reward floor); it performs the crank when work is due and reverts NoWork() when
-    ///         idle. The vault is owner-gated (onlyVaultOwner) — prank as CREATOR (the DGVE majority
-    ///         owner). Mining participation itself has no ownership requirement. Both arms asserted.
+    /// @notice Vault.playerAction and sDGNRS.gameAdvance forward the caller's gas multiplier to mineRun
+    ///         unchanged.
     function test_WrappersForwardCallerCalibration() public {
         bytes memory callData = abi.encodeWithSignature("mineRun(uint32)", uint32(50_000));
         vm.mockCall(address(game), callData, bytes(""));
@@ -447,6 +437,10 @@ contract V56SubHardening is DeployProtocol {
         sdgnrs.gameAdvance(50_000);
     }
 
+    /// @notice Vault keeper routing: Vault.playerAction runs the crank when work is due and reverts
+    ///         NoWork() when idle. The vault is owner-gated (onlyVaultOwner), so OwnerTargetCall makes
+    ///         the call as OWNER_GOVERNANCE. Mining participation itself has no ownership requirement.
+    ///         Both arms asserted.
     function testVaultGameAdvanceRoutesThroughMintFlip() public {
         // Idle arm first: settle clean, do NOT roll the day -> nothing due -> NoWork().
         _settleClean(uint256(keccak256("vault_idle")) | 1);

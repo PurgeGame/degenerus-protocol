@@ -25,7 +25,7 @@ abstract contract RngIndexDrainOracle is Test {
     /// @dev Receipt key = stream | startOffset | goldSixTakenFlag (TicketModule._solo): the stream
     ///      is domain(8) | level(24) | queueIndex(32) | 0(128) | walletId(32) | 0(32); the low 32 bits carry
     ///      the run's start offset and bit 255 marks a level whose natural gold six was already
-    ///      taken when the run started (c729ecfc9 / 1a7074212 entry identity).
+    ///      taken when the run started.
     uint256 private constant GOLD_SIX_TAKEN = uint256(1) << 255;
     uint8 private constant DOMAIN_ORDINARY_ZERO = 0x20;
     uint8 private constant DOMAIN_FUTURE = 0x22;
@@ -110,7 +110,7 @@ abstract contract RngIndexDrainOracle is Test {
     /// calling the production trait helper. Each returned byte includes its quadrant. The
     /// stream is the receipt key without its offset/flag bits; groups hash the absolute index.
     /// The level's unique natural gold six (trait 253) is kept once; later ones are replaced
-    /// by one of the seven other gold dice (GoldSixLib, unique per level since 6d0e64b09).
+    /// by one of the seven other gold dice (GoldSixLib, unique per level).
     function _referenceTraits(uint256 stream, uint256 word, uint32 start, uint32 take, bool goldSixTaken)
         private pure returns (uint8[] memory traits)
     {
@@ -240,8 +240,8 @@ contract RngIndexDrainHandler is RngIndexDrainOracle, ChainCallJudge {
         ++calls_advance;
         if (game.gameOver()) { ++ghost_gameOverBranchEntered; return; }
         DrainSnapshot memory snap = _snapshotDrain(game);
-        // The engine keeps admitting chunks while the allowance covers the next declared bound
-        // (60d31f775): an unbounded call can drain a cohort and then seal the next request in
+        // The engine keeps admitting chunks while the allowance covers the next declared bound:
+        // an unbounded call can drain a cohort and then seal the next request in
         // the same transaction. Offer the smallest of three allowances that admits the next
         // chunk; 2M covers every ticket chunk of this campaign. Maximum calibration on that
         // rung defers the next request after progress, retaining the materialized index.

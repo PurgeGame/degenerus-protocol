@@ -5,11 +5,10 @@ import {Vm} from "forge-std/Vm.sol";
 import {DegenesisHarness} from "./helpers/DegenesisHarness.sol";
 
 /// @title DegenesisClosingBurn -- empty cohorts, the closing burn and strict cohort ordering
-/// @notice Spec §4 / §10 checks 6, 13, 21: one closing step handles settled and empty cohorts,
-///         so the leftover inventory burns exactly once after the seventh closes, also when the
-///         last day or every day is empty. A cohort is priced only after the previous one fully
-///         settles; a settlement backlog only delays the next cohort's binding and never lowers
-///         its rate.
+/// @notice One closing step handles settled and empty cohorts, so the leftover inventory burns
+///         exactly once after the seventh closes, also when the last day or every day is empty.
+///         A cohort is priced only after the previous one fully settles; a settlement backlog
+///         only delays the next cohort's binding and never lowers its rate.
 contract DegenesisClosingBurn is DegenesisHarness {
     address internal a;
     address internal b;

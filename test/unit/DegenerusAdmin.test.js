@@ -37,9 +37,6 @@ async function grantSdgnrs(sdgnrs, game, recipient, amount) {
 describe("DegenerusAdmin", function () {
   after(() => restoreAddresses());
 
-  // ---------------------------------------------------------------------------
-  // 1. Constructor / Initial State
-  // ---------------------------------------------------------------------------
   describe("Initial state", function () {
     it("subscriptionId is non-zero after deployment", async function () {
       const { admin } = await loadFixture(deployFullProtocol);
@@ -76,20 +73,6 @@ describe("DegenerusAdmin", function () {
     });
   });
 
-  // ---------------------------------------------------------------------------
-  // ---------------------------------------------------------------------------
-
-  // ---------------------------------------------------------------------------
-  // ---------------------------------------------------------------------------
-
-
-  // ---------------------------------------------------------------------------
-  // ---------------------------------------------------------------------------
-
-
-  // ---------------------------------------------------------------------------
-  // 5. VRF Governance (propose / vote / execute)
-  // ---------------------------------------------------------------------------
   describe("VRF Governance", function () {
     it("propose reverts when VRF is not stalled (< 44h)", async function () {
       const { admin, mockVRF, deployer } = await loadFixture(deployFullProtocol);
@@ -131,10 +114,6 @@ describe("DegenerusAdmin", function () {
 
     it("vote reverts ProposalNotActive when the proposal does not exist (active-proposal precondition runs before any stall logic)", async function () {
       const { admin, deployer } = await loadFixture(deployFullProtocol);
-      // vote() validates the proposal is active FIRST; the stall is no longer a
-      // revert source (a recovered/healthy VRF now KILLS the proposal in-place
-      // rather than reverting). A non-existent proposal (createdAt == 0) trips
-      // the active-proposal guard regardless of stall state.
       await expect(
         admin.connect(deployer).vote(1, true)
       ).to.be.revertedWithCustomError(admin, "ProposalNotActive");
@@ -219,7 +198,4 @@ describe("DegenerusAdmin", function () {
       ).to.be.revertedWithCustomError(admin, "InvalidAmount");
     });
   });
-
-  // setLootboxRngThreshold is not on Admin; it lives directly on
-  // DegenerusGame with vault-owner access control.
 });

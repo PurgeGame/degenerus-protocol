@@ -109,8 +109,8 @@ contract ThanosMinBuyGuard is DeployProtocol {
 
     function _buyEth(uint256 qty, uint256 lootBoxAmount) internal returns (bool ok) {
         uint256 cost = (_priceWei * qty) / (4 * QTY_SCALE) + lootBoxAmount;
-        // The third parameter is a packed box order, not a wei amount: the same spend buys
-        // ONE custom box of that size (BoxOrderLib's documented migration rule).
+        // The third parameter is a packed box order, not a wei amount: the spend buys
+        // ONE custom box of that size.
         uint256 boxOrder = lootBoxAmount == 0 ? 0 : BoxOrderLib.boCustom(lootBoxAmount);
         vm.prank(_buyer);
         (ok, ) = address(game).call{value: cost}(

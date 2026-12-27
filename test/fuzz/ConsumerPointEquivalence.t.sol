@@ -110,13 +110,13 @@ contract ConsumerPointEquivalenceTest is DeployProtocol {
     }
 
     // =========================================================================
-    // Shape properties: MIN/MAX, monotonic, continuous, sub-100% ROI
+    // Shape properties: MIN/MAX, monotonic
     // =========================================================================
 
-    /// @notice Every value curve holds its MIN at score 0, its MAX exactly at the effective cap, saturates flat
-    ///         beyond, and is monotonic non-decreasing. Degenerette ROI is additionally strictly below 100%.
+    /// @notice The multiplier and century curves hold MIN at score 0, MAX exactly at the effective cap and
+    ///         are monotonic non-decreasing.
     function test_CurveInvariants() public pure {
-        // MIN at 0, MAX (== pre-reshape ceiling) at the cap, flat beyond.
+        // MIN at 0, MAX at the cap.
         assertEq(ActivityCurveLib.decMultBps(0), 10000, "mult MIN");
         assertEq(ActivityCurveLib.decMultBps(CAP), 17833, "mult MAX");
         assertEq(ActivityCurveLib.decMultBps(CAP + 50000), 17833, "mult flat beyond cap");

@@ -29,7 +29,7 @@ contract ChainPinBoxProbe is DegenerusGameStorage {
 
 /// @title ChainPinWorkers
 /// @notice Pins for the Degenerette and cover-box couplings of the mineFlip chain.
-/// @dev F-D3: nothing between a Degenerette worker's first ETH win and its pool flush may write the
+/// @dev Nothing between a Degenerette worker's first ETH win and its pool flush may write the
 ///      prize pools, or the flush overwrites it and the result depends on how the queue was chunked.
 ///      The pin resolves one bet queue in one call and in many calls and compares the final value of
 ///      EVERY storage slot written, in every account.
@@ -70,7 +70,7 @@ contract ChainPinWorkers is DeployProtocol {
     }
 
     // =====================================================================
-    // F-D3: Degenerette resolution is chunk-invariant down to storage
+    // Degenerette resolution is chunk-invariant down to storage
     // =====================================================================
 
     function test_DegeneretteQueueResolvesToIdenticalStateInOneCallAndInMany() public {
@@ -89,7 +89,8 @@ contract ChainPinWorkers is DeployProtocol {
         require(game.nextMinerAction() == 2, "request not outstanding");
         uint256 requested = vm.snapshotState();
 
-        // A word whose resolution pays ETH, so the pool flush is exercised.
+        // A word whose resolution pays ETH and mints FLIP, so the pool flush and both payout
+        // currencies are exercised.
         uint256 salt;
         uint256 atDegenerette;
         uint256 missed;
@@ -320,7 +321,7 @@ contract ChainPinWorkers is DeployProtocol {
     }
 
     // =====================================================================
-    // F-B4: cover-box producers stay inside the entry word's fields
+    // Cover-box producers stay inside the entry word's fields
     // =====================================================================
 
     function test_CoverBoxProducersStayInsideTheEntryFields() public {
@@ -397,7 +398,7 @@ contract ChainPinWorkers is DeployProtocol {
     }
 
     // =====================================================================
-    // F-B4 (sDGNRS): its automatic whale buy, the largest folded quantity any producer sends
+    // sDGNRS: its automatic whale buy, the largest folded quantity any producer sends
     // =====================================================================
 
     function test_SdgnrsAutomaticWhaleBuyCoverBoxStaysInRange() public {

@@ -215,7 +215,7 @@ contract CenturyRefillCommitmentFreezeTest is CenturyRequestFixture {
     }
 
     /// @notice Each kind of in-window action lands over a fixed set of seeds, and a burn in the
-    ///         window lowers the supply while the holder base stays where the request left it.
+    ///         window lowers the supply.
     function test_EveryPerturbationKindLandsInTheWindow() public {
         uint256 supply = sdgnrs.totalSupply();
         for (uint256 seed = 1; seed <= 4; ++seed) _perturb(seed);

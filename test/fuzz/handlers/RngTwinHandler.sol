@@ -277,7 +277,6 @@ contract RngTwinHandler is AnyInputHandler {
     uint8 internal constant PHASE_MASK = 0x5f;
     /// @dev Phase of the claim record: WWXRP draw claims made by doors and by the closing probe.
     uint8 internal constant PROBE = 0x40;
-    /// @dev Draw days a foil match is tried against.
     /// @dev The request-state fields of the Game's packed header word: logical day, level, jackpot
     ///      phase, jackpot counter, last purchase day, decimator flags (bit 0 window open, bit 1
     ///      opening day) and jackpot flags. The constructor checks that they share one slot.
@@ -290,6 +289,7 @@ contract RngTwinHandler is AnyInputHandler {
         | (uint256(0xff) << (8 * GameSlots.JACKPOT_FLAGS_OFFSET));
     /// @dev Gas a call must still hold to start another window of a request chain.
     uint256 internal constant CHAIN_GAS_FLOOR = 60_000_000_000;
+    /// @dev Draw days a foil match is tried against.
     uint256 internal constant PROBE_MATCH_DAYS = 3;
     /// @dev A world's action trail (World.acts): one byte per mining call, the miner's next action
     ///      before it, between these markers.
@@ -390,7 +390,7 @@ contract RngTwinHandler is AnyInputHandler {
     bytes32 internal _entropy;
     uint256 internal _stuck;
     string internal _prefix;
-    /// @dev The kept world's doors: attempts and successes by phase (1 = before the fulfilment,
+    /// @dev The kept world's doors: successes by phase (1 = before the fulfilment,
     ///      2 = fulfilment to first consuming mining call, 3 = later), and the calls in order.
     uint256[4] internal _wAtt;
     uint256[4] internal _wLand;
@@ -497,7 +497,7 @@ contract RngTwinHandler is AnyInputHandler {
     /// @dev Whether the door call just made wrote its effect record (set from the door's own logs).
     bool internal _doorTookEffect;
     mapping(uint256 => uint256) public landedLate;
-    /// @dev Per draw family (rows 1-24 of the inventory): windows whose A(W) or B(W) record holds
+    /// @dev Per draw family (1-24, see _familyOf): windows whose A(W) or B(W) record holds
     ///      one of its kinds; of those, windows where the family's A events differ between the two
     ///      words; windows with a successful door before the fulfilment, between fulfilment and
     ///      first consuming mining call, and later; and the family's A(W) events compared.
@@ -696,9 +696,6 @@ contract RngTwinHandler is AnyInputHandler {
         return false;
     }
 
-    /// @dev End of every action. Inside a window the action is a door or a probe: when it logged a
-    ///      claim (a result the claim itself computes from a recorded word), the identity records
-    ///      of that call join the world's claim record before the base checks read the log buffer.
     /// @dev The record a scripted door writes when it takes effect, by door id: an order's entries
     ///      or box (77), a Degenerette bet (86), a whale pass (29), an sDGNRS burn's redemption or
     ///      payout (42, 43), a coinflip deposit (0), a coinflip claim's FLIP mint (1), an affiliate
@@ -725,6 +722,9 @@ contract RngTwinHandler is AnyInputHandler {
         return false;
     }
 
+    /// @dev End of every action. Inside a window the action is a door or a probe: when it logged a
+    ///      claim (a result the claim itself computes from a recorded word), the identity records
+    ///      of that call join the world's claim record before the base checks read the log buffer.
     function _checkBystander(uint256 id) internal override {
         _followFlipExpiry();
         if (_inWindow) {
@@ -1712,7 +1712,6 @@ contract RngTwinHandler is AnyInputHandler {
         }
     }
 
-    /// @dev Coverage of one compared window, per draw family and per event kind.
     function _hasFoilRun(Ev[] memory evs, Vm.Log[] memory raw) internal view returns (bool) {
         for (uint256 i; i < evs.length; ++i) {
             Vm.Log memory l = raw[evs[i].src];
@@ -1724,6 +1723,7 @@ contract RngTwinHandler is AnyInputHandler {
         return false;
     }
 
+    /// @dev Coverage of one compared window, per draw family and per event kind.
     function _coverage(Win memory x, Cmp memory c) internal {
         uint256 fam = _familyMask(c.a1) | _familyMask(c.b1);
         uint256 famWdMask = _familyMask(c.dA1);
@@ -1858,7 +1858,7 @@ contract RngTwinHandler is AnyInputHandler {
 
     /// @dev Events that are live by an owner ruling leave the strict result and are tallied apart.
     ///      Quest rolls, under the condition of _idExcluded: the request found another level or
-    ///      phase with doors than without (ruling of 11-21: quest types are knowable in advance,
+    ///      phase with doors than without (quest types are knowable in advance,
     ///      the promoting buyer picks the day). With the same level and phase they are compared.
     ///      Loan outcome: when the worlds differ in a LoanSeized or LoanRepaid record, a door
     ///      changed whether a due loan was repaid or its account seized (ruling: seeing the word
@@ -2639,7 +2639,7 @@ contract RngTwinHandler is AnyInputHandler {
     ///      forces slot 1 on a decimator opening day, a final jackpot day and a first jackpot day,
     ///      and rollLevelQuest runs on a level transition; AdvanceModule.prepareRequestBoundary
     ///      derives all of them from the state it finds, which a purchase that fills the next pool
-    ///      before that request changes (ruling of 11-21). With the same state the rolls are
+    ///      before that request changes. With the same state the rolls are
     ///      compared. The amount tier is not evaluated in such a window (_cut).
     ///      The same holds when the two worlds of a pair logged a day's rolls a different number
     ///      of times (_questDays). GameMiner rolls back a refused request step alone (the step is
@@ -2648,7 +2648,7 @@ contract RngTwinHandler is AnyInputHandler {
     ///      rolled-back frame, so that world holds the rolls twice. Which mining call meets the
     ///      request follows the work doors added.
     ///      (3) A pack claim (foil match with its spin, gold claim) in a window where a world could
-    ///      make none: FoilCore._foilClaimMatch reverts under the daily lock and both claims count
+    ///      make none: FoilCore._foilClaimFoilMatch reverts under the daily lock and both claims count
     ///      their open days from the logical day, so a world probes its packs at the first boundary
     ///      between mining calls with the lock released (_packProbe). A world that shows no such
     ///      boundary before it sends the next daily request has no pack record to compare.
@@ -2738,7 +2738,6 @@ contract RngTwinHandler is AnyInputHandler {
         if (bytes(out).length == 0) out = " || (no note)";
     }
 
-    /// @dev The first differing window of a run, in full: these lines ride in the failure reason.
     /// @dev Sum of the (kind, topics) of a world's quest rolls within the compared phases: which
     ///      days, slots and levels it rolled and how many times, whatever the types.
     function _questDays(World memory w, uint8 cut) internal pure returns (uint256 acc) {
@@ -2761,6 +2760,7 @@ contract RngTwinHandler is AnyInputHandler {
         );
     }
 
+    /// @dev The first differing window of a run, in full: these lines ride in the failure reason.
     function _noteIdentity(Win memory x, Cmp memory k) internal {
         _notes.push(string.concat(
             "TWINW IDENTITY req=", vm.toString(x.id), " lvl=", vm.toString(uint256(game.currentLvl())),
@@ -3253,7 +3253,7 @@ contract RngTwinHandler is AnyInputHandler {
     // Draw families
     // =====================================================================================
 
-    /// @dev The draw family (rows 1-24 of the RNG family inventory) an event kind's topic belongs to; 0 for none.
+    /// @dev The draw family (1-24) an event kind's topic belongs to; 0 for none.
     function _familyOf(bytes32 t) internal pure returns (uint256) {
         if (t == 0x1c70aa5220e1599a058527ca5627f96ae7bf535209c59e5eea267fa94d26fd0a) return 1; // JackpotEthWin
         if (t == 0x256e82d9874fbe19a2376f177f768996b027ab01ad0f3ef805e8fcc58bee2756) return 1; // DailyWinningTraits

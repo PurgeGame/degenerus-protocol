@@ -456,8 +456,7 @@ contract RedemptionForwardBatchesTest is RedemptionFixture {
         }
     }
 
-    /// @dev The live roll spans exactly [21, 175] (155 values, mean 98): both ends are reached
-    ///      and the range wraps back to 21.
+    /// @dev The live roll spans [21, 175]: both ends and the midpoint 98 are reached.
     function test_LiveRollSpansExactly21To175() public {
         _burn(alice, sdgnrs.totalSupply() / 1000);
         (uint32 id,) = _state();

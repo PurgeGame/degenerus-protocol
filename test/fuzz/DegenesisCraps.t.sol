@@ -42,7 +42,7 @@ abstract contract DegenesisCrapsChecks is DegenesisFixtureBase {
     }
 }
 
-/// @title DegenesisCraps -- craps windows, battles and passes on the Degenesis timeline (check 16)
+/// @title DegenesisCraps -- craps windows and passes on the Degenesis timeline
 /// @notice Deploy on day index 1: the first window day is index 3 (Degenesis day 2). No pass is
 ///         reserved on a windowless day, player-chosen runs refuse day 2 or earlier, and the
 ///         protocol bodies' banked seed passes are spent one per opened day from day 3.
@@ -148,9 +148,10 @@ contract DegenesisCraps is DegenesisCrapsChecks, DegenesisFixture {
 }
 
 /// @title DegenesisCrapsLateDeploy -- the late-deployed (legacy) fixture
-/// @notice Deployed on day index 9 (after the Degenesis window), the first window day is the day
-///         after deployment, there is no detached round on the deploy day, and deliveries and
-///         seed passes follow the first window day.
+/// @notice Deployed on day index 9 (after the Degenesis window). The first window day stays day
+///         index 3, so the deploy day is already a scheduled day and its battle locks detached at
+///         the next request. A delivery before any schedule is published banks, and the protocol
+///         bodies' seed passes are first spent on deploy + 1.
 contract DegenesisCrapsLateDeploy is DegenesisCrapsChecks {
     function test_LateDeploy_FirstWindowIsDeployPlusOne() public view {
         assertEq(_deployDay(), GameTimeLib.MAIN_LAUNCH_DAY, "fixture: deployed on day 9");

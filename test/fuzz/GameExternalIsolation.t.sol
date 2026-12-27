@@ -43,7 +43,7 @@ contract SelectorFaultProxy {
             if (m == 9) revert("plain refusal");
             if (m == 10) assembly ("memory-safe") { for {} 1 {} {} }
             if (m == 8) {
-                // A healthy coordinator upgrade can cost well above the former 500k cap.
+                // A healthy coordinator upgrade can cost well above 500k gas.
                 uint256 start = gasleft();
                 while (start - gasleft() < 1_200_000) {}
             }

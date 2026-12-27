@@ -11,7 +11,7 @@ import {GameSlots, GameSlotKeys} from "../helpers/GameSlots.sol";
 ///         - `resolveAccount` answers (key, payee, authorized) for keys, operators approved on the
 ///           exact ID, strangers and acquired accounts, and reverts `E` only for 0/unallocated IDs;
 ///         - `setOperatorApproval` stores approvals by account ID, only the payee manages them, and
-///           the event carries the ID; an acquired account's operators never authorize;
+///           the event carries the ID;
 ///         - acting for another account by ID: state follows the account, value out goes to its
 ///           payee, the caller's fresh ETH pays and its overpay credits the caller's ID, FLIP burns
 ///           from the payee;
@@ -538,7 +538,7 @@ contract AccountRuleGame is AccountFixture {
     }
 
     // =====================================================================
-    // 6. Batches and the isolating self-calls (H-F3)
+    // 6. Batches and the isolating self-calls
     // =====================================================================
 
     /// @notice An element 0 reaches the isolating self-call as the caller's ID, never as 0.

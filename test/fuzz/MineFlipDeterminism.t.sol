@@ -335,8 +335,8 @@ contract MineFlipCorroboration is MineFlipHarness {
 
 /// @title MineFlipCorroborationMore -- further small states for the gate's -vvvvv corroboration
 /// @notice The same five-player level-0 game, with the staged day widened (player doors: an sDGNRS
-///         burn, a WWXRP draw entry, a FLIP Degenerette bet, flips, a lazy pass), or with a 67 ETH
-///         ticket buy that sends the next pool past the level-1 target, or left to the 14-day stall
+///         burn, a WWXRP draw entry, a FLIP Degenerette bet, flips, a lazy pass), or with a 90 ETH
+///         box that sends the next pool toward the level-1 target, or left to the 14-day stall
 ///         that ends the game. Each test is a matched reference variant 0 and one gas-varying
 ///         variant, ordered as in MineFlipCorroboration.
 contract MineFlipCorroborationMore is MineFlipHarness {

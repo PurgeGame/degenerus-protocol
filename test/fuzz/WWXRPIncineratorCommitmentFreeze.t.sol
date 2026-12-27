@@ -164,7 +164,7 @@ contract WWXRPIncineratorCommitmentFreezeTest is CenturyRequestFixture {
     }
 
     /// @dev Mine the delivered word until the incinerator record appears. The busy run acts
-    ///      before each of the first eight mining calls. Returns the record and the actions landed.
+    ///      before each of the first eight mining calls. Returns the record.
     function _resolve(bool busy, uint256 seed) private returns (Draw memory d) {
         vm.recordLogs();
         uint256 n;

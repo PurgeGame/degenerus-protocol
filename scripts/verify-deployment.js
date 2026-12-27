@@ -21,9 +21,10 @@
 //      patched constants, the Admin owns the subscription and the Game is its only consumer;
 //   6. STETH_TOKEN and VRF_COORDINATOR hold code and, on a chain with a pinned set
 //      (scripts/lib/knownExternals.js), equal it;
-//   7. the state of a fresh deployment (the DeployScript.test.js checks) and DEPLOY_DAY_BOUNDARY
-//      against the blocks of the first, the Game's and the last deployment (that day or, after one
-//      22:57 UTC crossing, the next);
+//   7. the state of a fresh deployment (level, price, supplies, coinflip seeds, deity passes,
+//      Icons32Data contents, share tokens) and DEPLOY_DAY_BOUNDARY against the blocks of the
+//      first, the Game's and the last deployment (that day or, after one 22:57 UTC crossing,
+//      the next);
 //   8. ownership: Vault share holder, isVaultOwner, subscription owner.
 //
 // Reference build. Check 4 compares with Hardhat's artifacts, so for the result to mean "equals the

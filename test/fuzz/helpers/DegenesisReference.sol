@@ -6,12 +6,12 @@ import {FlipRoundLib} from "../../../contracts/libraries/FlipRoundLib.sol";
 import {CrapsPriceLib} from "../../../contracts/libraries/CrapsPriceLib.sol";
 import {PriceLookupLib} from "../../../contracts/libraries/PriceLookupLib.sol";
 
-/// @title DegenesisReference -- spec model of one Degenesis order's outcome (spec §3-§5)
-/// @notice Written from docs/GENESIS-BOX-DESIGN.md, not from the module: the category split
+/// @title DegenesisReference -- spec model of one Degenesis order's outcome
+/// @notice Written from the design spec, not from the module: the category split
 ///         (50/40/10), the FLIP ladder scaled by base(day)/2 x earlyBonus x K/(K+V) and converted
 ///         at the level-1 price, the 100-FLIP collapse and pass denomination, and the sDGNRS award
 ///         x * Q * [5000, 15000] / (V * 10_000). The draw extractors are the module's
-///         domain-separated hashes. Stateful suites compare each DegenesisOrderResolved with it.
+///         domain-separated hashes. Suites compare each DegenesisOrderResolved with it.
 library DegenesisReference {
     uint256 internal constant UNIT = 0.0001 ether;
     uint256 internal constant AMOUNT_MASK = (uint256(1) << 38) - 1;

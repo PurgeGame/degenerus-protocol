@@ -5,10 +5,10 @@ import {Vm} from "forge-std/Vm.sol";
 import {DegenesisHarness} from "./helpers/DegenesisHarness.sol";
 import {FlipRoundLib} from "../../contracts/libraries/FlipRoundLib.sol";
 
-/// @title DegenesisFlipSchedule -- FLIP day schedule, early bonus and volume factor (spec §5, check 7)
+/// @title DegenesisFlipSchedule -- FLIP day schedule, early bonus and volume factor
 /// @notice FLIP = ladder x base(n)/2 x earlyBonus(s) x K/(K + V) at the level-1 conversion price,
 ///         base(n) = 2.5 - 0.125(n - 1), earlyBonus = 1 + 0.05 max(0, 1 - s/21,600 s), K = 46 ETH.
-///         Spec expectations here are computed in a separate decimal route (milli / ppm / WAD
+///         Expected values here are computed in a separate decimal route (milli / ppm / WAD
 ///         fixed point) from the reference model, and the driven contract results are checked
 ///         against both.
 contract DegenesisFlipSchedule is DegenesisHarness {
@@ -34,7 +34,7 @@ contract DegenesisFlipSchedule is DegenesisHarness {
         _driveDay(2, 0);
     }
 
-    // ---- independent spec route ----
+    // ---- independent decimal route ----
 
     /// @dev base(n) in milli: 2500 - 125 (n - 1).
     function _baseMilli(uint256 n) internal pure returns (uint256) {
@@ -58,7 +58,7 @@ contract DegenesisFlipSchedule is DegenesisHarness {
         return (xWei * bps * _baseMilli(n) * _bonusPpm(s) / 1e4 / 2 / 1000 * _rWad(vWei) / 1e18 / 1e6) * 1000 / 0.01 ether;
     }
 
-    /// @notice Spec table: the overall nominal mean (half the conditional ladder mean) is
+    /// @notice The overall nominal mean (half the conditional ladder mean) is
     ///         base(n) x earlyBonus at opening, three hours, six hours and later, every day.
     function test_SpecTableMeansAtBonusTimes() public pure {
         uint256[7] memory opening = [uint256(2625), 2494, 2363, 2231, 2100, 1969, 1838];
@@ -99,7 +99,7 @@ contract DegenesisFlipSchedule is DegenesisHarness {
         }
     }
 
-    /// @notice Check 7: the nominal-mean FLIP value over the sale stays below
+    /// @notice The nominal-mean FLIP value over the sale stays below
     ///         K_day x sum(base) x 1.05 (about 718 ETH, 72M FLIP), for any daily volumes up to
     ///         9M ETH a day. (The ladder's exact mean is 40,000.2 bps, 5 ppm above the nominal
     ///         40,000, so the bound is approached only beyond ~9.2M ETH in a single day.)
@@ -152,8 +152,9 @@ contract DegenesisFlipSchedule is DegenesisHarness {
         }
     }
 
-    /// @notice Driven, check 7: orders at opening, 3h, 6h and 9h carry the capped bonus input,
-    ///         and their FLIP matches spec §5 within the 100-FLIP collapse, at the cohort's V.
+    /// @notice Driven: orders at opening, 3h, 6h and 9h carry the capped bonus input,
+    ///         and their FLIP matches the schedule formula within the 100-FLIP collapse, at the
+    ///         cohort's V.
     function test_DrivenFlipAtOpeningThreeSixLater() public {
         uint256[4] memory at = [uint256(0), 3 hours, 6 hours, 9 hours];
         address[4] memory who = [a, b, c3, d4];
@@ -185,7 +186,7 @@ contract DegenesisFlipSchedule is DegenesisHarness {
         assertApproxEqAbs(b0 * 100, b6 * 105, 105, "+5% at opening");
     }
 
-    /// @notice Driven, check 7: the day factor (21 - n)/16 across day boundaries, at the same
+    /// @notice Driven: the day factor (21 - n)/16 across day boundaries, at the same
     ///         bonus and V; an order at a day's first second takes the full bonus in the new
     ///         cohort, the second before belongs to the previous cohort with no bonus.
     function test_DrivenDayScheduleAndBoundaries() public {
@@ -205,7 +206,7 @@ contract DegenesisFlipSchedule is DegenesisHarness {
         assertApproxEqAbs(r1[0].flip, _specFlip(1 ether, bps1, 1, 86_399, 1 ether), 101, "day 1, no bonus");
         assertApproxEqAbs(r2[0].flip, _specFlip(1 ether, bps2, 2, 0, 1 ether), 101, "day 2, full bonus");
 
-        // Day 7 at s >= 6h against day 1's formula: (21 - 7)/(21 - 1) = 0.7.
+        // Day 7 at s >= 6h follows the (21 - n)/16 day schedule.
         for (uint256 c = 3; c <= 7; ++c) {
             _warpTo(_dayOf(c), 7 hours);
             if (c == 7) {
@@ -220,7 +221,7 @@ contract DegenesisFlipSchedule is DegenesisHarness {
         }
     }
 
-    /// @notice Driven, check 7: across cohort volumes 0.01, 46, 92 and 460 ETH the single
+    /// @notice Driven: across cohort volumes 0.01, 46, 92 and 460 ETH the single
     ///         order's FLIP scales by K/(K + V).
     function test_DrivenVolumeFactorAcrossVolumes() public {
         uint256[4] memory vols = [uint256(0.01 ether), 46 ether, 92 ether, 460 ether];
@@ -240,7 +241,7 @@ contract DegenesisFlipSchedule is DegenesisHarness {
         }
     }
 
-    /// @notice Check 7 / §5: a FLIP result below one whole FLIP pays the WWXRP consolation.
+    /// @notice A FLIP result below one whole FLIP pays the WWXRP consolation.
     ///         A 2,000,000 ETH cohort (credit written via vm.store: a real 8M ETH qualifying
     ///         spend is impractical) leaves a 0.01 ETH FLIP roll below 1 FLIP.
     function test_BelowOneFlipPaysWwxrp() public {
@@ -264,7 +265,7 @@ contract DegenesisFlipSchedule is DegenesisHarness {
         assertEq(got[1].dgnrs, 0, "no sDGNRS");
     }
 
-    /// @notice Spec §5: a minimum (0.01 ETH) day-7 box at the bottom ladder roll and no bonus
+    /// @notice A minimum (0.01 ETH) day-7 box at the bottom ladder roll and no bonus
     ///         reaches the sub-1-FLIP WWXRP case only on a day selling about 57,000 ETH.
     function test_MinimumBoxWwxrpThresholdNear57kEth() public pure {
         uint256 lowest = LOW_BASE; // roll 0

@@ -98,12 +98,13 @@ contract DegenesisLaunchTurboBoundary is DegenesisFixture {
 }
 
 /// @title DegenesisPostSaleHooks -- after the period, the rest of the game never touches sale state
-/// @notice The ruling: once the seventh cohort closes, every outside Degenesis hook is a constant compare
+/// @notice Once the seventh cohort closes, every outside Degenesis hook is a constant compare
 ///         or a warm slot-0 read. Measured with storage-access recording on the Game over whole
 ///         ordinary days (ticket, lootbox, foil and whale-pass buys, the daily request, its
 ///         fulfilment, the day's processing, box opening): no read or write of any Degenesis-only
-///         slot (the Vault budget, the credit map, the active cohort, the bound word, the cohort
-///         headers, the orders). The same recorder sees those slots during the sale, so it is
+///         slot (the credit map, the active cohort, the bound word, the cohort headers, the
+///         orders). The Vault budget shares a slot with the daily completion timestamp, so only its
+///         value is checked unchanged. The same recorder sees those slots during the sale, so it is
 ///         sensitive.
 contract DegenesisPostSaleHooks is DegenesisFixture {
     address internal alice;
@@ -193,7 +194,7 @@ contract DegenesisPostSaleHooks is DegenesisFixture {
 
         uint256 purchases;
         for (uint256 d = startDay; d < startDay + 3; ++d) {
-            // The budget shares slot 13 with the daily completion timestamp.
+            // The budget shares slot 12 with the daily completion timestamp.
             uint128 budget = uint128(_slot(GameSlots.DEGENESIS_VAULT_BUDGET));
             vm.record();
             _ordinaryDay(d);

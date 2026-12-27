@@ -29,7 +29,7 @@ import {GameTimeLib} from "../../../contracts/libraries/GameTimeLib.sol";
 ///         table against mocks with words seeded by hand. Nothing exercised the seal against the
 ///         request/fulfil machinery that actually produces the words. This handler does: the
 ///         fuzzer walks entries, amendments, arms, custom battles, keeper cranks, settlements and
-///         the exempt VRF machinery (day rollover, fulfilment) in random order, and four ghost
+///         the exempt VRF machinery (day rollover, fulfilment) in random order, and six ghost
 ///         counters record every way the seal could break.
 ///
 /// @dev THE PROPERTIES (each counter must stay 0):
@@ -70,7 +70,7 @@ contract CrapsRngSealHandler is Test, ChainCallJudge {
     DegenerusVault public vault;
 
     // -------------------------------------------------------------------------
-    // Game storage layout (the RngWindowFreezeHandler constants — same authority)
+    // Game storage layout (GameSlots)
     // -------------------------------------------------------------------------
     uint256 private constant RNG_WORD_BY_DAY_SLOT = GameSlots.RNG_WORD_BY_DAY;
     uint256 private constant LOOTBOX_RNG_PACKED_SLOT = GameSlots.LOOTBOX_RNG_PACKED;
@@ -354,7 +354,7 @@ contract CrapsRngSealHandler is Test, ChainCallJudge {
     }
 
     /// @dev One keeper crank through the state engine. The engine settles read-bound Craps fields
-    ///      in its own consumer order right after a word is published (6d0e64b09/60d31f775), so a
+    ///      in its own consumer order right after a word is published, so a
     ///      field can settle inside a crank rather than at the settle door: property (5) is
     ///      measured here too. A field settled in this crank had a real word if its leaf was worded
     ///      before the crank or the crank published that leaf's word.
@@ -406,7 +406,7 @@ contract CrapsRngSealHandler is Test, ChainCallJudge {
             }
         }
         // The engine's scheduled maintenance arms closed windows inside the crank (it must finish
-        // before the daily request, 6d0e64b09). Like keep()'s pre-scan for the advance chain's own
+        // before the daily request). Like keep()'s pre-scan for the advance chain's own
         // keeper hop, record those arms for the slip freeze and coverage only: the crank brackets
         // several actions, so its arm-time cursor is not observed. Properties (1)/(2) stay
         // measured on the handler's own arm paths.
@@ -422,7 +422,7 @@ contract CrapsRngSealHandler is Test, ChainCallJudge {
     }
 
     /// @dev Keeper-door snapshot per armed field: seats resolved so far, and whether its leaf is
-    ///      worded (stored, to keep the keeper path within the stack).
+    ///      worded (stored, to keep its callers within the stack).
     uint256[] internal keepResolvedBefore;
     bool[] internal keepWordedBefore;
 
@@ -464,7 +464,7 @@ contract CrapsRngSealHandler is Test, ChainCallJudge {
 
     /// @dev Under `measureTableSettlement`: step the engine through the delivered cohort's earlier
     ///      checkpoints with the smallest allowance each admits (one mineFlip composes every
-    ///      checkpoint its allowance admits, 60d31f775), and settle its Craps read stage (stage 6)
+    ///      checkpoint its allowance admits), and settle its Craps read stage (stage 6)
     ///      through the measured Craps step, the read-cohort worker mineFlip calls.
     function _settleReadCrapsMeasured() internal {
         for (uint256 i; i < 96; i++) {
@@ -503,7 +503,7 @@ contract CrapsRngSealHandler is Test, ChainCallJudge {
         vm.warp(_dayStart() + 1 days + 5 minutes);
         _buyTicket();
         // The engine prepares the day (subscriptions, scheduled Craps maintenance) one checkpoint
-        // per call before its daily request (60d31f775).
+        // per call before its daily request.
         for (uint256 i; i < 64 && !game.rngLocked(); i++) {
             _crank(true);
         }
@@ -524,7 +524,7 @@ contract CrapsRngSealHandler is Test, ChainCallJudge {
         if (!game.rngLocked()) {
             if (_armTarget(actorSeed) == 0) {
                 // The daily request now waits for scheduled Craps maintenance, which arms every
-                // closed scheduled window first (6d0e64b09), so no scheduled window is left to shut
+                // closed scheduled window first, so no scheduled window is left to shut
                 // under the lock. A custom battle is outside the schedule: open one whose close
                 // falls before the next day's request, so it is closed and unarmed under the lock.
                 _createCustom(actorSeed, boardSeed);
@@ -1165,7 +1165,7 @@ contract CrapsRngSealHandler is Test, ChainCallJudge {
         }
         if (slot < CUSTOM_SLOT_BASE) {
             uint24 day = uint24(slot / SLOTS_PER_DAY);
-            // The day's word may already be retired from the two-day ring (c729ecfc9); the window's
+            // The day's word may already be retired from the two-day ring; the window's
             // own frozen terms still carry its high multiple.
             uint256 hm = craps.highMultForDay(day);
             uint256 frozenHm = craps.highMultOfSlot(slot);
@@ -1229,7 +1229,7 @@ contract CrapsRngSealHandler is Test, ChainCallJudge {
     }
 
     /// @dev A lapsed window's refund ceiling. Its terms read the day's word, which the two-day ring
-    ///      retires (c729ecfc9): a window whose terms are gone contributes nothing here.
+    ///      retires: a window whose terms are gone contributes nothing here.
     function _lapseBound(uint24 d, uint256 p, uint64 slot, uint256 hm) internal view returns (uint256) {
         try craps.bonusTermsFor(d, p) returns (uint128 bankroll, uint128, uint256, uint256 bounty, uint256, uint256) {
             try craps.keyOfSlot(slot) returns (bytes32 key) {
@@ -1401,8 +1401,7 @@ contract CrapsRngSealHandler is Test, ChainCallJudge {
     }
 
     /// @dev One digest over BOTH enumerated sets (daily: day word, cursor, dailyIdx; mid-day: the
-    ///      reserved leaf, LR_MID_DAY, ticketWriteSlot, vrfRequestId, rngRequestTime, rngLockedFlag)
-    ///      plus the next leaf the craps table would bind.
+    ///      reserved leaf, LR_MID_DAY, ticketWriteSlot, vrfRequestId, rngRequestTime, rngLockedFlag).
     function _setHash() internal view returns (bytes32) {
         uint24 day = game.currentDayView_g542950();
         uint256 cursor = _cursor();

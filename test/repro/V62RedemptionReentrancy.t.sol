@@ -37,14 +37,13 @@ interface IFlipCoinflipPlayerMock {
 ///         1. test_V62_03_LiveClaim_RunsNoClaimantCode — live settlement (mineFlip's Redemption
 ///            stage; a live game has no self-claim) routes BOTH halves to the GAME (direct half =
 ///            game-claimable credit, lootbox half = lootbox funding) and pushes NOTHING at the
-///            claimant, so no claimant-controlled code runs at all: the re-entry surface is gone
-///            by construction mid-game.
+///            claimant, so no claimant-controlled code runs at all.
 ///
-///         2. test_V62_03_GameOverClaim_PayEthCEIHoldsReserveIdentity — _payEth survives only on
-///            the post-gameOver path (100% direct, self-claim). Its stETH-before-ETH order
-///            (CEI) ships the owed stETH BEFORE the untrusted ETH .call, so a reentrant
-///            gameOver deterministic burn() inside the hook reads backing that EXCLUDES the
-///            in-flight stETH and extracts nothing extra.
+///         2. test_V62_03_GameOverClaim_PayEthCEIHoldsReserveIdentity — after game over the
+///            claim pays 100% direct through _payGameOverValue. The reservation is released and
+///            the stETH leg sent BEFORE the untrusted ETH .call, so a reentrant deterministic
+///            burn() inside the hook reads backing that excludes the stETH already paid and
+///            extracts nothing extra.
 ///
 /// @dev TEST-ONLY. No contracts/*.sol are touched.
 ///      Run: forge test --match-path test/repro/V62RedemptionReentrancy.t.sol -vv
@@ -162,8 +161,8 @@ contract V62RedemptionReentrancy is RedemptionCloseTools {
     ///         lootbox funding); nothing is pushed at the claimant, so an armed attacker's
     ///         receive() hook never fires and the re-entry surface does not exist.
     function test_V62_03_LiveClaim_RunsNoClaimantCode() public {
-        // ---- 1. Outer gambling burn on day D. Reserves 175% MAX into pendingRedemptionEthValue;
-        //         the ETH leg of pullRedemptionReserve segregates that ETH into sDGNRS's balance. ----
+        // ---- 1. Outer gambling burn on day D. The burn joins the open batch; the close reserves
+        //         the 175% MAX out of sDGNRS's Game claimable into the Game redemption reserve. ----
         uint32 dayD = _openBatch();
         // Land day D's daily RNG so the gambling-burn admission gate (rngWordForDay(D) != 0) admits
         // this burn; under the gate the pool resolves on the NEXT day's draw (window-(b)).
@@ -195,7 +194,7 @@ contract V62RedemptionReentrancy is RedemptionCloseTools {
         _setGameClaimablePool(uint128(reserve));
         assertTrue(_reserveIdentityHolds(), "precondition: reserve identity holds right before claim");
 
-        // Arm the attacker exactly as the pre-fix exploit would — the hook must never fire.
+        // Arm the attacker's reentrant burns — the hook must never fire.
         attacker.arm(BURN_AMOUNT / 4, 64);
 
         // ---- 4. Settle the claim (sets rngWordForDay(D+1) first). The attacker cannot claim
@@ -237,15 +236,15 @@ contract V62RedemptionReentrancy is RedemptionCloseTools {
         assertEq(game.redemptionReserve(), reserve - (ethDirect + lootboxEth),
             "L1: the reserve funds the whole rolled value");
 
-        // Reservation fully released and the reserve identity holds.
+        // Reservation fully released.
         assertEq(sdgnrs.pendingRedemptionEthValue(), 0, "L1: reservation not fully released");
         assertTrue(_reserveIdentityHolds(), "L1: reserve identity holds after settlement");
     }
 
-    /// @notice Layer 2 — the POST-GAMEOVER claim still pays via _payEth (100% direct, self-claim,
-    ///         no lootbox leg). Its stETH-before-ETH order (CEI) ships the owed stETH BEFORE the
-    ///         untrusted ETH .call, so the attacker's hook re-enters a gameOver deterministic
-    ///         burn() against backing that EXCLUDES the in-flight stETH and extracts nothing.
+    /// @notice Layer 2 — the POST-GAMEOVER claim pays through _payGameOverValue (100% direct,
+    ///         self-claim, no lootbox leg). Its stETH-before-ETH order (CEI) ships the owed stETH
+    ///         BEFORE the untrusted ETH .call, so the attacker's hook re-enters a gameOver
+    ///         deterministic burn() against backing that EXCLUDES that stETH and extracts nothing.
     function test_V62_03_GameOverClaim_PayEthCEIHoldsReserveIdentity() public {
         // ---- 1. Outer gambling burn + resolve at the MAX roll, exactly as in Layer 1. ----
         uint32 dayD = _openBatch();
@@ -260,7 +259,7 @@ contract V62RedemptionReentrancy is RedemptionCloseTools {
         vm.warp(block.timestamp + 1 days);
         _resolveDay(dayD, 175);
 
-        // gameOver latches AFTER the resolve: the claim now pays 100% direct via _payEth.
+        // gameOver latches AFTER the resolve: the claim now pays 100% direct.
         vm.mockCall(address(game), abi.encodeWithSelector(game.gameOver.selector), abi.encode(true));
         // gameOver implies livenessTriggered on chain (_unlockRng leaves dailyIdx stale at game
         // over). Mock it to match.
@@ -269,7 +268,7 @@ contract V62RedemptionReentrancy is RedemptionCloseTools {
         uint256 totalRolledEth = (uint256(owedBase) * 175) / 100;
         uint256 ethDirect = totalRolledEth; // gameOver: no lootbox leg
 
-        // ---- 2. Engineer the MIXED _payEth branch: liquid ETH strictly between 0 and ethDirect,
+        // ---- 2. Engineer the MIXED payout: liquid ETH strictly between 0 and ethDirect,
         //         stETH covering the exact remainder (no masking headroom). ----
         uint256 seedEth = ethDirect / 4;
         assertGt(seedEth, 0, "precondition: seedEth must be > 0 so the ETH .call hook fires");
@@ -290,7 +289,7 @@ contract V62RedemptionReentrancy is RedemptionCloseTools {
         // path — it would pay out immediately against any backing it can see.
         attacker.arm(BURN_AMOUNT / 4, 64);
 
-        // ---- 3. Fire the self-claim. The mixed _payEth ships stETH first, then the ETH .call
+        // ---- 3. Fire the self-claim. The mixed payout ships stETH first, then the ETH .call
         //         fires the hook. ----
         uint256 attackerEthBefore = address(attacker).balance;
         uint256 attackerStethBefore = mockStETH.balanceOf(address(attacker));
@@ -331,7 +330,7 @@ contract V62RedemptionReentrancy is RedemptionCloseTools {
 }
 
 /// @notice Attacker contract: holds sDGNRS, drives an outer gambling burn + self-claim, and
-///         re-enters burn() inside its receive() hook (fired by the mixed _payEth ETH .call).
+///         re-enters burn() inside its receive() hook (fired by the payout's ETH .call).
 contract Attacker {
     sDGNRS private immutable sdgnrs;
     IMockStETHReader private immutable steth;
@@ -366,13 +365,9 @@ contract Attacker {
         sdgnrs.claimRedemption(0, day);
     }
 
-    /// @dev Fired by the mixed _payEth ETH .call. While this runs the outer claim has NOT yet
-    ///      transferred the stethOut leg, so steth.balanceOf(sdgnrs) still includes the owed stETH
-    ///      and pendingRedemptionEthValue has already been decremented for the rolled amount. We
-    ///      re-enter burn() repeatedly: each submit reads stethBal = steth.balanceOf(this) (still
-    ///      includes the in-flight owed stETH) and reserves a NEW 175% MAX redemption via the
-    ///      pullRedemptionReserve stETH leg (which brings NO new asset in), accumulating unbacked
-    ///      reservation in pendingRedemptionEthValue.
+    /// @dev Fired by the payout's ETH .call, after the outer claim has released its reservation and
+    ///      sent its stETH leg. Re-enters burn() repeatedly: under gameOver each burn pays out at
+    ///      once against whatever free backing it can read.
     receive() external payable {
         if (!armed) return;
         armed = false; // single-shot (only the OUTER claim's .call re-enters)

@@ -10,8 +10,8 @@ import {WWXRP} from "../../contracts/WWXRP.sol";
 import {sDGNRS} from "../../contracts/sDGNRS.sol";
 import {BitPackingLib} from "../../contracts/libraries/BitPackingLib.sol";
 
-/// @title AcquiredAccountAuthority -- authority over an ordinary account before and after a
-///        production seizure by each lender, the seller's fresh account, and payee-resolver parity
+/// @title AcquiredAccountAuthority -- authority over an account across a production seizure by
+///        each lender, the seller's fresh account, and payee-resolver parity
 /// @notice An ordinary account is controlled by its wallet and the operators it approves. A loan
 ///         default hands it to the lender: the lender is payee and authority, the seller's key and
 ///         every prior operator lose authority, the seller's default ID clears, and the seller's

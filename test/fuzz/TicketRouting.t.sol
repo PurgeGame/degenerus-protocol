@@ -79,12 +79,8 @@ contract TicketRoutingTest is Test {
         }
     }
 
-    // =========================================================================
-    // Far-future tickets route to FF key
-    // =========================================================================
-
     function testFarFutureRoutesToFFKey() public {
-        // level=10, targetLevel=17 (17 > 10+5 = true, far-future)
+        // level=10, targetLevel=17 (17 > mintCeiling(10)=11, far-future)
         harness.queueTickets(buyer, 17, 1);
         uint24 ffKey = harness.tqFarFutureKey(17);
         uint24 writeKey = harness.tqWriteKey(17);
@@ -92,10 +88,6 @@ contract TicketRoutingTest is Test {
         assertEq(harness.getQueueEntry(ffKey, 0), buyer, "FF key entry should be buyer");
         assertEq(harness.getQueueLength(writeKey), 0, "write key should be empty");
     }
-
-    // =========================================================================
-    // Near-future tickets route to write key
-    // =========================================================================
 
     function testNearFutureRoutesToWriteKey() public {
         // level=10, targetLevel=11 (11 <= mintCeiling(10)=11, near-future)
@@ -130,7 +122,7 @@ contract TicketRoutingTest is Test {
     // =========================================================================
 
     function testScaledFarFutureRoutesToFFKey() public {
-        // level=10, targetLevel=17 (17 > 10+5 = true, far-future), scaled quantity
+        // level=10, targetLevel=17 (17 > mintCeiling(10)=11, far-future), scaled quantity
         harness.queueTicketsScaled(buyer, 17, 100);
         uint24 ffKey = harness.tqFarFutureKey(17);
         assertEq(harness.getQueueLength(ffKey), 1, "scaled FF key should have 1 entry");
@@ -170,7 +162,7 @@ contract TicketRoutingTest is Test {
     // =========================================================================
 
     function testRngGuardRevertsOnFFKey() public {
-        // rngLocked=true, phaseTransitionActive=false, far-future target
+        // rngLocked=true, far-future target
         harness.setRngLockedFlag(true);
         harness.setPhaseTransitionActive(false);
         vm.expectRevert(DegenerusGameStorage.RngLocked.selector);
@@ -186,7 +178,7 @@ contract TicketRoutingTest is Test {
     }
 
     function testRngGuardIgnoresNearFuture() public {
-        // rngLocked=true, phaseTransitionActive=false, near-future target
+        // rngLocked=true, near-future target
         // (level+1 = mintCeiling(10)=11) -> no revert
         harness.setRngLockedFlag(true);
         harness.setPhaseTransitionActive(false);
@@ -195,25 +187,17 @@ contract TicketRoutingTest is Test {
         assertEq(harness.getQueueLength(writeKey), 1, "near-future unaffected by rngLocked");
     }
 
-    // =========================================================================
-    // Scaled: Guard reverts for scaled FF key writes
-    // =========================================================================
-
     function testRngGuardScaledRevertsOnFFKey() public {
-        // rngLocked=true, phaseTransitionActive=false, far-future scaled target
+        // rngLocked=true, far-future scaled target
         harness.setRngLockedFlag(true);
         harness.setPhaseTransitionActive(false);
         vm.expectRevert(DegenerusGameStorage.RngLocked.selector);
         harness.queueTicketsScaled(buyer, 17, 100);
     }
 
-    // =========================================================================
-    // Range: Guard reverts on first FF level in range
-    // =========================================================================
-
     function testRngGuardRangeRevertsOnFirstFFLevel() public {
-        // rngLocked=true, phaseTransitionActive=false
-        // range covers levels 14-19, first FF level is 16
+        // rngLocked=true
+        // range covers levels 14-19, all above mintCeiling(10)=11, so the first is FF
         harness.setRngLockedFlag(true);
         harness.setPhaseTransitionActive(false);
         vm.expectRevert(DegenerusGameStorage.RngLocked.selector);

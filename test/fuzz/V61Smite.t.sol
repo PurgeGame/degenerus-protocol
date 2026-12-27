@@ -10,24 +10,23 @@ import {GameSlots, GameSlotKeys} from "../helpers/GameSlots.sol";
 import {BitPackingLib} from "../../contracts/libraries/BitPackingLib.sol";
 
 /// @title V61Smite — deity-smite (the deity adds a curse stack to a smitee for 200 FLIP),
-///        the ownerOf gate, the active-afker immunity, the 5-stack ceiling, the saturating +2, the shared
+///        the ownerOf gate, the active-afker immunity, the 5-stack ceiling, the +2 stack, the shared
 ///        curse/smite counter, and the single-cure-clears-both property.
 ///
 /// @notice smite(deityId, smitee) (GameAfkingModule.smite) validates
 ///   strictly BEFORE the burn, in this order:
-///     1. IDegenerusDeityPass(DEITY_PASS).ownerOf(deityId) != msg.sender  → revert E() (NO burn)
-///     2. _isLiveMember(smitee) (active afking sub)                       → revert E() (the SOLE immunity)
-///     3. smitee curse >= 10 (the 5-stack smite ceiling; 1 stack = 2 pts) → revert E()
-///     4. smitee ∈ {VAULT, SDGNRS, GNRUS} (protocol-addr skip)            → revert E()
+///     1. IDegenerusDeityPass(DEITY_PASS).ownerOf(deityId) != msg.sender  → revert Unauthorized() (NO burn)
+///     2. _isLiveMember(smitee) (active afking sub)                       → revert SmiteeAfkingImmune() (the SOLE immunity)
+///     3. smitee curse >= 10 (the 5-stack smite ceiling; 1 stack = 2 pts) → revert SmiteCeilingReached()
+///     4. smitee ∈ {VAULT, SDGNRS, GNRUS} (protocol-addr skip)            → revert Unauthorized()
 ///   then: burnCoin(msg.sender, PRICE_COIN_UNIT/5) = 200 FLIP; _applyCurseStack(smitee) (+2 saturating at
 ///   CURSE_COUNT_CAP = 20); emit Smited(deityId, smitee). 1 smite/tx. Pure ledger/score effect — no ETH, no
 ///   RNG, no prize-pool touch. Self-smite is allowed (harmless; the counter only lowers the score).
 ///
-///   Every revert leg asserts the caller's FLIP balance is UNCHANGED — proving the validation is pre-burn
-///   (a contract that burned-then-reverted-state would fail this). The saturation leg drives the counter to
-///   the shared cap and asserts no overshoot past 20.
+///   The ownerOf, immunity and ceiling revert legs assert the caller's FLIP balance is UNCHANGED, proving
+///   the validation is pre-burn (a contract that burned-then-reverted-state would fail this).
 ///
-///   cashout-curse and smite share ONE uint8 counter (CURSE_COUNT_SHIFT = 215, cap 20): a smite ON TOP of a
+///   cashout-curse and smite share ONE 5-bit counter (CURSE_COUNT_SHIFT = 203, cap 20): a smite ON TOP of a
 ///   seeded cashout-curse stacks on the same value, and a single >=1-ticket buy OR decurse clears the combined
 ///   total (proven both ways).
 ///
@@ -51,7 +50,7 @@ contract V61Smite is DeployProtocol {
     }
 
     // -------------------------------------------------------------------------
-    // Game-resident storage slots + mintPacked_ field shifts (BitPackingLib)
+    // Smite ceiling and burn amounts
     // -------------------------------------------------------------------------
     uint256 private constant BALANCES_PACKED_SLOT = GameSlots.BALANCES_PACKED;
     uint256 private constant CLAIMABLE_POOL_SLOT = GameSlots.CLAIMABLE_POOL;
@@ -175,7 +174,7 @@ contract V61Smite is DeployProtocol {
     }
 
     // =========================================================================
-    // Success: burns 200 FLIP, +1 stack (+2 pts), saturating, emits Smited
+    // Success: burns 200 FLIP, +1 stack (+2 pts), emits Smited
     // =========================================================================
 
     /// @notice A successful smite burns EXACTLY 200 FLIP (PRICE_COIN_UNIT/5), adds one stack (+2 pts), and
@@ -285,7 +284,7 @@ contract V61Smite is DeployProtocol {
     }
 
     /// @notice Self-smite is allowed (harmless): a deity smiting their OWN address adds a stack to themselves
-    ///         and burns 200 FLIP. Proves the no-anti-self-smite-guard design verdict.
+    ///         and burns 200 FLIP. There is no anti-self-smite guard.
     function testSelfSmiteAllowedHarmless() public {
         (address deity, uint256 deityId) = _mintDeity("self_deity");
         _fundFlip(deity, SMITE_BURN);

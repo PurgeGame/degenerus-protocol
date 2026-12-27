@@ -14,8 +14,7 @@ import {MineFlipGas} from "../../../contracts/libraries/MineFlipGas.sol";
 import {PriceLookupLib} from "../../../contracts/libraries/PriceLookupLib.sol";
 import {BitPackingLib} from "../../../contracts/libraries/BitPackingLib.sol";
 
-/// @dev Seeds only the starting purchase phase, following PreJackpotMintSeeder
-///      (test/repro/PreJackpotNextLevelMint.t.sol); every request, callback, advance, purchase,
+/// @dev Seeds only the starting purchase phase; every request, callback, advance, purchase,
 ///      redemption and loan afterwards runs production code.
 contract PromotionIntervalSeeder is WalletSeed {
     /// @param lvl The stored level; the purchase phase fills lvl + 1.

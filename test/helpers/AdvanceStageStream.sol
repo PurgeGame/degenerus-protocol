@@ -6,8 +6,8 @@ import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 
 /// @title AdvanceStageStream — attribute the engine's logs to the daily stage that produced them.
-/// @notice mineFlip composes every admitted checkpoint into one call, so a call boundary no longer
-///         separates the daily stages. Each stage's work emits its logs and then its
+/// @notice mineRun composes every admitted checkpoint into one call, so a call boundary does not
+///         separate the daily stages. Each stage's work emits its logs and then its
 ///         `Advance(stage, lvl)` marker, so the ordered log stream splits exactly: the logs up to
 ///         and including a run of identical markers belong to that stage. `_nextStageRun` drives
 ///         calls (each given the smallest rung of a realistic allowance ladder that admits work,
@@ -37,7 +37,7 @@ abstract contract AdvanceStageStream is DeployProtocol {
     }
 
     /// @dev One driven call at the smallest admitting rung. False when the engine had no work
-    ///      (NoWork / RngNotReady) at every rung.
+    ///      (NoWork / RngNotReady). Any other revert than InsufficientExecutionGas is re-raised.
     function _streamCall() internal returns (bool ok) {
         uint256[12] memory ladder = _streamLadder();
         for (uint256 r; r < ladder.length; ++r) {

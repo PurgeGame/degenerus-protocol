@@ -295,12 +295,12 @@ contract JackpotSetupAndTicketGlamsterdamTest is JackpotGlamsterdamUnits {
     uint24 private constant LVL = 110;
     uint256 private constant WORD = 0xAC4DE45EDBEEF;
     address private constant GOLD_HOLDER = address(0xA11CE);
-    // Admits the plan and the worker call, never a ticket group (3.0156M).
+    // Admits the plan and the worker call, never a ticket group (3.6156M).
     uint256 private constant TICKET_PLAN_ONLY = 3_000_000;
     // Admits the plan, never the final step with passes (450,000 + tail + 2,000).
     uint256 private constant FINAL_REFUSED = 400_000;
     uint256 private constant FINAL_ADMITTED = 2_000_000;
-    // Admits the plan, never a one-award group (354,200 + tail + 2,000 inside the worker).
+    // Admits the plan, never a one-award group (429,200 + tail + 2,000 inside the worker).
     uint256 private constant ONE_AWARD_REFUSED = 400_000;
 
     function setUp() public {

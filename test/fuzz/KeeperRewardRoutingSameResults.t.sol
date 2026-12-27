@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 
-// Permanently skipped historical cases were retired in the test review.
-// See docs/TESTING.md for replacement suites and remaining coverage limits.
-
 import {DegenerusGameLens} from "../../contracts/DegenerusGameLens.sol";
 import {BitPackingLib} from "../../contracts/libraries/BitPackingLib.sol";
 import {TicketQueueStorage} from "./helpers/TicketQueueStorage.sol";
@@ -62,7 +59,7 @@ contract KeeperRewardRoutingSameResults is DeployProtocol {
         _deployProtocol();
         vm.fee(1 gwei);
         // One keeper-local day off the deploy boundary so the day index is a clean, stable value
-        // (mirrors AfKingConcurrency / V55SetMutationOpenE).
+        // (mirrors AfKingConcurrency).
         vm.warp(block.timestamp + 1 days);
         mockVRF.fundSubscription(1, 100e18);
 
@@ -327,7 +324,7 @@ contract KeeperRewardRoutingSameResults is DeployProtocol {
     }
 
     // =========================================================================
-    // afkingSnapshot (the keeperSnapshot successor) + owedMap pointer-hoist same-results
+    // afkingSnapshot + owedMap pointer-hoist same-results
     // =========================================================================
 
     /// @notice afkingSnapshot batched-read same-results: the batched read is VALUE-IDENTICAL to N
@@ -529,7 +526,7 @@ contract KeeperRewardRoutingSameResults is DeployProtocol {
         vm.store(address(game), bytes32(CLAIMABLE_POOL_SLOT), bytes32(newPacked));
     }
 
-    // ---- far-future ticket seeding (ticketQueue slot 12 / entriesOwedPacked slot 13) ----
+    // ---- far-future ticket seeding ----
 
     function _queueBaseSlot(uint24 key) internal pure returns (bytes32) {
         return keccak256(abi.encode(uint256(key), TICKET_QUEUE_SLOT));

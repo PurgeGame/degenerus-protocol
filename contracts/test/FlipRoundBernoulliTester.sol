@@ -9,8 +9,7 @@ import {FlipRoundLib} from "../libraries/FlipRoundLib.sol";
 ///         Enables direct empirical verification of:
 ///           - EV-neutrality of the collapse: `E[rounded] ≈ floorWholeFlip(amount)`
 ///             (exact under an ideal uniform mod-100 draw; the uint32 % 100 bias is ~2e-8)
-///           - Boundary cases at remainders {0, 1, 37, 50, 99} whole FLIP, and the
-///             zero-dust decomposition (FLIP has 0 decimals, so no sub-token residue exists)
+///           - Boundary cases at remainders {0, 1, 37, 50, 99} whole FLIP
 ///           - The `> FLIP_ROUND_THRESHOLD` gate: at or below 1,000 FLIP the award is
 ///             paid unchanged, so small wins never round to nothing
 /// @dev    The arithmetic mirrored here is the EXACT library the production sites call —

@@ -144,11 +144,7 @@ contract DegeneretteHandler is Test, ChainCallJudge {
         }
         if (game.rngLocked()) return;
 
-        // Fill the bet's lootbox word so the sweep's resolve RNG-ready gate is satisfiable, and
-        // force the active lootbox index past the bet's index so the sweep's finalized-index
-        // frontier reaches it (mirrors _ensureLootboxIndexOpen's storage-poke idiom above: the
-        // unguided fuzzer can leave the active index sitting ON the bet's own index for many
-        // calls, which the removed per-id door never needed but the sweep does).
+        // Fill the bet's lootbox word so the sweep can resolve it.
         _fillLootboxWordForResolve(bet.index);
         _advanceLootboxIndexPast(bet.index);
 

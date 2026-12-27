@@ -11,8 +11,9 @@ import {GameSlots, GameSlotKeys} from "../helpers/GameSlots.sol";
 
 /// @title FoilDrainMiddaySwap — the foil pack's sixteen entries against the queue swaps.
 ///
-/// @notice Foil and normal tickets share frozen read/write cohorts. The same
-/// request commits both queues, and purchases after commitment wait for fresh RNG.
+/// @notice Packs and tickets each sit in a write cohort until a request seals it. A
+/// mid-day request can seal tickets; the foil cohort flips only at a daily request
+/// (or the terminal swap), so every pack generates from a daily word.
 /// Every paid pack must generate sixteen entries once, with stored lines matching
 /// the filed traits, before its first eligible draw.
 contract FoilDrainMiddaySwap is DeployProtocol {
@@ -68,8 +69,8 @@ contract FoilDrainMiddaySwap is DeployProtocol {
     // B. Mid-day request between buy and seal
     // ---------------------------------------------------------------------
 
-    /// The mid-day lootbox request swaps the ticket buffer while the pack's bucket is still
-    /// future-dated. The foil queue is not double-buffered, so the swap must not disturb it.
+    /// A mid-day lootbox request swaps the ticket buffer while the pack is still pending.
+    /// The foil cohort does not move there, so the pack generates on the next daily word.
     function testMiddayRequestBetweenBuyAndSealDoesNotStrand() public {
         vm.pauseGasMetering();
         _warmUpDays(3);
@@ -80,8 +81,7 @@ contract FoilDrainMiddaySwap is DeployProtocol {
         // The swap only fires with work on the write side, so seed a ticket cohort first.
         _buyTickets();
 
-        // Fire the mid-day request (and its global _swapTicketSlot) in the same day the
-        // pack was bought — its resolveDay word does not exist yet.
+        // Fire the mid-day request (and its ticket swap) before the pack has generated.
         bool swapped = _middayRequest();
         assertTrue(swapped, "B: mid-day request did not swap the ticket buffer");
         _drainMidday();
@@ -94,14 +94,15 @@ contract FoilDrainMiddaySwap is DeployProtocol {
     // C. Bought inside the daily RNG lock
     // ---------------------------------------------------------------------
 
-    /// A pack bought while rngLockedFlag is set routes to resolveDay = day + 1 and still
-    /// materializes; it must never join the cohort of the draw already in flight.
+    /// A pack bought while rngLockedFlag is set joins the write cohort and still
+    /// materializes, on the next daily word; it must never join the cohort of the draw
+    /// already in flight.
     function testFoilBoughtInsideDailyLockStillMaterializes() public {
         vm.pauseGasMetering();
         _warmUpDays(3);
 
-        // Cross the boundary and take ONE advance so the daily request fires and the lock
-        // latches, but the word has not been fulfilled.
+        // Cross the boundary and advance until the daily request fires and the lock
+        // latches, but leave the word unfulfilled.
         simTime += 1 days + 1;
         vm.warp(simTime);
         (bool ok, ) = address(game).call(
@@ -148,9 +149,8 @@ contract FoilDrainMiddaySwap is DeployProtocol {
     // E. Mid-day request AFTER the bucket sealed
     // ---------------------------------------------------------------------
 
-    /// The bucket seals on its resolveDay; a mid-day request that same day flips the ticket
-    /// buffer again. The foil bucket must already be drained (the readiness gate holds the
-    /// draw until it is) and must not be re-walked by the post-swap drain.
+    /// A mid-day request on the day the pack generated flips the ticket buffer again. The
+    /// drained pack must not be re-walked by the post-swap drain.
     function testMiddayRequestAfterSealDoesNotDoubleFile() public {
         vm.pauseGasMetering();
         _warmUpDays(3);
@@ -158,17 +158,17 @@ contract FoilDrainMiddaySwap is DeployProtocol {
         address p = address(0xF0555);
         Pack memory pack = _buyFoil(p);
 
-        // Roll into the resolveDay and settle it — this is the advance chain that seals
-        // _recordedDailyWord(resolveDay) and drains the bucket.
+        // Run the next day: its daily request seals the pack's cohort and the delivered
+        // word generates the pack.
         _runFullDay();
         _assertPackFiled(pack, "E-pre");
 
-        // Now fire a mid-day request on the SAME day the bucket drained.
+        // Now fire a mid-day request on the SAME day the pack generated.
         bool swapped = _middayRequest();
         swapped; // a swap is not guaranteed if nothing is queued; the drain runs either way
         _drainMidday();
 
-        // Still exactly sixteen — the drained bucket must not be re-walked.
+        // Still exactly sixteen — the drained cohort must not be re-walked.
         _assertPackFiled(pack, "E-post");
     }
 
@@ -250,8 +250,8 @@ contract FoilDrainMiddaySwap is DeployProtocol {
     // Invariant assertions
     // =====================================================================
 
-    /// F1 + F2 + F3: the pack's sixteen entries are filed exactly once, at exactly the
-    /// traits the claim-side derivation produces.
+    /// The pack's sixteen entries are filed exactly once, at the stored lines claims read,
+    /// and those lines derive from the first daily word requested after the purchase.
     function _assertPackFiled(Pack memory pack, string memory tag) internal view {
         uint256 record = _packedFoilRecord(pack.lvl, pack.buyer);
         assertGt(pack.multBps, 0, string.concat(tag, ": frozen record missing"));
@@ -427,7 +427,7 @@ contract FoilDrainMiddaySwap is DeployProtocol {
         return uint24(packed >> 208) == lvl ? packed : 0;
     }
 
-    /// foilRecord[lvl & 3][buyer] — slot 58; [208-231] authenticates the level.
+    /// foilRecord[lvl & 3][walletId]; bits [208-231] authenticate the level.
     function _foilRecord(
         uint24 lvl,
         address who

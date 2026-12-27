@@ -20,7 +20,7 @@ import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 ///         AdvanceGasCeilingFuzz tests resumable terminal completion at bounded gas.
 
 // =============================================================================
-// Harness A — live 305-winner daily-ETH jackpot (stages 8 / 11 / 12 ETH leg)
+// Harness A — live 305-winner terminal ETH jackpot
 // =============================================================================
 
 /// @dev Storage host and bucket seeder. `runTerminalJackpotWork` delegatecalls the deployed jackpot
@@ -51,7 +51,7 @@ contract JackpotStageHarness is BucketSeed {
 }
 
 // =============================================================================
-// Harness B — live ticket-worker worst-case chunk (stages 0/1/5/6/7)
+// Harness B — live ticket-worker worst-case chunk
 // =============================================================================
 
 /// @dev Queue seeder and delegatecall host for the live metered ticket worker.
@@ -170,7 +170,7 @@ contract AdvanceStageWorstCaseGas is Test {
     ///      every bucket's winner selection resolves to real (non-zero) addresses (never address(0)).
     function _seedAllBuckets(uint8[4] memory traitIds) internal {
         for (uint8 q; q < 4; ++q) {
-            // disjoint address base per bucket; 260 > MAX_BUCKET_WINNERS(248) so no clipping artifact.
+            // disjoint address base per bucket; 260 holders exceeds the largest bucket (152 winners).
             jp.seedBucket(TARGET_LVL, traitIds[q], 260, uint160(uint256(0x1000) + uint256(q) * 0x10000));
         }
     }
@@ -212,10 +212,6 @@ contract AdvanceStageWorstCaseGas is Test {
     ///         event + a JackpotEthWin event + one selected array slot. Confirms the per-winner cost is a
     ///         bounded O(1) (no scaling with player magnitude), so 305 is the binding count.
     function test_PerEthWinnerMarginal_Measured() public {
-        // N = 305 winners (full cap) vs a tiny pool that still pays the same per-winner credit but
-        // selects only a few winners. We instead seed identical buckets and run two pool scales: a
-        // max-scale (305) and a low-scale pool. To isolate the per-winner SSTORE we compare 305 vs a
-        // small reachable count using a small pool that pins to a much smaller bucket geometry.
         (uint8[4] memory traitIds, ) = _deriveTraits(_word());
 
         // Run 1: 305 winners (max scale).
@@ -229,8 +225,8 @@ contract AdvanceStageWorstCaseGas is Test {
 
         // Run 2: the same pot and the same full geometry, but only the smallest paying bucket holds
         // entries, so only its winners are drawn (an empty bucket draws none). The terminal jackpot
-        // pays exact shares at a fixed full-size geometry, so a smaller pot no longer thins the
-        // winners (the old ticket-unit rounding zeroed small buckets, which this probe relied on).
+        // pays exact shares at a fixed full-size geometry, so a smaller pot would not thin the
+        // winners.
         (, uint256 eff) = _deriveTraits(_word());
         uint16[4] memory bcFull = JackpotBucketLib.terminalWinnerCounts(eff);
         uint8 qLo = 4;
@@ -264,7 +260,7 @@ contract AdvanceStageWorstCaseGas is Test {
     }
 
     // =========================================================================
-    // STAGE 0 / 1 / 5 / 6 / 7 — the write-budgeted ticket batch (chunked)
+    // Live ticket worker, driven in gas-bounded chunks
     // =========================================================================
 
     /// @notice Measure ticket progress at a 10M caller allowance for one deep queue entry.

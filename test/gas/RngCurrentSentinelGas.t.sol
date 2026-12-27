@@ -3,8 +3,7 @@ pragma solidity 0.8.38;
 import {RecyclingState} from "../helpers/RecyclingState.sol";
 import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
 
-/// @dev Run unchanged on the production sentinel and a same-source zero-sentinel
-/// control. Isolated snapshots include intrinsic gas and refunds; do not subtract
+/// @dev Isolated snapshots include intrinsic gas and refunds; do not subtract
 /// refunds again. Calls fulfill Game directly as the actual coordinator, leaving
 /// mock bookkeeping outside the callback measurement.
 contract RngCurrentSentinelGasTest is DeployProtocol {

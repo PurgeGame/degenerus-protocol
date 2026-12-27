@@ -85,11 +85,11 @@ contract NativeAtomicDegeneretteTest is DeployProtocol {
     }
 }
 
-/// @notice A long real dice run, including its live heap insertion, remains one checkpoint step.
 contract NativeAtomicRedemptionState {
     function redemptionSettlementPending_g153837() external pure returns (bool) { return false; }
 }
 
+/// @notice A long real dice run, including its live heap insertion, remains one checkpoint step.
 contract NativeAtomicDecimatorTest is Test {
     function _board(uint64 id) private pure returns (uint32 chips, uint256 named) {
         uint32[8] memory boards = [uint32(0), 1, 2, 3, uint32(3 | 1 << 9),
@@ -107,8 +107,7 @@ contract NativeAtomicDecimatorTest is Test {
         uint64 longest;
         uint64 longestStratum;
         uint256 rolls;
-        // Search outside the measured call after the domain migration, preserving
-        // the original >300-roll worst-case requirement and genuine production dice.
+        // Search outside the measured call for a run of more than 300 rolls of real production dice.
         for (uint256 candidate = 259; candidate < 323 && rolls <= 300; ++candidate) {
           word = uint256(keccak256(abi.encode("round200k", candidate)));
           bytes32 seed = keccak256(abi.encode(uint256(45), word));

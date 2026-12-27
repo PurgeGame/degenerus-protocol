@@ -13,13 +13,13 @@ import {RecyclingState} from "../helpers/RecyclingState.sol";
 
 /// @title WwxrpIncineratorTest -- Century BAF-incinerator draw.
 ///
-/// @notice A daily-draw enter() burn made during a level x99 also arms the
+/// @notice A daily-draw enterDraw() burn made during a level x99 also arms the
 ///         upcoming x00 bracket: if that century's BAF skips (daily flip
 ///         lost), WWXRP credits one burn-weighted winner, drawn over the
 ///         bracket's cumulative intervals, with 10% of the FLIP that day's
-///         direct depositors burned and lost (flip credit, never ETH). Incinerator scores are full 18-decimal wei (the daily
-///         draw truncates to whole tokens) and saturate at uint192 instead
-///         of reverting.
+///         direct depositors burned and lost (flip credit, never ETH).
+///         Incinerator scores are activity-weighted whole WWXRP and
+///         saturate at uint192 instead of reverting.
 ///
 /// @dev Two layers:
 ///      1. Unit tests: force the game level via vm.store (slot 0, confirmed
@@ -86,7 +86,7 @@ contract WwxrpIncineratorTest is DeployProtocol {
     /// @dev The driven test's teleport from a live early level to `lvl` (the same fixture as
     ///      test/repro/IncineratorStallAwardGuard.t.sol). Besides the level it moves the two retained
     ///      trait-buffer level stamps (slot 5 bits 112..159) and retires every skipped level's queues:
-    ///      queue slots and pending lanes recycle under a level tag (c729ecfc9 / 1a7074212), so an
+    ///      queue slots and pending lanes recycle under a level tag, so an
     ///      unretired bootstrap cohort would refuse level 99's binding with E() and freeze every
     ///      purchase and keeper call after the jump. The century cohorts already queued are kept.
     function _jumpLevel(uint24 lvl) internal {

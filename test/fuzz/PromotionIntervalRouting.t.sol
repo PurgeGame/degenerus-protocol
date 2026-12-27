@@ -58,7 +58,7 @@ contract PromotionIntervalRoutingTest is PromotionIntervalFixture {
     }
 
     /// @notice A turbo level's promoting request is also its final jackpot request, so it routes
-    ///         buys to the next level, as before.
+    ///         buys to the next level.
     function test_TurboPromotingRequestRoutesBuysToTheNextLevel() public {
         // A purchase phase that meets its target the day it opens takes the early turbo.
         _seed(BASE, 0, 51 ether);

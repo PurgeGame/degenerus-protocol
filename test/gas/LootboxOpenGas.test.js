@@ -1,13 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Box-opening gas witnesses through mineFlip, the single engine door. These replace the
-// never-pinned historical entropy-refactor benchmark: no pre/post micro-optimization delta
-// is claimed. Real purchases and VRF callbacks create one ordinary box or the maximum
-// 100-box order. Each measured receipt is a separate cold transaction, including intrinsic
-// gas. The engine's human-box stage admits whole entries while the call's remaining gas
-// covers the next entry's declared bound, so each measured call starts at that stage with
-// a realistic 10M allowance (or one sized for exactly one maximum entry) and must open the
-// first queued entry in full; the measured receipt is checked against the declared entry
-// bound (the per-chunk property).
+// Box-opening gas witnesses through mineFlip, the single engine door. Real purchases and VRF
+// callbacks create one ordinary box or the maximum 100-box order. Each measured receipt is a
+// separate cold transaction, including intrinsic gas. The engine's human-box stage admits whole
+// entries while the call's remaining gas covers the next entry's declared bound, so each measured
+// call starts at that stage with a realistic 10M allowance (or one sized for exactly one maximum
+// entry) and must open the first queued entry in full; the measured receipt is checked against the
+// declared entry bound (the per-chunk property).
 import { expect } from "chai";
 import hre from "hardhat";
 import { loadFixture } from "@nomicfoundation/hardhat-toolbox/network-helpers.js";

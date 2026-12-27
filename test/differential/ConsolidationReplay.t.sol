@@ -12,8 +12,8 @@ import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {GameTimeLib} from "../../contracts/libraries/GameTimeLib.sol";
 
-/// @dev Replays the census workload and emits every transaction's logs, delegate edges, storage writes
-///      and ETH movements as DIFF observations, with equal account warmth at each call.
+/// @dev Replays the census workload (the inherited long run) and drives focused daily, purchase, box,
+///      craps and hot-entry scenarios. Every replayed call checks each Degenesis cohort split's allocation.
 contract ConsolidationReplayTest is StorageCensusLongRunTest {
     address[] private observed;
     uint256 private checkpoint;
@@ -149,8 +149,8 @@ contract ConsolidationReplayTest is StorageCensusLongRunTest {
         }
     }
 
-    /// @dev Assert each real split, then apply only the specified allocation change to the
-    ///      old runtime's state before later gameplay. Every other observation remains strict.
+    /// @dev Each split adds a quarter of the cohort volume to the future pool and a quarter to the
+    ///      yield accumulator.
     function _reconcileCohortAllocation(Vm.AccountAccess[] memory accesses, Vm.Log[] memory logs) private {
         uint256 quarters;
         for (uint256 i; i < logs.length; ++i) {

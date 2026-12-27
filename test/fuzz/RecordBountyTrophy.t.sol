@@ -84,8 +84,8 @@ contract RecordBountyTrophyTest is DeployProtocol {
 
     function testAllFiveMintToTheVaultAtDeploy() public view {
         assertEq(recordBounty.balanceOf(HOME), 5, "the vault holds all five");
-        // And NOT the deployer, which is the whole of the change: an unclaimed record parks with
-        // the protocol's own body rather than with a person.
+        // And not the deployer: an unclaimed record parks with the protocol's own body rather
+        // than with a person.
         assertEq(recordBounty.balanceOf(ContractAddresses.CREATOR), 0, "the creator was minted a trophy");
         for (uint256 i; i < 5; ++i) {
             assertEq(recordBounty.ownerOf(i), HOME, "the vault owns trophy");

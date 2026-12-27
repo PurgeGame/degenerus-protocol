@@ -29,10 +29,10 @@ contract SdgnrsConstructorAllocation is DeployProtocol {
         assertEq(sdgnrs.poolBalance(sDGNRS.Pool.Reward),     INITIAL_SUPPLY * 1000 / BPS, "reward pool");
         assertEq(sdgnrs.poolBalance(sDGNRS.Pool.Degenesis),  INITIAL_SUPPLY * 1000 / BPS, "degenesis pool");
 
-        // Creator allocation minted to the DGNRS wrapper (line 385/402).
+        // Creator allocation minted to the DGNRS wrapper.
         assertEq(sdgnrs.balanceOf(ContractAddresses.DGNRS), INITIAL_SUPPLY * 2000 / BPS, "creator to DGNRS");
 
-        // The contract holds exactly the five pools' sum (poolTotal, line 403).
+        // The contract holds exactly the five pools' sum (poolTotal).
         uint256 poolTotal = INITIAL_SUPPLY * (1000 + 3000 + 2000 + 1000 + 1000) / BPS;
         assertEq(sdgnrs.balanceOf(address(sdgnrs)), poolTotal, "sDGNRS holds poolTotal");
 

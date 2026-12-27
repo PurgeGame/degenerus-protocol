@@ -232,7 +232,7 @@ contract JackpotCheckpointsTest is Test {
         }
         assertTrue(vm.revertToState(snap));
         vm.recordLogs();
-        // Supplied gas admits the setup and a few groups (each needs 3.016M left), never the leg.
+        // Supplied gas admits the setup and at most one group (a group needs 3.6156M left), never the leg.
         result = _earlyBird(9_000_000, 4_000_000);
         bytes32 actual = _digest(0, vm.getRecordedLogs());
         assertTrue(result.progressed, "the low-gas call still checkpoints real work");

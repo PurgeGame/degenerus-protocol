@@ -252,8 +252,6 @@ contract DegenesisMineFlipWalk is DegenesisHarness {
         }
     }
 
-    /// @dev On settlement-focus days, whenever a cohort is priced, the stages before settlement run
-    ///      on small unjudged budgets so settlement starts calls at its own minimum.
     /// @dev The cheapest call (within 25%) that progresses: its continuation estimates fail, so
     ///      the call ends after its first unit. Returns false on NoWork / RngNotReady.
     function _tightStep() internal returns (bool) {

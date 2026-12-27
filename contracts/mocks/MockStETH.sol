@@ -120,7 +120,6 @@ contract MockStETH {
         emit Transfer(address(0), msg.sender, msg.value);
     }
 
-    /// @dev Convert ETH amount to shares at current exchange rate (1:1 if first deposit).
     /// @dev Test oracle: calls that arrived with less gas than the protocol admits each guarded entry
     ///      point with (stake 300k, AFKing share pull 300k). A failure the protocol swallows is sound
     ///      only at or above that admission, so the count stays zero.
@@ -133,6 +132,7 @@ contract MockStETH {
         if (starvedCalls++ == 0) firstStarvedSelector = msg.sig;
     }
 
+    /// @dev Convert ETH amount to shares at current exchange rate (1:1 if first deposit).
     function _ethToShares(uint256 ethAmount) private view returns (uint256) {
         if (totalShares == 0 || totalPooledEther == 0) return ethAmount;
         return (ethAmount * totalShares) / totalPooledEther;

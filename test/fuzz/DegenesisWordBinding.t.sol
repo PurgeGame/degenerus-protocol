@@ -5,7 +5,7 @@ import {DegenesisHarness} from "./helpers/DegenesisHarness.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
 
 /// @title DegenesisWordBinding -- the degenesisWord copy outlives the two-day word ring
-/// @notice Plan §3.3 "Binding": the bound day's word is copied into degenesisWord when it is
+/// @notice The bound day's word is copied into degenesisWord when it is
 ///         recorded, and settlement reads only that copy. A cohort whose settlement is still
 ///         running two daily words later (the ring slot of its bound day overwritten) still
 ///         resolves every order exactly as the reference computed from the bound day's word.

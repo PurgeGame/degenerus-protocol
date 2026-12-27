@@ -82,8 +82,8 @@ contract RejectLoanEth {
     receive() external payable { revert("reject ETH"); }
 }
 
-/// @notice Loans replace account sales: borrow against far-future tickets, repay with interest before
-///         the due level, or the lender takes the account at that level exactly as a sale did.
+/// @notice Loans: borrow against far-future tickets and repay with interest before the due level,
+///         or the lender takes the account at that level.
 contract AccountLoansTest is RedemptionCloseTools {
     address private seller;
     uint32 private root;
@@ -955,7 +955,7 @@ contract AccountLoansTest is RedemptionCloseTools {
         assertEq(game.claimableWinningsOf(address(sdgnrs)), 1 ether);
     }
 
-    // ---------------------------------------------------------------- default = the old sale
+    // ---------------------------------------------------------------- default: the lender takes the account
 
     function testFuzz_LaterAwardsRemainCollectibleByAuthorizedCaller(bool vaultLender) public {
         if (vaultLender) _fundVaultLender();

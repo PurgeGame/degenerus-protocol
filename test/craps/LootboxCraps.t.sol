@@ -119,10 +119,9 @@ contract ShippedProbe is LootboxCraps {
 }
 
 /// @title LootboxCraps binding suite
-/// @notice The resolver's own rules are covered in Craps.t.sol. What matters here is the seam to
-///         the protocol: that the slot decode matches the real storage layout, that a bet can only
-///         ever be bound to an index whose word is still undrawn, and that every player at an index
-///         settles against one and the same shooter.
+/// @notice The seam to the protocol: the hand-pinned slot numbers match the compiled storage layout,
+///         and the write-buffer decode and sealed-word lookup read what the Game holds. The
+///         resolver's own rules are covered in Craps.t.sol.
 contract LootboxCrapsTest is CrapsPins {
     LootboxCrapsHarness internal craps;
 
@@ -135,15 +134,10 @@ contract LootboxCrapsTest is CrapsPins {
         craps = new LootboxCrapsHarness();
     }
 
-
-
     // ---------------------------------------------------------------------------------------
     // Slot decode
     // ---------------------------------------------------------------------------------------
 
-    /// @dev The index shares its slot with pending ETH, the threshold, a basefee ceiling and
-    ///      several latches. Masking to 48 bits is the whole decode, and getting it wrong would
-    ///      read a plausible-looking but wrong index rather than failing loudly.
     function test_AllRawRecyclingFixtureRootsAndPackedBitsMatchProduction() public {
         SlotProbe p = new SlotProbe();
         assertEq(p.lootboxRngPackedSlot(), 0);
@@ -156,8 +150,10 @@ contract LootboxCrapsTest is CrapsPins {
         assertEq(ready & terminalSwap, 0);
     }
 
+    /// @dev The write selector is bit 252 of the slot-0 flag word. Getting the decode wrong would
+    ///      read a plausible-looking but wrong buffer rather than failing loudly.
     function test_indexDecodeIgnoresTheRestOfThePackedSlot() public {
-        // Every bit above 47 set: pending value, threshold, basefee cap, latches, all noise here.
+        // Every other bit set, with terminal and publication left clear: all noise to the decode.
         _setIndexNoisy(0, type(uint256).max);
         assertEq(craps.currentIndex(), 0, "index must ignore the co-packed fields");
 
@@ -282,7 +278,7 @@ contract LootboxCrapsTest is CrapsPins {
     // Drift gate
     // ---------------------------------------------------------------------------------------
 
-    /// @dev The two slot constants are hand-pinned, so nothing in the compiler would notice if the
+    /// @dev The slot constants are hand-pinned, so nothing in the compiler would notice if the
     ///      protocol re-laid out its storage — a re-layout would not break the build, it would
     ///      silently read some other field as the RNG index.
     ///

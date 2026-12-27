@@ -27,8 +27,8 @@ contract InlineCrapsReference is Craps {
 }
 
 /// @dev Current duration-rule engine versus the inline reference under shared and historical
-///      roll limits. The deterministic 400-slip digest was regenerated for the duration rule;
-///      payouts are also checked against the independent per-roll oracle in separate suites.
+///      roll limits, pinned by a deterministic 400-slip digest; payouts are also checked against
+///      the independent per-roll oracle in separate suites.
 contract CrapsEngineParity is Test {
     function test_FiveDarkTwoPlaceThreeScatterAtMaximumRoundAndBoundedOracle() public {
         CrapsEngine engine = new SelectedCrapsEngine();
@@ -169,8 +169,6 @@ contract CrapsEngineParity is Test {
                 )
             );
         }
-        // Deliberately repinned after the tagged RNG migration. The per-case engine,
-        // inline reference and uncapped-prefix parity assertions above remain unchanged.
         assertEq(bytes32(acc), bytes32(0x5de2d4c4e55ced1a8867755ee9c7a7bb0b436e43932b6c2d073d08260d44bacd),
             "duration engine regression digest changed");
     }

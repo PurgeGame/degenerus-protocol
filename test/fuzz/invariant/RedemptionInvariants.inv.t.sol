@@ -14,7 +14,6 @@ import {GameFunding} from "../../helpers/GameFunding.sol";
 /// @title RedemptionInvariants -- Proves gambling burn redemption system invariants
 /// @notice Current redemption solvency, supply, wrapper backing and claim invariants.
 /// @dev Per-batch reservation sums and the supply cap are checked by RedemptionAccounting.
-///      Legacy scalar slots and never-updated ghost counters are not current properties.
 ///         Exercises the full burn-resolve-claim lifecycle via RedemptionHandler and VRFHandler.
 /// @dev Run: forge test --match-contract RedemptionInvariants -vv
 ///      Default profile: 256 runs, depth 128, fail_on_revert=false, show_metrics=true.
@@ -125,7 +124,7 @@ contract RedemptionInvariants is DeployProtocol {
     }
 
     // =========================================================================
-    //         INV-WRAP: DGNRS WRAPPER NEVER UNDER-BACKED
+    //         INV-WRAP: DGNRS WRAPPER BACKING TRACKS SUPPLY
     // =========================================================================
 
     /// @notice The DGNRS wrapper holds at least one sDGNRS unit of backing per liquid
@@ -145,8 +144,7 @@ contract RedemptionInvariants is DeployProtocol {
     ///         `sDGNRS.balanceOf(DGNRS) == DGNRS.totalSupply()`.
     /// @dev The proof's `==` needs that the game never calls transferFromPool_g106128→wrapper; this
     ///      campaign's handlers satisfy it by construction (actors are the only recipients), so any
-    ///      drift the fuzzer finds is a REAL paired-decrement break, not benign over-backing. This is
-    ///      the non-vacuous equality coverage.
+    ///      drift the fuzzer finds is a REAL paired-decrement break, not benign over-backing.
     function invariant_wrapperBackingExact() public view {
         assertEq(
             sdgnrs.balanceOf(address(dgnrs)),
@@ -165,8 +163,8 @@ contract RedemptionInvariants is DeployProtocol {
     ///      a wrapped gambling burn, a year sweep and, after POST_GO_MIN_RUNS runs, a post-game-over
     ///      wrapper burn.
     uint256 private constant MIN_RUNS = 16;
-    /// @dev The ten invariants of this contract run in parallel on the same fuzz seed, so the first runs are the
-    ///      same few sequences counted ten times; the rarest leg (a wrapper burn after game over) is required
+    /// @dev The invariants of this contract run in parallel on the same fuzz seed, so the first runs are the
+    ///      same few sequences counted once per invariant; the rarest leg (a wrapper burn after game over) is required
     ///      only once enough cumulative runs hold distinct ones.
     uint256 private constant POST_GO_MIN_RUNS = 256;
 

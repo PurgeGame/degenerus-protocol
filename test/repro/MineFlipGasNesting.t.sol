@@ -260,9 +260,9 @@ contract MineFlipGasNestingTest is Test {
     // A first-mode child cannot eat its ancestors' tails
     // ---------------------------------------------------------------------
 
-    /// @dev Old L-2: a first-mode leaf got floor 0 and, after its first group, kept admitting
-    ///      groups down to its own tail, so the 1.5M seal ran out of gas. Each leaf unit is 1M;
-    ///      the seal (1.5M) exceeds the 1/64 call retention at every gas up to 16.7M.
+    /// @dev A first-mode leaf's floor holds its ancestors' tails: after its first group it must
+    ///      not admit groups down to its own tail and leave the 1.5M seal out of gas. Each leaf
+    ///      unit is 1M; the seal (1.5M) exceeds the 1/64 call retention at every gas up to 16.7M.
     function test_FirstModeLeafLeavesSealTail_SweepMonotonic() public {
         Sweep memory r = _monotonic(_cfg(10_000, 1_000_000, 50, false, 20_000, 0));
         assertGt(r.maxUnits, 10, "non-vacuous: many units after the first");
@@ -300,7 +300,7 @@ contract MineFlipGasNestingTest is Test {
     // A refused worker never reverts
     // ---------------------------------------------------------------------
 
-    /// @dev Old L-1: the root admits its next worker at WB+tail+2k but child() reserves
+    /// @dev The root admits its next worker at WB+tail+2k but child() reserves
     ///      WB+tail+12k, so the worker can start with allowance 0, or below its own prelude.
     ///      It must return no progress, never WorkGasBound, keeping the committed first action.
     function test_SecondWorkerInAdmissionBandNeverReverts() public {
@@ -343,7 +343,7 @@ contract MineFlipGasNestingTest is Test {
             MineFlipGas.budget(0, 10_000, false),
             MineFlipGas.budget(5_000, 10_000, false),
             MineFlipGas.budget(1_000_000, type(uint32).max, false),
-            uint256(0) // legacy uncalibrated zero allowance
+            uint256(0) // raw zero allowance (multiplier 0)
         ];
         for (uint256 i; i < words.length; ++i) {
             MineFlipGas.Result memory r = w.run{gas: 2_000_000}(words[i], 20_000, 100_000, 3);
@@ -373,7 +373,7 @@ contract MineFlipGasNestingTest is Test {
         // Non-first unit admitted at 100k, actually burning 3M of a 2M allowance.
         vm.expectRevert(MineFlipGas.WorkGasBound.selector);
         w.runLying{gas: 6_000_000}(MineFlipGas.budget(2_000_000, 10_000, false), 100_000, 3_000_000, 0, 1);
-        // Legacy uncalibrated allowance, same overspend.
+        // Raw allowance (multiplier 0), same overspend.
         vm.expectRevert(MineFlipGas.WorkGasBound.selector);
         w.runLying{gas: 6_000_000}(2_000_000, 100_000, 3_000_000, 0, 1);
         // First unit honest, the second admitted on its estimate then overspending.

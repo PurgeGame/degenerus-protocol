@@ -13,14 +13,13 @@ import {
 } from "../helpers/testUtils.js";
 import { boCustom } from "../helpers/boxOrder.js";
 
-// Mint-only lootbox spend is not capped or counted: no volume threshold closes anything
-// and the level-3 transition changes nothing. The 90/10 future/next split is rake-free for
-// every buy regardless of volume. These guards lock that independence.
+// The 90/10 future/next split of a mint-only lootbox buy is rake-free and independent of
+// volume. These guards lock that.
 const MintPaymentKind = { DirectEth: 0 };
 
 // Lootbox ETH split BPS — rake-free 90/10 future/next for every mint-only lootbox
-// buy (must match LOOTBOX_SPLIT_FUTURE_BPS / LOOTBOX_SPLIT_NEXT_BPS in
-// DegenerusGameMintModule). The vault gets 0.
+// buy (must match BOX_SPLIT_FUTURE_BPS / BOX_SPLIT_NEXT_BPS in
+// GamePurchaseBox). The vault gets 0.
 const FUTURE_BPS = 9000n;
 const NEXT_BPS = 1000n;
 

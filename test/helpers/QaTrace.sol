@@ -51,6 +51,7 @@ library QaTrace {
                 // These credit wrappers have no external callbacks: all their writes are
                 // in this Call record. Resume records can group later parent writes, so
                 // attribute those by StorageAccess.account rather than AccountAccess.account.
+                // Credit calls from the deployed Affiliate and Quests count as affiliate-path credits.
                 bytes4 sel=bytes4(acc[i].data);
                 if (acc[i].accessor == ContractAddresses.AFFILIATE || acc[i].accessor == ContractAddresses.QUESTS) {
                     // Separately deployed Affiliate and Quests: their own credit calls are

@@ -7,7 +7,7 @@ import {DeployProtocol} from "./helpers/DeployProtocol.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {IDegenerusGame} from "../../contracts/interfaces/IDegenerusGame.sol";
 
-/// @title BafWeightedDrawTest — pins the BAF Slice A2 amount-weighted draw in Coinflip.
+/// @title BafWeightedDrawTest — pins the BAF amount-weighted draw in Coinflip.
 ///
 /// @notice One armed flip day per BAF bracket (the x0 level's last purchase day stakes
 ///         it). Every direct self-funded deposit staking the armed day appends a

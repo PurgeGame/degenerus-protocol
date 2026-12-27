@@ -113,7 +113,6 @@ contract DirectJackpotTicketsTest is Test {
         ProfileModules.installCraps(vm);
         h = new DirectJackpotHarness();
         queued = new DirectJackpotHarness();
-        // Worker placement follows the selected deployment profile.
     }
     function _wins(bytes32 digest, Vm.Log[] memory logs) private view returns (bytes32, uint256 entries) {
         for (uint256 i; i < logs.length; ++i) {

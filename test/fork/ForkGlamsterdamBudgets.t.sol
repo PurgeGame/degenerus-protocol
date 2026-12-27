@@ -334,7 +334,7 @@ contract ForkGlamsterdamBudgetsTest is ForkGlamsterdamBudgetsBase {
                 abi.encodeWithSignature("allowance(address,address)", player, address(game))), true, true);
     }
 
-    // ------------------------------------------------------------------ Lido.submit (200k)
+    // ------------------------------------------------------------------ Lido.submit (300k)
 
     function test_a06_stethSubmitFirstStake() public {
         _run("stETH.submit{1 ether}, first stake (Game share slot created)  [AdvanceModule.stakeExcessEth]", 300_000,
@@ -361,8 +361,8 @@ contract ForkGlamsterdamBudgetsTest is ForkGlamsterdamBudgetsBase {
     }
 
     /// @dev The stETH leg of a GNRUS cash-out burn: sDGNRS pays real stETH into a GNRUS balance that
-    ///      may still be empty. Measured whole and compared with the mock leg the cash-out gas test
-    ///      prices, so GNRUS_CASHOUT_BURN covers the real token's extra cost.
+    ///      may still be empty. The worst cold burn with the mock token (198,449 at Glamsterdam) plus
+    ///      this whole real leg must leave GNRUS_CASHOUT_BURN its 20% margin.
     function test_a09_stethTransferIntoEmptyBalance() public {
         vm.deal(address(sdgnrs), 2 ether);
         vm.prank(address(sdgnrs));
@@ -440,11 +440,7 @@ contract ForkGlamsterdamBudgetsTest is ForkGlamsterdamBudgetsBase {
             true, true);
     }
 
-    // ------------------------------------------------------------------ feed, sDGNRS
-
-
-
-    // ------------------------------------------------------------------ shutdownVrf (800k) and its inner calls
+    // ------------------------------------------------------------------ shutdownVrf (admitted at 1M, whole frame held to 800k) and its inner calls
 
     function test_d01_cancelSubscription() public {
         _run("coordinator.cancelSubscription (native refund to a fresh Vault)  [DegenerusAdmin.shutdownVrf]", 450_000,
@@ -452,10 +448,6 @@ contract ForkGlamsterdamBudgetsTest is ForkGlamsterdamBudgetsBase {
                 abi.encodeWithSelector(ICoordinatorExtra.cancelSubscription.selector, subId, ContractAddresses.VAULT)),
             true, true);
     }
-
-
-
-
 
     function test_d04_shutdownWhole() public {
         _run("Admin.shutdownVrf whole frame, cancel succeeds  [DegenerusGameGameOverModule._shutdownVrf]", 800_000,

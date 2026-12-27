@@ -37,9 +37,7 @@ import {GameSlots, GameSlotKeys} from "../helpers/GameSlots.sol";
 ///   per-sub state is read from the packed subscriber lanes. Test-only: ZERO contracts/*.sol mutation.
 contract MintFlipLifecycleCoverage is DeployProtocol {
     // -------------------------------------------------------------------------
-    // Game-resident storage slots + the post-PACK Sub-slot offset block
-    // (GameSlots: SUBSCRIBERS, SUB_CURSOR — _subCursor u16 @byte0 · _subOpenCursor u16 @byte2 ·
-    //  _afkingResetDay u24 @byte4; subsFullyProcessed bool @slot0 byte28.)
+    // Game-resident packed byte offsets
     // -------------------------------------------------------------------------
     uint256 private constant SUBSCRIBERS_SLOT = GameSlots.SUBSCRIBERS;      // packed 85-bit lanes (length @ slot)
     uint256 private constant CURSOR_SLOT = GameSlots.SUB_CURSOR;           // packed: _subCursor u16 @byte0 · _subOpenCursor u16 @byte2 · _afkingResetDay u24 @byte4
@@ -71,11 +69,11 @@ contract MintFlipLifecycleCoverage is DeployProtocol {
     // 1 — stamp-then-open full coverage, NoWork only after both legs drained
     // =========================================================================
 
-    /// @notice The headline invariant. With N > OPEN_BATCH subs, drive ONE full day cycle:
+    /// @notice The headline invariant. With more subs than one keeper call can open, drive ONE full day cycle:
     ///   (a) after the stamp phase, EVERY sub carries a pending box of the active day (full STAMP coverage,
     ///       proving the buy-leg cursor walked the whole [0, len) set with no strand);
     ///   (b) drain the boxes across MULTIPLE mineFlip calls (the open leg spans calls and
-    ///       resumes mid-ring because N > OPEN_BATCH);
+    ///       resumes mid-set because each box is admitted against the call's gas allowance);
     ///   (c) after draining, EVERY sub has no pending stamped box (full OPEN coverage,
     ///       proving the open-leg full-ring scan reached every sub with no strand);
     ///   (d) ONLY THEN does `mineFlip()` revert `NoWork()` — never while either leg had pending work.
@@ -93,13 +91,13 @@ contract MintFlipLifecycleCoverage is DeployProtocol {
         assertGt(_stampDay(), 0, "non-vacuity: the STAGE stamped a real process day");
         for (uint256 i; i < N; i++) {
             // The box resolves on the session word of the request that commits it, once the
-            // stamp day seals (the per-day word readiness gate became the read-cohort order).
+            // stamp day seals.
             assertTrue(_isPending(subs[i]), "post-stamp: every sub carries a pending box committed to the day's request");
         }
 
         // (b) DRAIN through the keeper across MULTIPLE calls: the day's processing runs in minimal
         // checkpoints (the call that releases the lock opens what its leftover admits), then
-        // realistic-allowance keeper calls drain the AFKing backlog, resuming mid-ring.
+        // realistic-allowance keeper calls drain the AFKing backlog, resuming mid-set.
         address keeper = makeAddr("life_keeper");
         _grantDeityPass(keeper); // bounty-eligible so the full creditFlip_g317 path runs end-to-end
         uint256 openCalls = _drainDay(subs, keeper, uint256(keccak256("life_stampc")) | 1, false);
@@ -114,7 +112,7 @@ contract MintFlipLifecycleCoverage is DeployProtocol {
         // (d) NoWork ONLY after every read consumer and trailing cohort is drained.
         _settleIdle(uint256(keccak256("life_idle")));
         require(!game.advanceDue() && !game.rngLocked(), "fixture: still clean -> NoWork is the genuine drained signal");
-        // The crank has a craps arm now, so a NoWork probe has to quiet the table too or it is
+        // The crank has a craps arm, so a NoWork probe has to quiet the table too or it is
         // asserting an idleness it never set up.
         _quietCrapsTable();
         vm.prank(keeper);
@@ -123,7 +121,7 @@ contract MintFlipLifecycleCoverage is DeployProtocol {
     }
 
     /// @notice Load-bearing isolation: prove a SINGLE bounded mineFlip call does NOT
-    ///         drain all N>OPEN_BATCH boxes — so the multi-call resume in the headline test is genuinely
+    ///         drain all N boxes — so the multi-call resume in the headline test is genuinely
     ///         exercised, not vacuously satisfied by a one-shot drain.
     function test_OpenLegSpansMultipleCalls() public {
         uint256 N = 100;
@@ -136,7 +134,7 @@ contract MintFlipLifecycleCoverage is DeployProtocol {
 
         // One bounded engine call (a realistic 2M allowance) cannot clear the
         // AFKing backlog: each box is admitted only while the remaining allowance covers its
-        // declared bound. (The per-call OPEN_BATCH count cap became this gas admission.)
+        // declared bound.
         uint256 openableBefore = _countOpenable(subs);
         assertGt(openableBefore, 0, "fixture: an AFKing backlog is the next work");
         uint256 openedOne = _openViaValveWith(subs, BOUNDED_OPEN_ALLOWANCE);
@@ -204,11 +202,11 @@ contract MintFlipLifecycleCoverage is DeployProtocol {
     /// @notice The strand trigger: a `subscribe` GROWS the set while a cursor sits at the old length.
     ///   Subscribe extra subs mid-cycle and across a day boundary, then run another full day cycle and
     ///   assert the churned subs are stamped (next-day, per the buy-leg per-day reset that rewinds the
-    ///   cursor to 0) AND their boxes opened (open-leg full-ring) — none permanently skipped.
+    ///   cursor to 0) AND their boxes opened (the open leg starts from 0 too) — none permanently skipped.
     function test_ChurnSubscribeMidCycleStillFullyCovered() public {
         // First set: an initial set, stamped + opened through one clean cycle so both cursors walk to the
         // set length and PARK there (the exact pre-condition the strand needs).
-        uint256 N1 = 90; // > OPEN_BATCH
+        uint256 N1 = 90; // more than one keeper call can open
         address[] memory wave1 = _spawnSubs(N1, "churn1_");
         _runStageNewDay(uint256(keccak256("churn_w1stamp")) | 1);
         _settleClean(uint256(keccak256("churn_w1stampc")) | 1);
@@ -244,8 +242,8 @@ contract MintFlipLifecycleCoverage is DeployProtocol {
             assertEq(_deliveries(logs, wave1[i], day2), 1, "churn: each wave1 sub re-stamped on the new day too");
         }
 
-        // The open leg's full-ring scan drains every sub regardless of where _subOpenCursor parked —
-        // the churned (post-parked-cursor) subs and the wave1 subs ([0, parked-cursor)) all open.
+        // Preparation zeroed _subOpenCursor, so the open leg walks forward from the start until nothing
+        // is pending — the wave1 subs and the churned subs all open.
         _drainAllOpenable();
         for (uint256 i; i < N2; i++) {
             assertFalse(_isPending(wave2[i]), "churn: each churned sub's box opened (full-ring reached it)");
@@ -258,7 +256,7 @@ contract MintFlipLifecycleCoverage is DeployProtocol {
         address keeper = makeAddr("churn_keeper");
         _grantDeityPass(keeper);
         require(!game.advanceDue() && !game.rngLocked(), "fixture: clean");
-        // The crank has a craps arm now, so a NoWork probe has to quiet the table too or it is
+        // The crank has a craps arm, so a NoWork probe has to quiet the table too or it is
         // asserting an idleness it never set up.
         _quietCrapsTable();
         vm.prank(keeper);
@@ -267,15 +265,15 @@ contract MintFlipLifecycleCoverage is DeployProtocol {
     }
 
     // =========================================================================
-    // 4 — multi-day: every sub stamped AND opened EVERY day (per-day reset + full-ring hold)
+    // 3 — multi-day: every sub stamped AND opened EVERY day (per-day reset + drain to zero pending)
     // =========================================================================
 
     /// @notice Run 3 consecutive day cycles with a fixed set; assert every sub is STAMPED on each day
-    ///   (the buy-leg per-day reset re-walks the full set) AND OPENED on each day (the open-leg full-ring
-    ///   scan drains the set), with strictly increasing per-day stamp/open markers — the invariant holds
+    ///   (the buy-leg per-day reset re-walks the full set) AND OPENED on each day (the open leg
+    ///   drains the set), with strictly increasing per-day stamp/open markers — the invariant holds
     ///   across days, no sub permanently skipped on any day.
     function test_MultiDayEverySubEveryDay() public {
-        uint256 N = 90; // > OPEN_BATCH so each day's open phase spans calls
+        uint256 N = 90; // more than one keeper call can open, so each day's open phase spans calls
         address[] memory subs = _spawnSubs(N, "multi_");
 
         uint32 prevDay;
@@ -524,7 +522,7 @@ contract MintFlipLifecycleCoverage is DeployProtocol {
     }
 
     // =========================================================================
-    // Storage reads — subscriber set, cursors, the per-sub markers
+    // Storage reads — subscriber set, the per-sub markers
     // =========================================================================
 
     /// @dev `_subscribers.length` (the dynamic-array length lives directly in its slot).

@@ -73,7 +73,7 @@ contract CrapsBoonPayoutTest is CrapsPins {
     }
 
     // ---------------------------------------------------------------------
-    // 1. The slice
+    // The slice
     // ---------------------------------------------------------------------
 
     function test_theMaskRoundTripsThroughStorageAtItsOwnSlice() public {
@@ -97,7 +97,7 @@ contract CrapsBoonPayoutTest is CrapsPins {
     }
 
     // ---------------------------------------------------------------------
-    // 4. Entry paths: who may carry a boon at all
+    // Entry paths: who may carry a boon at all
     // ---------------------------------------------------------------------
 
     function test_aFutureRunMarksOnlyItsFirstReservedDay() public {
@@ -207,7 +207,7 @@ contract CrapsBoonPayoutTest is CrapsPins {
     }
 
     // ---------------------------------------------------------------------
-    // 6. The high lane: the base is the SCALED payment
+    // The high lane: the base is the SCALED payment
     // ---------------------------------------------------------------------
 
     /// @dev A high seat buys H copies of ONE run, so the percentage must run on the SCALED
@@ -309,7 +309,7 @@ contract CrapsBoonPayoutTest is CrapsPins {
     }
 
     // ---------------------------------------------------------------------
-    // 7. The day ticket: one boon, every window it plays
+    // The day ticket: one boon, every window it plays
     // ---------------------------------------------------------------------
 
     /// @dev Walk the clock onto PERIOD ZERO, the only window in which the day lane is sold. Steps
@@ -371,13 +371,11 @@ contract CrapsBoonPayoutTest is CrapsPins {
     }
 
     /// @dev THE BOON RIDES EVERY WINDOW THE TICKET PLAYS. A whole-day ticket is one stored slip
-    ///      settled in all seven of its day's fields, and its burn paid for all seven — so its
-    ///      boon lifts every one of those bankroll payments rather than a single anchored one.
-    ///
-    ///      Settlement ORDER still cannot reach it, which is what the old period-0 anchor was
-    ///      protecting: the lift is a function of the run and the mask alone, so every window's
-    ///      answer is fixed before any of them is cranked and a permissionless caller has no
-    ///      outcome to choose between.
+    ///      settled in all six of its day's fields, and its burn paid for all six, so its boon
+    ///      lifts every one of those bankroll payments. Settlement ORDER cannot reach it: the
+    ///      lift is a function of the run and the mask alone, so every window's answer is fixed
+    ///      before any of them is cranked and a permissionless caller has no outcome to choose
+    ///      between.
     ///
     ///      Each leg runs twice off one snapshot: once with the boon and once with the slice
     ///      cleared, so the comparison is the SAME run rather than two different ones.
@@ -385,13 +383,12 @@ contract CrapsBoonPayoutTest is CrapsPins {
     ///      THE DICE ARE SEARCHED, NOT THE TICKET. The escalator keeps doubling the wager, so
     ///      most words bust every window of the day and a day that busts everywhere proves nothing
     ///      about a lift. The ticket and its terms are held fixed and the settlement word is swept
-    ///      until TWO DISTINCT windows have been caught paying — which is the whole claim, because
-    ///      the retired anchor paid period 0 and nothing else, so any second window separates the
-    ///      two rules. Demanding both in the SAME word would only be demanding one lucky pair of
+    ///      until TWO DISTINCT windows have been caught paying, which shows the lift is not tied to
+    ///      one window. Demanding both in the SAME word would only be demanding one lucky pair of
     ///      dice. The per-window equality is the real assertion and holds on EVERY word the sweep
     ///      touches, paying or not.
     ///
-    ///      Three windows rather than seven: the rule is uniform, and the day's last window closes
+    ///      Three windows rather than six: the rule is uniform, and the day's last window closes
     ///      on the day boundary where a stepping fixture cannot follow it.
     function test_aDayTicketIsBoostedInEveryWindowItPlays() public {
         uint256 shift = craps.BET_BOON_SHIFT();

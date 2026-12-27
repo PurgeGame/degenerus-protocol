@@ -9,9 +9,8 @@ import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
 import {Vm} from "forge-std/Vm.sol";
 
 /// @title StallResilience -- Proves VRF stall -> coordinator swap -> resume cycle
-/// @notice Integration test for lootbox opens on a swap-reissued index. A stalled
-///         request's late word finishes the day it was sent for. Gap-day backfill and coinflip
-///         resolution across gap days no longer exist: a stall creates no logical days.
+/// @notice Integration test for a box open after a swap re-sends a stalled request. The reissued
+///         word finishes the day the request was sent for: a stall creates no logical days.
 contract StallResilience is DeployProtocol {
     function setUp() public {
         _deployProtocol();
@@ -79,7 +78,7 @@ contract StallResilience is DeployProtocol {
         }
     }
 
-    // ── Lootbox open after orphaned index backfill ─────────
+    // ── Lootbox open after a stall and coordinator swap ────
 
     /// @notice Proves the lootbox index reserved by a stalled daily request gets a word once
     ///         the swap-reissued request is answered, and the engine opens the box on that word.
@@ -89,12 +88,9 @@ contract StallResilience is DeployProtocol {
         vm.deal(buyer, 200 ether);
 
         // Day 1: purchase with lootbox amount
-        // lootboxRngIndex = 1, so this writes to lootboxEth[1][buyer]
         vm.prank(buyer);
         game.purchaseOrderFor{value: 1.01 ether}(0, 400, BoxOrderLib.boCustomFloor(1 ether), bytes32(0), MintPaymentKind.DirectEth, false);
 
-        // Complete day 1 (VRF request reserves lootbox index 1, fulfillment writes word for index 1)
-        // After this: lootboxRngIndex = 2
         _completeDay(0x10070001);
 
         // Record the current lootbox index (should be 2 now)
@@ -103,13 +99,11 @@ contract StallResilience is DeployProtocol {
         // Warp to day 2
         vm.warp(block.timestamp + 1 days);
 
-        // Purchase with lootbox amount BEFORE mineFlip so lootboxEth[preStallIndex][buyer] has value
-        // lootboxRngIndex is still preStallIndex (2), so this writes to lootboxEth[2][buyer]
+        // Purchase with lootbox amount BEFORE mineFlip so the order lands in sealedBuffer
         vm.prank(buyer);
         game.purchaseOrderFor{value: 1.01 ether}(0, 400, BoxOrderLib.boCustomFloor(1 ether), bytes32(0), MintPaymentKind.DirectEth, false);
 
-        // mineFlip triggers VRF request, which reserves lootbox index preStallIndex (2)
-        // and increments lootboxRngIndex to 3
+        // mineFlip triggers the VRF request, which seals sealedBuffer as the read side
         game.mineRun(0);
         assertTrue(game.rngLocked(), "Day 2 VRF pending");
 
@@ -133,7 +127,7 @@ contract StallResilience is DeployProtocol {
         vm.recordLogs();
         game.mineRun(0);
 
-        // The engine steps on that index without an unexpected error, and the box bought into
+        // The engine steps on that buffer without an unexpected error, and the box bought into
         // the stalled cohort resolves on that word in the engine's human-box stage, which must
         // finish before any later request may retire the buffer: its queue entry opens
         // (the open reports an event indexed by the buyer).
@@ -146,7 +140,7 @@ contract StallResilience is DeployProtocol {
         assertEq(BoxOrderLib.boId(entry), game.walletIdOf_g3120(buyer), "the entry belongs to the buyer");
         Vm.Log[] memory logs = vm.getRecordedLogs();
         // The completing call may issue the next request, recycling this buffer: the
-        // publication event is the witness that the reissued word finalized the index.
+        // publication event is the witness that the reissued word finalized the buffer.
         uint256 applied;
         for (uint256 i; i < logs.length; i++) {
             if (logs[i].emitter != address(game) || logs[i].topics.length == 0

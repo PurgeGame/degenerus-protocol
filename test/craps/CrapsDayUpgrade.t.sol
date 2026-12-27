@@ -242,7 +242,7 @@ contract CrapsDayUpgradeTest is CrapsPins {
         assertEq(craps.dayHighTicketsOf(day, 5), 1, "the fresh bit was not counted");
     }
 
-    /// @dev A zero mask, and a mask with bits past the seventh period, buy nothing anywhere.
+    /// @dev A zero mask, and a mask with bits past the sixth period, buy nothing anywhere.
     function test_anEmptyOrOverwideMaskReverts() public {
         uint24 day = _openDay(10);
         _buyNormalDay(alice);
@@ -355,7 +355,7 @@ contract CrapsDayUpgradeTest is CrapsPins {
 
     // ── Whole-day high tickets under the per-period packing ─────────────────
 
-    /// @dev A native whole-day high entry is high in ALL SEVEN periods: every flag, every
+    /// @dev A native whole-day high entry is high in ALL SIX periods: every flag, every
     ///      counter — and it has nothing left to upgrade.
     function test_aWholeDayHighTicketIsHighInAllSevenPeriods() public {
         uint24 day = _openDay(10);

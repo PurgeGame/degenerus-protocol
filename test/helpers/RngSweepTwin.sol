@@ -10,16 +10,15 @@ import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 
 /// @title TwinLogMask -- the amount words a twin comparison drops, keyed by emitter and event
 /// @notice Each entry names one (emitter, topic0) pair and the data words that are amounts read
-///         live when the record is written. The ruling twin-amount-differences-part-of-game
-///         (USER 12-11) names these: amounts that read live balances at settlement differ by
-///         design; only identities count. No entry drops a whole record, a topic, or a word that
+///         live when the record is written. Amounts that read live balances at settlement differ
+///         by design; only identities count. No entry drops a whole record, a topic, or a word that
 ///         names a winner, trait, index, key, bucket, level or entry.
 library TwinLogMask {
     bytes32 internal constant MINER_WORK = keccak256("MinerWork(address,uint8,uint256,uint256)");
     bytes32 internal constant MINER_BOUNTY = keccak256("MinerBounty(uint8,address,uint256)");
     bytes32 internal constant TRANSFER = keccak256("Transfer(address,address,uint256)");
 
-    /// @dev Bit i set = the i-th 32-byte data word is an amount under the ruling.
+    /// @dev Bit i set = the i-th 32-byte data word is a live-read amount.
     function amountMask(address emitter, bytes32 topic0) internal pure returns (uint256) {
         if (emitter == ContractAddresses.COIN) {
             // CrapsCompsAccrued(amount, balance): the comp balance after accrual (word 1).
@@ -299,7 +298,6 @@ abstract contract RngSweepTwin is RngDoorSweep {
     function _wordConsumed() internal view virtual returns (bool) {
         return game.rngComplete() && !game.rngLocked();
     }
-
 
     // ------------------------------------------------------------------ door pins
 

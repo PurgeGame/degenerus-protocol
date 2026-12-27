@@ -55,12 +55,13 @@ contract DecimatorPricingMeter {
     }
 }
 
-/// @notice Native Decimator worker progression under small and large gas allocations.
-///         Real dice and forced heap/payout shapes preserve all semantic work boundaries.
+/// @dev Etched over sDGNRS: no redemption settlement is ever pending.
 contract DecimatorPricingRedemptionState {
     function redemptionSettlementPending_g153837() external pure returns (bool) { return false; }
 }
 
+/// @notice Native Decimator worker progression under small and large gas allocations.
+///         Real dice and forced heap/payout shapes preserve all semantic work boundaries.
 contract DecimatorPricingTest is GlamsterdamMeterReplay {
     DecimatorBattleHarness private h;
     DecimatorPricingMeter private meter;

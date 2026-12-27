@@ -54,7 +54,7 @@ contract DeityPerpetualTicketsTest is DeployProtocol {
         vm.warp(block.timestamp + 1 days);
     }
     function _key(uint24 lvl, uint24 purchaseLevel) private pure returns (uint24) {
-        // The minted window now ends at level + 1; higher levels use the
+        // The minted window ends at level + 1; higher levels use the
         // far-future queue until their preceding purchase phase seals.
         return lvl > purchaseLevel + 1 ? (uint24(1) << 22) | lvl : lvl;
     }

@@ -4,7 +4,7 @@ pragma solidity 0.8.38;
 import {Vm} from "forge-std/Vm.sol";
 import {DegenesisHarness} from "./helpers/DegenesisHarness.sol";
 
-/// @title DegenesisLanes -- packed order lanes, unit grid and the per-order bound (spec §1, check 2)
+/// @title DegenesisLanes -- packed order lanes, unit grid and the per-order bound
 /// @notice Three 85-bit lanes per word (id 32 | units 38 | seconds 15), keyed day << 32 | i / 3.
 ///         Amounts are whole 0.0001 ETH units from 0.01 ETH up to 2^38 - 1 units (~27.5M ETH);
 ///         anything else reverts and leaves credit untouched. The lane settlement decodes is

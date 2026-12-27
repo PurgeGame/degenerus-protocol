@@ -21,7 +21,7 @@ import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 
 // ════════════════════════════════════════════════════════════════════════════════════════════
 // Chain pins for the Craps stages of the mineFlip chain (Craps, JackpotBattle, LootboxCraps).
-// Each test names the coupling it pins (audit IDs F2..F12, C3, S2 F-C3) and fails if it breaks.
+// Each test states the coupling it pins and fails if it breaks.
 // ════════════════════════════════════════════════════════════════════════════════════════════
 
 /// @dev Game storage with the Game's own flag setters. Etched at the GAME pin so LootboxCraps reads it.
@@ -166,7 +166,7 @@ contract ChainPinStructureTest is Test {
 }
 
 // ────────────────────────────────────────────────────────────────────────────────────────────
-// Mock-Game table pins: F4, F5a, F12, S2 F-C3.
+// Mock-Game table pins: F4, F5a, F12, saved-board bits.
 // ────────────────────────────────────────────────────────────────────────────────────────────
 contract ChainPinCrapsMockTest is CrapsPins {
     ChainPinTable internal craps;
@@ -335,7 +335,7 @@ contract ChainPinCrapsMockTest is CrapsPins {
         }
     }
 
-    // ── F12 / S2 F-C3: saved boards never exceed seven named chips ──────────────────────────
+    // ── F12: saved boards never exceed seven named chips, and pass writers leave them alone ─
 
     function _boardKey(address who) internal view returns (bytes32) {
         return keccak256(abi.encode(uint256(game.walletIdOf_g3120(who)), CrapsPreferenceLib.PASS_SLOT));

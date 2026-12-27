@@ -110,8 +110,7 @@ describe("Distress-Mode Lootboxes", function () {
       const events = await getLootBoxBuyEvents(tx, mintModule);
       expect(events.length).to.equal(1);
 
-      // LootBoxBuy event no longer includes split share fields.
-      // Verify pool routing via balance deltas instead.
+      // Verify pool routing via balance deltas.
       const futureAfter = await game.futurePrizePoolView();
       const nextAfter = await game.nextPrizePoolView();
 
@@ -128,7 +127,7 @@ describe("Distress-Mode Lootboxes", function () {
     it("lootbox purchase routes 100% ETH to next pool during distress", async function () {
       const { game, alice, mintModule } = await loadFixture(deployFullProtocol);
 
-      // Warp to distress mode
+      // Seed distress mode
       await advanceToDistress(game);
 
       const futureBefore = await game.futurePrizePoolView();
@@ -170,13 +169,13 @@ describe("Distress-Mode Lootboxes", function () {
   });
 
   // ---------------------------------------------------------------------------
-  // 3. Distress Mode Boundary — Just Outside vs Just Inside
+  // 3. Distress Mode Boundary — Day Before Distress
   // ---------------------------------------------------------------------------
   describe("Distress mode boundary", function () {
     it("purchase the day before distress uses normal split", async function () {
       const { game, alice, mintModule } = await loadFixture(deployFullProtocol);
 
-      // Day psd+248 — comfortably before the psd+250 distress threshold.
+      // Sealed day psd+29, one short of the psd+30 distress boundary.
       await advanceToPreDistress(game);
 
       const futureBefore = await game.futurePrizePoolView();
@@ -289,7 +288,7 @@ describe("Distress-Mode Lootboxes", function () {
       const nominalAlice = await lootboxNominalOf(await game.getAddress(), 0);
       expect(nominalAlice).to.be.gt(0n);
 
-      // Warp to distress
+      // Seed distress mode
       await advanceToDistress(game);
 
       // Bob buys in distress mode
@@ -307,7 +306,7 @@ describe("Distress-Mode Lootboxes", function () {
   });
 
   // ---------------------------------------------------------------------------
-  // 6. Edge Cases
+  // 5. Edge Cases
   // ---------------------------------------------------------------------------
   describe("Edge cases", function () {
     it("zero-amount distress lootbox still reverts (min 0.01 ETH)", async function () {

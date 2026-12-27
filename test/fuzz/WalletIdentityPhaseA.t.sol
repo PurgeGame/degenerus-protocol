@@ -36,7 +36,7 @@ contract WalletIdentityProbe is DegenerusGameStorage {
     }
 }
 
-/// @notice Phase A wallet identity: table, codec, door registration, paid admission and the
+/// @notice Wallet identity: table, codec, door registration, paid admission and the
 ///         existing-ID rule for non-paying paths.
 contract WalletIdentityPhaseATest is DeployProtocol {
     bytes32 private constant WALLET_REGISTERED = keccak256("WalletRegistered(uint32,address)");

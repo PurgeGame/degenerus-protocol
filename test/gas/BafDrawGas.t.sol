@@ -17,8 +17,8 @@ contract BafDrawSlotProbe is CoinflipStakeSetter {
 /// @notice Three envelopes:
 ///         1. The ordinary-day direct deposit — the protocol's hot path. The
 ///            draw gate is one warm read of the packed slot the claim walk
-///            already loads, so the deposit benchmark must stay flat against
-///            the pre-draw baseline (ceiling pinned with slim headroom).
+///            already loads, so the deposit benchmark must stay flat
+///            (ceiling pinned with slim headroom).
 ///         2. The armed-day entry append — two SSTOREs plus a log, paid only
 ///            on the one armed day per BAF bracket.
 ///         3. Resolution — binary search, O(log n) cold SLOAD probes. Pinned
@@ -71,8 +71,7 @@ contract BafDrawGas is DeployProtocol {
 
     /// @notice Ordinary-day 100-FLIP deposit gas: first-ever, same-day repeat,
     ///         next-day repeat. The draw gate costs one warm read of the packed
-    ///         slot the claim walk already loads (measured +116 vs the pre-draw
-    ///         board: 86,745 / 21,000 / 42,900 → 86,861 / 21,116 / 43,016).
+    ///         slot the claim walk already loads.
     ///         Ceilings carry slim headroom and trip on any regression that puts
     ///         cold state, an external call, or a write back on the hot path.
     function testNormalDepositGasProfile() public {
@@ -81,14 +80,10 @@ contract BafDrawGas is DeployProtocol {
 
     function testNormalDepositWarmSingleTransactionRegression() public {
         (uint256 first, uint256 sameDay, uint256 nextDay) = this.measureWarmDepositProfile();
-        // Self deposits resolve the canonical Game ID on each call. The removed claim-state
-        // cache saved that lookup on repeats; R90's tagged warm repeat measures 25,604 gas.
-        // The retained Coinflip records add their tag/initialized checks to the first deposit:
-        // 109,455 measured after storage reuse phase 2 (ceiling was 108,000).
+        // Self deposits resolve the canonical Game ID on each call. The first deposit also pays
+        // the Coinflip records' tag/initialized checks.
         assertLe(first, 115_000, "first-ever warm deposit ceiling");
-        // Every deposit now runs the Quests flip hook with the Game day: 21,886 measured on EIP-170 (the
-        // hook is a separate contract, 3.3k of the frame), 21,351 on Glamsterdam (hook inline), 20,842 at P8
-        // (no hook call on a repeat). The EIP-170 figure was 27,160 before the split call-overhead cuts.
+        // Every deposit runs the Quests flip hook with the Game day, repeats included.
         assertLe(sameDay, 22_500, "same-day warm repeat ceiling");
         assertLe(nextDay, 46_500, "next-day warm repeat ceiling");
     }
@@ -181,7 +176,6 @@ contract BafDrawGas is DeployProtocol {
         uint256 used = _measuredDeposit(alice);
         emit log_named_uint("deposit_gas_first_ever_with_registration", used);
         assertGt(game.walletIdOf_g3120(alice), 0, "the first deposit registers the wallet");
-        // 218,905 measured after storage reuse phase 2 (ceiling was 200,000).
         assertLe(used, 230_000, "first-ever deposit with registration ceiling");
     }
 
@@ -213,9 +207,9 @@ contract BafDrawGas is DeployProtocol {
     // Resolution scaling — entries installed at the authoritative slots
     // ---------------------------------------------------------------------
 
-    // bafDrawHeader occupies slot 5 (the retired board's slot); bafDrawEntry is
-    // appended at slot 8. Installs are proven by reading back through the
-    // contract's own getters, so layout drift fails loudly.
+    // bafDrawHeader occupies slot 5; bafDrawEntry is appended at slot 8. Installs are
+    // proven by reading back through the contract's own getters, so layout drift fails
+    // loudly.
     uint256 internal constant HEADER_SLOT = 5;
     uint256 internal constant ENTRY_SLOT = 8;
 
@@ -285,9 +279,8 @@ contract BafDrawGas is DeployProtocol {
 
         // Logarithmic envelope: 512 = 16 << 5 (5 extra probes), 4096 = 512 << 3
         // (3 extra probes). A linear walk would blow these by orders of magnitude.
-        // Each probe also checks the draw day and the header count of the reused entry words:
-        // 2,892 and 3,054 gas per probe measured (16 / 512 / 4096 = 21,276 / 35,737 / 44,899;
-        // the per-probe allowance was 3,000).
+        // Each probe reads one entry word: 2,892 and 3,054 gas per probe measured
+        // (16 / 512 / 4096 entries = 21,276 / 35,737 / 44,899).
         uint256 probe = 3200;
         assertLe(g512, g16 + 5 * probe, "512 within 5 extra probes of 16");
         assertLe(g4096, g512 + 3 * probe, "4096 within 3 extra probes of 512");

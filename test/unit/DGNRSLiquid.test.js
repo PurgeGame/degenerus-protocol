@@ -79,7 +79,7 @@ async function deployFundedWithGameOver() {
   return fundDeployerFromVault(await deployWithGameOver());
 }
 
-// Helper: impersonate game contract and transfer sDGNRS from pool to recipient
+// Helper: give a player sDGNRS from the Reward pool
 async function giveSDGNRS(sdgnrs, game, recipient, amount) {
   await giveWalletId(game, recipient);
   const gameAddr = await game.getAddress();
@@ -142,9 +142,6 @@ async function fundGameBacking(sdgnrs, game, amount) {
 describe("DGNRS (DGNRS Liquid Token)", function () {
   after(() => restoreAddresses());
 
-  // ===========================================================================
-  // 1. Constructor / Initial State
-  // ===========================================================================
   describe("Constructor", function () {
     it("name is 'Degenerus Protocol Revenue Token'", async function () {
       const { dgnrs } = await loadFixture(deployFundedFullProtocol);
@@ -181,9 +178,6 @@ describe("DGNRS (DGNRS Liquid Token)", function () {
     });
   });
 
-  // ===========================================================================
-  // 2. ERC20 Functions
-  // ===========================================================================
   describe("ERC20", function () {
     it("transfer moves tokens", async function () {
       const { dgnrs, deployer, alice } = await loadFixture(deployFundedFullProtocol);
@@ -261,7 +255,6 @@ describe("DGNRS (DGNRS Liquid Token)", function () {
       expect(ev.args.amount).to.equal(dgnrsUnits("500"));
     });
 
-    // Coverage gap: transfer to self
     it("transfer to self does not change balance", async function () {
       const { dgnrs, deployer } = await loadFixture(deployFundedFullProtocol);
       const balBefore = await dgnrs.balanceOf(deployer.address);
@@ -289,7 +282,7 @@ describe("DGNRS (DGNRS Liquid Token)", function () {
   });
 
   // ===========================================================================
-  // 3. No way back to voting sDGNRS
+  // No way back to voting sDGNRS
   // ===========================================================================
   describe("no unwrap", function () {
     it("neither DGNRS, the vault nor sDGNRS has a call that turns DGNRS into sDGNRS", async function () {
@@ -300,9 +293,6 @@ describe("DGNRS (DGNRS Liquid Token)", function () {
     });
   });
 
-  // ===========================================================================
-  // 4. Burn (through to sDGNRS)
-  // ===========================================================================
   describe("burn", function () {
     it("reverts on zero amount", async function () {
       const { dgnrs, deployer } = await loadFixture(deployFundedFullProtocol);
@@ -395,16 +385,8 @@ describe("DGNRS (DGNRS Liquid Token)", function () {
       const stethAfter = await mockStETH.balanceOf(alice.address);
       expect(stethAfter - stethBefore).to.equal(ev.args.stethOut);
     });
-
-    // FLIP burn path not testable without fixture modification — fixture deploys
-    // FLIP (COIN contract) but no FLIP is deposited/transferred to sDGNRS.
-    // FLIP backing arrives via manual transfers or coinflip claimables which
-    // require game state that the unit test fixture does not set up.
   });
 
-  // ===========================================================================
-  // 5. previewBurnValue
-  // ===========================================================================
   describe("previewBurnValue", function () {
     it("delegates to sDGNRS previewBurnValue", async function () {
       const { dgnrs, sdgnrs, game } = await loadFixture(deployFundedFullProtocol);
@@ -419,13 +401,9 @@ describe("DGNRS (DGNRS Liquid Token)", function () {
     });
   });
 
-  // ===========================================================================
-  // 6. sDGNRS soulbound enforcement
-  // ===========================================================================
   describe("sDGNRS soulbound enforcement", function () {
     it("sDGNRS has no transfer function", async function () {
       const { sdgnrs } = await loadFixture(deployFundedFullProtocol);
-      // sDGNRS should not have a transfer function
       expect(sdgnrs.transfer).to.be.undefined;
     });
 
@@ -443,9 +421,6 @@ describe("DGNRS (DGNRS Liquid Token)", function () {
     });
   });
 
-  // ===========================================================================
-  // 7. sDGNRS new features
-  // ===========================================================================
   describe("sDGNRS new features", function () {
     it("burnAtGameOver: reverts for non-game caller", async function () {
       const { sdgnrs, alice } = await loadFixture(deployFundedFullProtocol);
@@ -495,13 +470,8 @@ describe("DGNRS (DGNRS Liquid Token)", function () {
       await expect(game.connect(alice).claimWhalePass(await game.walletIdOf_g3120(sdgnrs.target)))
         .to.be.revertedWithCustomError(game, "NothingToClaim");
     });
-
-    // resolveCoinflips removed — sDGNRS flips now resolve daily in processCoinflipPayouts
   });
 
-  // ===========================================================================
-  // 8. Supply accounting
-  // ===========================================================================
   describe("Supply accounting", function () {
     it("DGNRS supply + sDGNRS wrapper balance stay in sync", async function () {
       const { dgnrs, sdgnrs, vault, deployer } = await loadFixture(deployWithGameOver);

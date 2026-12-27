@@ -28,8 +28,8 @@ contract CrapsPassAwards is DeployProtocol {
     }
 
     /// @dev game.level = lvl: uint24 at slot 0, byte offset 12 (bit 96). Reaching `lvl` means every
-    ///      level through it has materialized its queues. Queue slots recycle 1..100 under a level tag
-    ///      (c729ecfc9), so an unretired genesis queue would refuse the pass's own far-future binding
+    ///      level through it has materialized its queues. Queue slots recycle 1..100 under a level tag,
+    ///      so an unretired genesis queue would refuse the pass's own far-future binding
     ///      (lvl + 100 shares lvl's slot) with E().
     function _setLevel(uint24 lvl) private {
         TicketQueueStorage.retireCompleted(address(game), lvl);

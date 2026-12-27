@@ -2,7 +2,6 @@ import { requestLogicalDay } from "../helpers/logicalDayFixture.js";
 // SPDX-License-Identifier: AGPL-3.0-only
 // Weighted hero selection: statistical oracle checks, frozen-day retention and
 // production DailyWinningTraits replays. Only quadrants 0–2 are eligible.
-// Lifecycle gas comparisons are diagnostic and do not isolate the hero helper.
 
 import { expect } from "chai";
 import hre from "hardhat";
@@ -30,9 +29,7 @@ import {
 // Module-level constants
 // -----------------------------------------------------------------------------
 
-// Inline chi² critical-value table at α=0.05 — copied verbatim from
-// test/stat/PerPullLevelDistribution.test.js (no helper-file extraction
-// for a single consumer).
+// chi² critical values at α=0.05, keyed by degrees of freedom.
 const CHI2_CRIT_05 = Object.freeze({
   1: 3.841,
   2: 5.991,
@@ -222,9 +219,7 @@ describe("HeroOverrideWeightedRoll — hero symbol weighted-roll regression fixt
   after(() => restoreAddresses());
 
   // ---------------------------------------------------------------------------
-  // Setup + sanity — JS-replay oracle wiring + forge-inspect storage-layout
-  // baseSlot derivation. Anchor block that exercises the helper imports and
-  // validates the storage layout before any other assertion fires.
+  // Setup + sanity: the JS-replay oracle and packing helper wiring.
   // ---------------------------------------------------------------------------
   describe("setup-and-sanity — JS-replay oracle wiring + forge-inspect storage-layout baseSlot derivation", function () {
     it("derives dailyHeroWagers base slot from the compiled Hardhat storageLayout and asserts the slot index is a non-negative BigInt", async function () {
@@ -516,10 +511,9 @@ describe("HeroOverrideWeightedRoll — hero symbol weighted-roll regression fixt
   );
 
   // ---------------------------------------------------------------------------
-  // RNG commitment-window proof: dailyHeroWagers[D][q] slot
-  // bytes byte-identical across day-D→D+1 advance; JS oracle replay produces
-  // identical (q, s) for both captures. The dailyIdx single-writer invariant
-  // is preserved.
+  // RNG commitment-window proof: dailyHeroWagers[D][q] slot bytes are
+  // byte-identical across the day-D→D+1 advance. The dailyIdx single-writer
+  // invariant is preserved.
   // ---------------------------------------------------------------------------
   describe(
     "RNG commitment-window proof: dailyHeroWagers[D][q] frozen across day-D→D+1 advance",
@@ -1096,18 +1090,10 @@ describe("HeroOverrideWeightedRoll — hero symbol weighted-roll regression fixt
               );
             }
 
-            // Drive the JS oracle on the captured state. Level 1's
-            // emitDailyWinningTraits emits the day's MAIN board as
-            // mainTraitsPacked:
-            //   mainTraitsPacked = _rollMainTraits(randWord)
-            //     → _rollBoard(randWord, _goldenTicketBanQuadrant(...))
-            //     → base traits = JackpotBucketLib.getRandomTraits(randWord)
-            //                     (the unsalted word — no BONUS_TRAITS_TAG salt)
-            //     → hero = _rollHeroSymbol(committedHeroDay, randWord, banQuadrant)
-            //       (banQuadrant is _NO_QUADRANT_BAN here: the fixture never
-            //       arms a golden ticket, so no quadrant is banned)
-            // The hero pool is request day minus one; the event names the
-            // requested round. Hero entropy remains the tagged committed word.
+            // Run the oracle on the captured state. mainTraitsPacked is the MAIN
+            // board, rolled from the unsalted word with no banned quadrant (the
+            // fixture never arms a golden ticket). The hero pool is request day
+            // minus one; the event names the requested round.
             const U256_MASK_LOCAL = (1n << 256n) - 1n;
             const randWord = entropy & U256_MASK_LOCAL;
             const oracleOut = rollHeroSymbolRef({
@@ -1148,10 +1134,7 @@ describe("HeroOverrideWeightedRoll — hero symbol weighted-roll regression fixt
             );
             const onChainSymbolAtOracleQuadrant = decoded.symbol;
 
-            // Sanity invariant: byte at position N always has quadrant
-            // bits == N (verified for every byte position; getRandomTraits
-            // and the hero override both encode position into the top 2
-            // bits of the byte at that position).
+            // Every byte carries its own position in its quadrant bits.
             expect(
               decoded.quadrant,
               `i=${i} byte-at-position-${oracleOut.winQuadrant} quadrant-bits invariant broke: byte=0x${(
@@ -1160,12 +1143,7 @@ describe("HeroOverrideWeightedRoll — hero symbol weighted-roll regression fixt
               ).toString(16)}, expected quadrant_bits=${oracleOut.winQuadrant}`
             ).to.equal(oracleOut.winQuadrant);
 
-            // Load-bearing match assertion: the on-chain symbol at the
-            // oracle's predicted hero quadrant must equal the oracle's
-            // winSymbol. If the contract's _rollHeroSymbol picked a
-            // DIFFERENT (heroQuadrant, heroSymbol) tuple, this byte would
-            // hold the random getRandomTraits symbol at that position
-            // (uncorrelated with oracle's winSymbol).
+            // The on-chain symbol in that quadrant must be the oracle's pick.
             expect(
               onChainSymbolAtOracleQuadrant,
               `i=${i} symbol mismatch at oracle's predicted hero quadrant ${oracleOut.winQuadrant}: oracle.winSymbol=${oracleOut.winSymbol}, onChain symbol at byte ${oracleOut.winQuadrant}=${onChainSymbolAtOracleQuadrant}; mainTraitsPacked=0x${BigInt(mainTraitsPacked).toString(16)}; capturedSlots=[${capturedSlots.map((s) => "0x" + s.toString(16)).join(",")}]; entropy=0x${entropy.toString(16)}; questDay=${questDay}; committedHeroDay=${committedHeroDay}`

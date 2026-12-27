@@ -38,9 +38,7 @@ contract FSMHandler is Test, ChainCallJudge {
     uint256 public ghost_lastVrfSeen;
     uint256 public ghost_vrfClockRegressions;
 
-    // Budget for the recovery-crank DRIVER (see recoverAndDrain). Loop guard only -- it does NOT
-    // back a liveness assertion (see the note on recoverAndDrain for why a sound bounded no-brick
-    // ghost is not wireable here).
+    // Loop guard for the recovery-crank driver (see recoverAndDrain); it backs no assertion.
     uint256 internal constant RECOVER_CRANK_CAP = 512;
 
     // --- Non-vacuity: successes and observed transitions ---
@@ -216,15 +214,7 @@ contract FSMHandler is Test, ChainCallJudge {
     ///      through the VRF request/fulfill/unlock cycle and into gameOver, which is what exercises
     ///      the level-monotonic, gameOver-terminal, terminal-freeze, and VRF-clock invariants.
     ///
-    ///      NOT A BRICK ORACLE (intentionally): a sound bounded no-brick ghost cannot be wired here.
-    ///      Within-day / backlog drain makes real forward progress that is INVISIBLE through the
-    ///      exposed views (level/gameOver/lastVrfProcessed/currentDayView_g542950 do not change per tick),
-    ///      and time-warp actions can accumulate an arbitrarily large owed-day backlog that a
-    ///      fixed-time crank must drain over many ticks. So any finite iteration cap either
-    ///      false-positives on a large legitimate backlog or, if raised enough to be safe, exceeds
-    ///      the block gas limit. A cap-exhaustion "brick" flag was implemented and empirically
-    ///      confirmed flaky (false-positive on a legitimate backlog), so it was removed. The sound
-    ///      liveness property that IS asserted is VRF-clock monotonicity (invariant_vrfClockMonotone).
+    ///      Exhausting the cap asserts nothing: a large legitimate owed-day backlog can outlast any gas-safe cap.
     /// @param word VRF word to feed any pending requests during the crank.
     function recoverAndDrain(uint256 word) external {
         calls_recover++;
@@ -259,7 +249,7 @@ contract FSMHandler is Test, ChainCallJudge {
         _postAction(levelBefore, gameOverBefore);
     }
 
-    /// @notice Warp past the VRF retry timeout (18 hours + 1 second)
+    /// @notice Warp past the VRF retry timeout (20 hours + 1 second)
     function warpPastVrfTimeout() external {
         uint256 levelBefore = game.currentLvl();
         bool gameOverBefore = game.gameOver();

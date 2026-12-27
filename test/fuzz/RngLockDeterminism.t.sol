@@ -4,12 +4,9 @@ import {GameFacade} from "../../contracts/modules/GameFacade.sol";
 import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
 import {RecyclingState} from "../helpers/RecyclingState.sol";
 
-// Permanently skipped historical cases were retired in the test review.
-// See docs/TESTING.md for replacement suites and remaining coverage limits.
-
-// Active legacy checks cover redemption perturbations, purchases and whale claims
-// during the RNG lock, and the auto-open lock/unlock boundary. Broader current
-// commitment-window coverage lives in RngWindowFreeze and the binding suites.
+// Covers redemption perturbations, purchases and whale claims during the RNG lock, and the
+// auto-open lock/unlock boundary. Broader commitment-window coverage lives in RngWindowFreeze
+// and the binding suites.
 
 import {sDGNRS} from "../../contracts/sDGNRS.sol";
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
@@ -69,7 +66,7 @@ contract RngLockDeterminism is DeployProtocol {
 
     /// @dev Answer and drain the mid-day work the state engine requests on its own once a day
     ///      is sealed (a closed Craps window rides a mid-day request whenever the subscription
-    ///      covers it, 6d0e64b09), until the engine is idle with nothing in flight. Never
+    ///      covers it), until the engine is idle with nothing in flight. Never
     ///      crosses into a daily request.
     function _settleMidday() internal {
         for (uint256 i = 0; i < 64; i++) {
@@ -145,7 +142,7 @@ contract RngLockDeterminism is DeployProtocol {
         }
         // Drain until the delivered request's day seals. When a perturbation moved the wall day,
         // the call that seals it goes straight on to the new day's request (the engine selects the
-        // next action in the same flow, 60d31f775), so the lock alone cannot end this loop.
+        // next action in the same flow), so the lock alone cannot end this loop.
         uint24 sealedBefore = uint24(uint256(vm.load(address(game), bytes32(uint256(SLOT_PACKED_0)))) >> 24);
         for (uint256 i = 0; i < DRAIN_MAX_ITERATIONS; i++) {
             if (!game.rngLocked()) break;
@@ -565,7 +562,7 @@ contract RngLockDeterminism is DeployProtocol {
     }
 
     // ════════════════════════════════════════════════════════════════════
-    // sec12 -- StakedStonkRedemption (RNGLOCK-CATALOG sec12) -- V-184 CATASTROPHE
+    // StakedStonk redemption under mid-window perturbation
     // ════════════════════════════════════════════════════════════════════
 
     function testFuzz_RngLockDeterminism_StakedStonkRedemption(
@@ -573,7 +570,7 @@ contract RngLockDeterminism is DeployProtocol {
         uint256 perturbSeed,
         uint256 burnAmountSeed
     ) public {
-        // Strict assertion: the sStonk cross-day re-roll is closed structurally via per-day storage keying.
+        // A redemption batch is keyed by its batch id, so a later burn cannot re-roll it.
         vm.assume(vrfWord > 1);
 
         // Burn on the day _completeDay just drew (the gate needs the current day's word recorded);
@@ -752,7 +749,6 @@ contract RngLockDeterminism is DeployProtocol {
             0, 400, BoxOrderLib.boCustomFloor(1 ether), bytes32(0), MintPaymentKind.DirectEth, false
         );
 
-        // Raise the nudge count PRE-lock (reverseFlip is RngLocked-gated). 1-3 nudges.
         uint256 nudges = 1 + (seed % 3);
         _fundFlip(buyer, 100_000 ether); // ample FLIP for the compounding nudge cost
         for (uint256 n = 0; n < nudges; n++) {
@@ -811,8 +807,6 @@ contract RngLockDeterminism is DeployProtocol {
             "the advance-consumed per-index word must be byte-identical with vs without the same-tx keeper perturbation (freeze)"
         );
 
-        // ---- (B) Nudges reach only the coinflip: a zero-reversals control consumes the SAME
-        // word, and a different VRF word consumes a different one, so the oracle is not vacuous. ----
         _revertToPreLock(preLockSnap);
         _zeroTotalFlipReversals();
         assertEq(_readTotalFlipReversals(), 0, "control: reversals zeroed");
@@ -822,6 +816,7 @@ contract RngLockDeterminism is DeployProtocol {
         _deliverMockVrf(controlReqId, vrfWord);
         uint256 controlWord = _publishedWord(vm.getRecordedLogs(), purchaseIndex);
         assertEq(controlWord, baselineWord, "nudges never reach the consumed word");
+
         _revertToPreLock(preLockSnap);
         game.mineRun(0);
         uint256 otherReqId = mockVRF.lastRequestId();

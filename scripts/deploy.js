@@ -414,9 +414,8 @@ export async function main({ deploymentsDir = resolve(__dirname, "../deployments
     console.log(`  [VAULT_FLIP_SHARE] DGVF ${deployed.get("VAULT_FLIP_SHARE")}`);
     console.log(`  [VAULT_ETH_SHARE]  DGVE ${deployed.get("VAULT_ETH_SHARE")}\n`);
 
-    // 8. Wire Icons32Data (33 paths + 3 name quadrants). MUST use the
-    //    symbol-ordered dataset — the legacy icons32Data.json is badge-FILE
-    //    ordered and mismaps the whole cards quadrant. finalize() is an
+    // 8. Wire Icons32Data (33 paths + 3 name quadrants) with the symbol-ordered
+    //    dataset (see wireIcons32). finalize() is an
     //    IRREVERSIBLE lock, selected before deployment by ICONS32_FINALIZE=1.
     //    The final initial upload then finalizes atomically.
     console.log(
@@ -501,8 +500,7 @@ export async function main({ deploymentsDir = resolve(__dirname, "../deployments
       }
     }
 
-    // ABIs for the indexer / frontend (deploy-local.js exports these; production
-    // did not, so every mainnet consumer was left to dig them out of artifacts/).
+    // ABIs for the frontend and other clients.
     const abisDir = resolve(archiveDir, "abis");
     mkdirSync(abisDir, { recursive: true });
     const abiNames = new Set([

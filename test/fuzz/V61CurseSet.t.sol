@@ -9,7 +9,7 @@ import {GameSlots, GameSlotKeys} from "../helpers/GameSlots.sol";
 import {BitPackingLib} from "../../contracts/libraries/BitPackingLib.sol";
 
 /// @title V61CurseSet — the cashout-curse SET (+2 on a stale ghost-cashout), every exemption
-///        (by contrast), the curse*100-bps activity-score penalty (floored 0, across consumers + the public
+///        (by contrast), the one-point-per-curse activity-score penalty (floored 0, across consumers + the public
 ///        view + a frozen snapshot), the min(2N, cap) stacking with cap saturation (no uint8 wrap), and the
 ///        same-day-second-claim sentinel revert.
 ///
@@ -18,7 +18,7 @@ import {BitPackingLib} from "../../contracts/libraries/BitPackingLib.sol";
 ///   cheapest-first bail fires — infra (VAULT/SDGNRS/GNRUS), gameOver, a non-stale claim (lastEthDay + 5 >
 ///   _currentMintDay()), a deity-pass holder, a whale/lazy-pass holder (frozenUntilLevel >= level &&
 ///   passType ∈ {1,3}), a live AFKing member (`_isLiveMember`), or an already-capped counter
-///   (CURSE_COUNT_CAP = 20). claimWinningsStethFirst (the vault-only path) NEVER calls maybeCurse.
+///   (CURSE_COUNT_CAP = 20).
 ///
 ///   Every exemption is proven BY CONTRAST: the exempt actor's curseCountOf stays 0 while an otherwise-
 ///   identical NON-exempt actor's curseCountOf becomes 2 — so a removed bail would flip the contrast and fail
@@ -30,7 +30,7 @@ import {BitPackingLib} from "../../contracts/libraries/BitPackingLib.sol";
 ///   read from the Sub slot). To exercise the APPLY independently of the SET, the curse counter is seeded
 ///   directly via vm.store — the active-afker exemption blocks the SET, never the APPLY.
 ///
-/// @dev Reuses the funded-sub + new-day STAGE harness from V56FreezeSolvency. Staleness is controlled by
+/// @dev The funded-sub + new-day STAGE harness comes from V61Fixture and AfkingDayFixture. Staleness is controlled by
 ///   warping the day clock (lastEthDay stays 0 for a vm.store-seeded claimant ⇒ stale once _currentMintDay()
 ///   >= 5). Seeded-fuzz deterministic (foundry seed 0xdeadbeef). Test-only: ZERO contracts/*.sol mutation.
 contract V61CurseSet is DeployProtocol {
@@ -48,7 +48,7 @@ contract V61CurseSet is DeployProtocol {
     }
 
     // -------------------------------------------------------------------------
-    // Game-resident storage slots + mintPacked_ field shifts (BitPackingLib)
+    // mintPacked_ pass field shifts and the curse cap
     // -------------------------------------------------------------------------
     uint256 private constant BALANCES_PACKED_SLOT = GameSlots.BALANCES_PACKED; // [afking:hi128 | claimable:lo128]
     uint256 private constant CLAIMABLE_POOL_SLOT = GameSlots.CLAIMABLE_POOL; // uint128 @ byte 16
@@ -292,7 +292,7 @@ contract V61CurseSet is DeployProtocol {
     // =========================================================================
 
     /// @notice A same-day SECOND claim reverts (the 1-wei sentinel means the second claim has nothing to
-    ///         cash out ⇒ claimWinnings reverts E()), so the curse cannot stack twice within one day.
+    ///         cash out ⇒ claimWinnings reverts NothingToClaim()), so the curse cannot stack twice within one day.
     function testSameDaySecondClaimRevertsNoInDayStack() public {
         address p = makeAddr("sameday");
         _seedClaimable(p, 10 ether);
@@ -463,7 +463,7 @@ contract V61CurseSet is DeployProtocol {
     }
 
     // =========================================================================
-    // STAGE / sub harness (ported from V56FreezeSolvency)
+    // STAGE / sub harness
     // =========================================================================
 
     function _deliverDay(uint256 vrfWord) internal {

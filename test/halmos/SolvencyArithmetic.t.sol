@@ -7,16 +7,15 @@ import {JackpotBucketLib} from "../../contracts/libraries/JackpotBucketLib.sol";
 /// @title Solvency-arithmetic symbolic proofs (pre-C4A hardening, track 3)
 /// @notice Proves for ALL inputs the conservation/bound properties the audit agents
 ///         argued informally:
-///         (1) the packed-pool halves round-trip with no cross-half corruption;
+///         (1) the pool contribution and the unfreeze fold saturate each packed half on its
+///             own, with no cross-half corruption;
 ///         (2) bucketShares never distributes MORE than the pool (no over-payment /
 ///             insolvency — a counterexample = ETH paid out > pool drawn from).
 /// @dev halmos --contract SolvencyArithmeticTest --solver-timeout-assertion 120000
 contract SolvencyArithmeticTest is Test {
     // -------------------------------------------------------------------------
-    // (1) Packed pool slots — mirrors DegenerusGameStorage's [future:128 | next:128]
-    //     layout: _setPrizePools's whole-word write, _addPrizeContribution's saturating
-    //     packed write, and the _unfreezePool fold (each half adds, saturating on its
-    //     own). No division → proves cleanly for all inputs.
+    // (1) Packed pool slots [future:128 | next:128], driven through the production
+    //     writers. No division → proves cleanly for all inputs.
     // -------------------------------------------------------------------------
     uint256 private constant HALF = (uint256(1) << 128) - 1; // POOL_HALF_MAX
     uint256 private constant FUT = 128; // POOL_FUTURE_SHIFT

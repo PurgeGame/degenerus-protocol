@@ -18,9 +18,11 @@ import {GameSlots} from "../helpers/GameSlots.sol";
 ///         instead of reverting.
 ///
 /// @dev Injects 20 scored BAF players at level 10 so the stage pays awards with ticket legs; the
-///      fuzz parameter and the fixed seeds vary the words. Every day is cranked under a realistic
-///      per-call allowance and any stop other than mineFlip's own stop errors fails the run; a
-///      halted stage would leave the game at level 10, caught by assertGt(finalLevel, 10).
+///      fuzz parameter and the fixed seed vary the words, and the level-10 transition word is
+///      forced odd (winning flip) so the BAF fires rather than skips. The run must report the
+///      award stage. Every day is cranked under a realistic per-call allowance and any stop other
+///      than mineFlip's own stop errors fails the run; a halted stage would leave the game at level
+///      10, caught by assertGt(finalLevel, 10).
 contract BafFarFutureTicketsTest is DeployProtocol {
     uint256 private constant PRIZE_POOLS_PACKED_SLOT = GameSlots.PRIZE_POOLS_PACKED;
 

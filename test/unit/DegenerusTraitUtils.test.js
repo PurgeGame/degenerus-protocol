@@ -4,7 +4,7 @@ import hre from "hardhat";
 
 // ---------------------------------------------------------------------------
 // Fixture: deploy the test-only TraitUtilsTester harness.
-// The harness exposes weightedColorBucket / traitFromWord / packedTraitsFromSeed
+// The harness exposes weightedColorBucket / traitFromWord
 // as external pure passthroughs to the internal-pure DegenerusTraitUtils library.
 // ---------------------------------------------------------------------------
 
@@ -60,14 +60,7 @@ describe("DegenerusTraitUtils", function () {
     }
   });
 
-  // =======================================================================
-  // traitFromWord bit-slice composition.
-  // Proves the low 32 bits drive color (via weightedColorBucket) and the
-  // high 32 bits drive symbol (via & 7) — the two axes are disjoint.
-  // Output format: (color << 3) | symbol, so result >> 3 == color and
-  // result & 7 == symbol.
-  // =======================================================================
-
+  // Output format: (color << 3) | symbol.
   describe("traitFromWord(uint64)", function () {
     it("isolated low-32-bits drive color (high 32 bits zero → symbol = 0)", async function () {
       const { tester } = await loadFixture(deployTester);

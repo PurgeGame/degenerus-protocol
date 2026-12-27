@@ -278,8 +278,7 @@ contract SweepWorstCaseDrain is DeployProtocol {
     /// @notice FUZZ: long walls of small entries before and after a live lootbox box in the
     ///         sealed read cohort all drain across mineFlip calls given a bounded realistic
     ///         allowance — every call succeeds, the frontier advances monotonically, the drain
-    ///         completes and the real box opens. (No assertion is weakened: the drain MUST
-    ///         complete and the real box MUST open.)
+    ///         completes and the real box opens.
     function testFuzz_WorstCaseSweepDrainsBoundedNoBrick(
         uint256 prefixSeed,
         uint256 chunkSeed,
@@ -290,9 +289,9 @@ contract SweepWorstCaseDrain is DeployProtocol {
         vm.assume(!game.rngLocked());
         _settleIdle();
 
-        // 2) Two head walls in the write cohort that the seal will commit. With two physical
+        // 2) A head wall in the write cohort that the seal will commit. With two physical
         //    buffers only one sealed cohort can be outstanding, so every wall lives in the single
-        //    read cohort: head walls before the real entries, a tail wall after them. A wall is a
+        //    read cohort: the head wall before the real entries, a tail wall after them. A wall is a
         //    run of one-box entries (clones of one real small purchase), each real work admitted
         //    on its own bound.
         uint48 cohort = _lrIndex();
@@ -304,7 +303,7 @@ contract SweepWorstCaseDrain is DeployProtocol {
         _appendClones(template, headA);
         _appendClones(template, headB);
 
-        // 3) Real boxes behind the head walls.
+        // 3) Real boxes behind the head wall.
         address lootOwner = makeAddr("loot-owner");
         uint256 lootboxWei = bound(lootSeed, 0.05 ether, 2 ether);
         _buyLootbox(lootOwner, lootboxWei);
@@ -436,7 +435,7 @@ contract SweepWorstCaseDrain is DeployProtocol {
 
         // Genuine no-work still reverts cleanly: nothing opened AND the frontier cannot move.
         require(!game.boxesPending(), "fixture: no human-box work remains");
-        // The crank has a craps arm now, so a NoWork probe has to quiet the table too or it is
+        // The crank has a craps arm, so a NoWork probe has to quiet the table too or it is
         // asserting an idleness it never set up. Quieting arms the closed windows, and an arm asks
         // the game for a lootbox word — which makes the crank due again (a request in flight). So
         // land that word and let the crank consume it, re-quieting the table each lap, until
@@ -466,7 +465,7 @@ contract SweepWorstCaseDrain is DeployProtocol {
     }
 
     /// @dev The read frontier is (humanReadComplete, boxCursor) of the one sealed cohort (two
-    ///      physical buffers, no logical index to clamp).
+    ///      physical buffers).
     ///      A no-work probe — at genesis, or against a sealed cohort whose word has not landed —
     ///      must not commit phantom progress; an empty worded cohort completes exactly once, and a
     ///      stationary follow-up is NoWork.
@@ -480,7 +479,7 @@ contract SweepWorstCaseDrain is DeployProtocol {
         (bool beforeDone, uint48 beforeCur) = _frontier();
         assertEq(beforeCur, 0, "fixture: raw cursor is zero");
 
-        // The crank has a craps arm now, so a NoWork probe has to quiet the table too or it is
+        // The crank has a craps arm, so a NoWork probe has to quiet the table too or it is
         // asserting an idleness it never set up.
         _quietCrapsTable();
         vm.prank(actor);

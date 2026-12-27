@@ -174,7 +174,7 @@ contract LogicalGameDaysTest is DegenesisDeployProtocol {
         _fixture(abi.encodeCall(LogicalDayHeaders.reserveClaims, (claimantId, uint128(7 ether), uint128(5 ether))));
         (,,uint48 completed) = game.dailySessionState();
         vm.warp(uint256(completed) + (stuck < 5 ? 14 days : 1 days));
-        // Exercise the newly admitted trigger-to-closure window in all seven exits.
+        // Exercise the trigger-to-closure window in all seven exits.
         _syncCoinflipFixtureDay(game.currentDayView_g542950());
         address late = address(0x1A7E);
         uint32 lateId = _giveWalletId(late);

@@ -18,8 +18,6 @@ import {PriceLookupLib} from "../../contracts/libraries/PriceLookupLib.sol";
 ///      production `PriceLookupLib.priceForLevel` oracle, so the basis value is identical
 ///      to the purchase/daily legs that call `_budgetToEntries` directly.
 contract PrizeLegHarness is DegenerusGameJackpotModule {
-    /// @dev External pass-through to the production internal converter (no logic added):
-    ///      the load-bearing symbol under test, not a re-implementation.
     function exposedWholeTicketsToEntries(uint32 wholeTickets) external pure returns (uint32) {
         return wholeTicketsToEntries(wholeTickets);
     }
@@ -67,8 +65,7 @@ contract PrizeLegEntriesDelivery is Test {
     // =========================================================================
 
     /// @notice The converter is exactly 4 entries per whole ticket across representative
-    ///         counts AND the max-realistic upper edge does not truncate at uint32
-    ///         (T-479-03): the uint32 result equals the full uint256 product.
+    ///         counts and the max-realistic upper edge, which must not truncate at uint32.
     function testConverterEqualsTimesFourNoTruncation() public view {
         uint32[5] memory ws = [uint32(0), 1, 7, 1000, MAX_REALISTIC_WHOLE];
         for (uint256 i; i < ws.length; ++i) {
@@ -164,8 +161,7 @@ contract PrizeLegEntriesDelivery is Test {
     // =========================================================================
 
     /// @notice Over the entire realistic whole-ticket domain (<= 42_949_672) the converter
-    ///         equals whole<<2 with no uint32 truncation, and the result is always a whole
-    ///         number of sub-tickets (% 4 == 0).
+    ///         equals whole<<2 with no uint32 truncation.
     function testFuzz_ConverterNoTruncation(uint32 whole) public view {
         whole = uint32(bound(uint256(whole), 0, MAX_REALISTIC_WHOLE));
         uint256 entries = uint256(h.exposedWholeTicketsToEntries(whole));

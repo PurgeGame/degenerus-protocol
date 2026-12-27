@@ -25,7 +25,7 @@ import {CrapsSlots} from "../helpers/GameSlots.sol";
 ///          nothing is minted and nothing is stranded;
 ///        - a lane of ONE is not a race, so its extra bounties ride its own run instead — at risk,
 ///          pro rata, and worth nothing on a bust.
-/// @dev The two action taps. A budget is drawn from the SEVEN DAYS BEFORE the day it opens, so a
+/// @dev The action tap. A budget is drawn from the SEVEN DAYS BEFORE the day it opens, so a
 ///      suite that wants a funded lane has to put action behind it — and driving real settlements
 ///      for seven prior days is not a fixture, it is a simulation.
 contract HighHarness is CrapsViews {
@@ -127,7 +127,7 @@ contract CrapsHighRollerTest is CrapsPins {
         assertEq(craps.highMultForDay(craps.currentDayIndex() + 50), 0, "an undrawn day invented a multiple");
     }
 
-    /// @dev The draw is the DAY's, so all seven windows run it — and it does not move when the
+    /// @dev The draw is the DAY's, so all six windows run it — and it does not move when the
     ///      day is reopened, when a window is armed late, or when anybody looks at it twice.
     function test_everyWindowOfADayRunsTheSameMultipleAndItNeverRerolls() public {
         uint24 day = craps.currentDayIndex();
@@ -249,16 +249,15 @@ contract CrapsHighRollerTest is CrapsPins {
         }
     }
 
-    /// @dev THE GRANULE. The lane rations and rounds in GRANULES and only then widens to wei —
-    ///      the same order the main pot uses. Sharing in wei first would put a winner's boost on
-    ///      some figure that is a multiple of nothing.
+    /// @dev THE GRANULE. The lane rounds in GRANULES and only then widens to wei — the same order
+    ///      the main pot uses. Sharing in wei first would put a winner's boost on some figure that
+    ///      is a multiple of nothing.
     ///
     ///      Driven end to end through a real SCHEDULED window, because that is the only way to
     ///      exercise the path: restating the arithmetic against the same helpers production calls
     ///      would pass whatever production actually did with them. Two high rollers so the lane is
     ///      CONTESTED and pays outright (a sole rider's return is a pro-rata fraction and is not
-    ///      granule-aligned by design), and both are seated BELOW the sybil floor so the rationing
-    ///      really divides.
+    ///      granule-aligned by design).
     function test_theLanesBoostIsAWholeNumberOfGranules() public {
         // Far enough in that a full seven-day window exists behind today, and then to the top of
         // a day so period one is still joinable.
@@ -421,8 +420,7 @@ contract CrapsHighRollerTest is CrapsPins {
         _closeOn(craps, slot, 1, uint256(keccak256(abi.encode("settle", slot))));
 
         // The LANE PAYS ITSELF OUT during the settlement that finishes the field — the same call
-        // that pays the main pot — so what a claim used to collect is now one entry in this
-        // stream.
+        // that pays the main pot — so its payment is one entry in this stream.
         vm.recordLogs();
         craps.settleSlot(slot, WHOLE_FIELD);
         Vm.Log[] memory logs = vm.getRecordedLogs();
@@ -452,8 +450,7 @@ contract CrapsHighRollerTest is CrapsPins {
     }
 
     /// @dev THE LANE PAYS ONLY WITH THE FIELD. Until the last seat has run a better high score may
-    ///      still arrive, so a half-settled field must leave the lane standing — and there is no
-    ///      claim left to refuse, so the guard is the payment itself.
+    ///      still arrive, so a half-settled field must leave the lane standing and unpaid.
     function test_theLaneDoesNotPayBeforeTheFieldIsFinal() public {
         uint64 slot = _openHigh(craps, L, 2, 10, SU, 10);
         vm.prank(alice);
@@ -770,14 +767,14 @@ contract CrapsHighRollerGasTest is CrapsPins {
     ///      costs anywhere from 70k to 800k depending on how the shooter ran; over 24 samples the
     ///      mean still swings by ~20k, which swamps a lane that costs a few hundred.
     ///
-    ///      So what §11.1 actually asks for is asserted DIRECTLY, against the storage the batch
-    ///      touched. That is the property the gas budget was a proxy for: the lane adds ONE word
-    ///      per battle and ONE packed action accumulator per day, and no per-entrant storage at all.
+    ///      So the lane's cost is asserted DIRECTLY, against the storage the batch touched: the
+    ///      lane keeps its state in a sideboard word per battle. These are custom battles, so
+    ///      neither writes a day accumulator.
     ///      Slot numbers come from `CrapsSlots`, which `StorageSlotPins` checks against the compiled
-    ///      layout. The pair of tests below also catches a stale pin: the negative one asserts the lane
-    ///      slots are never written and would pass against any wrong slot, while the positive one
-    ///      asserts they ARE — so a stale pin turns the positive test red rather than quietly
-    ///      hollowing out the negative. Keep them together.
+    ///      layout. The pair of tests below also catches a stale sideboard pin: the negative one
+    ///      asserts that slot is never written and would pass against any wrong slot, while the
+    ///      positive one asserts it IS — so a stale pin turns the positive test red rather than
+    ///      quietly hollowing out the negative. Keep them together.
     uint256 internal constant _HIGH_FIELD_SLOT = CrapsSlots.HIGH_FIELD;
     uint256 internal constant _DAY_STAKED_SLOT = CrapsSlots.DAY_STAKED;
 
@@ -789,9 +786,8 @@ contract CrapsHighRollerGasTest is CrapsPins {
         for (uint256 i = 0; i < writes.length; ++i) if (writes[i] == target) ++n;
     }
 
-    /// @dev A batch holding NO high seat writes NOTHING of the lane's — not the sideboard, not the
-    ///      sideboard. Its ordinary action still writes the day's ONE packed accumulator, whose
-    ///      high half remains zero, and reads the sideboard exactly once on the finishing seat.
+    /// @dev A batch holding NO high seat writes NOTHING of the lane's, and reads the sideboard
+    ///      exactly once on the finishing seat.
     ///
     ///      That one read is the price of paying at finalization: the batch that finishes a field
     ///      pays it, and it cannot know whether a lane is standing beside it without asking. It is

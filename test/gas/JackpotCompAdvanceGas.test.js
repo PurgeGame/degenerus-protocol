@@ -30,7 +30,7 @@ const BATTLE_ENTRY_TOPIC = ethers.id("JackpotBattleEntry(uint64,uint256,uint32,u
 const SETTLED_TOPIC = ethers.id("CrapsBetSettled(uint256,uint32,uint256,uint256)");
 const POT_TOPIC = ethers.id("CrapsBattlePaid(uint256,bytes32,uint32,uint256)");
 const PASS_TOPIC = ethers.id("CrapsPassesCredited(uint32,bool,uint256)");
-// 5214f7498 added the hottest-shooter award: 10% of a scheduled main pot, paid as liquid FLIP.
+// Hottest-shooter award: 10% of a scheduled main pot, paid as liquid FLIP.
 const HOTTEST_TOPIC = ethers.id("CrapsHottestShooterPaid(uint256,bytes32,uint32,uint16,uint256)");
 const RNG_APPLIED_TOPIC = ethers.id("DailyRngApplied(uint24,uint256,uint256)");
 
@@ -96,7 +96,7 @@ async function writeLanes(addr, lenSlot, lanes, level = 0n) {
 
 const holder = (n) => ethers.getAddress("0x" + n.toString(16).padStart(40, "0"));
 
-// JS mirror of JackpotBucketLib.getRandomTraits (hashes the word with TRAIT_BOARD_TAG first).
+// JS mirror of JackpotBucketLib.getRandomTraits (hashes RngTags.JACKPOT_BOARD = 72 with the word first).
 function traitsOf(entropy) {
   const r = hash2(72n, entropy);
   return [

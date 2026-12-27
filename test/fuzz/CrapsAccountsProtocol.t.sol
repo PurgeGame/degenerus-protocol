@@ -81,8 +81,6 @@ contract CrapsAccountsProtocolTest is DeployProtocol {
         return uint32(uint256(vm.load(address(game), bytes32(GameSlots.WALLETS)))) + 5;
     }
 
-
-
     function _idWord(uint32 id) internal view returns (uint256) {
         return uint256(crapsBattle.extsload_g2807007(keccak256(abi.encode(uint256(id), crapsBattle.passCreditsByIdSlot()))));
     }

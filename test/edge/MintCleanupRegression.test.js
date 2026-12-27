@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ticket checkpoint replay and queued-storage regression. The event ABI remains
-// TraitsGenerated(uint32,uint256,uint32); its versioned key now carries an
-// immutable stream identity and absolute low32 offset. Historical owed-salt
-// replay must not be applied to these new domains.
+// Ticket checkpoint event and queued-storage regression. The event ABI is
+// TraitsGenerated(uint32,uint256,uint32); its versioned key carries an
+// immutable stream identity and an absolute low32 offset.
 
 import { readEntriesOwed, entryOwnerRecordSlot } from "../helpers/bucketSeed.js";
 

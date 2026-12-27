@@ -133,7 +133,7 @@ contract CoinflipRecorder {
     }
 }
 
-/// @dev Recorder etched at ContractAddresses.WWXRP: captures mintPrize calls.
+/// @dev Recorder etched at ContractAddresses.WWXRP: captures creditPrize calls.
 contract WwxrpRecorder {
     uint32 public lastTo;
     uint256 public lastAmount;
@@ -192,6 +192,8 @@ contract GoldenTicketArmResolve is Test {
     function setUp() public {
         vm.setNonce(address(this), vm.getNonce(address(this)) + 1024);
         h = new GoldenTicketHarness();
+        // The golden-ticket payout is delegated to the draw module; an empty address would
+        // succeed silently and pay nothing.
         vm.etch(ContractAddresses.GAME_JACKPOT_DRAW_MODULE, address(new DegenerusGameDailyModule()).code);
         vm.etch(ContractAddresses.GAME_WHALE_MODULE, address(new DegenerusGamePassModule()).code);
 

@@ -16,9 +16,7 @@ import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 ///           both recipients, and stops after round 21.
 ///         - no round after the window, at any later century, carries a seed.
 ///         - the seed ADDS to a day's existing stake rather than replacing it.
-///         - the seed never mints WWXRP.
 ///         - a stake lane at its ceiling clamps; the seed rides on top of the stored lane.
-///         - the Coinflip has no GAME-callable seed entry point left.
 contract CenturySeedWindow is DeployProtocol {
     uint256 internal constant SEED_FLIP_DAILY = 200_000;
     uint24 internal constant SEED_FLIP_DAYS = 20;

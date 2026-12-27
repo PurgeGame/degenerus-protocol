@@ -88,7 +88,7 @@ contract SeatTenureDraw is DeployProtocol {
         _finishReadConsumers();
     }
 
-    /// @dev The draw's selection formula, mirrored: 1 + H("SEATDRAW", word) % (len-1).
+    /// @dev The draw's selection formula, mirrored: 1 + H(RngTags.SUBSCRIBER_DRAW = 97, word) % (len-1).
     function _expectedIdx(uint256 word, uint256 len) internal pure returns (uint256) {
         return 1 + (uint256(keccak256(abi.encode(uint256(97), word))) % (len - 1));
     }

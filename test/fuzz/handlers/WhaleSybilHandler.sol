@@ -15,7 +15,7 @@ import {SolvencyObligations} from "../helpers/SolvencyObligations.sol";
 ///         accounting errors under mixed purchase types, whale price mismatches at
 ///         varying levels.
 /// @dev Uses two actor pools: whales (high ETH, few actors) and sybils (low ETH, many actors).
-///      Whale passes use dynamic price lookup to match current level pricing.
+///      Whale pass buys try the 2.4 ETH price first and 4 ETH if that is refused.
 contract WhaleSybilHandler is Test, ChainCallJudge {
     DegenerusGame public game;
     MockVRFCoordinator public vrf;
@@ -181,7 +181,7 @@ contract WhaleSybilHandler is Test, ChainCallJudge {
         ++ghost_advances;
     }
 
-    /// @notice Whale pass purchase with dynamic pricing
+    /// @notice Whale pass purchase at 2.4 ETH per pass, else 4 ETH
     /// @param actorSeed Seed for whale selection
     /// @param qty Raw quantity, bounded to [1, 5]
     function whalePassPurchase(
@@ -194,8 +194,8 @@ contract WhaleSybilHandler is Test, ChainCallJudge {
 
         qty = bound(qty, 1, 5);
 
-        // Whale pass prices vary by level: 2.4 ETH (levels 0-3), 4 ETH (x49/x99)
-        // We try with 2.4 ETH first; if that reverts, try 4 ETH
+        // 2.4 ETH per pass at levels 0-3, 4 ETH after (a boon discounts the first).
+        // Try 2.4 ETH first; if that reverts, try 4 ETH.
         uint256 cost = 2.4 ether * qty;
         if (cost > currentActor.balance) return;
 

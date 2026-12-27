@@ -178,7 +178,6 @@ describe("JackpotTicketRollSilentColdBust", function () {
 
   describe("Part (b) — source-level structural proof: _jackpotTicketRoll's post-Bernoulli path is the single _queueEntries(winner, targetLevel, wholeTicketsToEntries(whole), true) call — no emit, no mintPrize, no consolation", function () {
     it("[02a] `_jackpotTicketRoll` body contains exactly one `_queueEntries(winner, targetLevel, wholeTicketsToEntries(whole), true)` call (rngBypass = true)", function () {
-      // Source-structural proof reads: fs.readFileSync DegenerusGameJackpotModule.sol
       const source = fs.readFileSync(MODULE_SOURCE_PATH, "utf8");
       const body = stripLineComments(
         extractBody(source, "function _jackpotTicketRoll(")

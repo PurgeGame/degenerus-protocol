@@ -31,26 +31,6 @@ import {DegenerusVaultShare} from "../../contracts/DegenerusVault.sol";
 ///         both its parities are empty: leftovers that a boundary crossing, promotion, or
 ///         turbo collapse parks on the write side are re-committed by a later swap and
 ///         drained instead of stranding.
-///
-///         Suite shape:
-///           A  mechanism   — an early-day swap commits the routed cohort and the mid-day
-///                            drain empties BOTH read keys before releasing the latch.
-///           B  regression  — a mid-day request on the penultimate jackpot day must not
-///                            strand the cohort (the original defect's trigger day).
-///           C  control     — identical drive with no mid-day request strands nothing.
-///           D  permanence  — nothing lingers a further full level after the B scenario.
-///           E  early day   — a request on the FIRST jackpot day strands nothing.
-///           F  promotion   — a penultimate-day request whose word NEVER arrives promotes
-///                            onto the final day; the stall-window buys must not strand.
-///           F2 crossing    — a latched batch left undrained across a non-final boundary is
-///                            finished by the pre-RNG gate at both keys; nothing strands.
-///           G  awards-only — a swap fired with no routed buys pending drains the award
-///                            queue alone; nothing strands.
-///           H  freeze      — a buy placed AFTER the mid-day request stays on the write
-///                            side through the whole mid-day drain (it can never resolve
-///                            against that request's word) and still materializes.
-///           I  guard       — the penultimate-day request is served without a swap: no
-///                            latch, read slot stays drained.
 /// @dev The production Game with a read of the foil queue counters.
 contract FoilCountProbe is DegenerusGame {
     function foilCounts() external view returns (uint32 write, uint32 read) {
@@ -475,7 +455,7 @@ abstract contract MiddaySwapHarness is DeployProtocol {
     ///      is false, the request day itself), fire ONE mid-day lootbox request on the day
     ///      whose jackpotCounter reads `middayAtCounter` (255 = never), run the following
     ///      day per `mode`, and run the phase out through the transition. Returns the level
-    ///      that just finished, its whole-ticket price, and whether the request swapped.
+    ///      that just finished and whether the request swapped.
     function _runJackpotPhase(
         uint8 middayAtCounter,
         uint8 mode,
@@ -497,9 +477,9 @@ abstract contract MiddaySwapHarness is DeployProtocol {
             if (middayDay) {
                 requested = true;
                 if (!buyOnMiddayDay) {
-                    // Main daily awards now materialize directly into the live level + 1 buffer
-                    // (95d88f68b), so an awards-only day stages its queue-path award entry
-                    // explicitly: the probe then finds only the award queue at level + 1.
+                    // Main daily awards materialize directly into the live level + 1 buffer, so an
+                    // awards-only day stages its queue-path award entry explicitly: the probe then
+                    // finds only the award queue at level + 1.
                     _settleReadsWithoutRequest();
                     TicketQueueStorage.seed(
                         address(game), _writeKeyOf(L + 1), L + 1, address(0xA3A2D), uint80(4) << 8
@@ -825,8 +805,8 @@ contract MiddaySwapJackpotCohort is MiddaySwapHarness {
         assertTrue(game.jackpotPhase(), "harness: must be inside the jackpot phase");
         uint24 L = _level();
 
-        // Award tickets queued at level + 1. Main daily awards now materialize directly into the
-        // live level + 1 buffer (95d88f68b) and the miner's own mid-day request may already have
+        // Award tickets queued at level + 1. Main daily awards materialize directly into the
+        // live level + 1 buffer and the miner's own mid-day request may already have
         // committed the day-1 early-bird queue, so stage one queued award entry at level + 1
         // (the queue-path award shape) on the write side.
         TicketQueueStorage.seed(address(game), _writeKeyOf(L + 1), L + 1, address(0xA3A2D), uint80(4) << 8);

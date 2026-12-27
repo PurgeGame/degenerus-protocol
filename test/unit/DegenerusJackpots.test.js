@@ -323,7 +323,6 @@ describe("DegenerusJackpots", function () {
         eth(150)
       );
       const ev = await getEvent(tx, jackpots, "BafFlipRecorded");
-      // Eve should appear in the event since she was recorded
       expect(ev.args.id).to.equal(await idOf(coinflip, eve.address));
     });
 
@@ -364,10 +363,7 @@ describe("DegenerusJackpots", function () {
         eth(100)
       );
 
-      // Eve with eth(50) should NOT enter leaderboard (below dan's 100)
-      // But the event is still emitted for the flip recording; the leaderboard just won't change.
-      // Verify that alice still holds top spot (not displaced) by checking jackpot output.
-      // The BafFlipRecorded event is always emitted.
+      // Eve's eth(50) is below dan's 100: the flip is recorded but the board does not change.
       const tx = await recordBafFlipAsCoinflip(
         hre.ethers,
         coinflip,

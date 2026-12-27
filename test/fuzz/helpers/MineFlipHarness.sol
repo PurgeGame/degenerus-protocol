@@ -449,7 +449,7 @@ abstract contract MineFlipHarness is DeployProtocol {
     }
 
     /// @dev The small state of the corroboration tests: two EOAs and the three hostile contracts,
-    ///      no passes, no seats, no loans; enough ETH, FLIP and WWXRP for the small doors.
+    ///      no passes, no loans; enough ETH, FLIP and WWXRP for the small doors.
     function _setupSmall() internal {
         vm.deal(address(this), 400 ether);
         mockVRF.fundSubscriptionWithNative{value: 200 ether}(1);

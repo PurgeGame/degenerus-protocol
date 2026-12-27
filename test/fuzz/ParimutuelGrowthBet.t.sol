@@ -245,7 +245,7 @@ contract ParimutuelGrowthBetTest is DeployProtocol {
     }
 
     // =====================================================================
-    // Century + genesis skips
+    // Century rounds and the round-0 skip
     // =====================================================================
 
     /// _endPhase overwrites _levelPrizePool(x00), but the game serves every century term
@@ -370,7 +370,7 @@ contract ParimutuelGrowthBetTest is DeployProtocol {
     }
 
     // =====================================================================
-    // Stake, access and one-bet-per-address
+    // Closed markets
     // =====================================================================
 
     /// The stake is fixed, so exactly one ticket's worth of FLIP leaves the bettor.
@@ -560,12 +560,11 @@ contract ParimutuelGrowthBetTest is DeployProtocol {
     // Quest
     // =====================================================================
 
-    /// The reward halves per jackpot-phase day and floors to a whole FLIP:
-    /// 150 / 75 / 37 / 18 across the phase's four jackpot days. Days 0 and 1 share the
-    /// top tier — the counter reads 0 only until the first daily jackpot settles, and the
-    /// whole first day prices at 150 rather than dropping a tier when that settlement
-    /// lands. This is the sole corrective for parimutuel's last-mover advantage, so the
-    /// schedule itself is the invariant.
+    /// The reward is 150 FLIP while the phase's day counter reads 0 or 1 and 37 FLIP after
+    /// that. Days 0 and 1 share the top tier: the counter reads 0 only until the first daily
+    /// jackpot settles, and the whole first day prices at 150 rather than dropping when that
+    /// settlement lands. This is the sole corrective for parimutuel's last-mover advantage,
+    /// so the schedule itself is the invariant.
     function testQuestRewardLadderSharesTheTopTierAcrossDayOne() public {
         uint256[3] memory expected = [uint256(150), 150, 37];
         for (uint8 day; day < 3; ++day) {
@@ -694,7 +693,7 @@ contract ParimutuelGrowthBetTest is DeployProtocol {
     }
 
     /// @dev One engine checkpoint at a time. A single mineFlip composes every checkpoint its allowance
-    ///      admits (60d31f775), so an unbounded call can open and close a state inside one transaction.
+    ///      admits, so an unbounded call can open and close a state inside one transaction.
     ///      Offer the smallest allowance (in 250k steps up to the 16.7M ceiling) that makes progress;
     ///      the engine then stops at the next checkpoint boundary it cannot admit, and the state between
     ///      stages is observable. Needs live gas metering (the engine meters with gasleft()).
@@ -719,7 +718,7 @@ contract ParimutuelGrowthBetTest is DeployProtocol {
     }
 
     /// @dev Drive the real game into a live, settled jackpot phase on an ordinary round
-    ///      (level >= 2, clear of the century band) and return that round.
+    ///      (level >= 2) and return that round.
     function _driveToLiveJackpotPhase() internal returns (uint24 round) {
         for (uint256 i = 0; i < 40 && game.currentLvl() < 2; i++) {
             // The seal needs the pool strictly over the level's target.
@@ -811,9 +810,6 @@ contract ParimutuelGrowthBetTest is DeployProtocol {
         );
     }
 
-    /// End to end on the real game: bet during a live jackpot phase, let the protocol
-    /// transition, then claim against the ratchet the transition actually wrote. Nothing
-    /// pushes a result into the market — the outcome is derived from levelPrizePool alone.
     /// A turbo phase pays its whole jackpot in ONE physical day, so its market would
     /// open and shut inside a single advance cycle — minutes, not days. Nobody outside the
     /// mempool could act on that, so a turbo level gets no market at all. Driven one advance
@@ -855,7 +851,7 @@ contract ParimutuelGrowthBetTest is DeployProtocol {
     /// day counter on the way, so a market keyed on the flag alone would stay open there AND quote
     /// the first day's 150 FLIP to the last mover. Driven one checkpoint per call so the span is
     /// observable whenever it outlives a call.
-    /// @dev One mineFlip composes every checkpoint its allowance admits (60d31f775). When the last
+    /// @dev One mineFlip composes every checkpoint its allowance admits. When the last
     ///      draw chunk leaves the transition's declared bound (TRANSITION_CLOSE) in the call, the draws
     ///      end and the transition closes in the same call, and no bet can land between them; this
     ///      fixture's last chunk is admitted only with that much slack, so the ending call is

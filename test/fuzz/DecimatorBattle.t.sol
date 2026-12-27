@@ -621,7 +621,6 @@ contract DecimatorBattleTest is Test {
     }
 
     /// @dev Fund the fixture beyond affordability so the bounds themselves decide the stop.
-    ///      The old 3000-FLIP fixture's duration depended on the replaced random bonus.
     function test_RunBoundsCapRollsAndShooters() public {
         CrapsEngine engine = CrapsEngine(ContractAddresses.CRAPS_ENGINE);
         uint256 word = uint256(keccak256(abi.encode("round200k", uint256(404))));

@@ -31,14 +31,13 @@ import {BitPackingLib} from "../../contracts/libraries/BitPackingLib.sol";
 ///   bountyEligible is an unconditional compatibility view and cannot prove a mint-day write.
 ///
 ///   DECURSE (`GameAfkingModule.decurse`, dispatched through `GameFacade.decurse`): permissionless;
-///   reverts E() if the target's curse is already 0 (no wasted burn); burns exactly PRICE_COIN_UNIT/10
+///   reverts NothingToClaim() if the target's curse is already 0 (no wasted burn); burns exactly PRICE_COIN_UNIT/10
 ///   (100 FLIP) from msg.sender via burnCoin; clears the curse to 0; emits Decursed(msg.sender, target).
 ///   Proven: a clear + the exact 100-FLIP burn + the Decursed expectEmit, a revert-if-already-0, and a
 ///   permissionless clear (a non-owner curer clears another player's curse).
 ///
-/// @dev Reuses the funded-sub + new-day STAGE harness + the canonical-layout seeders from V61CurseSet. The
-///   staleness basis maybeCurse uses is _currentMintDay() == dailyIdx (the monotonic advance counter, == 1 at
-///   fresh deploy), so dailyIdx is seeded to 100 in setUp (field-isolated slot-0 RMW) — irrelevant to the CURE
+/// @dev Seeders come from V61Fixture. The staleness basis maybeCurse uses is _currentMintDay() == dailyIdx
+///   (the monotonic advance counter, == 1 at fresh deploy), so dailyIdx is seeded to 100 in setUp (field-isolated slot-0 RMW) — irrelevant to the CURE
 ///   itself (the curse is seeded directly) but kept consistent with the curse-SET harness. FLIP is minted
 ///   via the GAME-gated coin.mintForGame_g152734; balances read via coin.balanceOf. Seeded-fuzz deterministic.
 ///   Test-only: ZERO contracts/*.sol mutation.
@@ -451,7 +450,7 @@ contract V61CureBountyDecurse is DeployProtocol {
     }
 
     // =========================================================================
-    // Seeders (vm.store on the canonical layout; ported from V61CurseSet)
+    // Day clock and mint-day reads
     // =========================================================================
 
     function _seedClaimable(address who, uint256 amount) internal {

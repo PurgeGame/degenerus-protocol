@@ -29,7 +29,7 @@ contract OverpayToAfking is DeployProtocol {
         vm.warp(block.timestamp + 1 days);
     }
 
-    /// @notice DirectEth mint overpay -> payer afking (previously silently stranded).
+    /// @notice DirectEth mint overpay -> payer afking.
     function test_MintOverpayCreditsAfking() public {
         address buyer = makeAddr("mintOver");
         uint256 cost = 0.01 ether; // 1 whole ticket at level 0
@@ -45,7 +45,7 @@ contract OverpayToAfking is DeployProtocol {
         assertEq(buyer.balance, 0, "no ETH left in wallet / none stranded");
     }
 
-    /// @notice Claimable payKind sending stray ETH -> all of it to afking (was a revert).
+    /// @notice Claimable payKind sending stray ETH -> all of it to afking.
     function test_ClaimablePayWithValueCreditsAfking() public {
         address buyer = makeAddr("claimStray");
         // Fund the buyer's afking so the mint itself can settle from afking, and send
@@ -65,7 +65,7 @@ contract OverpayToAfking is DeployProtocol {
         assertEq(game.afkingFundingOf(buyer), 0.5 ether - 0.01 ether + stray, "stray -> afking");
     }
 
-    /// @notice Bare ETH send to the contract -> sender afking (was prize-pool donation).
+    /// @notice Bare ETH send to the contract -> sender afking.
     function test_PlainSendCreditsAfking() public {
         address sender = makeAddr("plainSender");
         uint256 amt = 0.5 ether;
@@ -79,7 +79,7 @@ contract OverpayToAfking is DeployProtocol {
         assertEq(game.afkingFundingOf(sender), amt, "plain send -> afking");
     }
 
-    /// @notice Whale-pass overpay (fixed price) -> payer afking (was a revert).
+    /// @notice Whale-pass overpay (fixed price) -> payer afking.
     function test_PassOverpayCreditsAfking() public {
         address buyer = makeAddr("passOver");
         uint256 price = 2.4 ether; // early whale-pass unit price, quantity 1

@@ -362,7 +362,7 @@ contract DeityRefundEligibilityTest is DeityRefundBase {
     function test_NormalEnding_Level100_NoRefund() public { _normalAt(100); }
 
     /// @dev The cold-terminal shape: 30 paid deities at 20 ETH and 5,000 ETH leave the whole 5,000
-    ///      for the terminal tickets (previously 600 ETH of it went to refunds).
+    ///      for the terminal tickets.
     function test_NormalEnding_ThirtyFullPriceDeities_WholePotToTickets() public {
         uint96[] memory p = new uint96[](30);
         for (uint256 i; i < 30; ++i) p[i] = 20 ether;

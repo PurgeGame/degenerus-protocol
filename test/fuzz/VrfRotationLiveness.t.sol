@@ -15,7 +15,7 @@ import {GameSlots} from "../helpers/GameSlots.sol";
 /// @notice Proves the protocol stays LIVE after an emergency VRF coordinator/subscription
 ///         rotation. The rotation re-issues an in-flight request on the new coordinator
 ///         (mid-day or daily) so the daily-drain advance gate, the mid-day request, and the
-///         daily-takeover failsafe all stay reachable -- no permanent revert / ~120-day freeze /
+///         Admin retry all stay reachable -- no permanent revert / ~120-day freeze /
 ///         forced premature game-over.
 ///
 ///         Liveness is proven by a POSITIVE outcome (the drain loop reaches
@@ -25,8 +25,8 @@ import {GameSlots} from "../helpers/GameSlots.sol";
 ///         makes these positive-outcome assertions fail naturally.
 ///
 ///         Three rotation branches of updateVrfCoordinatorAndSub (GameOverModule) are
-///         exercised, plus the daily-takeover failsafe (a stalled mid-day re-issue folded into
-///         the daily word after MIDDAY_RNG_STALL_TIMEOUT):
+///         exercised, plus the 20-hour Admin retry of a re-issue the new coordinator leaves
+///         unanswered:
 ///           1. Mid-day in flight (LR_MID_DAY==1): re-issue lands in the reserved
 ///              slot N via the mid-day fulfillment branch.
 ///           2. Daily in flight, rngWordCurrent==0: re-issue fills rngWordCurrent
@@ -48,8 +48,7 @@ contract VrfRotationLiveness is DeployProtocol {
     /// @dev LR_MID_DAY occupies byte 28 of lootboxRngPacked (bit offset 224, mask 0xFF).
     uint256 private constant LR_MID_DAY_BIT = 224;
 
-    /// @dev MIDDAY_RNG_STALL_TIMEOUT (AdvanceModule), and subscription funding above the mid-day
-    ///      native floor.
+    /// @dev Extra time past the next-day boundary that a stalled re-issue is left unanswered.
     uint48 private constant MIDDAY_RNG_STALL_TIMEOUT = 4 hours;
     uint96 private constant MIDDAY_SUB_FUNDING = 40 ether;
 
@@ -66,7 +65,7 @@ contract VrfRotationLiveness is DeployProtocol {
     // Storage-read helpers (slots authoritative per forge inspect)
     // ──────────────────────────────────────────────────────────────────────
 
-    /// @dev Read LR_INDEX (the low bits of lootboxRngPacked at slot 34).
+    /// @dev The write buffer selector (0 or 1).
     function _readLootboxRngIndex() internal view returns (uint48) {
         return RecyclingState.writeBuffer(address(game));
     }
@@ -187,9 +186,8 @@ contract VrfRotationLiveness is DeployProtocol {
     }
 
     /// @dev Deploy a freshly-funded 2nd MockVRFCoordinator and ADMIN-prank
-    ///      updateVrfCoordinatorAndSub to repoint the game at it. Resets _lastFulfilledReqId
-    ///      since the new mock has its own request counter. Funds the new subscription above
-    ///      the mid-day native floor so a re-issued mid-day request passes it.
+    ///      updateVrfCoordinatorAndSub to repoint the game at it. Funds the new subscription
+    ///      above the mid-day native floor so a re-issued mid-day request passes it.
     function _rotateTo() internal returns (MockVRFCoordinator newVRF) {
         newVRF = new MockVRFCoordinator();
         uint256 newSubId = newVRF.createSubscription();
@@ -256,7 +254,7 @@ contract VrfRotationLiveness is DeployProtocol {
         _lastFulfilledReqId = newVRF.lastRequestId();
 
         // POSITIVE: the real VRF word landed in the SAME preserved slot N -- the callback
-        // stores it and the next keeper call publishes it on that buffer first (60d31f775),
+        // stores it and the next keeper call publishes it on that buffer first,
         // before the drained cohort lets the engine move on.
         uint256 reissued = newVRF.lastRequestId();
         vm.recordLogs();
@@ -380,12 +378,11 @@ contract VrfRotationLiveness is DeployProtocol {
     }
 
     // ══════════════════════════════════════════════════════════════════════
-    // Daily-takeover failsafe + mid-day request reachability
+    // Retry of a stalled re-issue + mid-day request reachability
     // ══════════════════════════════════════════════════════════════════════
 
-    /// @notice Stalled re-issue failsafe after rotation: if the NEW coordinator also stalls the
-    ///         re-issued mid-day request, the next day's daily advance waits on it (the old
-    ///         "promote to the daily request" takeover was removed, 60d31f775/6d0e64b09; a
+    /// @notice Stalled re-issue after rotation: if the NEW coordinator also stalls the
+    ///         re-issued mid-day request, the next day's daily advance waits on it (a
     ///         mid-day request that bleeds past midnight blocks the daily request until it
     ///         lands). The Admin retry re-sends it on the new coordinator WITHOUT advancing
     ///         lootboxRngIndex (no double-advance), the late stalled re-issue is rejected, the
@@ -526,7 +523,7 @@ contract VrfRotationLiveness is DeployProtocol {
     ///         request through mineFlip on the new coordinator succeeds -- advances the index and
     ///         fires a request -- proving the request path is reachable post-rotation.
     function test_middayRequestReachableAfterRotation(uint256 vrfWord) public {
-        // Exclude {0,1}: rawFulfillRandomWords ignores them. Also exclude the value whose ^0xBEEF next-day word would be 1.
+        // Exclude {0,1}: rawFulfillRandomWords ignores them.
         vm.assume(vrfWord != 0 && vrfWord != 1);
         vm.assume((vrfWord ^ 0xBEEF) != 1);
 
@@ -546,7 +543,7 @@ contract VrfRotationLiveness is DeployProtocol {
         // --- Set up a fresh mid-day condition on the new coordinator. ---
         // Advance one more full day so today's daily RNG is recorded (the mid-day request's
         // _recordedDailyWord(currentDay)!=0 gate), then create pending lootbox ETH + a
-        // ticket-queue entry and fund the new subscription above the mid-day native floor.
+        // ticket-queue entry.
         vm.warp(block.timestamp + 1 days);
         uint256 nextDayWord = vrfWord ^ 0xBEEF;
         // Map both forbidden words to a safe value: 0 (XOR cancellation when vrfWord==0xBEEF)

@@ -77,7 +77,7 @@ contract FlipEmissionSeeds is DegenesisDeployProtocol {
     }
 
     // =====================================================================
-    //          2 + 3. SURVIVAL mint-to-wallet + auto-rebuy LATCH
+    //       2 + 3. SURVIVAL folds into claimable + auto-rebuy LATCH
     // =====================================================================
 
     function test_SdgnrsSeedWinsFoldIntoClaimable_LatchArmsAtRound21() public {

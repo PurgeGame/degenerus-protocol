@@ -36,8 +36,8 @@ contract DeadVrfGasSeeder is DeadVrfSeeder {
 
     function seedFinalBatch(uint24 lvl) external returns (uint256 expectedUncreated) {
         snapShift = 1;
-        // The finishing batch has 2,542 queued records across all three domains,
-        // two foil-queue boundary steps and 256 trait reads: exactly 2,800 units.
+        // The finishing batch has 2,542 queued records across all three domains
+        // and 256 trait reads.
         for (uint256 t; t < 256; ++t) {
             _seedBucket(lvl, uint8(t), address(0xC4EA7ED), 1);
         }
@@ -67,11 +67,11 @@ contract DeadVrfGasSeeder is DeadVrfSeeder {
 
 /// @dev Setup runs before the measured transaction, so all production storage starts cold.
 ///      Measure the real Game -> Advance -> GameOver path, including call overhead and a
-///      conservative 21,064 intrinsic gas allowance. The dead tally is checkpointed per record
-///      under declared gas bounds (MineFlipGasBounds TERMINAL_*; 60d31f775), not a fixed
-///      2,800-unit batch, so the engine spends whatever allowance it is given. Owner rule: no
-///      bound on a whole transaction; a realistic 10M allowance must succeed and progress, and the
-///      ending must complete through such calls with the exact fixed payout.
+///      conservative 21,192 intrinsic gas allowance. The dead tally is checkpointed per record
+///      under declared gas bounds (MineFlipGasBounds TERMINAL_*), so the engine spends
+///      whatever allowance it is given. Owner rule: no bound on a whole transaction; a realistic
+///      10M allowance must succeed and progress, and the ending must complete through such calls
+///      with the exact fixed payout.
 abstract contract DeadVrfEndingGasFixture is DeployProtocol {
     uint256 internal constant INTRINSIC = 21_192;
     uint256 internal constant REALISTIC = 10_000_000;

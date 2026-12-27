@@ -48,8 +48,7 @@ contract RedemptionLootboxReserveLeg is RedemptionCloseTools {
     uint256 internal constant BP_COINFLIP_TIER_SHIFT = 48;
 
     /// @dev sDGNRS funding / burn sizing mirrors V62RedemptionReentrancy: large enough that the
-    ///      175% MAX roll yields a multi-ETH lootbox half (so the Game-side 5-ETH-chunk loop
-    ///      runs more than once).
+    ///      175% MAX roll yields a multi-ETH lootbox half (so the order holds several boxes).
     uint256 internal constant PLAYER_FUNDING = 80_000_000_000e12;
     uint256 internal constant BURN_AMOUNT = 10_000_000_000e12;
 
@@ -206,9 +205,9 @@ contract RedemptionLootboxReserveLeg is RedemptionCloseTools {
         assertGt(lootboxEth, 0);
     }
 
-    /// @notice Same claim with the claimant holding live boon state. The lootbox resolution then
-    ///         delegatecalls BoonModule.checkAndClearExpiredBoon (any-boon-bits gate) one frame
-    ///         deeper and must still settle.
+    /// @notice Same claim with the claimant holding live boon state. The nested
+    ///         BoonModule.rollBoxBoons delegatecall then also runs checkAndClearExpiredBoon
+    ///         (any-boon-bits gate) and the claim must still settle.
     function test_LiveClaimSettlesWithBoonStateFromReserve() public {
         (uint32 dayD, uint256 ethDirect,) = _burnResolveAndFundReserve();
         _injectBoonState(player);

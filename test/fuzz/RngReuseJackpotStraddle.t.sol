@@ -9,8 +9,8 @@ import {Vm} from "forge-std/Vm.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
 
-/// @title RngReuseJackpotStraddle — PoC for the daily-jackpot pending-settlement
-///        wall-day straddle that reuses the prior day's VRF word.
+/// @title RngReuseJackpotStraddle — a day left unfinished across a wall-day boundary never
+///        lends its VRF word to the next day.
 ///
 /// @notice In the jackpot phase, the "fresh daily jackpot" leg
 ///         (the daily jackpot stage in the advance module) sets
@@ -143,7 +143,7 @@ contract RngReuseJackpotStraddleTest is DeployProtocol {
         assertEq(game.currentDayView_g542950(), D, "the wall clock alone adds no logical day");
         uint24 D1 = D + 1;
 
-        // Advance + fulfill: the clamp seals day D (deferred half on wordD), then D+1 asks fresh.
+        // Advance + fulfill: day D completes (deferred half on wordD), then D+1 asks fresh.
         uint256 wordD1 = _advanceUntilWordRecorded(D1);
 
         emit log_named_uint("[pending] rngWordForDay(D+1) after fix", wordD1);
@@ -164,15 +164,10 @@ contract RngReuseJackpotStraddleTest is DeployProtocol {
     ///         the jackpot module's daily leg) has NOT run yet. So
     ///         `dailyJackpotCoinTicketsPending == false` here by construction.
     function testFix_TransitionStraddle_DPlus1GetsFreshWord() public {
-        // _driveToJackpotPhase() returns the instant jackpotPhase() flips true — i.e.
-        // immediately after STAGE_ENTERED_JACKPOT, before the pending-set advance.
-        // dailyJackpotCoinTicketsPending is FALSE here (sole writer is the later daily jackpot leg),
-        // so this proves the fix covers the non-pending break point too.
-        // The engine composes the jackpot entry with the first jackpot stages in one call when the
-        // allowance covers them (60d31f775), so the old post-entry break point is not a separate
-        // step any more. The transition straddle is taken at the same day's last checkpoint
-        // before the entry: the transition word is applied, the lock is held, and the next chunk
-        // is the consolidation that enters the jackpot phase (pending flag false by construction).
+        // The checkpoint is the day's last step before the jackpot entry: the transition word is
+        // applied, the lock is held and the pending flag is false. The engine can compose the
+        // entry with the first jackpot stages in one call, so the drive snapshots each step and
+        // rolls back the one that enters.
         _driveToTransitionCheckpoint();
         uint24 D = game.currentDayView_g542950();
         uint256 wordD = game.rngWordForDay(D);
@@ -186,8 +181,8 @@ contract RngReuseJackpotStraddleTest is DeployProtocol {
         vm.warp(block.timestamp + 1 days + 1);
         assertEq(game.currentDayView_g542950(), D, "transition: the wall clock alone adds no logical day");
         uint24 D1 = D + 1;
-        // Advance + fulfill: the clamp processes day D's jackpot sequence on wordD, then
-        // the wall-day requests its own fresh word.
+        // Advance + fulfill: day D's jackpot sequence runs on wordD, then the wall day
+        // requests its own fresh word.
         uint256 wordD1 = _advanceUntilWordRecorded(D1);
         assertTrue(game.jackpotPhase(), "transition: day D entered the jackpot phase on its own word");
 
@@ -206,10 +201,9 @@ contract RngReuseJackpotStraddleTest is DeployProtocol {
     bytes4 private constant INSUFFICIENT_GAS = bytes4(keccak256("InsufficientExecutionGas()"));
 
     /// @dev One engine step at the smallest of three allowances that admits the next chunk. The
-    ///      engine keeps admitting chunks while the allowance covers the next declared bound
-    ///      (60d31f775), so an unbounded call would run a whole jackpot day; small allowances
-    ///      stop between stages like the old one-stage-per-advance flow. Returns false when the
-    ///      engine has nothing to do now (NoWork / RngNotReady).
+    ///      engine keeps admitting chunks while the allowance covers the next declared bound, so
+    ///      an unbounded call runs a whole jackpot day; small allowances stop between stages.
+    ///      Returns false when the engine has nothing to do now (NoWork / RngNotReady).
     function _step() internal returns (bool) {
         uint256[3] memory allowances = [uint256(1_500_000), 4_500_000, 8_700_000];
         for (uint256 k; k < 3; ++k) {

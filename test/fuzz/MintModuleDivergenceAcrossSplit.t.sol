@@ -12,7 +12,7 @@ import {RecyclingState} from "../helpers/RecyclingState.sol";
 // an immutable (stream, group) identity, so the traits written to
 // `lvlTraitEntry[lvl][0..255]` must be byte-identical however the work is split.
 //
-// Cross-path oracle (D-TST03-02): from ONE seeded pre-state (snapshot), Path A
+// Cross-path oracle: from ONE seeded pre-state (snapshot), Path A
 // drains the cohort contiguously in a single ample-gas worker call; after
 // reverting to the snapshot, Path B drives the same worker with bounded gas so
 // every call admits only a short aligned prefix and resumes from the persisted
@@ -65,11 +65,11 @@ contract MintModuleDivergenceAcrossSplitTest is DeployProtocol {
     // Scenario constants
     // -------------------------------------------------------------------------
 
-    /// @dev Deterministic anchor owed value (D-TST03-03): two contiguous solo runs
+    /// @dev Deterministic anchor owed value: two contiguous solo runs
     ///      (nine 32-entry runs + 12) against many short bounded-gas runs.
     uint32 private constant ANCHOR_OWED = 300;
 
-    /// @dev Boundary-fuzz range (D-TST03-01). [293, 492] spans contiguous trajectories of
+    /// @dev Boundary-fuzz range. [293, 492] spans contiguous trajectories of
     ///      ten to sixteen 32-entry solo runs, with and without a short tail, so the contiguous
     ///      path itself crosses every run-boundary shape the split path is compared with.
     uint32 private constant BOUNDARY_OWED_FLOOR = 293;
@@ -183,7 +183,7 @@ contract MintModuleDivergenceAcrossSplitTest is DeployProtocol {
     }
 
     // =========================================================================
-    // Path-A and Path-B drivers (cross-path equality per D-TST03-02)
+    // Path-A and Path-B drivers (cross-path equality)
     // =========================================================================
 
     /// @dev Path A: one worker call with ample gas runs every admitted solo run to completion.
@@ -267,7 +267,7 @@ contract MintModuleDivergenceAcrossSplitTest is DeployProtocol {
     }
 
     // =========================================================================
-    // Deterministic anchor (D-TST03-03)
+    // Deterministic anchor
     // =========================================================================
 
     /// @notice Cross-path equality for the anchor scenario: owed=300 at level 1, drained
@@ -289,10 +289,10 @@ contract MintModuleDivergenceAcrossSplitTest is DeployProtocol {
     }
 
     // =========================================================================
-    // Boundary fuzz overlay (D-TST03-01 — owed in [293, 492])
+    // Boundary fuzz overlay (owed in [293, 492])
     // =========================================================================
 
-    /// @notice D-TST03-01 boundary fuzz overlay over owed in [293, 492]; the bounded-gas
+    /// @notice Boundary fuzz overlay over owed in [293, 492]; the bounded-gas
     ///         schedule phase is derived from owed so run lengths vary across seeds.
     function testFuzz_MintDiv_BoundaryOwedCrossPath(uint32 owed) public {
         vm.assume(owed >= BOUNDARY_OWED_FLOOR && owed <= BOUNDARY_OWED_CEIL);

@@ -140,8 +140,7 @@ contract BigRecordPoolTest is DegenesisDeployProtocol {
     function testFirstClaimAccruesFromDeploy() public {
         _warpToDay(12);
         uint256 pool = coinflip.recordPool();
-        uint256 expected = (pool * (SHARE_FLOOR_BPS + 11 * SHARE_PER_DAY_BPS)) /
-            10_000;
+        uint256 expected = (pool * (SHARE_FLOOR_BPS + 11 * SHARE_PER_DAY_BPS)) / 10_000;
 
         assertEq(
             _arm(RECORD_KIND_SPIN, player, 10 ether),
@@ -263,8 +262,8 @@ contract BigRecordPoolTest is DegenesisDeployProtocol {
             "spin pays 10%"
         );
 
-        // The luckbox clock did not restamp on the spin claim: it still pays 30%
-        // of what remains, not the 20% floor.
+        // The luckbox clock did not restamp on the spin claim: it still pays 10%
+        // of what remains, not the 5% floor.
         uint256 remaining = coinflip.recordPool();
         uint256 boxShare = (remaining *
             (SHARE_FLOOR_BPS + 10 * SHARE_PER_DAY_BPS)) / 10_000;
@@ -328,7 +327,7 @@ contract BigRecordPoolTest is DegenesisDeployProtocol {
     function testClaimCreditCannotRearmFlipRecord() public {
         _selfDeposit(player, FLIP_MIN);
 
-        // Inflate the pool so the floor share (20%) dwarfs the next mark.
+        // Inflate the pool so the floor share (5%) dwarfs the next mark.
         vm.prank(GAME);
         coinflip.fundRecordPool(10_000_000);
 
@@ -370,9 +369,8 @@ contract BigRecordPoolTest is DegenesisDeployProtocol {
         assertEq(paid, expected, "the leg pays shareBps of rewardPool/500");
     }
 
-    // The BAF weighted-draw surface (the top-day-bettor board's replacement) is
-    // pinned in test/fuzz/BafWeightedDraw.t.sol; this suite keeps only the record
-    // behaviours.
+    // The BAF weighted draw is pinned in test/fuzz/BafWeightedDraw.t.sol; this suite
+    // keeps only the record behaviours.
 
     // ---------------------------------------------------------------------
     // Helpers

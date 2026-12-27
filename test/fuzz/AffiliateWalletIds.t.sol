@@ -140,9 +140,6 @@ abstract contract AffiliateIdFixture is DeployProtocol {
         }
     }
 
-    /// @dev Every slot the bootstrap constructor writes: the two protocol code infos and their
-    ///      referral words, each bootstrap code's info and side-map owner, and each bootstrap
-    ///      player's referral word.
     // ---------------------------------------------------------------------
     // Storage readers
     // ---------------------------------------------------------------------
@@ -507,7 +504,7 @@ abstract contract AffiliateIdFixture is DeployProtocol {
     }
 
     // ---------------------------------------------------------------------
-    // ID truth (plan section 0): every nonzero ID Affiliate stores is the canonical ID of its key
+    // ID truth: every nonzero ID Affiliate stores is the canonical ID of its key
     // ---------------------------------------------------------------------
 
     function _assertWordTruth(address p) internal view {
@@ -630,7 +627,7 @@ contract AffiliateWalletIdsTest is AffiliateIdFixture {
         );
     }
 
-    /// @dev Roots 0-4 as the golden layout lists them, each read raw and checked against its view.
+    /// @dev The four namespaced roots (0-3), each read raw and checked against its view.
     function test_StorageRootsMatchTheViews() public {
         address o = makeAddr("rootOwner");
         address b = makeAddr("rootBuyer");
@@ -1049,7 +1046,7 @@ contract AffiliateWalletIdsTest is AffiliateIdFixture {
         bytes32[6] memory routes = [VAULT_CODE, DGNRS_CODE, VAULT_CODE, DGNRS_CODE, VAULT_CODE, DGNRS_CODE];
         uint32[3][6] memory expected;
         for (uint256 i; i < 6; ++i) {
-            // Address resolution (the pre-ID semantics), mapped to IDs.
+            // Address resolution, mapped to IDs.
             address owner = affiliate.getReferrer(buyers[i]);
             address up1 = affiliate.getReferrer(owner);
             expected[i] = [_id(owner), _id(up1), _id(affiliate.getReferrer(up1))];
@@ -1460,7 +1457,7 @@ contract AffiliateWalletIdsTest is AffiliateIdFixture {
         _assertIds(z, _id(o2), _id(o), 1);
         assertEq(affiliate.getReferrer(z), o2);
 
-        // A pending bootstrap owner one hop up zeroes it and every later hop.
+        // A default code over a bootstrap player: its bootstrap owner is one hop up, then VAULT.
         address w = makeAddr("vwPendingUp");
         _refer(w, _dflt(P_A));
         _assertIds(w, _id(P_A), _id(OWN_A), 1);

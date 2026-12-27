@@ -4,10 +4,9 @@ pragma solidity 0.8.38;
 import {DegenesisDeployProtocol} from "./helpers/DeployProtocol.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 
-/// @notice Former gap-packing regressions: only requested logical rounds can settle.
-///         Packed boundary, raw-bit independence and the Game-only request hook remain covered.
-///         The Game requests days contiguously and applies each word once, so duplicate or
-///         out-of-order settlement inputs are unreachable and no longer tested.
+/// @notice Only requested logical rounds can settle. Covers packed boundaries, raw-bit
+///         independence and the Game-only request hook. The Game requests days contiguously and
+///         applies each word once, so duplicate and out-of-order settlement inputs are unreachable.
 contract CoinflipCompactGapTest is DegenesisDeployProtocol {
     function setUp() public { _deployProtocol(); }
 

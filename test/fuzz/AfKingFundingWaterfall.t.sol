@@ -21,7 +21,6 @@ import {GameSlots, GameSlotKeys} from "../helpers/GameSlots.sol";
 ///     unsettled rewards are forfeited;
 ///   - the Vault and sDGNRS seats are never removed: they are settled and paused, and resume
 ///     automatically on the first day they can pay again.
-///   - No settable exemption flag exists: the carve-out is the pinned wallet-ID equality.
 contract AfKingFundingWaterfall is DeployProtocol {
 
     mapping(address => uint32) private _aidCache;

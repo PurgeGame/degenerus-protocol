@@ -303,7 +303,7 @@ abstract contract DegenesisHarness is DegenesisDeployProtocol {
     }
 
     // =====================================================================
-    // Reference model (spec §4, §5; module _degenesisOutcome)
+    // Reference model (module _degenesisOutcome)
     // =====================================================================
 
     function _target(uint256 c) internal pure returns (uint256) {

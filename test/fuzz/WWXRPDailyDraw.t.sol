@@ -324,7 +324,7 @@ contract WWXRPDailyDrawTest is DeployProtocol {
         assertEq(wwxrp.drawMultBps(0), 10_000, "1.0x at zero activity");
         assertEq(wwxrp.drawMultBps(30_000), 30_000, "3.0x at cap");
         assertEq(wwxrp.drawMultBps(1_000_000), 30_000, "saturates past cap");
-        // Old decimator cap (235 pts): base 17_049 -> 10_000 + 7_049*20_000/7_833.
+        // Segment-A knee (235 pts): base 17_049 -> 10_000 + 7_049*20_000/7_833.
         assertEq(wwxrp.drawMultBps(235), 27_998, "seg-A knee");
         // Monotonic through the knees.
         uint256 prev = wwxrp.drawMultBps(0);
@@ -596,13 +596,12 @@ contract WWXRPDailyDrawTest is DeployProtocol {
     }
 
     // ──────────────────────────────────────────────────────────────────────
-    // Returns: derivation equivalence, rates, and weight proportionality
+    // Returns: derivation equivalence and activity weighting
     // ──────────────────────────────────────────────────────────────────────
 
     /// @notice Pin the contract's outcome derivation to the mirrored formula
-    ///         across 10 arbitrary words delivered through the REAL pipeline.
-    ///         This equivalence is what licenses the pure-mirror statistical
-    ///         tests below to speak for the contract.
+    ///         across no-prize, BIG and SMALL words delivered through the REAL
+    ///         pipeline.
     function test_PreviewMatchesMirroredDerivationAcrossDays() public {
         _bootstrap();
         for (uint256 i = 0; i < 10; i++) {

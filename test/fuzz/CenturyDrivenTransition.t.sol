@@ -89,6 +89,7 @@ contract CenturyDrivenTransitionTest is DeployProtocol {
         vm.store(address(game), slot, bytes32(word));
     }
 
+    /// @dev Zero futurePrizePool (the high half of the packed pools slot), keeping next.
     function _clearFuturePool() internal {
         uint256 packed = uint256(
             vm.load(address(game), bytes32(PRIZE_POOLS_PACKED_SLOT))

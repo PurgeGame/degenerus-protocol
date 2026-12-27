@@ -38,9 +38,9 @@ import {GameSlots} from "../helpers/GameSlots.sol";
 
 contract TicketQueueReleaseGasTest is DeployProtocol {
     // ---- DegenerusGameStorage slot constants (see MintModuleDivergenceAcrossSplit) ----
-    /// @dev ticketQueue (mapping(uint24 => uint256[])) — slot 12.
+    /// @dev ticketQueue (mapping(uint24 => uint256[])).
     uint256 private constant SLOT_TICKET_QUEUE = GameSlots.TICKET_QUEUE;
-    /// @dev packed slot 14: ticketCursor (uint32) offset 0; ticketLevel (uint24) offset 4.
+    /// @dev Packed slot: ticketCursor (uint32) offset 0; ticketLevel (uint24) offset 4.
     uint256 private constant SLOT_TICKET_CURSOR_LEVEL = GameSlots.TICKET_CURSOR;
     /// @dev lootboxRngPacked — slot 33 (low 48 bits = lootboxRngIndex, defaults to 1).
     uint256 private constant SLOT_LOOTBOX_RNG_PACKED = GameSlots.LOOTBOX_RNG_PACKED;
@@ -85,8 +85,8 @@ contract TicketQueueReleaseGasTest is DeployProtocol {
     }
 
     function _armEntropy(address host) private {
-        // Entropy word for runTicketWork_g1150's _lootboxWord(lrIndex-1)
-        // read (lrIndex defaults to 1 → index 0).
+        // Publishes the word that runTicketWork_g1150 reads from the read buffer
+        // (physical buffer 0).
         RecyclingState.seedWord(host, uint48(0), bytes32(uint256(keccak256("ticket-queue-release-gas-entropy"))));
     }
 

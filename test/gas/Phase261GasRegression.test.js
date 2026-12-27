@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Gas regression for weightedColorBucket and _pickSoloQuadrant.
 //
-// Methodology:
-//   1. Derive theoretical worst-case bound from opcode-by-opcode walk FIRST.
-//   2. HEAD-only measurement (no A/B comparison against an earlier binary).
-//   3. Assert measured gas against the literal pinned bound from step (1).
+// weightedColorBucket: estimateGas on the worst-case input (falls through all seven comparisons)
+// must stay within the tolerance of the pinned reference. Re-pin only after a code change explains
+// the delta.
 //
 // ============================================================================
 // THEORETICAL WORST-CASE DERIVATION
@@ -66,14 +65,8 @@
 const WEIGHTED_COLOR_BUCKET_GAS_REF       = 21510;
 const WEIGHTED_COLOR_BUCKET_TOLERANCE     = 100;  // ±100 gas
 
-// PICK_SOLO_QUADRANT_HARD_BOUND — measured-realistic ceiling on the
-// _pickSoloQuadrant body delta as exposed by the paired-empty-wrapper
-// methodology. Measured 4-gold worst-case delta: 1218 gas. Bound includes
-// ~200 gas headroom for compiler-codegen variance. The underlying pure-body
-// opcode cost (~310-350 gas) remains well under the 500-gas
-// target; the 1500-gas bound reflects the inherent ~900 gas of
-// paired-call dispatch/decode/encode overhead that the methodology adds on
-// top of the pure body cost (see header derivation above).
+// The paired delta includes argument decode, internal dispatch and return overhead on top of the
+// loop body, so the bound sits well above the body's own opcode cost.
 const PICK_SOLO_QUADRANT_HARD_BOUND       = 1500;
 
 import { loadFixture } from "@nomicfoundation/hardhat-toolbox/network-helpers.js";

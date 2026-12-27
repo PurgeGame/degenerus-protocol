@@ -149,9 +149,7 @@ describe("LootboxWholeTicket", function () {
     it("contracts/modules/DegenerusGameLootboxModule.sol contains the exact uint32(rollSeed >> 224) % uint32(QTY_SCALE) Bernoulli pattern", function () {
       const source = fs.readFileSync(MODULE_SOURCE_PATH, "utf8");
 
-      // Ticket-queue-path Bernoulli gate. The pattern below is the load-bearing
-      // drift detector — if production reformats this expression, the tester
-      // contract above MUST be updated in lock-step.
+      // Ticket-queue-path Bernoulli gate.
       const bernoulliPattern =
         /\(uint32\(rollSeed >> 224\)\s*%\s*uint32\(QTY_SCALE\)\)\s*<\s*frac/;
       expect(
@@ -704,8 +702,6 @@ describe("LootboxWholeTicket", function () {
   });
 
   describe("field-consistency invariants for the unified ticket-queue path", function () {
-
-
     it("[07b] the `LootBoxOpened` emit threads the `index` parameter into the `lootboxIndex` slot", function () {
       const source = fs.readFileSync(MODULE_SOURCE_PATH, "utf8");
       // The per-roll 7-arg emit signature is

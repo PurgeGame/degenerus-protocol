@@ -16,14 +16,14 @@ import {IDegenerusGame} from "../../contracts/interfaces/IDegenerusGame.sol";
 ///         (the re-split) — and both must obey the same freeze discipline, otherwise a
 ///         player who sees a losing day coming could pull the carry out around it.
 ///
-///         The freeze rests on two facts that are asserted here rather than assumed:
+///         The freeze rests on two facts:
 ///           * `rngWordCurrent` is written ONLY under `rngLockedFlag`
 ///             (`GameFacade.rawFulfillRandomWords`), so the resolving word is never public while
 ///             the lock is down; and
 ///           * every carry mutator, ON A POSITION THAT HOLDS A CARRY, reverts until today's
-///             flip is APPLIED — which covers the whole span in which a word can be knowable
-///             but unconsumed, and the pre-request gap before it as well. Arming auto-rebuy
-///             is NOT gated: no carry exists yet, so nothing can be front-run.
+///             flip is APPLIED (asserted here) — which covers the whole span in which a word
+///             can be knowable but unconsumed, and the pre-request gap before it as well.
+///             Arming auto-rebuy is NOT gated: no carry exists yet, so nothing can be front-run.
 ///         Together those make "observe the word, then move the position" unreachable.
 ///
 ///         The gate is that settlement marker rather than `rngLocked()`: the lock outlives
@@ -181,6 +181,8 @@ contract CoinflipRebuyExitAndTakeProfit is DeployProtocol {
     /// that follow settlement keep it up). The carry has already resolved through day 3's
     /// word and rides day 4, unrequested — so the exit pays out exactly as it would after
     /// the unlock. The mocked lock is the point: it must not gate this path.
+    /// Also the control for scenario A: with no intervening loss the exit DOES pay the carry
+    /// out, so A is proving the loss settles, not merely that the exit pays nothing.
     function test_ExitOpensOnceTodaysFlipResolvedUnderHeldLock() public {
         uint256 stake = _enterRebuyWithStake(0);
         _resolveDay(3, true);
@@ -459,7 +461,7 @@ contract CoinflipRebuyExitAndTakeProfit is DeployProtocol {
     }
 
     // ---------------------------------------------------------------------
-    // F. A deposit can never land on an already-resolved day
+    // Take-profit input bounds
     // ---------------------------------------------------------------------
 
     /// The structural freeze for the stake leg: deposits target
@@ -553,7 +555,7 @@ contract CoinflipRebuyExitAndTakeProfit is DeployProtocol {
             vm.prank(player);
             coinflip.playCoinflip(0, 100);
 
-            // coinflipAmount reads the stake at _targetFlipDay() == wallDay + 1.
+            // coinflipAmount reads the stake at _targetFlipDay(), here day d + 1.
             assertGt(
                 coinflip.coinflipAmount(player),
                 0,

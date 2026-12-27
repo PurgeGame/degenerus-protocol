@@ -132,8 +132,8 @@ contract BattleHarness is CrapsViews {
         return _slotIndexOf(slot) != 0;
     }
 
-    /// @dev What ONE window of a day puts up before the multiplier — the day's budget split seven
-    ///      ways. Exposed so a suite can pin the split without arming and settling a window.
+    /// @dev What ONE window of a day puts up before the multiplier: its size's share of the day's
+    ///      ladder. Exposed so a suite can pin the split without arming and settling a window.
     function boostBaseAt(uint64 slot) external view returns (uint256) {
         return _boostBase(_slotWindow(slot));
     }
@@ -170,10 +170,8 @@ contract BattleHarness is CrapsViews {
         return _roundBoost(units);
     }
 
-
-
     /// @dev A slot's WHOLE boost in granules — the band's pick off the settling word plus every
-    ///      donation on it — before any rationing.
+    ///      donation on it — before rounding.
     function boostUnitsAt(uint64 slot) external view returns (uint256) {
         Window memory w = _slotWindow(slot);
         unchecked {
@@ -228,7 +226,7 @@ contract CrapsBattleTest is CrapsPins {
 
     /// @dev Three boards posting the same seven chips in different shapes — the strategies that
     ///      are supposed to share a battle, since composition is not a term.
-    // Chip COUNTS now, not amounts: seven of the round's ten, wherever the entrant wants them.
+    // Chip COUNTS, not amounts: seven of the round's ten, wherever the entrant wants them.
     // The slot fixes what a chip is worth, so one allocation enters any battle.
     /// @dev The packed forms of the two stock allocations, for fixtures that read a slip back.
     ///      Three bits a leg, in board order.
@@ -333,7 +331,7 @@ contract CrapsBattleTest is CrapsPins {
     }
 
     /// @dev Shut onto a table WITHOUT settling — for fixtures that want the field standing still,
-    ///      or that mean to drive the resolve themselves. Settling is what pays now, so a fixture
+    ///      or that mean to drive the resolve themselves. Settling is what pays, so a fixture
     ///      asserting on a scoreboard has to stop here.
     function _closeSlot(uint128 bank, uint128 goal, uint24 su, uint48 index, uint256 word)
         internal
@@ -657,7 +655,7 @@ contract CrapsBattleTest is CrapsPins {
 
         // Half the field settled is not a verdict, and a verdict is what pays.
         vm.recordLogs();
-        craps.resolveSeats(slot, 1); // explicit test-only seat checkpoint, independent of retired ABI budget
+        craps.resolveSeats(slot, 1); // settle one seat only
         assertEq(_potsIn(vm.getRecordedLogs()).length, 0, "a half-resolved field paid its leader");
         assertEq(craps.bonusCursorOf(slot), 1, "half-field checkpoint actually visited");
         assertFalse(craps.battleOf(_slotKeyOf(slot)).finalized, "half a field read as final");
@@ -666,9 +664,6 @@ contract CrapsBattleTest is CrapsPins {
         assertTrue(craps.battleOf(_slotKeyOf(slot)).finalized, "finalized after the last entrant");
     }
 
-    /// @dev Resolution order and batch partitioning cannot move a wei: every permutation and
-    ///      partition of the same three settlements produces the identical scoreboard and the
-    ///      identical claims.
     /// @dev A dead-level score is settled by the table's own word, not by arrival order. The same
     ///      three scores under two different words hand the lead to two different seats, and each
     ///      answer is exactly the one the tag order predicts — so the coin is real, it is the
@@ -891,10 +886,9 @@ contract CrapsBattleTest is CrapsPins {
         assertEq(craps.stakeFor(drawn) / 1e18, uint256(L) * 1, "the drawn board is not the whole round");
     }
 
-    /// @dev The maximum five chips on the dark side sit in the TOP three bits of the chip region,
-    ///      directly under the standing. A chip word written one bit out, or a mask still sized
-    ///      for nine legs, corrupts the standing, the multiple or the day-entry field; this pins
-    ///      all three against a full legal tenth count at once.
+    /// @dev The maximum five chips on the dark side sit in the TOP three bits of the chip region.
+    ///      A chip word written one bit out, or a mask still sized for nine legs, corrupts the
+    ///      multiple or the day-entry field; this pins both against a full legal tenth count.
     function test_aMaxDontPassCountDoesNotCorruptItsNeighbours() public {
         // A HIGH lane at nine, so the multiple byte and the high-roller flag above the day field
         // are both non-zero and every neighbour of the chip region is under load at once.
@@ -971,8 +965,6 @@ contract CrapsBattleTest is CrapsPins {
         slot; // silence
     }
 
-    /// @dev PICK A SIDE. A ticket may not back the shooter and fade them at once — refused at
-    ///      every door that takes one, and at the amendment too.
     /// @notice THE DAY LANE IS SOLD ONLY WHILE THE DAY IS WHOLE. A whole-day ticket is a
     ///         commitment made before any of the day is spent, so the door shuts the moment the
     ///         opener stops taking bets. What is left is taken one window at a time — the same
@@ -993,6 +985,8 @@ contract CrapsBattleTest is CrapsPins {
         assertEq(craps.battleOf(_keyOf(PER)).entrants, 1, "the window door refused a part-spent day");
     }
 
+    /// @dev PICK A SIDE. A ticket may not back the shooter and fade them at once — refused at
+    ///      every door that takes one, and at the amendment too.
     function test_aTicketMayNotPlayBothSidesOfTheLine() public {
         uint64 slot = _slotFor(LW * 2, LW * 10, SU);
         Craps.Bets memory both;
@@ -1152,8 +1146,8 @@ contract CrapsBattleTest is CrapsPins {
         for (uint256 i = 0; i < logs.length; ++i) {
             if (logs[i].topics[0] != sig) continue;
             uint256 bet = abi.decode(logs[i].data, (uint256));
-            // The id is a 128-bit WINDOW at bit 32, not the top of the word: the multiple and the
-            // frozen standing ride above it, so a decoder that only shifts drags them along.
+            // The id is a 128-bit WINDOW at bit 32, not the top of the word: the multiple rides
+            // above it, so a decoder that only shifts drags it along.
             uint256 betId = (bet >> 32) & type(uint128).max;
             bool isDay = betId >> 64 == daySlot;
             if (!isDay && betId >> 64 != slot) continue;
@@ -1182,7 +1176,7 @@ contract CrapsBattleTest is CrapsPins {
     ///      only differences allowed are what it burned and what came back. Taken at the CEILING,
     ///      which is also where any scaling overflow would show up first.
     ///
-    ///      Entry is BINARY now: one copy, or exactly the field's multiple. Nothing between.
+    ///      Entry is one copy, or exactly the field's multiple. Nothing between.
     function test_aMultipliedSeatBuysCopiesOfTheRun() public {
         uint16 top = uint16(craps.MAX_HIGH_MULT());
         uint64 slot = _openHigh(craps, uint32(LW / 1), 2, 10, SU, top);
@@ -1415,15 +1409,6 @@ contract CrapsBattleTest is CrapsPins {
         );
     }
 
-    /// @dev A window puts up a FLAT seventh of its day's budget — the same figure whether three
-    ///      sit down or three hundred, which is what makes turnout the thing being MEASURED rather
-    ///      than the thing being paid.
-    ///
-    ///      There is no break-even head count to check against any more, and no accessor for one:
-    ///      that figure divided a window's purse by a MINIMUM burn per seat, and with place 4/10
-    ///      and 5/9 paying true odds there is no such minimum — a whole field may legally play a
-    ///      fair board and hand the table nothing. The whole surface was deleted rather than left
-    ///      returning a zero that reads like an answer.
     /// @dev A window's share of its day is sized by the TABLE, not by a flat sixth. The JACKPOT
     ///      takes no ordinary share at all — its bankroll and pot are set only when its own field
     ///      seals — and the whole ladder splits across the five ordinary windows 4:2:1 by size, so
@@ -1466,8 +1451,8 @@ contract CrapsBattleTest is CrapsPins {
     ///      percent is a chosen share of turnover, not an estimate of what anyone loses.
     ///
     ///      HALF OF IT REACHES THE WINDOWS. The allocation splits down the middle: the ladder half
-    ///      is what the seven windows partition, and the other half is banked in the progressive.
-    ///      The ladder half IS the expected immediate emission, not a ceiling over it — the seven
+    ///      is what the five routine windows partition, and the other half is banked in the progressive.
+    ///      The ladder half IS the expected immediate emission, not a ceiling over it — the five
     ///      bases partition it exactly and the ladder pays each in expectation (E[mult] = 4,
     ///      divided by 4).
     function test_aDaysBudgetIsTheBaseSubsidyPlusTwelvePercentOfAction() public {
@@ -1490,7 +1475,7 @@ contract CrapsBattleTest is CrapsPins {
         assertGt(linear, craps.BASE_MAIN_BUDGET(), "the fixture's linear term never passes the base");
         assertEq(mainBudget - linear, craps.BASE_MAIN_BUDGET(), "the base was swallowed by the linear term");
 
-        // And the day actually offers HALF of that: the seven windows partition the ladder, and
+        // And the day actually offers HALF of that: the five routine windows partition the ladder, and
         // the other half is banked in the pool. The two together are the whole allocation.
         (uint256 ladder, uint256 contribution) = craps.splitMainBudget(mainBudget);
         assertEq(ladder + contribution, mainBudget, "the split lost or created a wei");
@@ -1507,7 +1492,7 @@ contract CrapsBattleTest is CrapsPins {
 
     /// @dev ZERO ACTION STILL PAYS THE BASE, and exactly the base. This is the additive rule at
     ///      its cheapest end: with nothing behind it a day allocates 50,000 FLIP, which the split
-    ///      then halves — 25,000 to the ladder its seven windows share and 25,000 banked in the
+    ///      then halves — 25,000 to the ladder its five routine windows share and 25,000 banked in the
     ///      progressive. Both halves are emission; only their timing differs.
     function test_aColdDayOpensOnExactlyTheBaseSubsidy() public {
         vm.warp(vm.getBlockTimestamp() + 10 days);
@@ -1621,7 +1606,7 @@ contract CrapsBattleTest is CrapsPins {
             "doubling the action did not double the linear term"
         );
 
-        // And the day that opens on it hands every window a seventh. The warp above left this day
+        // And the day that opens on it hands every routine window its size's share. The warp above left this day
         // without a word, and `openBonusDay` is fail-soft on that — so seed it, or the day quietly
         // does not open and every assertion below reads zero.
         uint256 drawn = craps.BASE_MAIN_BUDGET() + linear * 2;
@@ -1753,7 +1738,7 @@ contract CrapsBattleTest is CrapsPins {
         _openDay();
         _enter(alice, PER);
         _enter(bob, PER);
-        // A scoreless third seat, which the door now admits without complaint.
+        // A third seat.
         address fresh = makeAddr("freshSeat");
         vm.prank(fresh);
         craps.throwCraps(PER, _seven(), 1);
@@ -1762,7 +1747,7 @@ contract CrapsBattleTest is CrapsPins {
         uint64 slot = _slotAt(PER);
         uint48 index = _armAt(PER);
         // The boost rides a heavy-tailed ladder, so most words draw a base too small to clear one
-        // granule at this field size. Search for a word that actually pays, or the rationing below
+        // granule at this field size. Search for a word that actually pays, or the rounding below
         // is asserted against nothing.
         // PAST THE ROUNDING STEP, and off it. Under forty granules `_roundBoost` is the identity,
         // so a fixture that lands there cannot tell a pot that rounded from one that never did —
@@ -1858,7 +1843,7 @@ contract CrapsBattleTest is CrapsPins {
         assertEq(quests.streakCalls(alice), 0, "a streak was credited before the ticket");
         vm.prank(alice);
         uint256 placed = craps.playCraps(_seven(), 1);
-        // ONE ticket covering all seven, not seven bets.
+        // ONE ticket covering all six, not six bets.
         assertEq(placed, craps.BONUS_PERIODS_PER_DAY(), "the day lane did not take the whole day");
         assertEq(craps.dayTicketsOf(craps.currentDayIndex()), 3, "the ticket did not join the day field");
 
@@ -1879,7 +1864,7 @@ contract CrapsBattleTest is CrapsPins {
         assertEq(quests.streakCalls(bob), 0, "a single-window entry credited a streak");
     }
 
-    /// @dev A HIGH DAY SEAT COUNTS FOR FIVE. It buys the same seven windows at the day's own
+    /// @dev A HIGH DAY SEAT COUNTS FOR FIVE. It buys the same six windows at the day's own
     ///      multiple — the largest single commitment the table sells — so the streak prices it
     ///      five times an ordinary day. Still ONE credit per address per day: the `_daySeated`
     ///      latch bounds the high door exactly as it bounds the ordinary one.
@@ -1985,7 +1970,7 @@ contract CrapsBattleTest is CrapsPins {
         BON_SU = uint24(stakeWei / craps.BATTLE_STAKE_UNIT());
     }
 
-    /// @dev Open today's seven windows and take the terms of the one under test.
+    /// @dev Open today's six windows and take the terms of the one under test.
     function _openDay() internal {
         vm.prank(ContractAddresses.GAME);
         craps.openBonusDay();
@@ -2118,7 +2103,7 @@ contract CrapsBattleTest is CrapsPins {
         return craps.keyOfSlot(slot);
     }
 
-    /// @dev The schedule: one opening a day, seven windows, each shut exactly once and only once
+    /// @dev The schedule: one opening a day, six windows, each shut exactly once and only once
     ///      its own period has run out.
     function test_theDayOpensOnceAndEveryWindowShutsOnce() public {
         (uint24 day, uint256 period,) = craps.currentBonusSlot();
@@ -2142,7 +2127,7 @@ contract CrapsBattleTest is CrapsPins {
         craps.openBonusDay();
         assertEq(_seatedToday(craps.BONUS_PERIODS_PER_DAY()), seatedBefore, "the day opened twice");
 
-        // All seven are live at once — that is the point of opening them together — and only the
+        // All six are live at once — that is the point of opening them together — and only the
         // ones whose period has not passed still take entries.
         uint256 periods = craps.BONUS_PERIODS_PER_DAY();
         for (uint256 p = 0; p < periods; ++p) {
@@ -2259,8 +2244,8 @@ contract CrapsBattleTest is CrapsPins {
     }
 
     /// @dev What opening a day costs, measured — this is the figure that decides whether the
-    ///      opener can ride the daily advance rather than being its own transaction. Seven windows,
-    ///      each seating the house and the vault, so it is fourteen placements plus seven battles.
+    ///      opener can ride the daily advance rather than being its own transaction. Six windows to
+    ///      open, plus the house's and the vault's day tickets.
     function test_openingTheDayCostsWhatTheAdvanceChainCanAfford() public {
         uint256 g = gasleft();
         vm.prank(ContractAddresses.GAME);
@@ -2293,9 +2278,9 @@ contract CrapsBattleTest is CrapsPins {
         assertTrue(craps.betOf(entrant).settled, "a forgotten window could not be settled at all");
     }
 
-    /// @dev A day's word fixes all seven of its windows at once, so the timetable — terms, bar
-    ///      and seed — is publishable the moment that word lands, for windows nobody has opened
-    ///      yet. Opening the day must produce exactly what the schedule advertised.
+    /// @dev A day's word fixes all six of its windows at once, so the timetable is publishable the
+    ///      moment that word lands, for windows nobody has opened yet. Opening the day must produce
+    ///      exactly what the schedule advertised.
     function test_theWholeDaysScheduleIsKnownUpFront() public {
         (uint24 day,,) = craps.currentBonusSlot();
         // `setUp`'s word is the deliberately flat, no-spread fixture most of this suite plays on;
@@ -2543,11 +2528,9 @@ contract CrapsBattleTest is CrapsPins {
         assertEq(craps.battleOf(_keyOf(last)).seed, 0, "the new event inherited a donation");
     }
 
-    /// @dev The mix a player is quoted. The six routine windows draw a bankroll tier 7:2:1 and
-    ///      bank nothing; the event draws its PLAYING BANKROLL off the 1,500 ladder with a tail —
-    ///      one in twenty at 30k, one in fifty at 60k — takes a quarter-to-a-half bounty ON TOP of
-    ///      it, and boosts one whole bankroll. Swept off the schedule view over many days, so this
-    ///      pins the economics, not an implementation detail.
+    /// @dev The mix a player is quoted. The five routine windows draw a bankroll tier and split the
+    ///      day's ladder by it; the two bookends share one draw, on their own odds. The event names
+    ///      no bankroll up front, only one of three fees. Swept off the schedule view over many days.
     function test_bonusTierMixMatchesTheAdvertisedOdds() public {
         uint256[3] memory routine;
         uint256[3] memory bookends;
@@ -2601,7 +2584,7 @@ contract CrapsBattleTest is CrapsPins {
         _openDay();
 
         uint256 periods = craps.BONUS_PERIODS_PER_DAY();
-        // TWO bodies, not fourteen: each takes a DAY ticket that sits in every window of the day.
+        // TWO bodies, however many windows: each takes a DAY ticket that sits in every window.
         assertEq(_seatedToday(periods), 2, "the day did not seat the house and the vault");
         assertEq(craps.dayTicketsOf(craps.currentDayIndex()), 2, "the day lane is not two tickets");
 
@@ -2609,10 +2592,10 @@ contract CrapsBattleTest is CrapsPins {
         assertEq(craps.betOf(seat).player, house, "the seat is not sDGNRS's");
         assertEq(craps.betOf(seat + 1).player, vault, "the vault did not sit beside it");
         // An OPEN window counts only its own entries. The day field joins it when it shuts, which
-        // is what keeps a ticket sale off all seven scoreboards.
+        // is what keeps a ticket sale off all six scoreboards.
         assertEq(craps.battleOf(_keyOf(PER)).entrants, 0, "the day lane touched a live scoreboard");
 
-        // Every window costs its own buy-in, so the day's bill is the sum of the seven.
+        // Every window costs its own buy-in, so the day's bill is the sum of the six.
         (uint24 day,,) = craps.currentBonusSlot();
         uint256 bill;
         for (uint256 p = 0; p < periods; ++p) {
@@ -2645,7 +2628,7 @@ contract CrapsBattleTest is CrapsPins {
     ///
     ///      Driven on ONE ticket settled from BOTH buckets: the same stored word is copied onto a
     ///      window-slot id and the two are settled side by side in the same window, off the same
-    ///      table word. Owner, chips and standing are then identical by construction, so the board
+    ///      table word. Owner and chips are then identical by construction, so the board
     ///      scatter and the survival coin cannot differ and the shooter is the only thing left
     ///      that can move the return. `won` is the raw bankroll the table handed back — before the
     ///      per-slip rounding jitter, which keys on the bet id and is MEANT to differ.
@@ -2786,7 +2769,7 @@ contract CrapsBattleTest is CrapsPins {
     }
 
     /// @dev Funded donations pay whole. Only the protocol bonus can convert into passes, and
-    ///      a scoreless winner receives the entire bonus in liquid and deferred value together.
+    ///      the winner receives the entire bonus in liquid and deferred value together.
     function test_aDonationReachesAScorelessWinnerWhole() public {
         flip.setBurnRefused(ContractAddresses.SDGNRS, true);
         flip.setBurnRefused(ContractAddresses.VAULT, true);
@@ -3057,9 +3040,8 @@ contract CrapsBattleTest is CrapsPins {
         assertEq(craps.battleOf(_keyOf(PER)).entrants, 1, "the comped seat did not take its place");
     }
 
-    /// @dev A STARVED HOUSE THAT HOLDS A PASS STILL SITS. The pass is what the comp used to be,
-    ///      except that it was actually paid for — so the seat is funded and the pot it can win
-    ///      is one the field's own bounties cover.
+    /// @dev A STARVED HOUSE THAT HOLDS A PASS STILL SITS. The pass is paid for, so the seat is
+    ///      funded and the pot it can win is one the field's own bounties cover.
     function test_aStarvedHouseWithAPassStillSits() public {
         address house = ContractAddresses.SDGNRS;
         craps.setPassCredits(house, 0, 0);

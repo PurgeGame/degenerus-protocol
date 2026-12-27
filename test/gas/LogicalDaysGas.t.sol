@@ -6,7 +6,7 @@ import {Vm} from "forge-std/Vm.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
 
-/// @notice Identical benchmark source runs against the pre-migration and logical-day trees.
+/// @notice Gas of the miner's daily request, completion certificate and terminal entry.
 contract LogicalDaysGasTest is DegenesisDeployProtocol {
     address private player = address(0xA11CE);
     uint32 private playerId;

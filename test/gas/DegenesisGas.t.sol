@@ -283,7 +283,7 @@ abstract contract DegenesisGasBase is DegenesisDeployProtocol {
         uint256 exec;
         uint256 state;
         uint256 slots;
-        // Declared pessimal raise of the same records (survey logging only).
+        // Declared pessimal raise of the same records.
         PessimalRaise.Raise w;
     }
 
@@ -397,8 +397,9 @@ abstract contract DegenesisGasBase is DegenesisDeployProtocol {
 ///         - the full chunk with the cohort close (the seventh close burns the inventory);
 ///         - one order with the close and the close alone (first-order marginal).
 ///         The binding check is the admission identity: chunk minus refused frame must fit
-///         n x branch + DEGENESIS_TAIL_GAS + credits x DEGENESIS_FLUSH_PER_CREDIT, on Osaka
-///         and on the no-reservoir Glamsterdam total.
+///         n x (branch + DEGENESIS_BOON_GAS) + DEGENESIS_TAIL_GAS
+///         + credits x DEGENESIS_FLUSH_PER_CREDIT, on Osaka and on the no-reservoir
+///         Glamsterdam total.
 abstract contract DegenesisSettleGas is DegenesisGasBase {
     enum Kind { Wwxrp, Credit, Pass, PassCap, Dgnrs, DgnrsEmpty }
 

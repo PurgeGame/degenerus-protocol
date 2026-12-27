@@ -15,9 +15,9 @@ import {MockVRFCoordinator} from "../../contracts/mocks/MockVRFCoordinator.sol";
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 
-// Pin tests for the terminal / game-over couplings of the mineFlip chain (audit slice S4
-// F1..F7, S2 F-T4). The router and handler halves are checked on a storage harness; the
-// request, drain and tally halves run the production Game.
+// Pin tests for the terminal / game-over couplings of the mineFlip chain. The router and
+// handler halves are checked on a storage harness; the request, drain and tally halves run the
+// production Game.
 
 uint8 constant ACTION_IDLE = 0;
 uint8 constant ACTION_TERMINAL = 1;
@@ -109,7 +109,7 @@ contract ChainPinRouterTest is Test {
             abi.encodeCall(h.runGameOverAdvance, (h.today(), h.levelNow(), allowance)));
     }
 
-    // ---------------------------------------------------------------- S4 F1
+    // ---------------------------------------------------------------- rescue rule vs liveness trigger
 
     /// @dev For every liveness cause and combination: whenever the trigger reads true, the handler
     ///      returns shouldReturn=true (or revert RngNotReady in a state the router calls Wait), so
@@ -168,7 +168,7 @@ contract ChainPinRouterTest is Test {
         assertGt(live, 40, "enough live cases");
     }
 
-    // ---------------------------------------------------------------- S2 F-T4 / dead clock
+    // ---------------------------------------------------------------- dead clock
 
     function _assertTerminalOrWait(string memory label) private view {
         assertTrue(h.liveness(), string.concat("liveness persists, ", label));
@@ -224,7 +224,7 @@ contract ChainPinRouterTest is Test {
         _sweepTime(true, "dead route");
     }
 
-    /// @dev e48a39cfe: a request not in use 14 days after its send is dead even when its word was
+    /// @dev A request not in use 14 days after its send is dead even when its word was
     ///      delivered; the delivered word is discarded and the ending is the deterministic one.
     function test_FT4_WordDeliveredAfterTheWindowIsDiscarded() public {
         h.seedCase(1 | 16);
@@ -269,7 +269,7 @@ contract ChainPinRouterTest is Test {
 }
 
 // ------------------------------------------------------------------------------------------------
-// S4 F2: how the terminal drain classifies a ticket-worker failure.
+// How the terminal drain classifies a ticket-worker failure.
 // ------------------------------------------------------------------------------------------------
 
 error ChainPinForeignDrainError();
@@ -583,7 +583,7 @@ contract ChainPinTerminalFlowTest is DeployProtocol {
         }
     }
 
-    // ---------------------------------------------------------------- S2 F-T4 (production Game)
+    // ---------------------------------------------------------------- dead clock (production Game)
 
     function test_FT4_LateWordAfterFourteenDaysNeverAppliesAndTheEndingIsDeterministic() public {
         uint256 req = _toRequestSent(3, 40);
@@ -626,7 +626,7 @@ contract ChainPinTerminalFlowTest is DeployProtocol {
         assertTrue(_dayWord(a.reqDay) != 0, "the delivered word was applied");
     }
 
-    // ---------------------------------------------------------------- S4 F3
+    // ---------------------------------------------------------------- unarmed swap latch
 
     /// @dev A swap latched without arming is repaired by the next call: it arms (day and a fresh
     ///      timer) and sends the request, so the ending is never left without its request.
@@ -650,7 +650,7 @@ contract ChainPinTerminalFlowTest is DeployProtocol {
         }
     }
 
-    // ---------------------------------------------------------------- S4 F7
+    // ---------------------------------------------------------------- request-active flag
 
     function test_F7_RequestActiveStaysSetFromTheRequestUntilThePayoutCompletes() public {
         _toRequestSent(3, 40);
@@ -704,7 +704,7 @@ contract ChainPinTerminalFlowTest is DeployProtocol {
         assertTrue(game.gameOver(), "ended");
     }
 
-    // ---------------------------------------------------------------- S4 F2
+    // ---------------------------------------------------------------- starved drain batches
 
     function _queuesRead() private returns (uint256 rl) { (rl,,) = _queues(); }
 
@@ -811,7 +811,7 @@ contract ChainPinTerminalFlowTest is DeployProtocol {
         assertGt(oks, 0, "and let real batches through");
     }
 
-    // ---------------------------------------------------------------- coordinator item 3b
+    // ---------------------------------------------------------------- no empty word is published
 
     /// @dev _vrfDead() reads an active request's `published` flag as "its word is present": the state
     ///      (active, published, word still waiting) would make the router wait forever.
@@ -864,7 +864,7 @@ contract ChainPinTerminalFlowTest is DeployProtocol {
         assertTrue(game.gameOver(), "ended");
     }
 
-    // ---------------------------------------------------------------- S4 F6
+    // ---------------------------------------------------------------- tally inputs between tally calls
 
     function _tallyInputs() private returns (bytes32 d) {
         d = _seeder().pinTallyInputs(TLVL);
@@ -938,7 +938,7 @@ contract ChainPinTerminalFlowTest is DeployProtocol {
     }
 }
 
-/// @notice Coordinator item 3b over the live request kinds: daily, mid-day and the Admin retry.
+/// @notice No empty word is published, over the live request kinds: daily, mid-day and the Admin retry.
 contract ChainPinRequestKindsTest is DeployProtocol {
     bytes private realCode;
     uint256 private dailySteps;

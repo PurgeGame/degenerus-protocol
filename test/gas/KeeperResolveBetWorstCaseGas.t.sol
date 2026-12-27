@@ -17,7 +17,7 @@ import {GameSlots} from "../helpers/GameSlots.sol";
 /// @title Keeper resolve gas stress cases at the per-currency spin caps.
 /// @notice Searches 2,000 rounds for a high count of paying spins, then injects a
 /// small pool so every paying spin takes the cap-conversion path. Assertions check
-/// the actual generated-ticket score, cap count, settlement and 30M gas budget.
+/// the actual generated-ticket score, cap count, settlement and the declared gas admission.
 /// The candidate search supplies a reproducible stress case, not an exhaustive
 /// upper bound over every possible ticket sequence. Each measured stage is also re-priced
 /// under Glamsterdam without a state-gas reservoir from a cold-transaction Osaka frame
@@ -40,7 +40,7 @@ contract KeeperResolveBetWorstCaseGas is DeployProtocol {
     // -------------------------------------------------------------------------
 
     /// @dev Per-currency spin caps (`MAX_SPINS_ETH` / `MAX_SPINS_FLIP` in `GameDegeneretteBet`). The ETH cap (25) is the
-    ///      structural spin-loop ceiling for the 25-spin worst case — 2.5x the legacy 10-spin bound.
+    ///      structural spin-loop ceiling for the 25-spin worst case — 2.5x the 10-spin reference.
     uint8 internal constant MAX_SPINS_ETH = 25;
     uint8 internal constant MAX_SPINS_FLIP = 15;
 
@@ -73,12 +73,12 @@ contract KeeperResolveBetWorstCaseGas is DeployProtocol {
     address private player;
     address private cranker;
 
-    /// @dev The legacy 10-spin worst-case (RNG word, customTicket): the word is searched so the
-    ///      greedy ticket wins (matches >= 2) on all 10 spins; pinned in setUp for determinism.
+    /// @dev The 10-spin reference (RNG word, ticket): the searched pair with the most paying spins
+    ///      (score >= 3); pinned in setUp for determinism.
     uint256 private worstCaseWord;
     uint32 private worstCaseTicket;
 
-    /// @dev The 25-spin worst-case (word, ticket): greedy ticket wins on all 25 spins.
+    /// @dev The 25-spin (word, ticket) pair with the most paying spins found.
     uint256 private worstCaseWord25;
     uint32 private worstCaseTicket25;
 
@@ -87,7 +87,7 @@ contract KeeperResolveBetWorstCaseGas is DeployProtocol {
         uint256 osaka;
         uint256 exec;
         uint256 state;
-        // Declared pessimal raise of the same records (survey logging only).
+        // Declared pessimal raise of the same records.
         PessimalRaise.Raise w;
     }
 
@@ -121,7 +121,7 @@ contract KeeperResolveBetWorstCaseGas is DeployProtocol {
     }
 
     // =========================================================================
-    // Test A — 10-spin all-match worst case (the fit-check)
+    // Test A — 10-spin worst case (the fit-check)
     // =========================================================================
 
     /// @notice Worst-case-FIRST: a single sweep-resolved item with a `ticketCount == 10`
@@ -134,7 +134,7 @@ contract KeeperResolveBetWorstCaseGas is DeployProtocol {
         _setFuturePool(SMALL_POOL_WEI);
         _injectLootboxRngWord(INDEX, worstCaseWord);
 
-        // assert-is-worst-case precondition (1/2): the placed bet's ticketCount IS the legacy max.
+        // assert-is-worst-case precondition (1/2): the placed bet's ticketCount IS the 10-spin reference.
         assertEq(_betTicketCount(betId), LEGACY_WORST_SPINS, "legacy worst case: ticketCount == 10");
         _advanceActiveIndexPast(INDEX);
 
@@ -150,8 +150,8 @@ contract KeeperResolveBetWorstCaseGas is DeployProtocol {
 
         // assert-is-worst-case precondition (2/2): all 10 spins ran and EVERY WINNING spin drove the
         // lootbox materialization branch (one PayoutCapped per winning spin whose payout flipped into
-        // the lootbox). Under Variant-2 a single fixed ticket cannot win (S>=2) on all 10 independent
-        // result reels, so the harness maximizes the winning-spin count; we assert the loop ran fully
+        // the lootbox). Under Variant-2 a single fixed ticket cannot win (score >= 3) on all 10
+        // independent result reels, so the harness maximizes the winning-spin count; we assert the loop ran fully
         // (10) and that the achieved cap-flip count equals the achieved winning-spin count (every
         // winning spin flips — the per-spin max branch) and is materially non-vacuous.
         assertEq(spinResults, LEGACY_WORST_SPINS, "all 10 spins resolved (packed into the one DegeneretteResolved event)");
@@ -270,7 +270,7 @@ contract KeeperResolveBetWorstCaseGas is DeployProtocol {
         // Measured after the 25-spin bet instead, the reference inherits whatever one-time
         // slot initialization that bet's placement performed — most visibly the all-time
         // record bootstrap, whose claim writes the bettor's day stake — and reads ~30%
-        // cheaper than the legacy worst case it is supposed to stand for, tightening this
+        // cheaper than the cold 10-spin case it is supposed to stand for, tightening this
         // ratio against a numerator that never moved. Ordering it first makes the 25-spin
         // figure below a steady-state resolve rather than a cold-start one; Test A keeps the
         // cold reading, and both sit orders of magnitude under the block limit either way.
@@ -324,9 +324,9 @@ contract KeeperResolveBetWorstCaseGas is DeployProtocol {
         _assertGlamsterdam(lastCrankPre, bound, "25-spin all-match resolve");
         assertLe(bound, 10_000_000, "the declared admission is one realistic chunk");
 
-        // Absorption: re-measure the legacy 10-spin worst case in this test's own state, and assert
+        // Absorption: compare with the 10-spin reference measured above in this test's own state, and assert
         // the 25-spin cost is BELOW a naive 2.5x of it — demonstrating the single-flush write savings
-        // absorb the raised cap (the marginal per-spin work is roll-only, not write-per-spin).
+        // absorb the 25-spin cap (the marginal per-spin work is roll-only, not write-per-spin).
         assertLt(
             gasUsed,
             (legacyGas * 5) / 2,
@@ -496,7 +496,7 @@ contract KeeperResolveBetWorstCaseGas is DeployProtocol {
         betId = DQ.lastBetId(vm, address(game), INDEX);
     }
 
-    /// @dev Place the legacy 10-spin worst-case bet reference.
+    /// @dev Place the 10-spin reference bet.
     function _placeWorstCaseBet(address better) internal returns (uint64 betId) {
         betId = _placeWorstCaseBetN(better, LEGACY_WORST_SPINS, worstCaseTicket);
     }
@@ -528,13 +528,10 @@ contract KeeperResolveBetWorstCaseGas is DeployProtocol {
         betId = DQ.lastBetId(vm, address(game), INDEX);
     }
 
-    /// @dev Place a fresh 10-spin worst-case bet at the CURRENT active index and crank it via the
-    ///      sweep, returning the measured gas. Used by Test B and Test C to compare against the
-    ///      worst case in the same test state. Unlike the removed direct per-id door (which let a
-    ///      test reuse one fixed index across many placement/resolve cycles by clearing its word
-    ///      between them), the sweep only ever reaches an index once the active pointer has moved
-    ///      past it, so each call here must place at a fresh index and derive its own worst-case
-    ///      word/ticket for that index rather than reusing the ones setUp pinned for index 1.
+    /// @dev Place a 10-spin reference bet at the CURRENT active index and crank it via the sweep,
+    ///      returning the measured gas, so Test B and Test C compare in their own state. The sweep
+    ///      reaches an index only once, so each measurement needs a fresh index and its own searched
+    ///      word and ticket, not the ones setUp pinned for index 1.
     function _measureTenSpinWorstCase() internal returns (uint256 gasUsed) {
         uint48 idx = _currentActiveIndex();
         (uint256 word, uint32 ticket) = _findWorstCase(idx, LEGACY_WORST_SPINS);

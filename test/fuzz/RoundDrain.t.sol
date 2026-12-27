@@ -20,7 +20,7 @@ contract RoundDrainHarness is MintBucketSeed {
     {
         // _mintCeiling() = level + 1 by default (lastPurchaseDay false): pin `level` to `lvl`
         // so the caller's `runTicketWork_g1150(lvl + 1, ...)` window [lvl .. lvl+1] actually covers
-        // the seeded read key, matching the old anchor-relative [anchor-1..anchor+4] window.
+        // the seeded read key.
         level = lvl;
         rngFlagsAndNudges = (rngFlagsAndNudges & ~(uint16(1) << 12)) | (uint16((1) & 1) << 12);
         rngFlagsAndNudges = (rngFlagsAndNudges & ~(uint16(1) << 12)) | (uint16((uint48(0) + 1) & 1) << 12);

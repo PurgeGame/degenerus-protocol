@@ -67,7 +67,7 @@ contract CoinflipBonusRecorder {
 /// @title CoinflipBonusDayTest -- the daily flip payout bonus lands on the
 ///        designed days and nowhere else.
 ///
-/// @notice Spec (USER-locked 2026-07-20):
+/// @notice Spec:
 ///         - level 0 (genesis): +2 every settled day.
 ///         - three-day level N: +2 (or +6 when N % 10 == 0) exactly on
 ///           the SECOND day of N's jackpot phase — the first settled epoch that

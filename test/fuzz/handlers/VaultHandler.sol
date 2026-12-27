@@ -114,8 +114,6 @@ contract VaultHandler is Test, ChainCallJudge {
     }
 
     /// @notice Purchase tickets to drive ETH into the protocol
-    /// @param actorSeed Seed for actor selection
-    /// @param qty Raw ticket quantity
     function purchase(uint256 actorSeed, uint256 qty) external useActor(actorSeed) {
         calls_purchase++;
 
@@ -141,7 +139,6 @@ contract VaultHandler is Test, ChainCallJudge {
     }
 
     /// @notice Advance game to trigger jackpots that deposit to vault
-    /// @param actorSeed Seed for actor selection
     function mineFlip(uint256 actorSeed) external useActor(actorSeed) {
         if (game.gameOver()) return;
 
@@ -149,7 +146,6 @@ contract VaultHandler is Test, ChainCallJudge {
         _mine(address(game), 0, OK_IDLE_WAIT, 1);
     }
 
-    /// @notice Fulfill VRF
     function fulfillVrf(uint256 randomWord) external {
         uint256 reqId = vrf.lastRequestId();
         if (reqId == 0) return;
@@ -160,7 +156,6 @@ contract VaultHandler is Test, ChainCallJudge {
         try vrf.fulfillRandomWords(reqId, randomWord) {} catch {}
     }
 
-    /// @notice Warp time
     function warpTime(uint256 delta) external {
         delta = bound(delta, 1 minutes, 7 days);
         vm.warp(block.timestamp + delta);

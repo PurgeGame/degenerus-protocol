@@ -153,8 +153,8 @@ contract SnapValveTest is Test {
         );
         // _mintCeiling() = level + 1 by default; pin level so runTicketWork_g1150's read
         // window [anchor-1 .. _mintCeiling()] covers LVL when every _drainAll() caller
-        // below anchors at runTicketWork_g1150(LVL, ...). _drainAllFuture() overrides this
-        // locally for its own far-future routing.
+        // below anchors at runTicketWork_g1150(LVL, ...). _drainAllFuture() keeps this level
+        // and anchors at LVL - 1 for its own far-future routing.
         h.setLevel(LVL - 1);
     }
 
@@ -171,7 +171,7 @@ contract SnapValveTest is Test {
         assertEq(uint32(snapped >> 8), uint32(scaled / 100), "owed fold");
         assertEq(uint8(snapped), uint8(scaled % 100), "rem fold");
         assertTrue(snapped & h.snapDoneBit() != 0, "flag set");
-        // No bits above the flag; rem stays below 100.
+        // No bits above the flag.
         assertEq(snapped >> 41, 0, "no stray high bits");
         assertLt(uint8(snapped), 100, "rem < QTY_SCALE");
     }
@@ -218,7 +218,7 @@ contract SnapValveTest is Test {
         }
     }
 
-    /// Refactor guard: the near-key drain (the per-entry engine shared with the far-future
+    /// The near-key drain (the per-entry engine shared with the far-future
     /// drain) is identity at s = 0 and divides exactly at s = 2, including a whale spanning
     /// batches. The far-future key path itself is covered by test_futureDrainFarFutureKey.
     function test_nearKeyDrainDormantAndSnapped() public {
@@ -234,7 +234,7 @@ contract SnapValveTest is Test {
         assertEq(h.owedPacked(LVL, address(BASE + 101)), 0, "whale cleared, no residue");
     }
 
-    /// Refactor guard: the far-future key path drains through the same engine.
+    /// The far-future key path drains through the same engine.
     function test_futureDrainFarFutureKey() public {
         h.setSnapShift(1);
         h.seedFarFutureQueue(LVL, 4, 10, BASE);

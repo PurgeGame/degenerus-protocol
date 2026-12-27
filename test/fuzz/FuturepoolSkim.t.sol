@@ -52,10 +52,7 @@ contract SkimTransitionSeeder is DegenerusGame {
     }
 }
 
-/// @title SkimHarness -- Exposes _nextToFutureBps pure helper and pool
-///        packed-slot getters for pure-math tests.
-///        There is no time-based-future-take wrapper because the underlying
-///        function is inlined into _consolidatePoolsAndRewardJackpots.
+/// @title SkimHarness -- Exposes the _nextToFutureBps pure helper.
 contract SkimHarness is DegenerusGameAdvanceModule {
     function exposed_setPrizePools(uint128 next, uint128 future) external {
         _setPrizePools(next, future);
@@ -165,7 +162,7 @@ contract FuturepoolSkimTest is DeployProtocol {
     // =========================================================================
 
     function test_nextToFutureBps_acceleratedBreakpoints() public view {
-        // Fast fills bank more: 45% at ages 0-1 and 35% at age 2 (previously 30% through age 3).
+        // Fast fills bank more: 45% at ages 0-1 and 35% at age 2.
         uint32[13] memory ages = [uint32(0), 1, 2, 3, 4, 7, 8, 9, 19, 29, 30, 31, 100];
         uint16[13] memory expected =
             [uint16(4500), 4500, 3500, 3000, 2700, 1800, 1500, 1636, 3000, 4363, 4500, 4636, 10000];

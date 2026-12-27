@@ -43,7 +43,7 @@ contract DegeneretteSweepGas is DeployProtocol {
         uint256 exec;
         uint256 state;
         uint256 slots;
-        // Declared pessimal raise of the same records (survey logging only).
+        // Declared pessimal raise of the same records.
         PessimalRaise.Raise w;
     }
 

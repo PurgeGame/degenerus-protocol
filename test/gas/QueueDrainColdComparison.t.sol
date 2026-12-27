@@ -79,7 +79,7 @@ contract QueueDrainColdSingleTickets is QueueDrainColdFixture {
 ///      rejects a far-future remainder and every production far-future source queues whole
 ///      entries), so a fractional "dust" far-future queue is unreachable. The cheapest reachable
 ///      far-future walk is one whole entry per owner: every round exhausts and re-seats all
-///      eight seats, the seat-heavy shape closest to the old dust walk.
+///      eight seats, the seat-heavy shape.
 contract QueueDrainColdDust is QueueDrainColdFixture {
     function _shape() internal pure override returns (uint256, uint32) { return (2000, 100); }
 }
